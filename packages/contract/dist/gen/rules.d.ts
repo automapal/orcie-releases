@@ -635,4 +635,41 @@ export declare const RULES: {
             readonly kind: "string";
         };
     };
+    readonly "orcie.v1.VaultToolEntry": {
+        readonly service: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly account: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly url: {
+            readonly kind: "string";
+        };
+    };
+    readonly "orcie.v1.VaultToolList": {
+        readonly entries: {
+            readonly kind: "message";
+            readonly message: "orcie.v1.VaultToolEntry";
+            readonly repeated: true;
+        };
+    };
+    readonly "orcie.v1.VaultToolGet": {
+        readonly service: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly account: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly secret: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly url: {
+            readonly kind: "string";
+        };
+    };
 };

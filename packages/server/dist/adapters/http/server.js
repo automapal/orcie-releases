@@ -1017,7 +1017,7 @@ export async function startServer(opts) {
                 case "GET /api/activity": {
                     const p = url.searchParams;
                     const num = (k) => (p.has(k) ? (/^[0-9]{1,15}$/.test(p.get(k)) ? Number(p.get(k)) : NaN) : undefined);
-                    const limit = num("limit"), before = num("before");
+                    const limit = num("limit"), before = num("before"), replySeq = num("replySeq");
                     const agentId = p.get("agentId") ?? undefined, conversationId = p.get("conversationId") ?? undefined;
                     if (Number.isNaN(limit) || (limit !== undefined && (limit < 1 || limit > 500)))
                         return send(res, 400, { error: "limit must be 1 to 500" });
@@ -1026,7 +1026,9 @@ export async function startServer(opts) {
                     const idOk = (v) => v === undefined || /^[A-Za-z0-9_-]{1,64}$/.test(v);
                     if (!idOk(agentId) || !idOk(conversationId))
                         return send(res, 400, { error: "agentId and conversationId must be ids" });
-                    return send(res, 200, { entries: activity.page({ limit: limit ?? 100, ...(before !== undefined ? { before } : {}), ...(agentId ? { agentId } : {}), ...(conversationId ? { conversationId } : {}) }) });
+                    if (Number.isNaN(replySeq) || (replySeq !== undefined && !conversationId))
+                        return send(res, 400, { error: "replySeq must be a message seq, with conversationId" });
+                    return send(res, 200, { entries: activity.page({ limit: limit ?? 100, ...(before !== undefined ? { before } : {}), ...(agentId ? { agentId } : {}), ...(conversationId ? { conversationId } : {}), ...(replySeq !== undefined ? { replySeq } : {}) }) });
                 }
                 case "POST /api/agents": {
                     const body = await readJson(req);

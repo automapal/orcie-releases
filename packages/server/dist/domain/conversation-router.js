@@ -98,7 +98,7 @@ export function createRouter(d) {
                 openItems.add(id);
                 const item = { id, tool: toolLabel(name), summary: summary ?? activitySummary(name, args), startedAt: d.clock.now().toISOString() };
                 d.store.publishEvent({ type: "activity", conversationId, agentId, item });
-                d.activity?.start({ callId: id, agentId, conversationId, tool: item.tool, summary: item.summary }, d.clock.now());
+                d.activity?.start({ callId: id, turnId: turnKey, agentId, conversationId, tool: item.tool, summary: item.summary }, d.clock.now());
                 return id;
             };
             // Web pages are untrusted text (agent-browser B1, spec 04.5): from the first web call the rest of the turn is tainted.
@@ -183,8 +183,10 @@ export function createRouter(d) {
             d.delivery.advance(agentId, conversationId, unseen[unseen.length - 1].seq); // only after a successful turn: nothing is lost
             d.memory.touch(agentId, conversationId, d.clock.now()); // "last looked at" moves only with the position, so a failed turn loses no 'meanwhile' lines
             const out = replyToPost(text, { asked, usedTools });
+            // The turn's tool calls are tied to the reply it posted, so a client can show them under that message (L3).
             if (out)
-                post(agentId, conversationId, out, ctx.tainted, agent);
+                post(agentId, conversationId, out, ctx.tainted, agent, (seq) => { if (itemN > 0)
+                    d.activity?.attachReply(turnKey, seq); });
         }
         finally {
             d.store.publishEvent({ type: "typing", conversationId, agentId, on: false });
@@ -207,7 +209,7 @@ export function createRouter(d) {
         if (agent)
             notice(conversationId, `${agent.name} could not answer. Send the message again or try later.`);
     });
-    function post(agentId, conversationId, text, tainted, agent = d.store.agent(agentId)) {
+    function post(agentId, conversationId, text, tainted, agent = d.store.agent(agentId), onSeq) {
         if (!agent || d.control?.paused() || held.has(agentId))
             return false;
         if (!d.delivery.members(conversationId).some((a) => a.id === agentId))
@@ -216,6 +218,7 @@ export function createRouter(d) {
         const r = d.store.append({ conversationId, senderId: agent.id, senderName: agent.name, senderRole: "agent", text, tainted: tainted || agentTainted(agentId) });
         if (r.status !== "created")
             return false;
+        onSeq?.(r.message.seq);
         onMessage(conversationId, { senderId: agent.id, senderRole: "agent", text });
         return true;
     }
