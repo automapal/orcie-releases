@@ -9,6 +9,12 @@ export interface AgentContainers {
         cpus: number;
         memoryMb: number;
     } | undefined): void;
+    /** Restart: removes the container and starts a new one on the current image. Storage is kept. */
+    recreate(agentId: string): Promise<ContainerInfo>;
+    /** Lay-off: removes the container for good and drops the agent's platform token. Storage stays on disk. */
+    retire(agentId: string): Promise<void>;
+    /** The agent's storage folder on the host. */
+    storageDir(agentId: string): string;
 }
 /**
  * Per-agent container lifecycle: its storage folder, its own token (issued once, spec 02.5) and the one provider token it is

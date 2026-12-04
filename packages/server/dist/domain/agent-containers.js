@@ -9,9 +9,18 @@ import { claudeContainerEnv } from "../adapters/claude-provider.js";
 export function createAgentContainers(opts) {
     const token = (agentId) => opts.credentials.get("agent", agentId);
     let limitsFor = () => undefined;
-    return {
+    const api = {
         token,
         useLimits(fn) { limitsFor = fn; },
+        storageDir: (agentId) => join(opts.dataDir, "agents", agentId),
+        async recreate(agentId) {
+            await opts.runtime.remove(agentId);
+            return api.ensure(agentId);
+        },
+        async retire(agentId) {
+            await opts.runtime.remove(agentId);
+            opts.credentials.remove("agent", agentId);
+        },
         async ensure(agentId) {
             let t = token(agentId);
             if (!t) {
@@ -27,4 +36,5 @@ export function createAgentContainers(opts) {
             });
         },
     };
+    return api;
 }

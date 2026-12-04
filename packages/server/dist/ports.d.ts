@@ -60,6 +60,8 @@ export interface Store {
     }): AgentRow;
     /** Sets the given profile fields and web; the others stay. Undefined for an unknown or retired agent. */
     updateProfile(agentId: string, profile: Partial<AgentProfile>, web?: boolean, org?: Partial<AgentOrg>): AgentRow | undefined;
+    /** Lay-off (spec 02.4): the agent is a member of nothing and is woken nowhere; its rows and history stay. False if unknown or already retired. */
+    retire(agentId: string): boolean;
     /** Creates the HR agent (id "hr", DM "dm-hr") once; later calls return it unchanged. */
     ensureHr(providerId: string, model?: string): AgentRow;
     /** Agents created at or after this time (for the hourly hiring cap). */

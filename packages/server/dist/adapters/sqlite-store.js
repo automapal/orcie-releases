@@ -146,6 +146,14 @@ export function openSqliteStore(dataDir, clock, workspaceId, opts = {}) {
             }
             return { id, name, providerId, model, dmId, role, cpus, memoryMb, profile: prof, web, org: { team: "", manager: "", responsibilities: "" } };
         },
+        retire(agentId) {
+            const r = q("UPDATE agents SET retired=1 WHERE workspace_id=? AND id=? AND retired=0").run(workspaceId, agentId);
+            if (Number(r.changes) !== 1)
+                return false;
+            // Reports to a retired agent now go to the owner, so the org chart has no dangling manager.
+            q("UPDATE agents SET org_manager='' WHERE workspace_id=? AND org_manager=?").run(workspaceId, agentId);
+            return true;
+        },
         updateProfile(agentId, p, web, org) {
             const cols = [];
             if (p.role !== undefined)
