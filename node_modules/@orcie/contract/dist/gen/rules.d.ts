@@ -17,6 +17,7 @@ export type SessionBodyRole = "owner" | "member" | "viewer";
 export type SessionBodyPersonState = "pending" | "approved" | "disabled";
 export type TooManyAttemptsError = "too_many_attempts";
 export type TwoFactorRefusalError = "bad_code" | "not_enrolled" | "already_enrolled" | "2fa_key_unavailable" | "2fa_required";
+export type VaultRefusalError = "secret_too_short" | "duplicate_service" | "not_found" | "bad_request";
 export declare const RULES: {
     readonly "orcie.v1.ConversationView": {
         readonly id: {
@@ -537,6 +538,101 @@ export declare const RULES: {
             readonly kind: "string";
             readonly allowed: readonly ["bad_code", "not_enrolled", "already_enrolled", "2fa_key_unavailable", "2fa_required"];
             readonly required: true;
+        };
+    };
+    readonly "orcie.v1.VaultEntryView": {
+        readonly id: {
+            readonly kind: "string";
+            readonly pattern: "^v_[A-Za-z0-9_-]{8,32}$";
+            readonly required: true;
+        };
+        readonly service: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,63}$";
+            readonly required: true;
+        };
+        readonly account: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly url: {
+            readonly kind: "string";
+        };
+        readonly grantedTo: {
+            readonly kind: "string";
+            readonly repeated: true;
+        };
+        readonly short: {
+            readonly kind: "bool";
+            readonly required: true;
+        };
+        readonly createdAt: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly updatedAt: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.VaultList": {
+        readonly entries: {
+            readonly kind: "message";
+            readonly message: "orcie.v1.VaultEntryView";
+            readonly repeated: true;
+        };
+    };
+    readonly "orcie.v1.VaultEntryCreate": {
+        readonly service: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,63}$";
+            readonly required: true;
+        };
+        readonly account: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly secret: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly url: {
+            readonly kind: "string";
+            readonly pattern: "^https://[^\\s/]{1,253}(/.*)?$";
+        };
+    };
+    readonly "orcie.v1.VaultEntryUpdate": {
+        readonly account: {
+            readonly kind: "string";
+        };
+        readonly secret: {
+            readonly kind: "string";
+        };
+        readonly url: {
+            readonly kind: "string";
+            readonly pattern: "^(https://[^\\s/]{1,253}(/.*)?)?$";
+        };
+    };
+    readonly "orcie.v1.VaultGrants": {
+        readonly agentIds: {
+            readonly kind: "string";
+            readonly repeated: true;
+        };
+    };
+    readonly "orcie.v1.VaultRefusal": {
+        readonly error: {
+            readonly kind: "string";
+            readonly allowed: readonly ["secret_too_short", "duplicate_service", "not_found", "bad_request"];
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.ToolDecision": {
+        readonly allow: {
+            readonly kind: "bool";
+            readonly required: true;
+        };
+        readonly reason: {
+            readonly kind: "string";
         };
     };
 };
