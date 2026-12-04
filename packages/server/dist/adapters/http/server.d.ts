@@ -1,7 +1,8 @@
+import { type IdentityProvider } from "../google-idp.js";
 import type { HostResources } from "../../domain/resources.js";
 import { type HireCaps } from "../../domain/hiring.js";
 import type { AgentContainers } from "../../domain/agent-containers.js";
-import type { Clock, ProviderRegistry, Store } from "../../ports.js";
+import type { Clock, CredentialStore, ProviderRegistry, Store } from "../../ports.js";
 export interface ServerOptions {
     readonly port: number;
     readonly host?: string;
@@ -40,6 +41,12 @@ export interface ServerOptions {
     readonly repoDir?: string;
     /** A header set by a trusted tunnel that carries the client address; read only when given (spec 04 section 2). */
     readonly clientAddressHeader?: string;
+    /** Optional pre-seed (ORCIE_OWNER_EMAIL): the first Google sign-in with this verified email binds to the owner (L2.2). */
+    readonly ownerEmail?: string;
+    /** Where the Google sign-in client is kept (default: the file store in the data folder). */
+    readonly credentials?: CredentialStore;
+    /** Google's endpoints; tests inject one. With testLogin the fake issuer is used instead, and only then. */
+    readonly googleIdp?: IdentityProvider;
     /** Providers by id. Defaults to the fake provider only. */
     readonly providers?: ProviderRegistry;
     readonly clock?: Clock;
