@@ -25,6 +25,8 @@ export interface AgentView {
     readonly dmId: string;
     /** Always present; a field never set is "". */
     readonly profile: AgentProfile;
+    /** Always present; "" fields when unset (manager "" = reports to the owner). */
+    readonly org: AgentOrg;
     /**
      * Web search and page reading (agent-browser design B1). Off by default for every agent; only the owner turns it on
      * (POST or PATCH /api/agents), never HR. It gives the agent the open internet (no egress filtering in v1); from the first web
@@ -41,7 +43,22 @@ export interface AgentProfile {
     readonly description: string;
     readonly instructions: string;
 }
-/** Longest value of each profile field, in characters. Longer is refused with 400, nothing saved. */
+/** Where the agent sits in the organisation, for the org chart (U3). Separate from the profile text the agent is given. */
+export interface AgentOrg {
+    /** Free text, at most 60 characters; "" for none. */
+    readonly team: string;
+    /**
+     * The id of the agent this one reports to, or "" for the owner. Must be an existing, active agent, not itself, and must not
+     * make a loop (A reports to B reports to A); otherwise 400 with code `bad_manager`.
+     */
+    readonly manager: string;
+    /** Plain text, at most 1000 characters. */
+    readonly responsibilities: string;
+}
+export declare const ORG_LIMITS: {
+    readonly team: 60;
+    readonly responsibilities: 1000;
+};
 export declare const PROFILE_LIMITS: {
     readonly role: 60;
     readonly description: 200;
@@ -49,8 +66,9 @@ export declare const PROFILE_LIMITS: {
 };
 /** PATCH /api/agents/:id, owner only, CSRF. Closed body: only `profile`, with any of its three fields; a field left out is unchanged. */
 export interface UpdateAgentBody {
-    /** At least one of `profile` and `web`. */
+    /** At least one of `profile`, `org` and `web`. */
     readonly profile?: Partial<AgentProfile>;
+    readonly org?: Partial<AgentOrg>;
     readonly web?: boolean;
 }
 /** POST /api/agents. Closed body. The server derives the id and creates the owner DM. */
@@ -71,7 +89,42 @@ export interface CreateRoomBody {
     /** 1 to 60 characters. */
     readonly title: string;
     readonly agentIds: readonly string[];
+    /** Default "parallel". */
+    readonly replyMode?: ReplyMode;
 }
+/**
+ * How a room's agents answer a message (U2): "parallel", all woken at once (today's behaviour); or "sequential", one after
+ * another in member order, each seeing the replies before it.
+ */
+export type ReplyMode = "parallel" | "sequential";
+/** PATCH /api/rooms/:id, owner only, CSRF. Closed body, at least one field; a field left out is unchanged. */
+export interface UpdateRoomBody {
+    /** 1 to 60 characters. */
+    readonly title?: string;
+    readonly replyMode?: ReplyMode;
+    /** An archived room keeps its history, stays readable, and wakes no agent; posting to it is refused with 409 `archived`. */
+    readonly archived?: boolean;
+}
+/** POST /api/agents/:id/restart, owner only, CSRF, body {}. Stops the agent's running turns and recreates its container. */
+export interface RestartAgentBody {
+    readonly [k: string]: never;
+}
+/**
+ * POST /api/agents/:id/layoff, owner only, CSRF. The agent is retired (spec 02.4): its container goes, it is woken nowhere, its
+ * history stays and shows as retired. `confirm` must equal the agent's name exactly, else 400 `confirm_mismatch`. HR cannot be
+ * laid off (409 `hr`). With `archive`, its storage is first packed into the data folder, and the reply names the archive.
+ */
+export interface LayoffAgentBody {
+    readonly confirm: string;
+    readonly archive?: boolean;
+}
+export interface LayoffAgentResult {
+    readonly retired: true;
+    /** File name of the archive in the data folder's archives/, when one was asked for. */
+    readonly archive?: string;
+}
+/** Refusal codes on the agent and room routes above, as `{error, code}`. */
+export type AgentRoomRefusal = "bad_manager" | "confirm_mismatch" | "hr" | "archived" | "not_a_member";
 /** POST /api/rooms/:id/members. Closed body. */
 export interface AddRoomMemberBody {
     readonly agentId: string;

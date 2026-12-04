@@ -61,6 +61,10 @@ export const M1_ROUTES = [
     { method: "PATCH", pattern: "/api/agents/:id", access: "owner" },
     { method: "POST", pattern: "/api/rooms", access: "owner" },
     { method: "POST", pattern: "/api/rooms/:id/members", access: "owner" },
+    { method: "DELETE", pattern: "/api/rooms/:id/members/:agentId", access: "owner" },
+    { method: "PATCH", pattern: "/api/rooms/:id", access: "owner" },
+    { method: "POST", pattern: "/api/agents/:id/restart", access: "owner" },
+    { method: "POST", pattern: "/api/agents/:id/layoff", access: "owner" },
     { method: "POST", pattern: "/api/files", access: "owner" },
     { method: "GET", pattern: "/api/files/:id", access: "viewer" },
 ];
