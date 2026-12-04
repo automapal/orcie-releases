@@ -13,19 +13,24 @@ export function openSqliteWebSessions(dataDir, workspaceId) {
       workspace_id TEXT NOT NULL, key_hash TEXT NOT NULL, csrf TEXT NOT NULL, created INTEGER NOT NULL, last INTEGER NOT NULL,
       PRIMARY KEY (workspace_id, key_hash));
   `);
+    if (!db.prepare("PRAGMA table_info(web_sessions)").all().some((c) => c.name === "passed"))
+        db.exec("ALTER TABLE web_sessions ADD COLUMN passed INTEGER NOT NULL DEFAULT 0");
     const q = (sql) => db.prepare(sql);
     return {
         get(keyHash) {
-            const r = q("SELECT csrf, created, last FROM web_sessions WHERE workspace_id=? AND key_hash=?").get(workspaceId, keyHash);
-            return r && { csrf: r.csrf, created: Number(r.created), last: Number(r.last) };
+            const r = q("SELECT csrf, created, last, passed FROM web_sessions WHERE workspace_id=? AND key_hash=?").get(workspaceId, keyHash);
+            return r && { csrf: r.csrf, created: Number(r.created), last: Number(r.last), passed: Number(r.passed) === 1 };
         },
         add(keyHash, s, max) {
-            q("INSERT OR REPLACE INTO web_sessions (workspace_id, key_hash, csrf, created, last) VALUES (?,?,?,?,?)").run(workspaceId, keyHash, s.csrf, s.created, s.last);
-            q(`DELETE FROM web_sessions WHERE workspace_id=? AND key_hash NOT IN
-           (SELECT key_hash FROM web_sessions WHERE workspace_id=? ORDER BY created DESC, rowid DESC LIMIT ?)`).run(workspaceId, workspaceId, Math.max(1, max));
+            q("INSERT OR REPLACE INTO web_sessions (workspace_id, key_hash, csrf, created, last, passed) VALUES (?,?,?,?,?,?)").run(workspaceId, keyHash, s.csrf, s.created, s.last, s.passed ? 1 : 0);
+            // Oldest first by the order they were added (rowid), not by their clock time: a clock set back must not make the new
+            // sign-in look oldest. The one just added is never removed.
+            q(`DELETE FROM web_sessions WHERE workspace_id=? AND key_hash<>? AND key_hash NOT IN
+           (SELECT key_hash FROM web_sessions WHERE workspace_id=? ORDER BY rowid DESC LIMIT ?)`).run(workspaceId, keyHash, workspaceId, Math.max(1, max));
         },
         touch(keyHash, last) { q("UPDATE web_sessions SET last=MAX(last, ?) WHERE workspace_id=? AND key_hash=?").run(last, workspaceId, keyHash); },
         delete(keyHash) { q("DELETE FROM web_sessions WHERE workspace_id=? AND key_hash=?").run(workspaceId, keyHash); },
+        deleteOthers(keep, unpassedOnly) { q(`DELETE FROM web_sessions WHERE workspace_id=? AND key_hash<>?${unpassedOnly ? " AND passed=0" : ""}`).run(workspaceId, keep); },
         purge(now, idleMs, maxMs) { q("DELETE FROM web_sessions WHERE workspace_id=? AND (? - last > ? OR ? - created > ?)").run(workspaceId, now, idleMs, now, maxMs); },
         close() { db.close(); },
     };

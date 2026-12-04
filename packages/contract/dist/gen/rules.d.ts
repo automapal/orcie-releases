@@ -1,0 +1,401 @@
+export type ConversationViewKind = "owner-dm" | "room" | "agent-pair";
+export type MessageMemberViewSenderRole = "owner" | "member" | "agent" | "system";
+export type MessageMemberViewNoticeCode = "paused-fan-out" | "agent-failed" | "agent-unavailable";
+export type MessageOwnerViewSenderRole = "owner" | "member" | "agent" | "system";
+export type MessageOwnerViewNoticeCode = "paused-fan-out" | "agent-failed" | "agent-unavailable" | "approval-expired" | "budget-stop";
+export type WorkLogEntryKind = "narration" | "tool";
+export type MemberStreamEventType = "message" | "conversation" | "agent" | "typing" | "session-revoked" | "resync";
+export type MemberStreamEventStatus = "idle" | "working" | "browsing" | "stopped" | "unhealthy";
+export type OwnerStreamEventType = "message" | "conversation" | "agent" | "typing" | "session-revoked" | "resync";
+export type OwnerStreamEventStatus = "idle" | "working" | "browsing" | "stopped" | "unhealthy";
+export type SessionBodyRole = "owner" | "member" | "viewer";
+export type TooManyAttemptsError = "too_many_attempts";
+export type TwoFactorRefusalError = "bad_code" | "not_enrolled" | "already_enrolled" | "2fa_key_unavailable" | "2fa_required";
+export declare const RULES: {
+    readonly "orcie.v1.ConversationView": {
+        readonly id: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+            readonly required: true;
+        };
+        readonly kind: {
+            readonly kind: "string";
+            readonly allowed: readonly ["owner-dm", "room", "agent-pair"];
+            readonly required: true;
+        };
+        readonly title: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly unread: {
+            readonly kind: "integer";
+            readonly required: true;
+        };
+        readonly lastSeq: {
+            readonly kind: "integer";
+            readonly required: true;
+        };
+        readonly lastMessageAt: {
+            readonly kind: "string";
+        };
+    };
+    readonly "orcie.v1.ThreadSummary": {
+        readonly parentSeq: {
+            readonly kind: "integer";
+            readonly min: 1;
+            readonly required: true;
+        };
+        readonly replyCount: {
+            readonly kind: "integer";
+            readonly required: true;
+        };
+        readonly lastReplyAt: {
+            readonly kind: "string";
+        };
+    };
+    readonly "orcie.v1.PostMessageBody": {
+        readonly text: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly clientMessageId: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+            readonly required: true;
+        };
+        readonly parentSeq: {
+            readonly kind: "integer";
+            readonly min: 1;
+        };
+    };
+    readonly "orcie.v1.UploadResponse": {
+        readonly url: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly contentType: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly name: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly size: {
+            readonly kind: "integer";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.MessageMemberView": {
+        readonly conversationId: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+            readonly required: true;
+        };
+        readonly seq: {
+            readonly kind: "integer";
+            readonly min: 1;
+            readonly required: true;
+        };
+        readonly senderId: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly senderName: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly senderRole: {
+            readonly kind: "string";
+            readonly allowed: readonly ["owner", "member", "agent", "system"];
+            readonly required: true;
+        };
+        readonly text: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly createdAt: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly clientMessageId: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+        };
+        readonly noticeCode: {
+            readonly kind: "string";
+            readonly allowed: readonly ["paused-fan-out", "agent-failed", "agent-unavailable"];
+        };
+        readonly attachments: {
+            readonly kind: "message";
+            readonly message: "orcie.v1.UploadResponse";
+            readonly repeated: true;
+        };
+        readonly parentSeq: {
+            readonly kind: "integer";
+            readonly min: 1;
+        };
+        readonly replyCount: {
+            readonly kind: "integer";
+        };
+        readonly lastReplyAt: {
+            readonly kind: "string";
+        };
+    };
+    readonly "orcie.v1.MessageOwnerView": {
+        readonly conversationId: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+            readonly required: true;
+        };
+        readonly seq: {
+            readonly kind: "integer";
+            readonly min: 1;
+            readonly required: true;
+        };
+        readonly senderId: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly senderName: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly senderRole: {
+            readonly kind: "string";
+            readonly allowed: readonly ["owner", "member", "agent", "system"];
+            readonly required: true;
+        };
+        readonly text: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly createdAt: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly clientMessageId: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+        };
+        readonly noticeCode: {
+            readonly kind: "string";
+            readonly allowed: readonly ["paused-fan-out", "agent-failed", "agent-unavailable", "approval-expired", "budget-stop"];
+        };
+        readonly attachments: {
+            readonly kind: "message";
+            readonly message: "orcie.v1.UploadResponse";
+            readonly repeated: true;
+        };
+        readonly parentSeq: {
+            readonly kind: "integer";
+            readonly min: 1;
+        };
+        readonly replyCount: {
+            readonly kind: "integer";
+        };
+        readonly lastReplyAt: {
+            readonly kind: "string";
+        };
+        readonly tainted: {
+            readonly kind: "bool";
+        };
+        readonly workLog: {
+            readonly kind: "message";
+            readonly message: "orcie.v1.WorkLogEntry";
+            readonly repeated: true;
+        };
+    };
+    readonly "orcie.v1.WorkLogEntry": {
+        readonly kind: {
+            readonly kind: "string";
+            readonly allowed: readonly ["narration", "tool"];
+            readonly required: true;
+        };
+        readonly tool: {
+            readonly kind: "string";
+        };
+        readonly text: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.MemberStreamEvent": {
+        readonly id: {
+            readonly kind: "integer";
+            readonly min: 1;
+            readonly required: true;
+        };
+        readonly type: {
+            readonly kind: "string";
+            readonly allowed: readonly ["message", "conversation", "agent", "typing", "session-revoked", "resync"];
+            readonly required: true;
+        };
+        readonly message: {
+            readonly kind: "message";
+            readonly message: "orcie.v1.MessageMemberView";
+        };
+        readonly thread: {
+            readonly kind: "message";
+            readonly message: "orcie.v1.ThreadSummary";
+        };
+        readonly conversationId: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+        };
+        readonly unread: {
+            readonly kind: "integer";
+        };
+        readonly agentId: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+        };
+        readonly status: {
+            readonly kind: "string";
+            readonly allowed: readonly ["idle", "working", "browsing", "stopped", "unhealthy"];
+        };
+        readonly on: {
+            readonly kind: "bool";
+        };
+    };
+    readonly "orcie.v1.OwnerStreamEvent": {
+        readonly id: {
+            readonly kind: "integer";
+            readonly min: 1;
+            readonly required: true;
+        };
+        readonly type: {
+            readonly kind: "string";
+            readonly allowed: readonly ["message", "conversation", "agent", "typing", "session-revoked", "resync"];
+            readonly required: true;
+        };
+        readonly message: {
+            readonly kind: "message";
+            readonly message: "orcie.v1.MessageOwnerView";
+        };
+        readonly thread: {
+            readonly kind: "message";
+            readonly message: "orcie.v1.ThreadSummary";
+        };
+        readonly conversationId: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+        };
+        readonly unread: {
+            readonly kind: "integer";
+        };
+        readonly agentId: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+        };
+        readonly status: {
+            readonly kind: "string";
+            readonly allowed: readonly ["idle", "working", "browsing", "stopped", "unhealthy"];
+        };
+        readonly on: {
+            readonly kind: "bool";
+        };
+    };
+    readonly "orcie.v1.SessionBody": {
+        readonly personId: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+            readonly required: true;
+        };
+        readonly displayName: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly role: {
+            readonly kind: "string";
+            readonly allowed: readonly ["owner", "member", "viewer"];
+            readonly required: true;
+        };
+        readonly secondFactorPassed: {
+            readonly kind: "bool";
+            readonly required: true;
+        };
+        readonly csrfToken: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly secondFactorRequired: {
+            readonly kind: "bool";
+            readonly required: true;
+        };
+        readonly secondFactorEnrolled: {
+            readonly kind: "bool";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.TooManyAttempts": {
+        readonly error: {
+            readonly kind: "string";
+            readonly allowed: readonly ["too_many_attempts"];
+            readonly required: true;
+        };
+        readonly retryAfter: {
+            readonly kind: "integer";
+            readonly min: 900;
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.StatusBody": {
+        readonly version: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly build: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.TwoFactorStatus": {
+        readonly recoveryCodesLeft: {
+            readonly kind: "integer";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.TwoFactorEnrollBody": {
+        readonly secret: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Z2-7]{16,64}$";
+            readonly required: true;
+        };
+        readonly otpauthUri: {
+            readonly kind: "string";
+            readonly pattern: "^otpauth://totp/.+$";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.TwoFactorConfirmRequest": {
+        readonly code: {
+            readonly kind: "string";
+            readonly pattern: "^[0-9]{6}$";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.TwoFactorConfirmBody": {
+        readonly recoveryCodes: {
+            readonly kind: "string";
+            readonly repeated: true;
+        };
+    };
+    readonly "orcie.v1.TwoFactorVerifyRequest": {
+        readonly code: {
+            readonly kind: "string";
+            readonly pattern: "^[0-9]{6}$";
+        };
+        readonly recoveryCode: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9-]{8,32}$";
+        };
+    };
+    readonly "orcie.v1.TwoFactorRefusal": {
+        readonly error: {
+            readonly kind: "string";
+            readonly allowed: readonly ["bad_code", "not_enrolled", "already_enrolled", "2fa_key_unavailable", "2fa_required"];
+            readonly required: true;
+        };
+    };
+};

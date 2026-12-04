@@ -31,6 +31,15 @@ export interface ServerOptions {
     readonly sessionIdleMs?: number;
     readonly sessionMaxMs?: number;
     readonly publicMode?: boolean;
+    /** Owner 2FA is required even before enrolling (ORCIE_REQUIRE_2FA=1); public mode always requires it (spec 04 section 2). */
+    readonly require2fa?: boolean;
+    /** Where the server key file is (default: the platform's config folder); `serverKey` (base64) replaces the file. */
+    readonly serverKeyPath?: string;
+    readonly serverKey?: string;
+    /** The repository folder, which the key file must stay out of. */
+    readonly repoDir?: string;
+    /** A header set by a trusted tunnel that carries the client address; read only when given (spec 04 section 2). */
+    readonly clientAddressHeader?: string;
     /** Providers by id. Defaults to the fake provider only. */
     readonly providers?: ProviderRegistry;
     readonly clock?: Clock;

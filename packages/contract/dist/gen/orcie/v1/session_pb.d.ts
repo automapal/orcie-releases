@@ -1,0 +1,146 @@
+import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
+import type { Message } from "@bufbuild/protobuf";
+/**
+ * Describes the file orcie/v1/session.proto.
+ */
+export declare const file_orcie_v1_session: GenFile;
+/**
+ * GET /api/session: who am I. Callable before the second factor. A revoked, expired or unknown
+ * session gets the same 401 with no body (spec 04 sections 1 and 4).
+ *
+ * @generated from message orcie.v1.SessionBody
+ */
+export type SessionBody = Message<"orcie.v1.SessionBody"> & {
+    /**
+     * @generated from field: string person_id = 1;
+     */
+    personId: string;
+    /**
+     * @generated from field: string display_name = 2;
+     */
+    displayName: string;
+    /**
+     * @generated from field: string role = 3;
+     */
+    role: string;
+    /**
+     * False until the owner passes the second factor.
+     *
+     * @generated from field: bool second_factor_passed = 4;
+     */
+    secondFactorPassed: boolean;
+    /**
+     * Per-session anti-forgery token, sent as X-CSRF-Token on every write; never in a URL.
+     *
+     * @generated from field: string csrf_token = 5;
+     */
+    csrfToken: string;
+    /**
+     * This session must pass the second factor before anything else: the owner enrolled, or the
+     * instance requires it (configured or public mode). Clients pick the 2FA screen from this body only.
+     *
+     * @generated from field: bool second_factor_required = 6;
+     */
+    secondFactorRequired: boolean;
+    /**
+     * The owner has a confirmed authenticator. Required and not enrolled means: enroll now.
+     *
+     * @generated from field: bool second_factor_enrolled = 7;
+     */
+    secondFactorEnrolled: boolean;
+};
+/**
+ * GET /api/session: who am I. Callable before the second factor. A revoked, expired or unknown
+ * session gets the same 401 with no body (spec 04 sections 1 and 4).
+ *
+ * @generated from message orcie.v1.SessionBody
+ */
+export type SessionBodyJson = {
+    /**
+     * @generated from field: string person_id = 1;
+     */
+    personId?: string;
+    /**
+     * @generated from field: string display_name = 2;
+     */
+    displayName?: string;
+    /**
+     * @generated from field: string role = 3;
+     */
+    role?: string;
+    /**
+     * False until the owner passes the second factor.
+     *
+     * @generated from field: bool second_factor_passed = 4;
+     */
+    secondFactorPassed?: boolean;
+    /**
+     * Per-session anti-forgery token, sent as X-CSRF-Token on every write; never in a URL.
+     *
+     * @generated from field: string csrf_token = 5;
+     */
+    csrfToken?: string;
+    /**
+     * This session must pass the second factor before anything else: the owner enrolled, or the
+     * instance requires it (configured or public mode). Clients pick the 2FA screen from this body only.
+     *
+     * @generated from field: bool second_factor_required = 6;
+     */
+    secondFactorRequired?: boolean;
+    /**
+     * The owner has a confirmed authenticator. Required and not enrolled means: enroll now.
+     *
+     * @generated from field: bool second_factor_enrolled = 7;
+     */
+    secondFactorEnrolled?: boolean;
+};
+/**
+ * Describes the message orcie.v1.SessionBody.
+ * Use `create(SessionBodySchema)` to create a new message.
+ */
+export declare const SessionBodySchema: GenMessage<SessionBody, {
+    jsonType: SessionBodyJson;
+}>;
+/**
+ * Same body for every locked attempt, whichever scope tripped (spec 04 section 2).
+ *
+ * @generated from message orcie.v1.TooManyAttempts
+ */
+export type TooManyAttempts = Message<"orcie.v1.TooManyAttempts"> & {
+    /**
+     * @generated from field: string error = 1;
+     */
+    error: string;
+    /**
+     * Seconds; always the full lockout window (900), never the time remaining, so it does not reveal
+     * which limit tripped. Clients show a fixed message, never a countdown.
+     *
+     * @generated from field: uint32 retry_after = 2;
+     */
+    retryAfter: number;
+};
+/**
+ * Same body for every locked attempt, whichever scope tripped (spec 04 section 2).
+ *
+ * @generated from message orcie.v1.TooManyAttempts
+ */
+export type TooManyAttemptsJson = {
+    /**
+     * @generated from field: string error = 1;
+     */
+    error?: string;
+    /**
+     * Seconds; always the full lockout window (900), never the time remaining, so it does not reveal
+     * which limit tripped. Clients show a fixed message, never a countdown.
+     *
+     * @generated from field: uint32 retry_after = 2;
+     */
+    retryAfter?: number;
+};
+/**
+ * Describes the message orcie.v1.TooManyAttempts.
+ * Use `create(TooManyAttemptsSchema)` to create a new message.
+ */
+export declare const TooManyAttemptsSchema: GenMessage<TooManyAttempts, {
+    jsonType: TooManyAttemptsJson;
+}>;

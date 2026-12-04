@@ -8,6 +8,9 @@ import { openSqliteStore } from "../sqlite-store.js";
 import { FakeProvider } from "../fake-provider.js";
 import { openSqliteSessions } from "../sqlite-sessions.js";
 import { openSqliteWebSessions } from "../sqlite-web-sessions.js";
+import { openSqliteTwoFactor } from "../sqlite-twofa.js";
+import { openServerKey } from "../server-key.js";
+import { createTwoFactor } from "../../domain/twofa.js";
 import { canSend, OWNER_VIEWER } from "../../domain/stream-filter.js";
 import { createProviderRegistry } from "../../domain/provider-registry.js";
 import { parsePostBody } from "../../domain/messages.js";
@@ -95,6 +98,11 @@ export async function startServer(opts) {
     const memory = openSqliteMemory(opts.dataDir, workspaceId);
     const delivery = openSqliteDelivery(opts.dataDir, workspaceId);
     const audit = openSqliteAudit(opts.dataDir, workspaceId);
+    const twofaStore = openSqliteTwoFactor(opts.dataDir, workspaceId);
+    const twofa = createTwoFactor({
+        store: twofaStore, clock, audit, alwaysRequired: opts.require2fa === true, // public mode will also require it; it is refused at start until L2.5
+        key: openServerKey({ dataDir: opts.dataDir, ...(opts.serverKeyPath ? { path: opts.serverKeyPath } : {}), ...(opts.serverKey ? { envKey: opts.serverKey } : {}), ...(opts.repoDir ? { repoDir: opts.repoDir } : {}) }),
+    });
     const hiring = createHiring({
         store, providerIds: () => providers.ids(), host: hostSize, audit, clock, ...(opts.hireCaps ? { caps: opts.hireCaps } : {}),
         started: (id) => {
@@ -172,7 +180,28 @@ export async function startServer(opts) {
         }
         if (now - s.last >= touchEvery)
             sessions.touch(key, now);
-        return s;
+        return { ...s, key };
+    };
+    /** The client address for the 2FA lockout: the socket's, or the trusted tunnel's header when one is configured. */
+    const clientAddress = (req) => {
+        const h = opts.clientAddressHeader ? req.headers[opts.clientAddressHeader.toLowerCase()] : undefined;
+        const v = typeof h === "string" ? h.split(",")[0].trim() : "";
+        return /^[0-9A-Fa-f:.]{2,45}$/.test(v) ? v : (req.socket.remoteAddress ?? "unknown");
+    };
+    // 2FA refusals are the contract's TwoFactorRefusal / TooManyAttempts shapes: the code alone, no text (spec 04 section 2).
+    const TWOFA_STATUS = { bad_code: 400, too_many_attempts: 429, not_enrolled: 409, already_enrolled: 409, "2fa_key_unavailable": 503 };
+    const twofaRefuse = (res, r) => {
+        if (r === "2fa_key_unavailable")
+            console.error("owner 2FA: the server key is missing or does not match the stored secret; run `orcie 2fa-reset` on this machine");
+        return send(res, TWOFA_STATUS[r], r === "too_many_attempts" ? { error: r, retryAfter: 900 } : { error: r });
+    };
+    /** A new cookie and CSRF token for this browser; the old cookie stops working (spec 04 section 2). */
+    const rotate = (res, oldKey, passed) => {
+        sessions.delete(oldKey);
+        const sid = randomBytes(32).toString("base64url");
+        addSession(sid, randomBytes(24).toString("base64url"), passed);
+        res.setHeader("Set-Cookie", `sid=${sid}; ${cookieAttrs}`);
+        return hash(sid);
     };
     const sameToken = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
     const readJson = (req) => new Promise((done) => {
@@ -276,9 +305,9 @@ export async function startServer(opts) {
         streams.add(res);
         req.on("close", () => { off(); streams.delete(res); });
     }
-    const addSession = (sid, csrf) => {
+    const addSession = (sid, csrf, passed = false) => {
         const now = clock.now().getTime();
-        sessions.add(hash(sid), { csrf, created: now, last: now }, MAX_SESSIONS);
+        sessions.add(hash(sid), { csrf, created: now, last: now, passed }, MAX_SESSIONS);
     };
     const mintSignInLink = () => {
         const now = clock.now().getTime();
@@ -312,6 +341,13 @@ export async function startServer(opts) {
                 return send(res, 403, { error: "bad_origin" });
             const hit = registry.lookup(method, path);
             const session = sessionOf(req);
+            // The 2FA gate (spec 04 section 2): a session that must pass the second factor and has not gets only the refusal, on
+            // every owner or viewer route and on unknown ones, before anything else is looked at. Session, sign-out and the 2FA
+            // routes stay open; routes that never use a session (health, local sign-in, test controls) are not affected.
+            if (session && !session.passed && twofa.required() && (!hit || hit.policy.access === "owner" || hit.policy.access === "viewer")) {
+                req.resume();
+                return send(res, 403, { error: "2fa_required" });
+            }
             if (!hit)
                 return session ? notFound(res) : send(res, 401);
             const local = isLocalRequest({
@@ -324,7 +360,7 @@ export async function startServer(opts) {
                 if (!allowed)
                     return send(res, 401);
             }
-            if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && !TEST_CONTROLS.includes(hit.policy)) {
+            if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && hit.policy.pattern === "/api/2fa/reset")) {
                 const tok = req.headers["x-csrf-token"];
                 if (!session || typeof tok !== "string" || !sameToken(tok, session.csrf))
                     return send(res, 403, { error: "csrf" });
@@ -438,8 +474,53 @@ export async function startServer(opts) {
                     return send(res, 200, { ok: true });
                 }
                 case "GET /api/session": {
-                    const body = { personId: "owner", displayName: "Owner", role: "owner", secondFactorPassed: true, secondFactorRequired: false, secondFactorEnrolled: false, csrfToken: session.csrf };
+                    const required = twofa.required();
+                    const body = {
+                        personId: "owner", displayName: "Owner", role: "owner", csrfToken: session.csrf,
+                        secondFactorPassed: session.passed || !required, secondFactorRequired: required, secondFactorEnrolled: twofa.enrolled(),
+                    };
                     return send(res, 200, body);
+                }
+                case "GET /api/2fa": return send(res, 200, { recoveryCodesLeft: twofa.recoveryCodesLeft() });
+                case "POST /api/2fa/enroll": {
+                    const body = await readJson(req);
+                    if (!body.ok || typeof body.value !== "object" || body.value === null || Array.isArray(body.value) || Object.keys(body.value).length > 0)
+                        return twofaRefuse(res, "bad_code");
+                    const r = twofa.enroll();
+                    return r.ok ? send(res, 200, { secret: r.secret, otpauthUri: r.otpauthUri }) : twofaRefuse(res, r.refusal);
+                }
+                case "POST /api/2fa/confirm":
+                case "POST /api/2fa/verify": {
+                    const body = await readJson(req);
+                    const scopes = { session: session.key, client: clientAddress(req) };
+                    const value = body.ok ? body.value : undefined;
+                    if (key === "POST /api/2fa/confirm") {
+                        const b = value;
+                        const code = b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).join() === "code" ? b["code"] : undefined;
+                        const r = twofa.confirm(code, scopes);
+                        if (!r.ok)
+                            return twofaRefuse(res, r.refusal);
+                        const kept = rotate(res, session.key, true);
+                        sessions.deleteOthers(kept, false); // enrolling signs out every other session
+                        return send(res, 200, { recoveryCodes: r.recoveryCodes });
+                    }
+                    const r = twofa.verify(value, scopes);
+                    if (!r.ok)
+                        return twofaRefuse(res, r.refusal);
+                    const kept = rotate(res, session.key, true);
+                    sessions.deleteOthers(kept, true); // other devices that already passed stay signed in
+                    return send(res, 204);
+                }
+                case "POST /api/2fa/reset": {
+                    // `orcie 2fa-reset` (lost phone): a local request with the service token. Signs the owner out everywhere.
+                    const auth = req.headers.authorization ?? "";
+                    const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+                    req.resume();
+                    if (!local || !given || !sameToken(given, serviceToken))
+                        return send(res, 401);
+                    twofa.reset();
+                    sessions.deleteOthers("", false);
+                    return send(res, 204);
                 }
                 case "POST /api/session/logout": {
                     const t = cookieToken(req);
@@ -596,6 +677,7 @@ export async function startServer(opts) {
             store.close();
             sessionStore.close();
             sessions.close();
+            twofaStore.close();
             memory.close();
             delivery.close();
             audit.close();
