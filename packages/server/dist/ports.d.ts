@@ -38,6 +38,8 @@ export interface AgentRow {
     readonly memoryMb: number;
     /** Plain text as entered (spec 02.3); framed and neutralised only when it goes into a prompt. */
     readonly profile: AgentProfile;
+    /** Web search and page reading allowed (agent-browser B1). */
+    readonly web: boolean;
 }
 export interface Store {
     agents(): AgentRow[];
@@ -52,9 +54,10 @@ export interface Store {
         cpus?: number;
         memoryMb?: number;
         profile?: Partial<AgentProfile>;
+        web?: boolean;
     }): AgentRow;
-    /** Sets the given profile fields; the others stay. Undefined for an unknown or retired agent. */
-    updateProfile(agentId: string, profile: Partial<AgentProfile>): AgentRow | undefined;
+    /** Sets the given profile fields and web; the others stay. Undefined for an unknown or retired agent. */
+    updateProfile(agentId: string, profile: Partial<AgentProfile>, web?: boolean): AgentRow | undefined;
     /** Creates the HR agent (id "hr", DM "dm-hr") once; later calls return it unchanged. */
     ensureHr(providerId: string, model?: string): AgentRow;
     /** Agents created at or after this time (for the hourly hiring cap). */
@@ -109,10 +112,13 @@ export interface SessionRef {
 export type TurnEvent = {
     type: "text";
     text: string;
-} | {
+}
+/** `host`: for a web page read, the page's host name only (never the URL), from the agent service. */
+ | {
     type: "tool";
     name: string;
     summary: string;
+    host?: string;
 } | {
     type: "usage";
     inputTokens: number;
@@ -124,12 +130,13 @@ export type ToolHandler = (name: string, args: unknown) => Promise<string>;
 export interface ToolContext {
     readonly agentId: string;
     readonly conversationId: string;
-    readonly tainted: boolean;
+    /** Read at each call: the router sets it mid-turn after the first web call (agent-browser B1). */
+    tainted: boolean;
     /**
      * Set by the router from what it delivered, never by the agent: the turn runs in the agent's own owner DM and every message
      * delivered into it was written by the owner. Hiring and room creation need it (spec 02.3, scenario 31).
      */
-    readonly ownerOnly?: boolean;
+    ownerOnly?: boolean;
 }
 export type LoginState = "ok" | "missing" | "expired";
 /** One AI provider (ARCHITECTURE section 13). Adapters register by id. */
@@ -147,6 +154,7 @@ export interface AiProvider {
         onToolCall?: ToolHandler;
         signal?: AbortSignal;
         system?: string;
+        web?: boolean;
     }): AsyncIterable<TurnEvent> & {
         /** Resolves after the stream ends with the session to resume next time. */
         readonly session: Promise<SessionRef>;

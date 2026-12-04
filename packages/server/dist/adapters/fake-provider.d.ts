@@ -53,6 +53,7 @@ export declare class FakeProvider implements AiProvider {
         onToolCall?: ToolHandler;
         signal?: AbortSignal;
         system?: string;
+        web?: boolean;
     }): {
         session: Promise<SessionRef>;
         [Symbol.asyncIterator](): AsyncGenerator<TurnEvent, void, unknown>;

@@ -8,7 +8,7 @@ export declare const agentNameKey: (name: string) => string;
 /** Reserved after trimming and collapsing separators, and also with every separator removed ("U-s_e r" is still "user"). */
 export declare const isReservedAgentName: (name: string) => boolean;
 export declare function parseCreateAgent(raw: unknown, providerIds: readonly string[], host: HostResources): Parsed<CreateAgentBody>;
-/** PATCH /api/agents/:id: closed body, only `profile`. */
+/** PATCH /api/agents/:id: closed body, `profile` and/or `web`. */
 export declare function parseUpdateAgent(raw: unknown): Parsed<UpdateAgentBody>;
 export declare function parseCreateRoom(raw: unknown): Parsed<CreateRoomBody>;
 export declare function parseAddMember(raw: unknown): Parsed<AddRoomMemberBody>;

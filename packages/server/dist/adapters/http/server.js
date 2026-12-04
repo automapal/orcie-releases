@@ -29,7 +29,7 @@ const MIME = {
 };
 const BODY_LIMIT = 64 * 1024;
 const REPLAY_WINDOW = 1000;
-const agentViewOf = (a, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: "container", providerId: a.providerId, model: a.model, status, workingIn, ...(lastReplyAt ? { lastReplyAt } : {}), role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile });
+const agentViewOf = (a, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: "container", providerId: a.providerId, model: a.model, status, workingIn, ...(lastReplyAt ? { lastReplyAt } : {}), role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web });
 /** A 400 body: the text, plus a stable code and field when the parser gave them. */
 const refusal = (p) => ({ error: p.error, ...(p.code ? { code: p.code } : {}), ...(p.field ? { field: p.field } : {}) });
 const LOCAL_SIGNIN = { method: "GET", pattern: "/api/local-signin", access: "local" };
@@ -385,7 +385,7 @@ export async function startServer(opts) {
                         const r = b && typeof b === "object" ? b["replies"] : undefined;
                         const okText = (x) => typeof x === "string" && x.length >= 1 && x.length <= 8000;
                         const okCall = (c) => typeof c === "object" && c !== null && !Array.isArray(c) && ["args,name", "args,hold,name"].includes(Object.keys(c).sort().join()) && (c.hold ?? true) === true
-                            && typeof c.name === "string" && /^[a-z_]{1,40}$/.test(c.name)
+                            && typeof c.name === "string" && /^(?:[a-z_]{1,40}|WebSearch|WebFetch)$/.test(c.name)
                             && typeof c.args === "object" && c.args !== null && !Array.isArray(c.args);
                         const okReply = (x) => okText(x) || (typeof x === "object" && x !== null && !Array.isArray(x)
                             && Object.keys(x).every((k) => k === "text" || k === "tools") && (x.text === undefined || okText(x.text))
@@ -513,7 +513,7 @@ export async function startServer(opts) {
                         audit.record({ kind: "hire.refused", detail: capped.reason }, clock.now());
                         return send(res, capped.cap === "total" ? 409 : 429, { error: capped.reason, code: capped.cap === "total" ? "agent_limit" : "hire_rate" });
                     }
-                    const created = store.createAgent({ name: parsed.value.name, providerId: parsed.value.providerId, model: parsed.value.model ?? parsed.value.providerId, ...(parsed.value.resources ? parsed.value.resources : {}), ...(parsed.value.profile ? { profile: parsed.value.profile } : {}) });
+                    const created = store.createAgent({ name: parsed.value.name, providerId: parsed.value.providerId, model: parsed.value.model ?? parsed.value.providerId, ...(parsed.value.resources ? parsed.value.resources : {}), ...(parsed.value.profile ? { profile: parsed.value.profile } : {}), ...(parsed.value.web !== undefined ? { web: parsed.value.web } : {}) });
                     // Start the container now so the first turn is quick; a failure is retried by the first turn.
                     if (opts.containers) {
                         const p = opts.containers.ensure(created.id).then(() => undefined, (e) => { console.error("agent container failed:", e instanceof Error ? e.message : "unknown error"); }).finally(() => pending.delete(p));
@@ -528,10 +528,11 @@ export async function startServer(opts) {
                     const parsed = parseUpdateAgent(body.value);
                     if (!parsed.ok)
                         return send(res, 400, refusal(parsed));
-                    const updated = store.updateProfile(id, parsed.value.profile);
+                    const updated = store.updateProfile(id, parsed.value.profile ?? {}, parsed.value.web);
                     if (!updated)
                         return notFound(res);
-                    audit.record({ kind: "agent.profile_changed", agentId: id, detail: `fields: ${Object.keys(parsed.value.profile).join(", ") || "none"}` }, clock.now());
+                    const changed = [...Object.keys(parsed.value.profile ?? {}), ...(parsed.value.web !== undefined ? [`web=${parsed.value.web}`] : [])];
+                    audit.record({ kind: "agent.profile_changed", agentId: id, detail: `fields: ${changed.join(", ") || "none"}` }, clock.now());
                     return send(res, 200, agentView(updated));
                 }
                 case "POST /api/agents/:id/stop": {

@@ -28,6 +28,9 @@ export function createHiring(d) {
                 return refuse(ctx, name, "only for a request in the owner's own message in HR's direct message");
             if (name === "hire_agent") {
                 // Same closed body and bounds as POST /api/agents; the provider defaults to HR's own.
+                // Web access is the owner's to grant (agent-browser B1): HR cannot set it, even to off.
+                if (typeof args === "object" && args !== null && "web" in args)
+                    return refuse(ctx, name, "only the owner can switch web access");
                 const raw = typeof args === "object" && args !== null && !Array.isArray(args) ? { providerId: caller.providerId, ...args } : args;
                 const parsed = parseCreateAgent(raw, d.providerIds(), d.host);
                 if (!parsed.ok)

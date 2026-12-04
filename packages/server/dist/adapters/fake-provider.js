@@ -53,6 +53,23 @@ export class FakeProvider {
                     await gate.promise;
                 // Scripted tool calls go through the same handler a real provider would use, so the platform's checks apply.
                 for (const c of calls) {
+                    // A scripted web read (agent-browser B1): reported like the CLI's own WebSearch or WebFetch, with the host only.
+                    if (c.name === "WebSearch" || c.name === "WebFetch") {
+                        if (input.web !== true) {
+                            toolResults.push({ name: c.name, ok: false, out: "web is off for this agent" });
+                            continue;
+                        }
+                        let host;
+                        try {
+                            const u = new URL(String(c.args["url"] ?? ""));
+                            if (u.protocol === "https:" || u.protocol === "http:")
+                                host = u.hostname;
+                        }
+                        catch { /* no host */ }
+                        yield { type: "tool", name: c.name, summary: "", ...(host ? { host } : {}) };
+                        toolResults.push({ name: c.name, ok: true, out: "page read" });
+                        continue;
+                    }
                     if (c.hold) {
                         yield { type: "tool", name: c.name, summary: "" };
                         await new Promise((r) => holds.push(r));

@@ -2,7 +2,7 @@ import { wakeTargets } from "./addressing.js";
 import { buildMemoryBlock } from "./memory-block.js";
 import { createToolGate } from "./tool-gate.js";
 import { frameHash, profileFrame } from "./profile.js";
-import { activitySummary, isPlatformToolEvent, toolLabel } from "./activity.js";
+import { activitySummary, isPlatformToolEvent, isWebTool, toolLabel, webSummary } from "./activity.js";
 import { createScheduler } from "./scheduler.js";
 import { buildTurnPrompt, replyToPost, wakeNote } from "./turns.js";
 /** Consecutive agent messages without a person before automatic fan-out pauses (spec 01.5). */
@@ -88,11 +88,22 @@ export function createRouter(d) {
             let completed = false;
             let streamItem;
             const openItems = new Set();
-            const startItem = (name, args) => {
+            const startItem = (name, args, summary) => {
                 const id = `${turnKey}-${++itemN}`;
                 openItems.add(id);
-                d.store.publishEvent({ type: "activity", conversationId, agentId, item: { id, tool: toolLabel(name), summary: activitySummary(name, args), startedAt: d.clock.now().toISOString() } });
+                d.store.publishEvent({ type: "activity", conversationId, agentId, item: { id, tool: toolLabel(name), summary: summary ?? activitySummary(name, args), startedAt: d.clock.now().toISOString() } });
                 return id;
+            };
+            // Web pages are untrusted text (agent-browser B1, spec 04.5): from the first web call the rest of the turn is tainted.
+            // The stream is read in order and the next tool call comes after this event, so it is always judged tainted.
+            let lateTaint = false;
+            const taintNow = () => {
+                if (ctx.tainted)
+                    return;
+                ctx.tainted = true;
+                ctx.ownerOnly = false;
+                lateTaint = true;
+                taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 0) + 1);
             };
             const endItem = (id, ok) => {
                 if (id === undefined || !openItems.delete(id))
@@ -101,7 +112,7 @@ export function createRouter(d) {
             };
             try {
                 const turn = found.provider.runTurn({
-                    agentId, sessionRef: prior?.ref, prompt, model: agent.model, signal: abort.signal, ...(system ? { system } : {}),
+                    agentId, sessionRef: prior?.ref, prompt, model: agent.model, signal: abort.signal, ...(system ? { system } : {}), web: agent.web,
                     ...(handler ? {
                         onToolCall: async (n, a) => {
                             usedTools = true;
@@ -139,7 +150,11 @@ export function createRouter(d) {
                         text += ev.text;
                     else if (ev.type === "tool") {
                         usedTools = true;
-                        if (!isPlatformToolEvent(ev.name))
+                        if (isWebTool(ev.name)) {
+                            taintNow();
+                            streamItem = startItem(ev.name, undefined, webSummary(ev.name, ev.host));
+                        }
+                        else if (!isPlatformToolEvent(ev.name))
                             streamItem = startItem(ev.name);
                     }
                 }
@@ -149,6 +164,8 @@ export function createRouter(d) {
                 }
             }
             finally {
+                if (lateTaint)
+                    taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 1) - 1);
                 turnGate.end();
                 for (const id of [...openItems])
                     endItem(id, completed); // stopped or failed: whatever is still open ends, not ok
@@ -159,7 +176,7 @@ export function createRouter(d) {
             d.memory.touch(agentId, conversationId, d.clock.now()); // "last looked at" moves only with the position, so a failed turn loses no 'meanwhile' lines
             const out = replyToPost(text, { asked, usedTools });
             if (out)
-                post(agentId, conversationId, out, tainted, agent);
+                post(agentId, conversationId, out, ctx.tainted, agent);
         }
         finally {
             d.store.publishEvent({ type: "typing", conversationId, agentId, on: false });

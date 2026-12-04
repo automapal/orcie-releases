@@ -23,10 +23,12 @@ export const isReservedAgentName = (name) => {
     return RESERVED_AGENT_NAMES.includes(k) || RESERVED_AGENT_NAMES.includes(k.replace(/ /g, ""));
 };
 export function parseCreateAgent(raw, providerIds, host) {
-    const o = closedObject(raw, ["name", "providerId", "model", "resources", "profile"]);
+    const o = closedObject(raw, ["name", "providerId", "model", "resources", "profile", "web"]);
     if (typeof o === "string")
         return { ok: false, error: o };
-    const { name, providerId, model, resources } = o;
+    const { name, providerId, model, resources, web } = o;
+    if (web !== undefined && typeof web !== "boolean")
+        return { ok: false, error: "web must be true or false" };
     const profile = o["profile"] === undefined ? undefined : parseProfile(o["profile"]);
     if (profile && !profile.ok)
         return profile;
@@ -45,15 +47,21 @@ export function parseCreateAgent(raw, providerIds, host) {
             return { ok: false, error: r.error };
         checked = r.value;
     }
-    return { ok: true, value: { name, providerId, ...(model !== undefined ? { model } : {}), ...(checked ? { resources: checked } : {}), ...(profile ? { profile: profile.value } : {}) } };
+    return { ok: true, value: { name, providerId, ...(model !== undefined ? { model } : {}), ...(checked ? { resources: checked } : {}), ...(profile ? { profile: profile.value } : {}), ...(web !== undefined ? { web } : {}) } };
 }
-/** PATCH /api/agents/:id: closed body, only `profile`. */
+/** PATCH /api/agents/:id: closed body, `profile` and/or `web`. */
 export function parseUpdateAgent(raw) {
-    const o = closedObject(raw, ["profile"]);
+    const o = closedObject(raw, ["profile", "web"]);
     if (typeof o === "string")
         return { ok: false, error: o };
-    const p = parseProfile(o["profile"]);
-    return p.ok ? { ok: true, value: { profile: p.value } } : p;
+    if (o["profile"] === undefined && o["web"] === undefined)
+        return { ok: false, error: "nothing to change: send profile or web" };
+    if (o["web"] !== undefined && typeof o["web"] !== "boolean")
+        return { ok: false, error: "web must be true or false" };
+    const p = o["profile"] === undefined ? undefined : parseProfile(o["profile"]);
+    if (p && !p.ok)
+        return p;
+    return { ok: true, value: { ...(p ? { profile: p.value } : {}), ...(o["web"] !== undefined ? { web: o["web"] } : {}) } };
 }
 export function parseCreateRoom(raw) {
     const o = closedObject(raw, ["title", "agentIds"]);
