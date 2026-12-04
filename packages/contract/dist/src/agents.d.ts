@@ -82,6 +82,10 @@ export interface AgentView {
     readonly retired?: true;
     /** Spec 06.1 (U8). Absent means "off". */
     readonly autonomy?: AutonomyLevel;
+    /** Owner only (spec 06.2, D42): present when the owner paused this agent. */
+    readonly paused?: true;
+    /** Owner only: which daily limit stops this agent now; absent when none does. */
+    readonly overLimit?: "tokens" | "actions";
 }
 /**
  * What the agent is for (spec 02.3). Plain text, set by the owner or by HR when it hires; it goes into the agent's system

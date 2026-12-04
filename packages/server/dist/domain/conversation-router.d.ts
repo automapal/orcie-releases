@@ -63,5 +63,13 @@ export interface Router {
     hold(agentId: string): boolean;
     /** Ends a hold. The agent gets a turn wherever it has unseen messages (a rolled-back lay-off loses nothing). */
     release(agentId: string): void;
+    /** Per-agent pause (spec 06.2): cancels the agent's running and queued turns; returns how many running turns were cancelled. */
+    pauseAgent(agentId: string): number;
+    /** Wakes the agent once in each conversation with unseen messages (resume, a raised limit, a new day). */
+    wakeAgent(agentId: string): void;
+    /** Wakes agents a limit stopped once the limit no longer applies (a new UTC day). Call on a timer. */
+    tick(): void;
+    /** What stops the agent now: its own pause, or a daily limit (every agent, D42). */
+    blocked(agentId: string): "paused" | "tokens" | "actions" | undefined;
 }
 export declare function createRouter(d: RouterDeps): Router;
