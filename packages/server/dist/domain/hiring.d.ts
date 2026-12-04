@@ -22,6 +22,8 @@ export declare function hireCapHit(store: Pick<Store, "agents" | "agentsCreatedB
 export declare function createHiring(d: {
     store: Store;
     providerIds: () => readonly string[];
+    /** P0: only a signed-in provider can be hired for. */
+    signedIn: (providerId: string) => Promise<boolean>;
     host: HostResources;
     audit: AuditLog;
     clock: Clock;

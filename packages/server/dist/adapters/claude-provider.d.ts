@@ -1,4 +1,4 @@
-import type { AiProvider, ContainerRuntime, CredentialStore } from "../ports.js";
+import { type AiProvider, type ContainerRuntime, type CredentialStore } from "../ports.js";
 export declare const CLAUDE_PROVIDER_ID = "claude";
 /** One NDJSON line from a container is at most this long; longer aborts the turn (D32). */
 export declare const MAX_LINE_BYTES: number;

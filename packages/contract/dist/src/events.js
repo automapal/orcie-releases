@@ -7,6 +7,7 @@ export function noticeVisibleToMembers(code) {
             return true;
         case "approval-expired":
         case "budget-stop":
+        case "provider_signed_out":
             return false;
         default:
             return assertNever(code);

@@ -1,5 +1,7 @@
 import { BROWSER_LIMITS } from "@orcie/contract";
 import { BROWSER_HELP_WAIT_S } from "./tool-gate.js";
+/** D45: requests for help that reach the owner, per agent per day. */
+export const BROWSER_HELP_PER_DAY = 6;
 // The owner's view of an agent's browser (agent-browser B3): built from the sidecar's `state` answer, which comes from a
 // container that renders untrusted pages. Every field is checked and bounded here; nothing else of the answer passes.
 /** Plain text, no control or bidi-override characters, at most `max` characters. */
@@ -51,19 +53,32 @@ export function screenshotOf(raw) {
  * twice. The result is the owner's note, the owner's own words.
  */
 export function createBrowserHelp(d) {
+    const sent = new Map();
     return async (ctx, reason) => {
         if (!d.hasBrowser(ctx.agentId))
             throw new Error("you have no browser");
+        // D45: allowed in a tainted turn, but then the agent's words never reach the owner (not in the message, the sidecar, the
+        // browser event or the audit): only a fixed line with the cleaned host. Read at the call, as the router may taint mid-turn.
+        // D30: taint is agent-wide; another turn of the same agent may be browsing the same browser right now (QA on 6eac45c).
+        const tainted = ctx.tainted === true || d.agentTainted(ctx.agentId);
         const down = () => new Error("your browser isn't answering; try again later");
         const st = browserStateOf(await d.control(ctx.agentId, { cmd: "state" }, 10_000));
         if (!st)
             throw down();
         if (!st.helpPending && st.holder === "agent") {
-            if (!(await d.control(ctx.agentId, { cmd: "request", reason }, 10_000)))
+            // One pending request at a time (above), and at most BROWSER_HELP_PER_DAY a day reach the owner.
+            const day = d.today(), c = sent.get(ctx.agentId);
+            const n = c?.day === day ? c.n : 0;
+            if (n >= BROWSER_HELP_PER_DAY)
+                throw new Error(`help_limit: at most ${BROWSER_HELP_PER_DAY} requests for help a day; try again tomorrow`);
+            const why = tainted ? undefined : cleanText(reason, BROWSER_LIMITS.helpReasonMax);
+            if (!(await d.control(ctx.agentId, { cmd: "request", ...(why ? { reason: why } : {}) }, 10_000)))
                 throw down();
-            const why = cleanText(reason, BROWSER_LIMITS.helpReasonMax) ?? "help needed";
-            d.tellOwner(ctx.agentId, ctx.conversationId, `I need your help in my browser: ${why}\nOpen my browser and take control, then hand it back when you're done.`);
-            d.audit(ctx.agentId);
+            sent.set(ctx.agentId, { day, n: n + 1 });
+            const name = d.agentName(ctx.agentId);
+            const line = `${name} needs help in its browser${st.host ? ` on ${st.host}` : ""}.`;
+            d.tellOwner(ctx.agentId, ctx.conversationId, `${line}${why ? `\nIts reason: ${why}` : ""}\nOpen its browser and take control, then hand it back when you're done.`);
+            d.audit(ctx.agentId, tainted);
             const after = browserStateOf(await d.control(ctx.agentId, { cmd: "state" }, 10_000));
             if (after)
                 d.noteState(ctx.agentId, after);

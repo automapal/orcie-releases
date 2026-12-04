@@ -1,5 +1,7 @@
 import { type BrowserState } from "@orcie/contract";
 import type { ToolContext } from "../ports.js";
+/** D45: requests for help that reach the owner, per agent per day. */
+export declare const BROWSER_HELP_PER_DAY = 6;
 /** Plain text, no control or bidi-override characters, at most `max` characters. */
 export declare function cleanText(v: unknown, max: number): string | undefined;
 export declare function browserStateOf(raw: unknown): (BrowserState & {
@@ -15,9 +17,14 @@ export declare function screenshotOf(raw: unknown): Buffer | undefined;
  */
 export declare function createBrowserHelp(d: {
     hasBrowser(agentId: string): boolean;
+    agentName(agentId: string): string;
+    /** D30: any in-flight turn of the agent tainted. */
+    agentTainted(agentId: string): boolean;
+    /** The day for the daily limit (UTC date). */
+    today(): string;
     control(agentId: string, cmd: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown> | undefined>;
     tellOwner(agentId: string, conversationId: string, text: string): void;
-    audit(agentId: string): void;
+    audit(agentId: string, tainted: boolean): void;
     noteState(agentId: string, st: BrowserState & {
         running: boolean;
     }): void;

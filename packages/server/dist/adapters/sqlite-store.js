@@ -32,6 +32,9 @@ export function openSqliteStore(dataDir, clock, workspaceId, opts = {}) {
     // Databases made before the taint flag existed get the column; rows already stored count as untainted (no member input existed).
     if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "tainted"))
         db.exec("ALTER TABLE messages ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0");
+    // P0: platform notices carry a code (MessageView.noticeCode); older rows have none.
+    if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "notice_code"))
+        db.exec("ALTER TABLE messages ADD COLUMN notice_code TEXT");
     // Databases made before roles and resource limits existed: every agent is a worker with the default 1 CPU and 2 GB.
     const agentCols = db.prepare("PRAGMA table_info(agents)").all().map((c) => c.name);
     if (!agentCols.includes("role"))
@@ -84,6 +87,7 @@ export function openSqliteStore(dataDir, clock, workspaceId, opts = {}) {
         ...(r.parent_seq !== null ? { parentSeq: r.parent_seq } : {}),
         ...(r.client_message_id !== null ? { clientMessageId: r.client_message_id } : {}),
         ...(r.tainted ? { tainted: true } : {}), // owner views only: the HTTP layer and the stream filter drop it for anyone else
+        ...(r.notice_code && r.sender_role === "system" ? { noticeCode: r.notice_code } : {}),
         ...(extra && r.parent_seq === null ? extra : {}),
     });
     const q = (sql) => db.prepare(sql);
@@ -306,8 +310,8 @@ export function openSqliteStore(dataDir, clock, workspaceId, opts = {}) {
                 }
                 const next = q("SELECT COALESCE(MAX(seq),0)+1 AS n FROM messages WHERE workspace_id=? AND conversation_id=?").get(workspaceId, m.conversationId).n;
                 const createdAt = clock.now().toISOString();
-                q("INSERT INTO messages (workspace_id, conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, parent_seq, client_message_id, tainted) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-                    .run(workspaceId, m.conversationId, next, m.senderId, m.senderName, m.senderRole, m.text, createdAt, parent ?? null, m.clientMessageId ?? null, m.tainted === true || m.senderRole === "member" ? 1 : 0);
+                q("INSERT INTO messages (workspace_id, conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, parent_seq, client_message_id, tainted, notice_code) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+                    .run(workspaceId, m.conversationId, next, m.senderId, m.senderName, m.senderRole, m.text, createdAt, parent ?? null, m.clientMessageId ?? null, m.tainted === true || m.senderRole === "member" ? 1 : 0, m.senderRole === "system" ? m.noticeCode ?? null : null);
                 const row = q("SELECT * FROM messages WHERE workspace_id=? AND conversation_id=? AND seq=?").get(workspaceId, m.conversationId, next);
                 const thread = parent !== undefined ? { parentSeq: parent, ...counts(m.conversationId, parent) } : undefined;
                 const message = view(row, counts(m.conversationId, next));

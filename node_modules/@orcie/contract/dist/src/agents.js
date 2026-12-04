@@ -1,4 +1,4 @@
-/** Models an agent may be switched to after hire (GET /api/models). Aliases the Claude CLI resolves to the current release. */
+/** Claude's models (aliases the Claude CLI resolves to the current release). Per provider: PROVIDERS in providers.ts. */
 export const AGENT_MODELS = ["sonnet", "opus", "haiku"];
 /** Web access wants this much memory; below it a change gets a warning. */
 export const WEB_MEMORY_MB = 4096;

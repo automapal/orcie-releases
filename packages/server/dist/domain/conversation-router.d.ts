@@ -33,6 +33,8 @@ export interface RouterDeps {
     containsLiveToken?: ((text: string) => boolean) | undefined;
     /** Whether agents may use their browser (B2, browser-flag.ts); off unless given, so a stored `browser: true` alone gives nothing. */
     browserAvailable?: boolean | undefined;
+    /** P0: true while the agent's AI provider isn't signed in (the server keeps this current); shown as `provider_signed_out`. */
+    providerSignedOut?: ((agentId: string) => boolean) | undefined;
 }
 export interface Router {
     /** Call for every stored message: decides who is woken, applies the loop guard. */
@@ -49,10 +51,17 @@ export interface Router {
      * messages stay unseen, so the next turn gets them again. Returns whether anything was running.
      */
     stop(agentId: string): boolean;
-    /** "working" while any turn of the agent runs, else "idle" (web-ui design §8.2). */
-    status(agentId: string): "idle" | "working";
+    /**
+     * "working" while any turn of the agent runs (web-ui design §8.2); else `provider_signed_out` while its provider isn't signed
+     * in and the agent isn't paused (paused wins, lead's ruling on P0); else "idle".
+     */
+    status(agentId: string): "idle" | "working" | "provider_signed_out";
+    /** Publishes the agent's current status, for a change the router doesn't see (provider sign-in, pause, resume). */
+    publishStatus(agentId: string): void;
     /** The conversations where the agent has a turn running now, sorted; [] when idle. */
     workingIn(agentId: string): string[];
+    /** True while any in-flight turn of the agent handles tainted input (D30: taint is agent-wide). */
+    agentTainted(agentId: string): boolean;
     /**
      * A reminder is due (spec 03.4): a system line goes into the agent's DM and the agent is woken there with the note. A reminder of
      * a retired or unknown agent is cancelled instead.

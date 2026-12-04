@@ -7,7 +7,7 @@ export type BrowserHelp = (ctx: ToolContext, reason: string) => Promise<string>;
 export declare function reminderDue(a: Record<string, unknown>, now: Date): Date;
 /** HR's tools (spec 02.3): the platform decides who may use them; see domain/hiring.ts. */
 export interface HiringTools {
-    call(ctx: ToolContext, name: "hire_agent" | "create_room", args: unknown): string;
+    call(ctx: ToolContext, name: "hire_agent" | "create_room", args: unknown): string | Promise<string>;
 }
 /**
  * Executes the agent's tool calls (D29 allowlist, default deny). The caller is fixed by the running turn, never by an argument,

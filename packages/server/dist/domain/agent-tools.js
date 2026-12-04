@@ -3,9 +3,7 @@ import { flatten, line, neutralize, QUOTED_DATA_HEADER } from "./memory-block.js
 /** Tools refused during a tainted turn (spec 04.5): they read or write the owner's private memory and conversations. */
 export const GATED = new Set(["remember", "recall", "read_room", "hire_agent", "create_room",
     // Reminders and promises (spec 03.3-03.4): refused while handling untrusted input.
-    "remind_me", "list_reminders", "cancel_reminder", "promise_add", "promise_list", "promise_done", "promise_cancel",
-    // Asking the owner for help in the browser (B4, spec 07.1, 07.8): a page could otherwise make the agent page the owner.
-    "request_browser_help"]);
+    "remind_me", "list_reminders", "cancel_reminder", "promise_add", "promise_list", "promise_done", "promise_cancel"]);
 const UNIT_MS = { m: 60_000, h: 3600_000, d: 24 * 3600_000 };
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z$/;
 /** When a reminder is due: exactly one of `in` ("20m", "2h", "1d") or `at` (ISO UTC), 1 minute to 14 days ahead. */

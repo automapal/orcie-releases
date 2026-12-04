@@ -1,4 +1,5 @@
 import { effectiveLimits, estimateTokens, overLimit, utcDay } from "./budget.js";
+import { ProviderTurnError } from "../ports.js";
 import { wakeTargets } from "./addressing.js";
 import { buildMemoryBlock } from "./memory-block.js";
 import { createToolGate } from "./tool-gate.js";
@@ -16,18 +17,18 @@ export function createRouter(d) {
     const taintedInFlight = new Map();
     const running = new Map(); // agent -> conversation -> turns running there now
     const workingIn = (agentId) => [...(running.get(agentId)?.keys() ?? [])].sort();
+    const statusOf = (agentId) => running.has(agentId) ? "working" : d.providerSignedOut?.(agentId) && blocked(agentId) !== "paused" ? "provider_signed_out" : "idle";
     const publishStatus = (agentId) => {
-        const where = workingIn(agentId);
-        d.store.publishEvent({ type: "agent", agentId, status: where.length > 0 ? "working" : "idle", workingIn: where });
+        d.store.publishEvent({ type: "agent", agentId, status: statusOf(agentId), workingIn: workingIn(agentId) });
     };
     const aborts = new Map(); // agent -> its running turns, for Stop
     const held = new Set(); // agents being laid off: no turn starts, nothing is posted
     const agentTainted = (agentId) => (taintedInFlight.get(agentId) ?? 0) > 0;
     const gate = createToolGate({ clock: d.clock, audit: d.audit, agentTainted, ...(d.toolLimits ? { limits: d.toolLimits } : {}) });
-    const notice = (conversationId, text) => {
+    const notice = (conversationId, text, noticeCode) => {
         if (d.delivery.recentNotices(conversationId, 10).includes(text))
             return; // one notice per condition, not one per attempt
-        d.store.append({ conversationId, senderId: "system", senderName: "System", senderRole: "system", text });
+        d.store.append({ conversationId, senderId: "system", senderName: "System", senderRole: "system", text, ...(noticeCode ? { noticeCode } : {}) });
     };
     // Per-agent pause and daily limits (spec 06.2, D42): every agent, whatever its autonomy.
     const externalOn = new Map(); // external agents: conversations their client says it works in
@@ -93,7 +94,7 @@ export function createRouter(d) {
     async function turnBody(agent, agentId, conversationId, kind, asked, unseen, tainted) {
         const found = await d.providers.resolve(agent.providerId);
         if (!found.ok) { // fail closed: no turn, no other provider; say so once (spec 09.1)
-            notice(conversationId, `${agent.name} cannot answer: its AI provider is ${found.reason === "unknown-provider" ? "not available" : "not signed in"}.`);
+            notice(conversationId, `${agent.name} cannot answer: its AI provider is ${found.reason === "unknown-provider" ? "not available" : "not signed in"}.`, "provider_signed_out");
             return;
         }
         // The UI's "working" line (web-ui design §8.1): on for every turn that runs, off however it ends.
@@ -281,8 +282,19 @@ export function createRouter(d) {
     const scheduler = createScheduler(runTurn, (e, agentId, conversationId) => {
         d.onError?.(e);
         const agent = d.store.agent(agentId);
-        if (agent)
-            notice(conversationId, `${agent.name} could not answer. Send the message again or try later.`);
+        if (!agent)
+            return;
+        // P0b reset (b): only the provider's own "model not found" code moves the agent to its provider's default model. A timeout,
+        // a 5xx, a 429, an auth error or any other failure never touches the owner's choice.
+        const to = e instanceof ProviderTurnError && e.code === "model_not_found" ? d.providers.defaultModel(agent.providerId) : undefined;
+        if (to && to !== agent.model) {
+            d.store.setResources(agent.id, { cpus: agent.cpus, memoryMb: agent.memoryMb, model: to });
+            d.audit.record({ kind: "agent.model_reset", agentId: agent.id, conversationId, detail: `${agent.model} -> ${to}: the provider reports the model doesn't exist` }, d.clock.now());
+            d.store.append({ conversationId: agent.dmId, senderId: "system", senderName: "System", senderRole: "system", text: `${agent.name}'s model "${agent.model}" no longer exists at its provider, so it now uses the default model, ${to}. You can pick another in Resources.` });
+            notice(conversationId, `${agent.name} could not answer: its model no longer exists. It now uses ${to}; send the message again.`);
+            return;
+        }
+        notice(conversationId, `${agent.name} could not answer. Send the message again or try later.`);
     });
     function post(agentId, conversationId, text, tainted, agent = d.store.agent(agentId), onSeq) {
         if (!agent || d.control?.paused() || held.has(agentId) || blocked(agentId) === "paused")
@@ -333,8 +345,10 @@ export function createRouter(d) {
             d.audit.record({ kind: "agent.stopped", agentId, detail: live.length > 0 ? `cancelled ${live.length} turn(s)` : "nothing was running" }, d.clock.now());
             return live.length > 0;
         },
-        status: (agentId) => (running.has(agentId) ? "working" : "idle"),
+        status: statusOf,
+        publishStatus,
         workingIn,
+        agentTainted,
         onMessage,
         post(agentId, conversationId, text, tainted = false) {
             if (!d.delivery.members(conversationId).some((a) => a.id === agentId))

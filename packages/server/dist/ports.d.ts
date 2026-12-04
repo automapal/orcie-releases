@@ -1,4 +1,4 @@
-import type { ActivityEntry, AuditEntry, AutonomyLevel, PauseState, PromiseView, ReminderView, AgentOrg, AgentProfile, ConversationView, ReplyMode, MessageView, ThreadSummary, StreamEvent } from "@orcie/contract";
+import type { NoticeCode, ActivityEntry, AuditEntry, AutonomyLevel, PauseState, PromiseView, ReminderView, AgentOrg, AgentProfile, ConversationView, ReplyMode, MessageView, ThreadSummary, StreamEvent } from "@orcie/contract";
 export interface NewMessage {
     readonly conversationId: string;
     readonly senderId: string;
@@ -7,6 +7,8 @@ export interface NewMessage {
     readonly text: string;
     readonly clientMessageId?: string;
     readonly parentSeq?: number;
+    /** Set by the platform on its own notices only (system messages); clients show their fixed text for it. */
+    readonly noticeCode?: NoticeCode;
     /**
      * Set by the platform, never by a client body: the message was written while working on tainted input (spec 04.5). A member's
      * message is always tainted, whatever is passed here.
@@ -183,6 +185,11 @@ export interface SessionRef {
     readonly providerId: string;
     readonly value: string;
 }
+/** A turn the provider ended with its own structured error code (P0b); any other failure is a plain Error. */
+export declare class ProviderTurnError extends Error {
+    readonly code: "model_not_found";
+    constructor(message: string, code: "model_not_found");
+}
 export type TurnEvent = {
     type: "text";
     text: string;
@@ -216,6 +223,8 @@ export type LoginState = "ok" | "missing" | "expired";
 /** One AI provider (ARCHITECTURE section 13). Adapters register by id. */
 export interface AiProvider {
     readonly id: string;
+    /** A provider this release doesn't list in PROVIDERS (the test provider) names its own default model here (P0b reset). */
+    readonly defaultModel?: string;
     /** Interactive sign-in, run by setup and the provider commands. */
     signIn(): Promise<void>;
     checkLogin(): Promise<LoginState>;
@@ -248,6 +257,8 @@ export interface ProviderRegistry {
     /** Fails closed: an unknown id or a login that is not "ok" gives no provider and never another one. */
     resolve(providerId: string): Promise<ProviderLookup>;
     remove(providerId: string): void;
+    /** The provider's default model: PROVIDERS' first, else the registered provider's own; undefined when it has none. */
+    defaultModel(providerId: string): string | undefined;
 }
 /** Session table keyed by (workspace, agent, conversation); never shared across conversations (D22). */
 export interface SessionStore {

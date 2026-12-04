@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { safeHost } from "../domain/activity.js";
+import { ProviderTurnError } from "../ports.js";
 export const CLAUDE_PROVIDER_ID = "claude";
 /** One NDJSON line from a container is at most this long; longer aborts the turn (D32). */
 export const MAX_LINE_BYTES = 1024 * 1024;
@@ -119,8 +120,10 @@ export function createClaudeProvider(opts) {
                             yield { type: "usage", inputTokens: Number(l["inputTokens"]) || 0, outputTokens: Number(l["outputTokens"]) || 0 };
                         else if (l.type === "toolcall" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["name"] === "string" && l["name"].length <= 40)
                             runCall(l["id"], l["name"], l["args"]);
-                        else if (l.type === "error")
-                            throw new Error(typeof l["message"] === "string" ? l["message"] : "turn failed");
+                        else if (l.type === "error") {
+                            const msg = typeof l["message"] === "string" ? l["message"] : "turn failed";
+                            throw l["code"] === "model_not_found" ? new ProviderTurnError(msg, "model_not_found") : new Error(msg);
+                        }
                     };
                     for await (const chunk of r.body) {
                         buf += decoder.decode(chunk, { stream: true });

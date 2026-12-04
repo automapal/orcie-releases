@@ -1,4 +1,4 @@
-import type { AiProvider, LoginState, SessionRef, ToolHandler, TurnEvent } from "../ports.js";
+import { type AiProvider, type LoginState, type SessionRef, type ToolHandler, type TurnEvent } from "../ports.js";
 /** The text of the last "#<seq> <author>: <text>" line of a turn prompt (indented continuation lines belong to it), else the prompt. */
 export declare function lastMessageText(prompt: string): string;
 /** A scripted reply: plain text, or text plus tool calls made during the turn (test control surface only). */
@@ -13,6 +13,10 @@ export type ScriptedReply = string | {
         args: Record<string, unknown>;
         hold?: true;
     }>;
+}
+/** P0b: the turn fails, with the provider's "model not found" code or as an ordinary (transient) failure. */
+ | {
+    fail: "model_not_found" | "transient";
 };
 /** Scripted provider for CI: no Docker, no token. Replies "echo: <prompt>" and numbers its sessions. */
 export declare class FakeProvider implements AiProvider {
@@ -42,6 +46,8 @@ export declare class FakeProvider implements AiProvider {
     private holds;
     release(): void;
     reset(): void;
+    /** What a scripted "model not found" moves an agent to (P0b). */
+    readonly defaultModel = "fake-default";
     constructor(id?: string);
     signIn(): Promise<void>;
     checkLogin(): Promise<LoginState>;

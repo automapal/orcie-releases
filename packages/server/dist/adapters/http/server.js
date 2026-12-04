@@ -29,6 +29,8 @@ import { loadPeerIdentity } from "../peer-identity.js";
 import { createPeerLink } from "../peer-link.js";
 import { allowedExternalHost, startExternalApi } from "./external-api.js";
 import { checkLimitsBody, effectiveLimits, nextReset, overLimit, utcDay } from "../../domain/budget.js";
+import { PROVIDERS, defaultModel } from "@orcie/contract";
+import { PROVIDER_FIXED, checkModelFor, crossProviderModels, providerNotSignedIn, touchesProvider } from "../../domain/provider-models.js";
 import { BROWSER_LIMITS, BROWSER_LIVE_REPLACED } from "@orcie/contract";
 import { acceptUpgrade, refuseUpgrade } from "./ws.js";
 import { RfbClientFilter } from "../../domain/rfb-filter.js";
@@ -87,6 +89,7 @@ const TEST_CONTROLS = [
     { method: "POST", pattern: "/api/test/release", access: "local" },
     { method: "POST", pattern: "/api/test/reset", access: "local" },
     { method: "POST", pattern: "/api/test/clock", access: "local" },
+    { method: "POST", pattern: "/api/test/provider-login", access: "local" },
     { method: "POST", pattern: "/api/test/peers/reconnect", access: "local" },
 ];
 export async function startServer(opts) {
@@ -234,8 +237,12 @@ export async function startServer(opts) {
         store: twofaStore, clock, audit, alwaysRequired: opts.require2fa === true, // public mode will also require it; it is refused at start until L2.5
         key: openServerKey({ dataDir: opts.dataDir, ...(opts.serverKeyPath ? { path: opts.serverKeyPath } : {}), ...(opts.serverKey ? { envKey: opts.serverKey } : {}), ...(opts.repoDir ? { repoDir: opts.repoDir } : {}) }),
     });
+    /** P0: a provider the owner has signed in to on this server (fails closed: unknown or not signed in is false). */
+    const providerSignedIn = async (providerId) => providerId === EXTERNAL_PROVIDER || (await providers.resolve(providerId).catch(() => ({ ok: false }))).ok;
+    /** Ids a hire may name: every shipped provider (set up or not: the sign-in check refuses it) and every registered one. */
+    const hireableProviderIds = () => [...new Set([...Object.keys(PROVIDERS), ...providers.ids()])];
     const hiring = createHiring({
-        store, providerIds: () => providers.ids(), host: hostSize, audit, clock, ...(opts.hireCaps ? { caps: opts.hireCaps } : {}),
+        store, providerIds: hireableProviderIds, signedIn: providerSignedIn, host: hostSize, audit, clock, ...(opts.hireCaps ? { caps: opts.hireCaps } : {}),
         started: (id) => {
             if (!opts.containers)
                 return;
@@ -248,9 +255,12 @@ export async function startServer(opts) {
     // the owner to hand back. If the owner has not, the agent is told to call again (the owner is not told twice).
     const browserHelp = createBrowserHelp({
         hasBrowser: (agentId) => browserAvailable && !!opts.containers && store.agent(agentId)?.browser === true,
+        agentName: (agentId) => store.agent(agentId)?.name ?? agentId,
+        agentTainted: (agentId) => router.agentTainted(agentId),
+        today: () => clock.now().toISOString().slice(0, 10),
         control: (agentId, cmd, ms) => opts.containers.browserControl(agentId, cmd, ms).catch(() => undefined),
         tellOwner: (agentId, conversationId, text) => { router.post(agentId, conversationId, text, false); },
-        audit: (agentId) => audit.record({ kind: "browser.help", agentId, detail: "" }, clock.now()),
+        audit: (agentId, tainted) => audit.record({ kind: "browser.help", agentId, detail: tainted ? "tainted" : "" }, clock.now()),
         noteState: (agentId, st) => noteBrowserState(agentId, st),
     });
     const toolsFor = createToolHandlers(memory, clock, (agentId, conversationId, text, tainted) => router.post(agentId, conversationId, text, tainted), hiring, reminders, browserHelp);
@@ -274,7 +284,29 @@ export async function startServer(opts) {
     };
     /** A system line in a room (member joined or left): stored and streamed, wakes nobody, not unread. */
     const roomLine = (roomId, text) => { store.append({ conversationId: roomId, senderId: "system", senderName: "System", senderRole: "system", text }); };
-    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, reminders, control, activity,
+    // P0 (lead's ruling): providers that aren't signed in on this server, kept current by checkProviders. Each change publishes
+    // the status of every agent on that provider, so the owner sees provider_signed_out appear and clear without a reload.
+    const signedOut = new Set();
+    const providerSignedOut = (agentId) => { const a = store.agent(agentId); return !!a && a.providerId !== EXTERNAL_PROVIDER && signedOut.has(a.providerId); };
+    let checking;
+    const checkProviders = () => (checking ??= (async () => {
+        const ids = [...new Set(store.agents().map((a) => a.providerId).filter((p) => p !== EXTERNAL_PROVIDER))];
+        for (const pid of ids) {
+            const out = !(await providerSignedIn(pid));
+            if (out === signedOut.has(pid))
+                continue;
+            if (out)
+                signedOut.add(pid);
+            else
+                signedOut.delete(pid);
+            for (const a of store.agents())
+                if (a.providerId === pid)
+                    router.publishStatus(a.id);
+        }
+    })().catch((e) => { console.error("provider sign-in check failed:", e instanceof Error ? e.message : "unknown error"); }).finally(() => { checking = undefined; }));
+    const providerPoll = setInterval(() => { void checkProviders(); }, 3000);
+    providerPoll.unref();
+    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, reminders, control, activity, providerSignedOut,
         containsLiveToken: (t) => external.containsLiveToken(t), onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
     // Due reminders (spec 03.4): checked every 5 s against the server clock, and at once when a test moves the clock.
     const fireDue = () => { if (control.paused())
@@ -703,7 +735,8 @@ export async function startServer(opts) {
                 case "POST /api/test/block":
                 case "POST /api/test/release":
                 case "POST /api/test/reset":
-                case "POST /api/test/clock": {
+                case "POST /api/test/clock":
+                case "POST /api/test/provider-login": {
                     const auth = req.headers.authorization ?? "";
                     const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
                     if (!local || !given || !sameToken(given, serviceToken) || !defaultFake) {
@@ -725,14 +758,27 @@ export async function startServer(opts) {
                         const okCall = (c) => typeof c === "object" && c !== null && !Array.isArray(c) && ["args,name", "args,hold,name"].includes(Object.keys(c).sort().join()) && (c.hold ?? true) === true
                             && typeof c.name === "string" && /^(?:[a-z_]{1,40}|WebSearch|WebFetch)$/.test(c.name)
                             && typeof c.args === "object" && c.args !== null && !Array.isArray(c.args);
-                        const okReply = (x) => okText(x) || (typeof x === "object" && x !== null && !Array.isArray(x)
+                        const okFail = (x) => typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).join() === "fail" && ["model_not_found", "transient"].includes(x.fail);
+                        const okReply = (x) => okText(x) || okFail(x) || (typeof x === "object" && x !== null && !Array.isArray(x)
                             && Object.keys(x).every((k) => k === "text" || k === "tools") && (x.text === undefined || okText(x.text))
                             && Array.isArray(x.tools) && x.tools.length >= 1 && x.tools.length <= 5 && x.tools.every(okCall));
                         if (!b || Object.keys(b).join() !== "replies" || !Array.isArray(r) || r.length > 20 || !r.every(okReply)) {
-                            return send(res, 400, { error: "replies must be up to 20 entries: a string, or { text?, tools: [{ name, args, hold? }] } with 1 to 5 calls" });
+                            return send(res, 400, { error: "replies must be up to 20 entries: a string, { fail: model_not_found | transient }, or { text?, tools: [{ name, args, hold? }] } with 1 to 5 calls" });
                         }
                         defaultFake.script(r);
                         return send(res, 200, { queued: r.length });
+                    }
+                    // P0: signs the default fake provider out or in, so e2e can see provider_signed_out appear and clear.
+                    if (key === "POST /api/test/provider-login") {
+                        const body = await readJson(req);
+                        if (!body.ok)
+                            return send(res, body.status, { error: "bad_body" });
+                        const b = body.value;
+                        if (!b || typeof b !== "object" || Object.keys(b).join() !== "signedIn" || typeof b["signedIn"] !== "boolean")
+                            return send(res, 400, { error: "send {signedIn: boolean}" });
+                        defaultFake.login = b["signedIn"] ? "ok" : "missing";
+                        await checkProviders();
+                        return send(res, 200, { signedIn: b["signedIn"] });
                     }
                     if (key === "POST /api/test/clock") {
                         const body = await readJson(req);
@@ -752,8 +798,10 @@ export async function startServer(opts) {
                         defaultFake.blockNext();
                     else if (key === "POST /api/test/release")
                         defaultFake.release();
-                    else
+                    else {
                         defaultFake.reset();
+                        await checkProviders();
+                    }
                     return send(res, 200, { ok: true });
                 }
                 case "POST /api/test/login": {
@@ -1223,6 +1271,7 @@ export async function startServer(opts) {
                             audit.record({ kind: "agent.resume", agentId: a.id, detail: "resumed" }, clock.now());
                             router.wakeAgent(a.id);
                         }
+                        router.publishStatus(a.id); // paused wins over provider_signed_out; resuming shows the provider state again
                     }
                     return send(res, 200, limitsView(a));
                 }
@@ -1353,7 +1402,10 @@ export async function startServer(opts) {
                     return send(res, 200, { agentIds: external.deny(a.id) });
                 }
                 case "GET /api/resources": return send(res, 200, hostView(await engineSize()));
-                case "GET /api/models": return send(res, 200, { models: AGENT_MODELS });
+                case "GET /api/models": {
+                    const groups = await Promise.all(Object.entries(PROVIDERS).map(async ([pid, p]) => ({ id: pid, name: p.name, signedIn: providers.ids().includes(pid) && await providerSignedIn(pid), models: p.models, defaultModel: p.models[0] })));
+                    return send(res, 200, { providers: groups, models: AGENT_MODELS });
+                }
                 case "PUT /api/agents/:id/resources": {
                     const body = await readJson(req);
                     if (!body.ok)
@@ -1363,7 +1415,16 @@ export async function startServer(opts) {
                         return notFound(res);
                     if (a.providerId === EXTERNAL_PROVIDER)
                         return send(res, 409, { error: "an external agent has no container", code: "no_container" });
-                    const checked = checkResourceChange(body.value, await engineSize(), AGENT_MODELS);
+                    if (touchesProvider(body.value))
+                        return send(res, 400, PROVIDER_FIXED);
+                    // P0: the model must be one of the agent's own provider's (a test provider without a built-in list keeps Claude's).
+                    const bodyModel = typeof body.value === "object" && body.value !== null ? body.value["model"] : undefined;
+                    if (typeof bodyModel === "string") {
+                        const wrong = checkModelFor(a.providerId, bodyModel);
+                        if (wrong)
+                            return send(res, 400, wrong);
+                    }
+                    const checked = checkResourceChange(body.value, await engineSize(), PROVIDERS[a.providerId]?.models ?? AGENT_MODELS);
                     if (!checked.ok)
                         return send(res, 400, { error: checked.error, code: "bad_resources" });
                     const next = { cpus: checked.value.cpus ?? a.cpus, memoryMb: checked.value.memoryMb ?? a.memoryMb, model: checked.value.model ?? a.model };
@@ -1421,11 +1482,18 @@ export async function startServer(opts) {
                     const body = await readJson(req);
                     if (!body.ok)
                         return send(res, body.status, { error: "bad_body" });
-                    const parsed = parseCreateAgent(body.value, providers.ids(), hostSize);
+                    const parsed = parseCreateAgent(body.value, hireableProviderIds(), hostSize);
                     if (!parsed.ok)
                         return send(res, 400, refusal(parsed));
                     if (parsed.value.browser === true && !browserAvailable)
                         return send(res, 409, BROWSER_HELD);
+                    // P0: a model of the chosen provider's, and a provider the owner has signed in to.
+                    const hireModel = parsed.value.model ?? defaultModel(parsed.value.providerId) ?? parsed.value.providerId;
+                    const wrongModel = checkModelFor(parsed.value.providerId, hireModel);
+                    if (wrongModel)
+                        return send(res, 400, wrongModel);
+                    if (!(await providerSignedIn(parsed.value.providerId)))
+                        return send(res, 400, providerNotSignedIn(parsed.value.providerId));
                     if (store.agents().some((a) => agentNameKey(a.name) === agentNameKey(parsed.value.name)))
                         return send(res, 409, { error: "an agent with that name exists", code: "name_taken" });
                     // Its own status per cap, so a client can tell "limit reached" from a bad body: 409 full, 429 too many this hour.
@@ -1434,7 +1502,7 @@ export async function startServer(opts) {
                         audit.record({ kind: "hire.refused", detail: capped.reason }, clock.now());
                         return send(res, capped.cap === "total" ? 409 : 429, { error: capped.reason, code: capped.cap === "total" ? "agent_limit" : "hire_rate" });
                     }
-                    const created = store.createAgent({ name: parsed.value.name, providerId: parsed.value.providerId, model: parsed.value.model ?? parsed.value.providerId, ...(parsed.value.resources ? parsed.value.resources : {}), ...(parsed.value.profile ? { profile: parsed.value.profile } : {}), ...(parsed.value.web !== undefined ? { web: parsed.value.web } : {}), ...(parsed.value.browser !== undefined && parsed.value.providerId !== EXTERNAL_PROVIDER ? { browser: parsed.value.browser } : {}) });
+                    const created = store.createAgent({ name: parsed.value.name, providerId: parsed.value.providerId, model: hireModel, ...(parsed.value.resources ? parsed.value.resources : {}), ...(parsed.value.profile ? { profile: parsed.value.profile } : {}), ...(parsed.value.web !== undefined ? { web: parsed.value.web } : {}), ...(parsed.value.browser !== undefined && parsed.value.providerId !== EXTERNAL_PROVIDER ? { browser: parsed.value.browser } : {}) });
                     // Start the container now so the first turn is quick; a failure is retried by the first turn.
                     if (opts.containers) {
                         const p = opts.containers.ensure(created.id).then(() => undefined, (e) => { console.error("agent container failed:", e instanceof Error ? e.message : "unknown error"); }).finally(() => pending.delete(p));
@@ -1446,6 +1514,8 @@ export async function startServer(opts) {
                     const body = await readJson(req);
                     if (!body.ok)
                         return send(res, body.status, { error: "bad_body" });
+                    if (touchesProvider(body.value))
+                        return send(res, 400, PROVIDER_FIXED); // P0: fixed at the hire, never ignored
                     const parsed = parseUpdateAgent(body.value);
                     if (!parsed.ok)
                         return send(res, 400, refusal(parsed));
@@ -1743,6 +1813,16 @@ export async function startServer(opts) {
                 send(res, 500, { error: "internal" });
         }
     });
+    // P0 start-up reset (a): an agent whose stored model is another provider's built-in model moves to its own provider's default,
+    // with one audit row and one note in its direct message. A model in no built-in list stays: the owner chose it.
+    for (const r of crossProviderModels(store.agents())) {
+        const a = store.agent(r.agentId);
+        if (!a)
+            continue;
+        store.setResources(a.id, { cpus: a.cpus, memoryMb: a.memoryMb, model: r.to });
+        audit.record({ kind: "agent.model_reset", agentId: a.id, detail: `${r.from} -> ${r.to}: not a ${PROVIDERS[a.providerId]?.name ?? a.providerId} model` }, clock.now());
+        store.append({ conversationId: a.dmId, senderId: "system", senderName: "System", senderRole: "system", text: `${a.name}'s model "${r.from}" belongs to another provider, so it now uses ${PROVIDERS[a.providerId]?.name ?? a.providerId}'s default model, ${r.to}. You can pick another of its models in Resources.` });
+    }
     // The owner's live view of an agent's browser (B3): a WebSocket relaying raw RFB to the sidecar's VNC socket over
     // `docker exec`. The server is the only access control (VNC has no password): same host and exact Origin, the owner's
     // session past the 2FA gate, the browser available and on. The page's bytes pass RfbClientFilter, which drops key, pointer
@@ -1823,6 +1903,7 @@ export async function startServer(opts) {
             };
         })().catch(() => refuseUpgrade(sock, 500));
     });
+    await checkProviders(); // the first agent view already shows provider_signed_out
     await new Promise((ok, bad) => { server.once("error", bad); server.listen(opts.port, host, ok); });
     const addr = server.address();
     const urlHost = host === "::1" ? "[::1]" : host;
@@ -1853,6 +1934,7 @@ export async function startServer(opts) {
         async stop() {
             clearInterval(streamCheck);
             clearInterval(browserPoll);
+            clearInterval(providerPoll);
             for (const v of liveViews.values()) {
                 v.ws.close(1001);
                 v.stop();
