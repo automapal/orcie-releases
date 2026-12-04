@@ -22,9 +22,12 @@ import { parsePostBody } from "../../domain/messages.js";
 import { cpus, totalmem } from "node:os";
 import { checkResourceChange, hostView } from "../../domain/resources.js";
 import { openSqliteExternal } from "../sqlite-external.js";
+import { openSqlitePeers } from "../sqlite-peers.js";
+import { loadPeerIdentity } from "../peer-identity.js";
+import { createPeerLink } from "../peer-link.js";
 import { allowedExternalHost, startExternalApi } from "./external-api.js";
 import { checkLimitsBody, effectiveLimits, nextReset, overLimit, utcDay } from "../../domain/budget.js";
-import { AGENT_MODELS, WEB_MEMORY_MB, AGENT_NAME_PATTERN, PROFILE_LIMITS, EXTERNAL_BASE, EXTERNAL_LIMITS } from "@orcie/contract";
+import { AGENT_MODELS, WEB_MEMORY_MB, AGENT_NAME_PATTERN, PROFILE_LIMITS, EXTERNAL_BASE, EXTERNAL_LIMITS, PEER_LIMITS } from "@orcie/contract";
 import { agentNameKey, isReservedAgentName, parseAddMember, parseCreateAgent, parseCreateRoom, parseUpdateAgent, parseUpdateRoom } from "../../domain/agents.js";
 import { createToolHandlers } from "../../domain/agent-tools.js";
 import { createHiring, hireCapHit } from "../../domain/hiring.js";
@@ -77,6 +80,7 @@ const TEST_CONTROLS = [
     { method: "POST", pattern: "/api/test/release", access: "local" },
     { method: "POST", pattern: "/api/test/reset", access: "local" },
     { method: "POST", pattern: "/api/test/clock", access: "local" },
+    { method: "POST", pattern: "/api/test/peers/reconnect", access: "local" },
 ];
 export async function startServer(opts) {
     const host = opts.host ?? "127.0.0.1";
@@ -142,6 +146,12 @@ export async function startServer(opts) {
         throw new Error(`external agents' listener: refusing to bind ${opts.external.host}; use loopback or a private-network address`);
     if (opts.external && opts.external.port !== 0 && opts.external.port === opts.port)
         throw new Error("external agents' listener: its port must differ from the UI's");
+    if (opts.peer && !allowedExternalHost(opts.peer.host))
+        throw new Error(`peer listener: refusing to bind ${opts.peer.host}; use loopback or a private-network address`);
+    if (opts.peer && opts.peer.port !== 0 && (opts.peer.port === opts.port || opts.peer.port === opts.external?.port))
+        throw new Error("peer listener: its port must differ from the UI's and the external listener's");
+    const peerStore = openSqlitePeers(opts.dataDir, workspaceId);
+    let peers;
     let externalApi;
     let uiPort = 0;
     let externalSync = Promise.resolve();
@@ -244,7 +254,8 @@ export async function startServer(opts) {
     };
     /** A system line in a room (member joined or left): stored and streamed, wakes nobody, not unread. */
     const roomLine = (roomId, text) => { store.append({ conversationId: roomId, senderId: "system", senderName: "System", senderRole: "system", text }); };
-    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, reminders, control, activity, onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
+    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, reminders, control, activity,
+        containsLiveToken: (t) => external.containsLiveToken(t), onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
     // Due reminders (spec 03.4): checked every 5 s against the server clock, and at once when a test moves the clock.
     const fireDue = () => { if (control.paused())
         return; try {
@@ -601,6 +612,16 @@ export async function startServer(opts) {
                         return send(res, 401);
                     req.resume();
                     return send(res, 200, { link: mintSignInLink() });
+                }
+                case "POST /api/test/peers/reconnect": {
+                    // Test-only (ORCIE_TEST_LOGIN=1): run the 30-second peer redial now, since moving the test clock does not.
+                    const auth = req.headers.authorization ?? "";
+                    const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+                    req.resume();
+                    if (!local || !given || !sameToken(given, serviceToken) || !opts.testLogin)
+                        return send(res, 401);
+                    await peers.reconnectNow();
+                    return send(res, 200, { ok: true });
                 }
                 case "GET /api/test/turns":
                 case "POST /api/test/script":
@@ -1122,6 +1143,52 @@ export async function startServer(opts) {
                     }
                     return send(res, 200, limitsView(a));
                 }
+                // Direct peer pairing (C2, D44).
+                case "GET /api/peers": {
+                    const list = await Promise.all(peerStore.peers().filter((p) => p.state !== "cut").map((p) => peers.view(p))); // a cut stays in the audit log only
+                    return send(res, 200, { peers: list, codes: peerStore.codes(clock.now()).map((c) => ({ id: c.id, label: c.label, expiresAt: c.expiresAt })) });
+                }
+                case "GET /api/peers/listener": return send(res, 200, { listener: peers.listener() });
+                case "POST /api/peers/codes": {
+                    const body = await readJson(req);
+                    const b = body.ok ? body.value : null;
+                    if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => k !== "label") || (b["label"] !== undefined && (typeof b["label"] !== "string" || b["label"].length > PEER_LIMITS.labelMax))) {
+                        return send(res, 400, { error: "send {label?}, at most 60 characters", code: "bad_body" });
+                    }
+                    const r = await peers.createCode(typeof b["label"] === "string" ? b["label"].trim() : "");
+                    return r.ok ? send(res, 201, r.value) : send(res, r.status, { error: r.error, code: r.code });
+                }
+                case "GET /api/peers/codes/:id": {
+                    const st = peers.codeState(id);
+                    return st ? send(res, 200, st) : send(res, 404, { error: "no such code", code: "not_found" });
+                }
+                case "DELETE /api/peers/codes/:id": {
+                    req.resume();
+                    return (await peers.cancelCode(id)) ? send(res, 204) : send(res, 404, { error: "no such code waiting", code: "not_found" });
+                }
+                case "POST /api/peers/accept": {
+                    const body = await readJson(req);
+                    const b = body.ok ? body.value : null;
+                    if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "code" || typeof b["code"] !== "string")
+                        return send(res, 400, { error: "send {code}", code: "bad_body" });
+                    const r = await peers.accept(b["code"]);
+                    return r.ok ? send(res, 200, { peer: await peers.view(r.value) }) : send(res, r.status, { error: r.error, code: r.code });
+                }
+                case "POST /api/peers/:id/confirm":
+                case "POST /api/peers/:id/reject": {
+                    const body = await readJson(req);
+                    const b = body.ok ? body.value : null;
+                    const isConfirm = key.endsWith("/confirm");
+                    if (!b || typeof b !== "object" || Array.isArray(b) || (isConfirm ? Object.keys(b).join() !== "fingerprint" || typeof b["fingerprint"] !== "string" : Object.keys(b).length > 0)) {
+                        return send(res, 400, { error: isConfirm ? "send {fingerprint}" : "send {}", code: "bad_body" });
+                    }
+                    const r = isConfirm ? await peers.confirm(id, b["fingerprint"]) : await peers.reject(id);
+                    return r.ok ? send(res, 200, { peer: await peers.view(r.value) }) : send(res, r.status, { error: r.error, code: r.code });
+                }
+                case "DELETE /api/peers/:id": {
+                    req.resume();
+                    return (await peers.cut(id)) ? send(res, 204) : send(res, 404, { error: "no such pairing", code: "not_found" });
+                }
                 // External agents (spec 07.5, milestone X).
                 case "GET /api/external": return send(res, 200, { listener: externalApi ? { host: externalApi.host, port: externalApi.port } : null });
                 case "POST /api/agents/external": {
@@ -1490,6 +1557,8 @@ export async function startServer(opts) {
     const urlHost = host === "::1" ? "[::1]" : host;
     linkHost = () => `${urlHost}:${addr.port}`;
     uiPort = addr.port;
+    peers = createPeerLink({ identity: loadPeerIdentity(opts.dataDir), name: (opts.instanceName ?? "Orcie").slice(0, PEER_LIMITS.nameMax), store: peerStore, audit, clock,
+        ...(opts.peer ? { listen: opts.peer } : {}), uiPort, ...(opts.peerTimers === false ? { timers: false } : {}) });
     try {
         await syncExternal();
     }
@@ -1501,6 +1570,7 @@ export async function startServer(opts) {
     return {
         url: `http://${urlHost}:${addr.port}`,
         get externalUrl() { return externalUrlOf(); },
+        get peers() { return peers; },
         store,
         newSignInLink: () => mintSignInLink(),
         pendingSignInLinks: () => signInTokens.size,
@@ -1512,6 +1582,8 @@ export async function startServer(opts) {
         async stop() {
             clearInterval(streamCheck);
             clearInterval(reminderTimer);
+            await peers?.stop();
+            peerStore.close();
             await externalSync.catch(() => undefined);
             await externalApi?.stop();
             for (const s of streams)

@@ -30,6 +30,12 @@ export function openSqliteExternal(dataDir, workspaceId) {
                 return undefined;
             return q("SELECT agent_id FROM external_agents WHERE workspace_id=? AND token_hash=?").get(workspaceId, hash(t))?.agent_id;
         },
+        containsLiveToken(text) {
+            for (const m of text.matchAll(/orx_[A-Za-z0-9_-]{43}/g))
+                if (this.agentFor(m[0]))
+                    return true;
+            return false;
+        },
         deny(a) {
             const r = q("SELECT deny FROM external_agents WHERE workspace_id=? AND agent_id=?").get(workspaceId, a);
             try {

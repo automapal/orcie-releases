@@ -288,6 +288,10 @@ export function createRouter(d) {
             return false;
         if (!d.delivery.members(conversationId).some((a) => a.id === agentId))
             return false; // laid off, removed, or the room was archived mid-turn
+        if (d.containsLiveToken?.(text)) {
+            d.audit.record({ kind: "agent.contains_token", agentId, conversationId, detail: "a post holding a live agent token was refused; nothing was stored" }, d.clock.now());
+            return false;
+        }
         // A message written while handling tainted input is itself tainted, in this turn or any other turn of the agent (spec 04.5).
         const r = d.store.append({ conversationId, senderId: agent.id, senderName: agent.name, senderRole: "agent", text, tainted: tainted || agentTainted(agentId) });
         if (r.status !== "created")

@@ -1,5 +1,6 @@
 import { type IdentityProvider } from "../google-idp.js";
 import { type HostResources } from "../../domain/resources.js";
+import { type PeerLink } from "../peer-link.js";
 import { type HireCaps } from "../../domain/hiring.js";
 import type { AgentContainers } from "../../domain/agent-containers.js";
 import type { Clock, CredentialStore, ProviderRegistry, Store } from "../../ports.js";
@@ -50,6 +51,15 @@ export interface ServerOptions {
     /** Providers by id. Defaults to the fake provider only. */
     readonly providers?: ProviderRegistry;
     readonly clock?: Clock;
+    /** Peer listener for direct pairing (C2, D44): same address rules as the external listener; absent means none opens. */
+    readonly peer?: {
+        readonly host: string;
+        readonly port: number;
+    };
+    /** The name this instance shows to paired instances. Defaults to "Orcie". */
+    readonly instanceName?: string;
+    /** Background dialing and pings for peer links (default on). */
+    readonly peerTimers?: boolean;
     /** External agents' listener (spec 07.5): loopback or a private-network address only; absent means none runs. */
     readonly external?: {
         readonly host: string;
@@ -68,5 +78,7 @@ export interface RunningServer {
     idle(): Promise<void>;
     /** The external agents' listener's base URL, when it runs. */
     readonly externalUrl: string | null;
+    /** Test seam: the peer link (C2). */
+    readonly peers: PeerLink;
 }
 export declare function startServer(opts: ServerOptions): Promise<RunningServer>;

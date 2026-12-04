@@ -5,6 +5,8 @@ export interface ExternalStore {
     hasToken(agentId: string): boolean;
     /** The agent a token belongs to, or undefined. */
     agentFor(token: string): string | undefined;
+    /** The text holds a token that is live now (any agent's). Tokens have a fixed shape, so only candidates are hashed. */
+    containsLiveToken(text: string): boolean;
     deny(agentId: string): string[];
     setDeny(agentId: string, ids: readonly string[]): void;
     touch(agentId: string, now: Date): void;

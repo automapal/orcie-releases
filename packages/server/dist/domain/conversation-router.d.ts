@@ -29,6 +29,8 @@ export interface RouterDeps {
     activity?: ActivityLog | undefined;
     toolLimits?: Partial<ToolLimits>;
     onError?: (e: unknown) => void;
+    /** True when the text holds a live external-agent token (QA on 13edcd8): such a post is refused, whoever the agent is. */
+    containsLiveToken?: ((text: string) => boolean) | undefined;
 }
 export interface Router {
     /** Call for every stored message: decides who is woken, applies the loop guard. */

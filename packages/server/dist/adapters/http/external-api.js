@@ -163,6 +163,10 @@ export async function startExternalApi(d) {
                 return out(400, { error: "text is required (send NO_REPLY to only mark read)", code: "bad_body" });
             if (tx === "long")
                 return out(413, { error: `text is at most ${EXTERNAL_LIMITS.textMax} characters`, code: "too_long" });
+            if (isReply && tx !== "NO_REPLY" && d.external.containsLiveToken(tx)) {
+                refuse(agentId, "a reply holding a live agent token; nothing was stored");
+                return out(400, { error: "the text holds a live agent token; nothing was posted", code: "contains_token" });
+            }
             const b = blocked(agentId);
             if (b && isReply && tx !== "NO_REPLY") {
                 refuse(agentId, `reply while ${b}`);
@@ -223,6 +227,10 @@ export async function startExternalApi(d) {
                     return out(400, { error: "text is required", code: "bad_body" });
                 if (tx === "long")
                     return out(413, { error: `text is at most ${EXTERNAL_LIMITS.textMax} characters`, code: "too_long" });
+                if (d.external.containsLiveToken(tx)) {
+                    refuse(agentId, "a message holding a live agent token; nothing was stored");
+                    return out(400, { error: "the text holds a live agent token; nothing was posted", code: "contains_token" });
+                }
                 const before = d.store.conversation(c)?.lastSeq ?? 0;
                 if (!d.router.post(agentId, c, tx, true)) {
                     refuse(agentId, "send refused by the router");
