@@ -168,8 +168,8 @@ export interface ActivityUpdate {
 export declare const OWNER_ONLY_EVENT_TYPES: readonly StreamEventType[];
 /**
  * `provider_signed_out` (P0, lead's ruling): the agent's AI provider isn't signed in on this server, so it can't answer. Set when
- * the provider signs out and cleared when it signs in again, each with an `agent` event. A paused agent shows its live status
- * instead (pausing is the owner's own act; `paused` on the agent view says so), and the provider state returns on resume.
+ * the provider signs out and cleared when it signs in again, each with an `agent` event. It is sent whether or not the agent is
+ * paused; when both apply, clients show the pause (from `paused` and the pause state), per the lead's ruling.
  */
 export type AgentStatus = "idle" | "working" | "queued" | "browsing" | "stopped" | "unhealthy" | "provider_signed_out";
 export type StreamEventType = StreamEvent["type"];

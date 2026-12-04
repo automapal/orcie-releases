@@ -17,7 +17,7 @@ export function createRouter(d) {
     const taintedInFlight = new Map();
     const running = new Map(); // agent -> conversation -> turns running there now
     const workingIn = (agentId) => [...(running.get(agentId)?.keys() ?? [])].sort();
-    const statusOf = (agentId) => running.has(agentId) ? "working" : d.providerSignedOut?.(agentId) && blocked(agentId) !== "paused" ? "provider_signed_out" : "idle";
+    const statusOf = (agentId) => running.has(agentId) ? "working" : d.providerSignedOut?.(agentId) ? "provider_signed_out" : "idle";
     const publishStatus = (agentId) => {
         d.store.publishEvent({ type: "agent", agentId, status: statusOf(agentId), workingIn: workingIn(agentId) });
     };

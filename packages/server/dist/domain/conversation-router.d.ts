@@ -53,7 +53,7 @@ export interface Router {
     stop(agentId: string): boolean;
     /**
      * "working" while any turn of the agent runs (web-ui design §8.2); else `provider_signed_out` while its provider isn't signed
-     * in and the agent isn't paused (paused wins, lead's ruling on P0); else "idle".
+     * in, paused or not (lead's ruling: the page shows the pause first, from the pause state); else "idle".
      */
     status(agentId: string): "idle" | "working" | "provider_signed_out";
     /** Publishes the agent's current status, for a change the router doesn't see (provider sign-in, pause, resume). */

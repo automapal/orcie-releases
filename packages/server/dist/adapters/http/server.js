@@ -1271,7 +1271,6 @@ export async function startServer(opts) {
                             audit.record({ kind: "agent.resume", agentId: a.id, detail: "resumed" }, clock.now());
                             router.wakeAgent(a.id);
                         }
-                        router.publishStatus(a.id); // paused wins over provider_signed_out; resuming shows the provider state again
                     }
                     return send(res, 200, limitsView(a));
                 }
