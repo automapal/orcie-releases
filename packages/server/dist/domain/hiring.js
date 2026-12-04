@@ -9,7 +9,7 @@ export function checkHireCaps(store, now, caps = HIRE_CAPS) {
 export function hireCapHit(store, now, caps = HIRE_CAPS) {
     if (store.agents().length >= caps.maxAgents)
         return { cap: "total", reason: `this workspace can have at most ${caps.maxAgents} agents` };
-    if (store.agentsCreatedSince(new Date(now.getTime() - 3600_000)) >= caps.perHour)
+    if (store.agentsCreatedBetween(new Date(now.getTime() - 3600_000), now) >= caps.perHour)
         return { cap: "rate", reason: `at most ${caps.perHour} agents can be hired per hour; try again later` };
     return undefined;
 }

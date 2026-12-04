@@ -1,5 +1,21 @@
 import { OWNER_ONLY_EVENT_TYPES } from "@orcie/contract";
 export const OWNER_VIEWER = { role: "owner" };
+/** A message as this viewer may see it: `tainted` is for the owner only (MessageView, spec 04 section 5). */
+export function messageForViewer(viewer, m) {
+    if (viewer.role === "owner" || !("tainted" in m))
+        return m;
+    const { tainted: _drop, ...rest } = m;
+    return rest;
+}
+/** The event as written to this viewer's stream, or undefined when canSend refuses it. */
+export function eventForViewer(viewer, event) {
+    if (!canSend(viewer, event))
+        return undefined;
+    if (viewer.role === "owner" || event["type"] !== "message")
+        return event;
+    const m = event["message"];
+    return typeof m === "object" && m !== null ? { ...event, message: messageForViewer(viewer, m) } : event;
+}
 const str = (v) => (typeof v === "string" ? v : undefined);
 /**
  * The one decision, used on the live path and on replay alike: may this event go to this viewer? Default deny for members:

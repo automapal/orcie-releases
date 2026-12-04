@@ -19,7 +19,7 @@ export interface CreatedExternalAgent {
 export interface ExternalTokenBody {
     readonly token: string;
 }
-/** PUT /api/agents/:id/deny, owner only, CSRF. At most 100 agent ids. */
+/** GET /api/agents/:id/deny -> {agentIds} (owner only). PUT /api/agents/:id/deny, owner only, CSRF. At most 100 agent ids. */
 export interface SetDenyBody {
     readonly agentIds: readonly string[];
 }

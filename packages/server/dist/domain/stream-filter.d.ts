@@ -11,6 +11,12 @@ export type Viewer = {
     sharesAgent(agentId: string): boolean;
 };
 export declare const OWNER_VIEWER: Viewer;
+/** A message as this viewer may see it: `tainted` is for the owner only (MessageView, spec 04 section 5). */
+export declare function messageForViewer<M extends {
+    readonly tainted?: boolean;
+}>(viewer: Viewer, m: M): M;
+/** The event as written to this viewer's stream, or undefined when canSend refuses it. */
+export declare function eventForViewer(viewer: Viewer, event: Record<string, unknown>): Record<string, unknown> | undefined;
 /**
  * The one decision, used on the live path and on replay alike: may this event go to this viewer? Default deny for members:
  * a type this function does not know is not sent to them.

@@ -16,7 +16,7 @@ import { openSqlitePeople, OWNER_ID } from "../sqlite-people.js";
 import { openFileCredentials } from "../file-credentials.js";
 import { createFakeIdp, createGoogleIdp, pkceChallenge, verifyIdToken } from "../google-idp.js";
 import { preSigninCookie, preSigninCookieName, readCookie, sessionCookieAttrs, sessionCookieName } from "./cookies.js";
-import { canSend, OWNER_VIEWER } from "../../domain/stream-filter.js";
+import { eventForViewer, messageForViewer, OWNER_VIEWER } from "../../domain/stream-filter.js";
 import { createProviderRegistry } from "../../domain/provider-registry.js";
 import { parsePostBody } from "../../domain/messages.js";
 import { cpus, totalmem } from "node:os";
@@ -229,7 +229,8 @@ export async function startServer(opts) {
         const level = control.autonomy(a.id);
         const stop = router.blocked(a.id);
         return { ...agentViewOf(a, router.status(a.id), store.lastReplyAt(a.id), router.workingIn(a.id)), ...(level !== "off" ? { autonomy: level } : {}),
-            ...(stop === "paused" ? { paused: true } : stop ? { overLimit: stop } : {}) };
+            ...(stop === "paused" ? { paused: true } : stop ? { overLimit: stop } : {}),
+            ...(a.providerId === EXTERNAL_PROVIDER && external.lastSeen(a.id) ? { lastSeenAt: external.lastSeen(a.id) } : {}) };
     };
     // Per-agent pause and daily limits (spec 06.2).
     const limitsView = (a) => {
@@ -433,8 +434,11 @@ export async function startServer(opts) {
             catch {
                 return;
             }
-            if (typeof ev === "object" && ev !== null && canSend(viewer, ev))
-                res.write(frame(id, json));
+            if (typeof ev !== "object" || ev === null)
+                return;
+            const out = eventForViewer(viewer, ev);
+            if (out)
+                res.write(frame(id, out === ev ? json : JSON.stringify(out)));
         };
         const frame = (id, json) => `id: ${id}\ndata: ${json}\n\n`;
         const lastRaw = req.headers["last-event-id"];
@@ -520,6 +524,8 @@ export async function startServer(opts) {
                 return send(res, 403, { error: "bad_origin" });
             const hit = registry.lookup(method, path);
             const session = sessionOf(req);
+            // Who reads a response: `tainted` and other owner-only fields are dropped for anyone else (spec 04 section 5).
+            const reqViewer = () => (session?.person.role === "owner" ? OWNER_VIEWER : { role: "member", canSeeConversation: () => false, sharesAgent: () => false });
             // The 2FA gate (spec 04 section 2): a session that must pass the second factor and has not gets only the refusal, on
             // every owner or viewer route and on unknown ones, before anything else is looked at. Session, sign-out and the 2FA
             // routes stay open; routes that never use a session (health, local sign-in, test controls) are not affected.
@@ -962,7 +968,7 @@ export async function startServer(opts) {
                     if (!msgs)
                         return notFound(res);
                     store.markRead(id);
-                    return send(res, 200, { messages: msgs });
+                    return send(res, 200, { messages: msgs.map((m) => messageForViewer(reqViewer(), m)) });
                 }
                 case "POST /api/conversations/:id/messages": {
                     const body = await readJson(req);
@@ -982,14 +988,15 @@ export async function startServer(opts) {
                         return notFound(res);
                     if (r.status === "created" && r.message.parentSeq === undefined)
                         router.onMessage(id, { senderId: r.message.senderId, senderRole: "owner", text: parsed.value.text });
-                    return send(res, r.status === "created" ? 201 : 200, { message: r.message, ...(r.thread ? { thread: r.thread } : {}) });
+                    return send(res, r.status === "created" ? 201 : 200, { message: messageForViewer(reqViewer(), r.message), ...(r.thread ? { thread: r.thread } : {}) });
                 }
                 case "GET /api/conversations/:id/threads/:seq": {
                     const seq = Number(hit.params["seq"]);
                     if (!isValidSeq(seq))
                         return notFound(res);
                     const t = store.thread(id, seq);
-                    return t ? send(res, 200, t) : notFound(res);
+                    const v = reqViewer();
+                    return t ? send(res, 200, { parent: messageForViewer(v, t.parent), replies: t.replies.map((m) => messageForViewer(v, m)) }) : notFound(res);
                 }
                 case "GET /api/providers": {
                     // Only the id and whether it can run a turn; never why a login failed.
@@ -1167,6 +1174,14 @@ export async function startServer(opts) {
                     if (external.revoke(a.id))
                         audit.record({ kind: "external.token_revoked", agentId: a.id, detail: "token revoked" }, clock.now());
                     return send(res, 204);
+                }
+                case "GET /api/agents/:id/deny": {
+                    const a = store.agents().find((x) => x.id === id);
+                    if (!a)
+                        return notFound(res);
+                    if (a.providerId !== EXTERNAL_PROVIDER)
+                        return send(res, 409, { error: "only external agents have a deny list", code: "not_external" });
+                    return send(res, 200, { agentIds: external.deny(a.id) });
                 }
                 case "PUT /api/agents/:id/deny": {
                     const body = await readJson(req);

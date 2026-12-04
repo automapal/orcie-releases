@@ -87,6 +87,11 @@ export interface AgentView {
     readonly paused?: true;
     /** Owner only: which daily limit stops this agent now; absent when none does. */
     readonly overLimit?: "tokens" | "actions";
+    /**
+     * External agents only (07.5): when its remote client last made an authenticated request; absent if it never has. A client
+     * that waits on its inbox calls at least every 30 s, so a time older than about a minute means it is not connected.
+     */
+    readonly lastSeenAt?: string;
 }
 /**
  * What the agent is for (spec 02.3). Plain text, set by the owner or by HR when it hires; it goes into the agent's system

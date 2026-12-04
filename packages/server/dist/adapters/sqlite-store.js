@@ -80,6 +80,7 @@ export function openSqliteStore(dataDir, clock, workspaceId, opts = {}) {
         attachments: [],
         ...(r.parent_seq !== null ? { parentSeq: r.parent_seq } : {}),
         ...(r.client_message_id !== null ? { clientMessageId: r.client_message_id } : {}),
+        ...(r.tainted ? { tainted: true } : {}), // owner views only: the HTTP layer and the stream filter drop it for anyone else
         ...(extra && r.parent_seq === null ? extra : {}),
     });
     const q = (sql) => db.prepare(sql);
@@ -194,8 +195,8 @@ export function openSqliteStore(dataDir, clock, workspaceId, opts = {}) {
             const r = q("SELECT MAX(created_at) AS t FROM messages WHERE workspace_id=? AND sender_id=? AND sender_role='agent'").get(workspaceId, agentId);
             return r.t ?? undefined;
         },
-        agentsCreatedSince(since) {
-            return q("SELECT COUNT(*) AS n FROM agents WHERE workspace_id=? AND created_at >= ?").get(workspaceId, since.toISOString()).n;
+        agentsCreatedBetween(since, until) {
+            return q("SELECT COUNT(*) AS n FROM agents WHERE workspace_id=? AND created_at >= ? AND created_at <= ?").get(workspaceId, since.toISOString(), until.toISOString()).n;
         },
         ensureHr(providerId, model) {
             const existing = this.agent("hr");

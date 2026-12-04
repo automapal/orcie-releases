@@ -13,9 +13,9 @@ export type HireCaps = {
     perTurn?: number;
 };
 /** Why a hire must be refused now, or undefined. Shared by HR's tool and the web route. */
-export declare function checkHireCaps(store: Pick<Store, "agents" | "agentsCreatedSince">, now: Date, caps?: HireCaps): string | undefined;
+export declare function checkHireCaps(store: Pick<Store, "agents" | "agentsCreatedBetween">, now: Date, caps?: HireCaps): string | undefined;
 /** Which cap a hire hits now: "total" (the workspace is full) or "rate" (too many this hour). */
-export declare function hireCapHit(store: Pick<Store, "agents" | "agentsCreatedSince">, now: Date, caps?: HireCaps): {
+export declare function hireCapHit(store: Pick<Store, "agents" | "agentsCreatedBetween">, now: Date, caps?: HireCaps): {
     cap: "total" | "rate";
     reason: string;
 } | undefined;

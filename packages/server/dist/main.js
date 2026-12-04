@@ -1,4 +1,5 @@
-import { dirname, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClaudeProvider } from "./adapters/claude-provider.js";
 import { openFileCredentials } from "./adapters/file-credentials.js";
@@ -6,7 +7,17 @@ import { createDockerRuntime } from "./adapters/docker-runtime.js";
 import { createAgentContainers } from "./domain/agent-containers.js";
 import { createProviderRegistry } from "./domain/provider-registry.js";
 import { startServer } from "./adapters/http/server.js";
+import { HIRE_CAPS } from "./domain/hiring.js";
 const env = process.env;
+// A packaged release (RELEASE at the package root, written by scripts/package-release.sh) never runs with a test switch: test
+// login, the test clock and the test hire caps stay development-only, however the server is started (QA, commander). By prefix,
+// so a switch added later is covered too.
+const releaseRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const testSwitches = Object.keys(env).filter((k) => k.startsWith("ORCIE_TEST_")).sort();
+if (testSwitches.length > 0 && existsSync(join(releaseRoot, "RELEASE"))) {
+    console.error(`orcie: not starting: ${testSwitches.join(", ")} ${testSwitches.length === 1 ? "is a test-only setting" : "are test-only settings"}, and this is a release build. Unset ${testSwitches.length === 1 ? "it" : "them"} and start again.`);
+    process.exit(1);
+}
 const dataDir = resolve(env["ORCIE_DATA_DIR"] ?? ".data/local");
 const workspaceId = env["ORCIE_WORKSPACE"] ?? "default";
 // ORCIE_AGENT_IMAGE turns on real agents: one container per agent on the Docker CLI, the Claude provider with the
@@ -30,6 +41,19 @@ if (image) {
     providers.register(createClaudeProvider({ runtime, credentials, agentToken: containers.token }));
     real = { providers, containers };
 }
+// Test-only hiring caps (ORCIE_TEST_MAX_AGENTS, ORCIE_TEST_HIRES_PER_HOUR): honoured only with ORCIE_TEST_LOGIN=1, so the shared e2e
+// server is not capped by the sum of every spec's hires. Set without test login, start-up stops rather than run uncapped.
+const testCap = (k) => {
+    const v = env[k];
+    if (v === undefined)
+        return undefined;
+    if (env["ORCIE_TEST_LOGIN"] !== "1")
+        throw new Error(`${k} is a test-only setting and needs ORCIE_TEST_LOGIN=1`);
+    if (!/^[1-9][0-9]{0,4}$/.test(v))
+        throw new Error(`${k} must be a whole number from 1 to 99999`);
+    return Number(v);
+};
+const testMaxAgents = testCap("ORCIE_TEST_MAX_AGENTS"), testPerHour = testCap("ORCIE_TEST_HIRES_PER_HOUR");
 const server = await startServer({
     port: Number(env["ORCIE_PORT"] ?? 8088),
     host: env["ORCIE_HOST"] ?? "127.0.0.1",
@@ -41,6 +65,7 @@ const server = await startServer({
     ...(env["ORCIE_HR"] === "1" ? { hrProviderId: real ? "claude" : "fake", ...(real ? { hrModel: env["ORCIE_MODEL"] ?? "sonnet" } : {}) } : {}),
     ...(env["ORCIE_WEB_DIR"] ? { webDir: resolve(env["ORCIE_WEB_DIR"]) } : {}),
     testLogin: env["ORCIE_TEST_LOGIN"] === "1",
+    ...(testMaxAgents !== undefined || testPerHour !== undefined ? { hireCaps: { ...HIRE_CAPS, ...(testMaxAgents !== undefined ? { maxAgents: testMaxAgents } : {}), ...(testPerHour !== undefined ? { perHour: testPerHour } : {}) } } : {}),
     publicMode: env["ORCIE_PUBLIC_MODE"] === "1",
     // Owner 2FA (spec 04 section 2): required once enrolled, or from the start with ORCIE_REQUIRE_2FA=1.
     require2fa: env["ORCIE_REQUIRE_2FA"] === "1",
