@@ -31,7 +31,7 @@ export function openSqliteDelivery(dataDir, workspaceId) {
         },
         unseen(a, c, limit) {
             const pos = this.position(a, c);
-            return q("SELECT seq, sender_id, sender_name, sender_role, text, created_at, tainted FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND sender_role != 'system' ORDER BY seq LIMIT ?")
+            return q("SELECT seq, sender_id, sender_name, sender_role, text, created_at, tainted FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id = 'reminder') ORDER BY seq LIMIT ?")
                 .all(workspaceId, c, pos, a, Math.max(1, limit)).map(view);
         },
         trailingAgentRun(c) {

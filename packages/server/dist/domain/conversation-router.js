@@ -73,7 +73,7 @@ export function createRouter(d) {
             const hash = system ? frameHash(system) : "";
             const saved = d.sessions.get(agentId, conversationId);
             const prior = saved && saved.profileHash === hash ? saved : undefined;
-            const block = tainted ? "" : buildMemoryBlock(d.memory, { agentId, conversationId, prompt: unseen.map((m) => m.text).join("\n"), sessionIsNew: prior === undefined });
+            const block = tainted ? "" : buildMemoryBlock(d.memory, { agentId, conversationId, prompt: unseen.map((m) => m.text).join("\n"), sessionIsNew: prior === undefined, ...(d.reminders ? { promises: d.reminders.promises({ agentId }, d.clock.now()) } : {}) });
             const prompt = buildTurnPrompt({ note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked }), memoryBlock: block, messages: unseen });
             let usedTools = false;
             const ownerOnly = kind === "owner-dm" && !tainted && unseen.length > 0 && unseen.every((m) => m.senderRole === "owner" && !m.tainted);
@@ -252,5 +252,17 @@ export function createRouter(d) {
             return post(agentId, conversationId, text, tainted);
         },
         idle: () => scheduler.idle(),
+        remind(r) {
+            const agent = d.store.agent(r.agentId);
+            const now = d.clock.now();
+            if (!agent || !d.delivery.members(agent.dmId).some((m) => m.id === agent.id)) {
+                d.reminders?.endReminder(r.id, "cancelled", now);
+                return;
+            }
+            if (!d.reminders?.endReminder(r.id, "fired", now))
+                return; // cancelled meanwhile, or already fired
+            d.store.append({ conversationId: agent.dmId, senderId: "reminder", senderName: "Reminder", senderRole: "system", text: `Reminder for ${agent.name}: ${r.note}` });
+            scheduler.wake(agent.id, agent.dmId, true);
+        },
     };
 }

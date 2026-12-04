@@ -1,4 +1,5 @@
 import { keywords } from "../adapters/sqlite-memory.js";
+export const PROMISES_MAX = 20;
 export const MEANWHILE_MAX = 25; // spec 03.2: "meanwhile" shows at most 25 messages
 const RELATED_MAX = 5;
 const CANDIDATES = 400;
@@ -28,6 +29,10 @@ export function buildMemoryBlock(memory, input) {
     const changed = (memory.notesUpdatedAt(input.agentId) ?? "") > (since ?? "");
     if (notes && (input.sessionIsNew || changed))
         parts.push(`Your notes:\n${neutralize(notes.split("\n").map(flatten).join("\n"))}`);
+    // Open promises (spec 03.2, 03.8): on every turn until done, overdue ones first, so a due promise is not forgotten.
+    const open = [...(input.promises ?? [])].sort((a, b) => Number(b.overdue) - Number(a.overdue)).slice(0, PROMISES_MAX);
+    if (open.length)
+        parts.push(`Your open promises (mark them with promise_done when kept):\n${open.map((p) => `- ${p.id}${p.dueAt ? ` due ${p.dueAt}` : ""}${p.overdue ? " (overdue)" : ""}: ${neutralize(flatten(p.text))}`).join("\n")}`);
     const others = memory.others(input.agentId, input.conversationId, CANDIDATES);
     const meanwhile = others.filter((m) => since === undefined ? false : m.createdAt > since).slice(0, MEANWHILE_MAX).reverse();
     const shown = new Set(meanwhile.map((m) => `${m.conversationId}:${m.seq}`));

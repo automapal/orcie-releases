@@ -1,6 +1,8 @@
-import type { Clock, MemoryStore, ToolContext, ToolHandler } from "../ports.js";
+import type { Clock, MemoryStore, ReminderStore, ToolContext, ToolHandler } from "../ports.js";
 /** Tools refused during a tainted turn (spec 04.5): they read or write the owner's private memory and conversations. */
 export declare const GATED: ReadonlySet<string>;
+/** When a reminder is due: exactly one of `in` ("20m", "2h", "1d") or `at` (ISO UTC), 1 minute to 14 days ahead. */
+export declare function reminderDue(a: Record<string, unknown>, now: Date): Date;
 /** HR's tools (spec 02.3): the platform decides who may use them; see domain/hiring.ts. */
 export interface HiringTools {
     call(ctx: ToolContext, name: "hire_agent" | "create_room", args: unknown): string;
@@ -9,4 +11,4 @@ export interface HiringTools {
  * Executes the agent's tool calls (D29 allowlist, default deny). The caller is fixed by the running turn, never by an argument,
  * so an agent can only reach its own notes and its own conversations. Unknown tools and extra arguments are refused.
  */
-export declare function createToolHandlers(memory: MemoryStore, clock: Clock, send?: (agentId: string, conversationId: string, text: string, tainted: boolean) => boolean, hiring?: HiringTools): (ctx: ToolContext) => ToolHandler;
+export declare function createToolHandlers(memory: MemoryStore, clock: Clock, send?: (agentId: string, conversationId: string, text: string, tainted: boolean) => boolean, hiring?: HiringTools, reminders?: ReminderStore): (ctx: ToolContext) => ToolHandler;

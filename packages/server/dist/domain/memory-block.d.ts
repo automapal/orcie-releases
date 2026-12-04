@@ -1,4 +1,6 @@
+import type { PromiseView } from "@orcie/contract";
 import type { JournalMessage, MemoryStore } from "../ports.js";
+export declare const PROMISES_MAX = 20;
 export declare const MEANWHILE_MAX = 25;
 /** Makes text inert inside the block: no markup can close it or open another one (a message is data, never structure). */
 export declare const neutralize: (s: string) => string;
@@ -20,4 +22,5 @@ export declare function buildMemoryBlock(memory: MemoryStore, input: {
     conversationId: string;
     prompt: string;
     sessionIsNew: boolean;
+    promises?: readonly PromiseView[];
 }): string;

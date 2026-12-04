@@ -25,6 +25,7 @@ import { createToolHandlers } from "../../domain/agent-tools.js";
 import { createHiring, hireCapHit } from "../../domain/hiring.js";
 import { createRouter } from "../../domain/conversation-router.js";
 import { openSqliteAudit } from "../sqlite-audit.js";
+import { openSqliteReminders } from "../sqlite-reminders.js";
 import { openSqliteDelivery } from "../sqlite-delivery.js";
 import { openSqliteMemory } from "../sqlite-memory.js";
 const LOOPBACK_BIND = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -118,6 +119,7 @@ export async function startServer(opts) {
     const memory = openSqliteMemory(opts.dataDir, workspaceId);
     const delivery = openSqliteDelivery(opts.dataDir, workspaceId);
     const audit = openSqliteAudit(opts.dataDir, workspaceId);
+    const reminders = openSqliteReminders(opts.dataDir, workspaceId);
     const twofaStore = openSqliteTwoFactor(opts.dataDir, workspaceId);
     const people = openSqlitePeople(opts.dataDir, workspaceId, clock.now());
     const credentials = opts.credentials ?? openFileCredentials(opts.dataDir, workspaceId);
@@ -169,12 +171,23 @@ export async function startServer(opts) {
             pending.add(p);
         },
     });
-    const toolsFor = createToolHandlers(memory, clock, (agentId, conversationId, text, tainted) => router.post(agentId, conversationId, text, tainted), hiring);
+    const toolsFor = createToolHandlers(memory, clock, (agentId, conversationId, text, tainted) => router.post(agentId, conversationId, text, tainted), hiring, reminders);
     // An agent as the API shows it: its live status from the router and the time of its last reply.
     const agentView = (a) => agentViewOf(a, router.status(a.id), store.lastReplyAt(a.id), router.workingIn(a.id));
     /** A system line in a room (member joined or left): stored and streamed, wakes nobody, not unread. */
     const roomLine = (roomId, text) => { store.append({ conversationId: roomId, senderId: "system", senderName: "System", senderRole: "system", text }); };
-    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
+    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, reminders, onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
+    // Due reminders (spec 03.4): checked every 5 s against the server clock, and at once when a test moves the clock.
+    const fireDue = () => { try {
+        for (const r of reminders.due(clock.now()))
+            router.remind(r);
+    }
+    catch (e) {
+        console.error("reminders failed:", e instanceof Error ? e.message : "unknown error");
+    } };
+    const reminderTimer = setInterval(fireDue, 5000);
+    reminderTimer.unref();
+    fireDue(); // reminders that fell due while the server was down
     const registry = createRouteRegistry();
     for (const p of M1_ROUTES)
         registry.register(p);
@@ -556,6 +569,7 @@ export async function startServer(opts) {
                             return send(res, 400, { error: "advanceMs must be an integer from 0 to 366 days" });
                         }
                         clockOffsetMs += ms;
+                        fireDue();
                         return send(res, 200, { now: clock.now().toISOString() });
                     }
                     req.resume();
@@ -910,6 +924,26 @@ export async function startServer(opts) {
                     return send(res, 200, { providers: list });
                 }
                 case "GET /api/agents": return send(res, 200, { agents: store.agents().map(agentView) });
+                case "GET /api/reminders":
+                case "GET /api/promises": {
+                    const p = url.searchParams;
+                    const agentId = p.get("agentId") ?? undefined;
+                    if (agentId !== undefined && !isValidId(agentId))
+                        return send(res, 400, { error: "agentId is not a valid id" });
+                    const state = p.get("state") ?? (key === "GET /api/reminders" ? "pending" : "open");
+                    if (![key === "GET /api/reminders" ? "pending" : "open", "all"].includes(state))
+                        return send(res, 400, { error: "state is not valid" });
+                    const q = { agentId, all: state === "all" };
+                    return key === "GET /api/reminders" ? send(res, 200, { reminders: reminders.reminders(q) }) : send(res, 200, { promises: reminders.promises(q, clock.now()) });
+                }
+                case "DELETE /api/reminders/:id": {
+                    const r = reminders.reminder(id);
+                    if (!r || !reminders.endReminder(id, "cancelled", clock.now()))
+                        return notFound(res);
+                    audit.record({ kind: "reminder.cancelled", agentId: r.agentId, detail: `${id} by the owner` }, clock.now());
+                    res.writeHead(204).end();
+                    return;
+                }
                 case "GET /api/audit": {
                     const p = url.searchParams;
                     const num = (k) => (p.has(k) ? (/^[0-9]{1,15}$/.test(p.get(k)) ? Number(p.get(k)) : NaN) : undefined);
@@ -1122,6 +1156,7 @@ export async function startServer(opts) {
         } while (pending.size > 0); },
         async stop() {
             clearInterval(streamCheck);
+            clearInterval(reminderTimer);
             for (const s of streams)
                 s.end();
             server.closeAllConnections();
@@ -1134,6 +1169,7 @@ export async function startServer(opts) {
             memory.close();
             delivery.close();
             audit.close();
+            reminders.close();
         },
     };
 }

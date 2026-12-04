@@ -1,4 +1,5 @@
-import type { AuditLog, Clock, DeliveryStore, MemoryStore, ProviderRegistry, SessionStore, Store, ToolContext, ToolHandler } from "../ports.js";
+import type { ReminderView } from "@orcie/contract";
+import type { AuditLog, Clock, DeliveryStore, MemoryStore, ProviderRegistry, ReminderStore, SessionStore, Store, ToolContext, ToolHandler } from "../ports.js";
 import type { AgentContainers } from "./agent-containers.js";
 import { type ToolLimits } from "./tool-gate.js";
 /** Consecutive agent messages without a person before automatic fan-out pauses (spec 01.5). */
@@ -18,6 +19,8 @@ export interface RouterDeps {
     /** Builds the tool handler for one turn; its caller (agent and conversation) is fixed by the turn. */
     toolsFor?: ((ctx: ToolContext) => ToolHandler) | undefined;
     audit: AuditLog;
+    /** Reminders and promises (U7): open promises go in the memory block; due reminders are delivered by `remind`. */
+    reminders?: ReminderStore | undefined;
     toolLimits?: Partial<ToolLimits>;
     onError?: (e: unknown) => void;
 }
@@ -40,5 +43,10 @@ export interface Router {
     status(agentId: string): "idle" | "working";
     /** The conversations where the agent has a turn running now, sorted; [] when idle. */
     workingIn(agentId: string): string[];
+    /**
+     * A reminder is due (spec 03.4): a system line goes into the agent's DM and the agent is woken there with the note. A reminder of
+     * a retired or unknown agent is cancelled instead.
+     */
+    remind(r: ReminderView): void;
 }
 export declare function createRouter(d: RouterDeps): Router;
