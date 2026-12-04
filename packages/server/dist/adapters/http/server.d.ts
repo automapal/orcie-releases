@@ -50,6 +50,11 @@ export interface ServerOptions {
     /** Providers by id. Defaults to the fake provider only. */
     readonly providers?: ProviderRegistry;
     readonly clock?: Clock;
+    /** External agents' listener (spec 07.5): loopback or a private-network address only; absent means none runs. */
+    readonly external?: {
+        readonly host: string;
+        readonly port: number;
+    };
 }
 export interface RunningServer {
     readonly url: string;
@@ -61,5 +66,7 @@ export interface RunningServer {
     stop(): Promise<void>;
     /** Waits for background work (the fake agent's replies). */
     idle(): Promise<void>;
+    /** The external agents' listener's base URL, when it runs. */
+    readonly externalUrl: string | null;
 }
 export declare function startServer(opts: ServerOptions): Promise<RunningServer>;

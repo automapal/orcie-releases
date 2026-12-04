@@ -1,7 +1,8 @@
 import type { AutonomyLevel } from "./autonomy.js";
 import type { AgentStatus } from "./events.js";
 import type { ConversationView } from "./conversations.js";
-export type AgentKind = "container";
+/** "external": no container; a remote client drives it over the external listener (spec 07.5). */
+export type AgentKind = "container" | "external";
 /** `hr` is created by the platform (the owner's hiring agent); every other agent is a `worker`. A request can never set the role. */
 export type AgentRole = "hr" | "worker";
 /** A container's own CPU and memory (D33): 1 CPU and 2 GB unless set. */

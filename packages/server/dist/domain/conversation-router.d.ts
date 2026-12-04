@@ -2,6 +2,8 @@ import type { ReminderView } from "@orcie/contract";
 import type { ActivityLog, AuditLog, Clock, ControlStore, DeliveryStore, MemoryStore, ProviderRegistry, ReminderStore, SessionStore, Store, ToolContext, ToolHandler } from "../ports.js";
 import type { AgentContainers } from "./agent-containers.js";
 import { type ToolLimits } from "./tool-gate.js";
+/** The provider id of external agents (spec 07.5): no container and no provider; a remote client drives them. */
+export declare const EXTERNAL_PROVIDER = "external";
 /** Consecutive agent messages without a person before automatic fan-out pauses (spec 01.5). */
 export declare const LOOP_LIMITS: {
     readonly room: 12;
@@ -69,6 +71,8 @@ export interface Router {
     wakeAgent(agentId: string): void;
     /** Wakes agents a limit stopped once the limit no longer applies (a new UTC day). Call on a timer. */
     tick(): void;
+    /** External agents (spec 07.5): the remote client says it is working in a conversation, or stopped. */
+    externalWorking(agentId: string, conversationId: string, on: boolean): void;
     /** What stops the agent now: its own pause, or a daily limit (every agent, D42). */
     blocked(agentId: string): "paused" | "tokens" | "actions" | undefined;
 }

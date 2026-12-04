@@ -6,6 +6,8 @@ import { frameHash, profileFrame } from "./profile.js";
 import { activitySummary, isPlatformToolEvent, isWebTool, toolLabel, webSummary } from "./activity.js";
 import { createScheduler } from "./scheduler.js";
 import { buildTurnPrompt, replyToPost, wakeNote } from "./turns.js";
+/** The provider id of external agents (spec 07.5): no container and no provider; a remote client drives them. */
+export const EXTERNAL_PROVIDER = "external";
 /** Consecutive agent messages without a person before automatic fan-out pauses (spec 01.5). */
 export const LOOP_LIMITS = { room: 12, "agent-pair": 10, "owner-dm": 25 };
 const BATCH = 50;
@@ -28,6 +30,7 @@ export function createRouter(d) {
         d.store.append({ conversationId, senderId: "system", senderName: "System", senderRole: "system", text });
     };
     // Per-agent pause and daily limits (spec 06.2, D42): every agent, whatever its autonomy.
+    const externalOn = new Map(); // external agents: conversations their client says it works in
     const overBudget = new Set(); // agents a limit stopped, woken by tick() when it no longer applies
     function limitState(agentId) {
         const c = d.control;
@@ -68,6 +71,8 @@ export function createRouter(d) {
         const kind = d.delivery.kind(conversationId);
         if (!agent || !kind)
             return;
+        if (agent.providerId === EXTERNAL_PROVIDER)
+            return; // external (07.5): its remote client reads the inbox; nothing runs here
         if (!d.delivery.members(conversationId).some((m) => m.id === agentId))
             return; // left the room since the wake
         const unseen = d.delivery.unseen(agentId, conversationId, BATCH);
@@ -352,6 +357,32 @@ export function createRouter(d) {
             }
         },
         blocked,
+        externalWorking(agentId, conversationId, on) {
+            const ext = externalOn.get(agentId) ?? new Set();
+            if (on === ext.has(conversationId))
+                return;
+            if (on)
+                ext.add(conversationId);
+            else
+                ext.delete(conversationId);
+            externalOn.set(agentId, ext);
+            if (!running.has(agentId))
+                running.set(agentId, new Map());
+            const here = running.get(agentId);
+            if (on)
+                here.set(conversationId, (here.get(conversationId) ?? 0) + 1);
+            else {
+                const left = (here.get(conversationId) ?? 1) - 1;
+                if (left > 0)
+                    here.set(conversationId, left);
+                else
+                    here.delete(conversationId);
+                if (here.size === 0)
+                    running.delete(agentId);
+            }
+            d.store.publishEvent({ type: "typing", conversationId, agentId, on });
+            publishStatus(agentId);
+        },
         pauseAgent(agentId) {
             scheduler.cancel(agentId);
             let n = 0;

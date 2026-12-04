@@ -14,3 +14,4 @@ export * from "./requests.js";
 export * from "./search.js";
 export * from "./files.js";
 export * from "./autonomy.js";
+export * from "./external.js";
