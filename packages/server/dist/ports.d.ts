@@ -1,0 +1,311 @@
+import type { AgentProfile, ConversationView, MessageView, ThreadSummary, StreamEvent } from "@orcie/contract";
+export interface NewMessage {
+    readonly conversationId: string;
+    readonly senderId: string;
+    readonly senderName: string;
+    readonly senderRole: MessageView["senderRole"];
+    readonly text: string;
+    readonly clientMessageId?: string;
+    readonly parentSeq?: number;
+    /**
+     * Set by the platform, never by a client body: the message was written while working on tainted input (spec 04.5). A member's
+     * message is always tainted, whatever is passed here.
+     */
+    readonly tainted?: boolean;
+}
+export type AppendResult = {
+    status: "created" | "existing";
+    message: MessageView;
+    thread?: ThreadSummary;
+} | {
+    status: "no-conversation";
+} | {
+    status: "no-parent";
+};
+export type EventInput = Omit<Extract<StreamEvent, {
+    type: "message";
+}>, "id"> | Omit<Extract<StreamEvent, {
+    type: "conversation";
+}>, "id">;
+export interface AgentRow {
+    readonly id: string;
+    readonly name: string;
+    readonly providerId: string;
+    readonly model: string;
+    readonly dmId: string;
+    readonly role: "hr" | "worker";
+    readonly cpus: number;
+    readonly memoryMb: number;
+    /** Plain text as entered (spec 02.3); framed and neutralised only when it goes into a prompt. */
+    readonly profile: AgentProfile;
+}
+export interface Store {
+    agents(): AgentRow[];
+    agent(id: string): AgentRow | undefined;
+    agentForDm(conversationId: string): AgentRow | undefined;
+    /** Derives a unique id from the name and creates the owner DM. */
+    createAgent(input: {
+        name: string;
+        providerId: string;
+        model: string;
+        role?: "hr" | "worker";
+        cpus?: number;
+        memoryMb?: number;
+        profile?: Partial<AgentProfile>;
+    }): AgentRow;
+    /** Sets the given profile fields; the others stay. Undefined for an unknown or retired agent. */
+    updateProfile(agentId: string, profile: Partial<AgentProfile>): AgentRow | undefined;
+    /** Creates the HR agent (id "hr", DM "dm-hr") once; later calls return it unchanged. */
+    ensureHr(providerId: string, model?: string): AgentRow;
+    /** Agents created at or after this time (for the hourly hiring cap). */
+    agentsCreatedSince(since: Date): number;
+    /** Time of the agent's newest message, if any. */
+    lastReplyAt(agentId: string): string | undefined;
+    createRoom(input: {
+        title: string;
+        agentIds: readonly string[];
+    }): ConversationView | "no-agent";
+    addRoomMember(roomId: string, agentId: string): "ok" | "no-room" | "no-agent";
+    conversations(): ConversationView[];
+    conversation(id: string): ConversationView | undefined;
+    messages(conversationId: string, q: {
+        topOnly?: boolean;
+        before?: number;
+        limit?: number;
+    }): MessageView[] | undefined;
+    thread(conversationId: string, seq: number): {
+        parent: MessageView;
+        replies: MessageView[];
+    } | undefined;
+    append(m: NewMessage): AppendResult;
+    markRead(conversationId: string): void;
+    /** Events with an id above `after`, oldest first. */
+    eventsAfter(after: number, limit: number): Array<{
+        id: number;
+        json: string;
+    }>;
+    maxEventId(): number;
+    minEventId(): number;
+    onEvent(listener: (id: number, json: string) => void): () => void;
+    /** Puts a platform event (typing, agent status, activity) on the stream, with the next event id. */
+    /** Sends a live-only event: it gets the next event id but is not stored, so it is never replayed after Last-Event-ID. */
+    publishEvent(event: {
+        type: "typing" | "agent" | "activity";
+        [k: string]: unknown;
+    }): void;
+    close(): void;
+}
+export interface AiAdapter {
+    reply(prompt: string): Promise<string>;
+}
+export interface Clock {
+    now(): Date;
+}
+/** Opaque reference to a provider's own session; stored against (workspace, agent, conversation). */
+export interface SessionRef {
+    readonly providerId: string;
+    readonly value: string;
+}
+export type TurnEvent = {
+    type: "text";
+    text: string;
+} | {
+    type: "tool";
+    name: string;
+    summary: string;
+} | {
+    type: "usage";
+    inputTokens: number;
+    outputTokens: number;
+};
+/** Runs one tool call an agent made during a turn, in the context of that turn. Throws to refuse; the message reaches the agent. */
+export type ToolHandler = (name: string, args: unknown) => Promise<string>;
+/** What a tool call runs in: who and where are fixed by the turn; taint is decided by the server from what the turn was given (D30). */
+export interface ToolContext {
+    readonly agentId: string;
+    readonly conversationId: string;
+    readonly tainted: boolean;
+    /**
+     * Set by the router from what it delivered, never by the agent: the turn runs in the agent's own owner DM and every message
+     * delivered into it was written by the owner. Hiring and room creation need it (spec 02.3, scenario 31).
+     */
+    readonly ownerOnly?: boolean;
+}
+export type LoginState = "ok" | "missing" | "expired";
+/** One AI provider (ARCHITECTURE section 13). Adapters register by id. */
+export interface AiProvider {
+    readonly id: string;
+    /** Interactive sign-in, run by setup and the provider commands. */
+    signIn(): Promise<void>;
+    checkLogin(): Promise<LoginState>;
+    /** `system` is the framed profile, appended to the agent's system instructions on every call, resumed ones included. `signal` is Stop: when it fires, the provider ends the turn at once (closes its request, so the CLI is killed). */
+    runTurn(input: {
+        agentId: string;
+        sessionRef: SessionRef | undefined;
+        prompt: string;
+        model: string;
+        onToolCall?: ToolHandler;
+        signal?: AbortSignal;
+        system?: string;
+    }): AsyncIterable<TurnEvent> & {
+        /** Resolves after the stream ends with the session to resume next time. */
+        readonly session: Promise<SessionRef>;
+    };
+}
+export type ProviderLookup = {
+    ok: true;
+    provider: AiProvider;
+} | {
+    ok: false;
+    reason: "unknown-provider" | "login-required";
+};
+export interface ProviderRegistry {
+    register(provider: AiProvider): void;
+    ids(): string[];
+    /** Fails closed: an unknown id or a login that is not "ok" gives no provider and never another one. */
+    resolve(providerId: string): Promise<ProviderLookup>;
+    remove(providerId: string): void;
+}
+/** Session table keyed by (workspace, agent, conversation); never shared across conversations (D22). */
+export interface SessionStore {
+    /** `profileHash` is the hash of the profile frame the session was made under ("" for none). */
+    get(agentId: string, conversationId: string): {
+        ref: SessionRef;
+        taintFresh: boolean;
+        profileHash: string;
+    } | undefined;
+    put(agentId: string, conversationId: string, ref: SessionRef, taintFresh: boolean, profileHash?: string): void;
+    /** Ends one conversation's session (for example when an agent leaves a room). */
+    end(agentId: string, conversationId: string): void;
+    /** Ends every session of an agent that ran on the provider. */
+    endForProvider(providerId: string): number;
+}
+/** "agent" holds each agent's own platform token (spec 02.5); it is not a provider token and never leaves its own container. */
+export type CredentialKind = "provider" | "connector" | "agent";
+/** Platform credentials (provider tokens, connector credentials); not the owner's vault (D25). */
+export interface CredentialStore {
+    /** kind and name are ids; each credential is its own file. */
+    put(kind: CredentialKind, name: string, secret: string): void;
+    get(kind: CredentialKind, name: string): string | undefined;
+    remove(kind: CredentialKind, name: string): boolean;
+    list(kind: CredentialKind): string[];
+}
+export interface ContainerSpec {
+    /** Agent id; also names the container (`automapal-orcie-<workspace>-<agent>`, labelled with the workspace, D34). */
+    readonly agentId: string;
+    readonly image: string;
+    /** Host folder mounted as the agent's own storage. */
+    readonly storageDir: string;
+    /** Environment for the container, for example the agent token and its own provider's token. Never put on a command line. */
+    readonly env: Readonly<Record<string, string>>;
+    readonly cpus: number;
+    readonly memoryMb: number;
+    /** uid:gid the container runs as; defaults to 1000:1000. Match the server's own so it can write the storage folder. */
+    readonly user?: string;
+    /** Port the agent service listens on inside the container; published on loopback only, random host port. */
+    readonly servicePort: number;
+}
+export type ContainerState = "running" | "stopped" | "missing";
+export interface ContainerInfo {
+    readonly state: ContainerState;
+    readonly image?: string;
+    /** Id of the image the container was created from (not the tag, which can be rebuilt). */
+    readonly imageId?: string;
+    /** Loopback host port of the agent service, when running. */
+    readonly hostPort?: number;
+}
+/** Container runtime behind a swappable port (ARCHITECTURE section 3, item 11). */
+export interface ContainerRuntime {
+    /** Creates and starts the agent's container, replacing a stale one; storage is kept. */
+    ensure(spec: ContainerSpec): Promise<ContainerInfo>;
+    inspect(agentId: string): Promise<ContainerInfo>;
+    stop(agentId: string): Promise<void>;
+    /** Removes the container only; storage stays. */
+    remove(agentId: string): Promise<void>;
+    /** Stops every container of this workspace (for `down`); returns how many were stopped. Storage stays. */
+    stopAll(): Promise<number>;
+    setLimits(agentId: string, limits: {
+        cpus: number;
+        memoryMb: number;
+    }): Promise<void>;
+    logs(agentId: string, tail: number): Promise<string>;
+    exec(agentId: string, argv: readonly string[]): Promise<{
+        code: number;
+        stdout: string;
+        stderr: string;
+    }>;
+}
+export interface JournalMessage {
+    readonly conversationId: string;
+    readonly conversationTitle: string;
+    readonly seq: number;
+    readonly senderName: string;
+    readonly text: string;
+    readonly createdAt: string;
+}
+/** Long-term memory (spec 03.2). The journal is derived from the stored messages, never copied, so it cannot drift. */
+export interface MemoryStore {
+    /** Conversations the agent takes part in: its own DM and the rooms it is a member of. */
+    conversationIds(agentId: string): string[];
+    notes(agentId: string): string;
+    /** When the notes last changed (ISO), if ever. */
+    notesUpdatedAt(agentId: string): string | undefined;
+    /** Appends one note; returns false when the agent is unknown or the note is empty. */
+    remember(agentId: string, text: string, at: Date): boolean;
+    /** Keyword search over the notes and the agent's journal. Only the agent's own conversations are searched. */
+    recall(agentId: string, query: string, limit: number): {
+        notes: string[];
+        messages: JournalMessage[];
+    };
+    /** Recent messages of one conversation, only when the agent takes part in it. */
+    readRoom(agentId: string, conversationId: string, limit: number): JournalMessage[] | undefined;
+    /** Journal messages of the agent's other conversations, newest first. */
+    others(agentId: string, exceptConversationId: string, limit: number): JournalMessage[];
+    /** When the agent last took a turn in this conversation (ISO), set by `touch`. */
+    lastLookedAt(agentId: string, conversationId: string): string | undefined;
+    touch(agentId: string, conversationId: string, at: Date): void;
+}
+export interface DeliveredMessage {
+    readonly seq: number;
+    readonly senderId: string;
+    readonly senderName: string;
+    readonly senderRole: "owner" | "member" | "agent" | "system";
+    readonly text: string;
+    readonly createdAt: string;
+    readonly tainted: boolean;
+}
+/** Who is in a conversation, what each agent has seen, and what the loop guard needs (spec 01 sections 3 and 5). */
+export interface DeliveryStore {
+    kind(conversationId: string): "owner-dm" | "room" | "agent-pair" | undefined;
+    title(conversationId: string): string | undefined;
+    /** Agent members: a room's members, or the one agent of an owner DM. */
+    members(conversationId: string): Array<{
+        id: string;
+        name: string;
+    }>;
+    /** Last message number the agent has seen in the conversation (0 if none). */
+    position(agentId: string, conversationId: string): number;
+    /** Moves the position forward, never back. */
+    advance(agentId: string, conversationId: string, seq: number): void;
+    /** Messages after the agent's position from others (not its own, not system notices), oldest first. */
+    unseen(agentId: string, conversationId: string, limit: number): DeliveredMessage[];
+    /** Consecutive agent messages at the end of the conversation with no person in between; system notices neither count nor reset. */
+    trailingAgentRun(conversationId: string): number;
+    /** Texts of the newest system notices among the last `window` messages, to avoid repeating a notice. */
+    recentNotices(conversationId: string, window: number): string[];
+}
+export interface AuditEvent {
+    /** Short dotted name, for example "tool.refused". */
+    readonly kind: string;
+    readonly agentId?: string;
+    readonly conversationId?: string;
+    /** Plain reason or detail; never a secret or message text. */
+    readonly detail: string;
+}
+/** Append-only record of refusals and other security-relevant events (spec 04). */
+export interface AuditLog {
+    record(e: AuditEvent, at: Date): void;
+    recent(limit: number): Array<AuditEvent & {
+        at: string;
+    }>;
+}

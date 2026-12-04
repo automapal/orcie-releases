@@ -1,0 +1,49 @@
+import type { HostResources } from "../../domain/resources.js";
+import { type HireCaps } from "../../domain/hiring.js";
+import type { AgentContainers } from "../../domain/agent-containers.js";
+import type { Clock, ProviderRegistry, Store } from "../../ports.js";
+export interface ServerOptions {
+    readonly port: number;
+    readonly host?: string;
+    readonly dataDir: string;
+    /** Workspace every stored key carries (D20); one workspace in v1. */
+    readonly workspaceId?: string;
+    /** When set, each agent runs in its own container and turns go through it; otherwise agents are only what `providers` makes of them. */
+    readonly containers?: AgentContainers;
+    /** Created at start when no agent runs on its provider yet, so a fresh setup has someone to talk to. */
+    readonly defaultAgent?: {
+        name: string;
+        providerId: string;
+        model: string;
+    };
+    readonly webDir?: string;
+    /** Test-only fake sign-in as the owner. Refused in public mode and from non-local requests. */
+    readonly testLogin?: boolean;
+    /** The machine's size, for refusing a per-agent request the host cannot give. Defaults to this machine. */
+    readonly hostResources?: HostResources;
+    /** Creates the HR agent on this provider if it does not exist. The provider must be registered. */
+    readonly hrProviderId?: string;
+    /** The HR agent's model; defaults to the provider id (right for the fake provider only). */
+    readonly hrModel?: string;
+    /** Spec 02.3 hiring caps; defaults 40 agents in total and 10 hires an hour. */
+    readonly hireCaps?: HireCaps;
+    /** Session limits in milliseconds. Defaults: 14 days idle, 30 days after sign-in. */
+    readonly sessionIdleMs?: number;
+    readonly sessionMaxMs?: number;
+    readonly publicMode?: boolean;
+    /** Providers by id. Defaults to the fake provider only. */
+    readonly providers?: ProviderRegistry;
+    readonly clock?: Clock;
+}
+export interface RunningServer {
+    readonly url: string;
+    readonly store: Store;
+    /** Test seam: link tokens that are still pending. */
+    pendingSignInLinks(): number;
+    /** A one-time owner sign-in link for this machine (spec 04 section 1). Valid for ten minutes, once. */
+    newSignInLink(): string;
+    stop(): Promise<void>;
+    /** Waits for background work (the fake agent's replies). */
+    idle(): Promise<void>;
+}
+export declare function startServer(opts: ServerOptions): Promise<RunningServer>;

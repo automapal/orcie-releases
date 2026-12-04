@@ -1,0 +1,230 @@
+import { wakeTargets } from "./addressing.js";
+import { buildMemoryBlock } from "./memory-block.js";
+import { createToolGate } from "./tool-gate.js";
+import { frameHash, profileFrame } from "./profile.js";
+import { activitySummary, isPlatformToolEvent, toolLabel } from "./activity.js";
+import { createScheduler } from "./scheduler.js";
+import { buildTurnPrompt, replyToPost, wakeNote } from "./turns.js";
+/** Consecutive agent messages without a person before automatic fan-out pauses (spec 01.5). */
+export const LOOP_LIMITS = { room: 12, "agent-pair": 10, "owner-dm": 25 };
+const BATCH = 50;
+export function createRouter(d) {
+    // Tainted turns in flight per agent (D30): while any is running, that agent's gated tools are refused in every turn.
+    const taintedInFlight = new Map();
+    const running = new Map(); // agent -> conversation -> turns running there now
+    const workingIn = (agentId) => [...(running.get(agentId)?.keys() ?? [])].sort();
+    const publishStatus = (agentId) => {
+        const where = workingIn(agentId);
+        d.store.publishEvent({ type: "agent", agentId, status: where.length > 0 ? "working" : "idle", workingIn: where });
+    };
+    const aborts = new Map(); // agent -> its running turns, for Stop
+    const agentTainted = (agentId) => (taintedInFlight.get(agentId) ?? 0) > 0;
+    const gate = createToolGate({ clock: d.clock, audit: d.audit, agentTainted, ...(d.toolLimits ? { limits: d.toolLimits } : {}) });
+    const notice = (conversationId, text) => {
+        if (d.delivery.recentNotices(conversationId, 10).includes(text))
+            return; // one notice per condition, not one per attempt
+        d.store.append({ conversationId, senderId: "system", senderName: "System", senderRole: "system", text });
+    };
+    async function runTurn(agentId, conversationId, asked) {
+        const agent = d.store.agent(agentId);
+        const kind = d.delivery.kind(conversationId);
+        if (!agent || !kind)
+            return;
+        if (!d.delivery.members(conversationId).some((m) => m.id === agentId))
+            return; // left the room since the wake
+        const unseen = d.delivery.unseen(agentId, conversationId, BATCH);
+        if (unseen.length === 0)
+            return;
+        // Taint is decided here, from what is delivered: a message from a member, or one written while working on tainted input.
+        const tainted = unseen.some((m) => m.tainted);
+        if (tainted)
+            taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 0) + 1);
+        try {
+            await turnBody(agent, agentId, conversationId, kind, asked, unseen, tainted);
+        }
+        finally {
+            if (tainted)
+                taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 1) - 1);
+        }
+    }
+    async function turnBody(agent, agentId, conversationId, kind, asked, unseen, tainted) {
+        const found = await d.providers.resolve(agent.providerId);
+        if (!found.ok) { // fail closed: no turn, no other provider; say so once (spec 09.1)
+            notice(conversationId, `${agent.name} cannot answer: its AI provider is ${found.reason === "unknown-provider" ? "not available" : "not signed in"}.`);
+            return;
+        }
+        // The UI's "working" line (web-ui design §8.1): on for every turn that runs, off however it ends.
+        d.store.publishEvent({ type: "typing", conversationId, agentId, on: true });
+        const abort = new AbortController();
+        if (!aborts.has(agentId))
+            aborts.set(agentId, new Set());
+        aborts.get(agentId).add(abort);
+        if (!running.has(agentId))
+            running.set(agentId, new Map());
+        const here = running.get(agentId);
+        here.set(conversationId, (here.get(conversationId) ?? 0) + 1);
+        if (here.get(conversationId) === 1)
+            publishStatus(agentId); // working, or working in one more conversation
+        try {
+            await d.containers?.ensure(agentId); // recreates a missing or outdated container before the turn (02.4)
+            // The profile goes into the system instructions (spec 02.3). A session made under another profile is not resumed, so an
+            // edited or removed instruction can never linger in an old conversation; the memory block carries continuity instead.
+            const system = profileFrame(agent.name, agent.profile);
+            const hash = system ? frameHash(system) : "";
+            const saved = d.sessions.get(agentId, conversationId);
+            const prior = saved && saved.profileHash === hash ? saved : undefined;
+            const block = tainted ? "" : buildMemoryBlock(d.memory, { agentId, conversationId, prompt: unseen.map((m) => m.text).join("\n"), sessionIsNew: prior === undefined });
+            const prompt = buildTurnPrompt({ note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked }), memoryBlock: block, messages: unseen });
+            let usedTools = false;
+            const ownerOnly = kind === "owner-dm" && !tainted && unseen.length > 0 && unseen.every((m) => m.senderRole === "owner" && !m.tainted);
+            const ctx = { agentId, conversationId, tainted, ownerOnly };
+            const turnGate = gate.begin(ctx);
+            const inner = d.toolsFor?.(ctx);
+            const handler = inner ? turnGate.wrap(inner) : undefined;
+            let text = "";
+            // Live activity for the owner (web-ui design §8.3): one item per tool call, started and ended; the summary never holds output.
+            const turnKey = globalThis.crypto.randomUUID().slice(0, 8);
+            let itemN = 0;
+            let completed = false;
+            let streamItem;
+            const openItems = new Set();
+            const startItem = (name, args) => {
+                const id = `${turnKey}-${++itemN}`;
+                openItems.add(id);
+                d.store.publishEvent({ type: "activity", conversationId, agentId, item: { id, tool: toolLabel(name), summary: activitySummary(name, args), startedAt: d.clock.now().toISOString() } });
+                return id;
+            };
+            const endItem = (id, ok) => {
+                if (id === undefined || !openItems.delete(id))
+                    return;
+                d.store.publishEvent({ type: "activity", conversationId, agentId, update: { id, ok, endedAt: d.clock.now().toISOString() } });
+            };
+            try {
+                const turn = found.provider.runTurn({
+                    agentId, sessionRef: prior?.ref, prompt, model: agent.model, signal: abort.signal, ...(system ? { system } : {}),
+                    ...(handler ? {
+                        onToolCall: async (n, a) => {
+                            usedTools = true;
+                            const id = startItem(n, a);
+                            try {
+                                const r = await handler(n, a);
+                                endItem(id, true);
+                                return r;
+                            }
+                            catch (e) {
+                                endItem(id, false);
+                                throw e;
+                            }
+                        },
+                    } : {}),
+                });
+                // Read the stream until it ends or the owner presses Stop; on Stop the provider's stream is closed, which ends its request.
+                const it = turn[Symbol.asyncIterator]();
+                const stopped = new Promise((r) => abort.signal.addEventListener("abort", () => r("stopped"), { once: true }));
+                for (;;) {
+                    const next = await Promise.race([it.next(), stopped]);
+                    if (next === "stopped") {
+                        Promise.resolve(it.return?.()).catch(() => { });
+                        break;
+                    }
+                    if (next.done)
+                        break;
+                    const ev = next.value;
+                    // The provider's own tools (files, shell) are reported in the stream with no end: each one ends when the next event comes.
+                    if (ev.type !== "usage") {
+                        endItem(streamItem, true);
+                        streamItem = undefined;
+                    }
+                    if (ev.type === "text")
+                        text += ev.text;
+                    else if (ev.type === "tool") {
+                        usedTools = true;
+                        if (!isPlatformToolEvent(ev.name))
+                            streamItem = startItem(ev.name);
+                    }
+                }
+                if (!abort.signal.aborted) {
+                    d.sessions.put(agentId, conversationId, await turn.session, false, hash);
+                    completed = true;
+                }
+            }
+            finally {
+                turnGate.end();
+                for (const id of [...openItems])
+                    endItem(id, completed); // stopped or failed: whatever is still open ends, not ok
+            }
+            if (abort.signal.aborted)
+                return; // cancelled: post nothing, keep the messages unseen
+            d.delivery.advance(agentId, conversationId, unseen[unseen.length - 1].seq); // only after a successful turn: nothing is lost
+            d.memory.touch(agentId, conversationId, d.clock.now()); // "last looked at" moves only with the position, so a failed turn loses no 'meanwhile' lines
+            const out = replyToPost(text, { asked, usedTools });
+            if (out)
+                post(agentId, conversationId, out, tainted, agent);
+        }
+        finally {
+            d.store.publishEvent({ type: "typing", conversationId, agentId, on: false });
+            aborts.get(agentId)?.delete(abort);
+            const where = running.get(agentId);
+            const left = (where?.get(conversationId) ?? 1) - 1;
+            if (left > 0)
+                where?.set(conversationId, left);
+            else {
+                where?.delete(conversationId);
+                if (where && where.size === 0)
+                    running.delete(agentId);
+                publishStatus(agentId); // idle, or working in one conversation fewer
+            }
+        }
+    }
+    const scheduler = createScheduler(runTurn, (e, agentId, conversationId) => {
+        d.onError?.(e);
+        const agent = d.store.agent(agentId);
+        if (agent)
+            notice(conversationId, `${agent.name} could not answer. Send the message again or try later.`);
+    });
+    function post(agentId, conversationId, text, tainted, agent = d.store.agent(agentId)) {
+        if (!agent)
+            return false;
+        // A message written while handling tainted input is itself tainted, in this turn or any other turn of the agent (spec 04.5).
+        const r = d.store.append({ conversationId, senderId: agent.id, senderName: agent.name, senderRole: "agent", text, tainted: tainted || agentTainted(agentId) });
+        if (r.status !== "created")
+            return false;
+        onMessage(conversationId, { senderId: agent.id, senderRole: "agent", text });
+        return true;
+    }
+    function onMessage(conversationId, m) {
+        const kind = d.delivery.kind(conversationId);
+        if (!kind || m.senderRole === "system")
+            return;
+        if (m.senderRole === "agent") {
+            const limit = LOOP_LIMITS[kind];
+            if (d.delivery.trailingAgentRun(conversationId) >= limit) {
+                notice(conversationId, `Automatic replies are paused after ${limit} agent messages in a row. They resume when a person posts.`);
+                return;
+            }
+        }
+        const members = d.delivery.members(conversationId);
+        const { woken, asked } = wakeTargets({ ...m }, members);
+        for (const id of woken)
+            scheduler.wake(id, conversationId, asked.has(id) || (kind === "owner-dm" && m.senderRole === "owner"));
+    }
+    return {
+        stop(agentId) {
+            scheduler.cancel(agentId);
+            const live = [...(aborts.get(agentId) ?? [])];
+            for (const a of live)
+                a.abort();
+            d.audit.record({ kind: "agent.stopped", agentId, detail: live.length > 0 ? `cancelled ${live.length} turn(s)` : "nothing was running" }, d.clock.now());
+            return live.length > 0;
+        },
+        status: (agentId) => (running.has(agentId) ? "working" : "idle"),
+        workingIn,
+        onMessage,
+        post(agentId, conversationId, text, tainted = false) {
+            if (!d.delivery.members(conversationId).some((a) => a.id === agentId))
+                return false;
+            return post(agentId, conversationId, text, tainted);
+        },
+        idle: () => scheduler.idle(),
+    };
+}

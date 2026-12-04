@@ -1,0 +1,49 @@
+import { resolve } from "node:path";
+import { createClaudeProvider } from "./adapters/claude-provider.js";
+import { openFileCredentials } from "./adapters/file-credentials.js";
+import { createDockerRuntime } from "./adapters/docker-runtime.js";
+import { createAgentContainers } from "./domain/agent-containers.js";
+import { createProviderRegistry } from "./domain/provider-registry.js";
+import { startServer } from "./adapters/http/server.js";
+const env = process.env;
+const dataDir = resolve(env["ORCIE_DATA_DIR"] ?? ".data/local");
+const workspaceId = env["ORCIE_WORKSPACE"] ?? "default";
+// ORCIE_AGENT_IMAGE turns on real agents: one container per agent on the Docker CLI, the Claude provider with the
+// owner's subscription token. Without it the server keeps the fake provider (no Docker, no token), as CI does.
+const image = env["ORCIE_AGENT_IMAGE"];
+let real;
+if (image) {
+    const credentials = openFileCredentials(dataDir, workspaceId);
+    const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+    const gid = typeof process.getgid === "function" ? process.getgid() : undefined;
+    if (uid === 0 || gid === 0) {
+        console.error("orcie: refusing to start agent containers as root. Run the server as a normal user (no sudo): agent containers run as the server's own user.");
+        process.exit(1);
+    }
+    const runtime = createDockerRuntime({ workspaceId });
+    const containers = createAgentContainers({
+        runtime, credentials, image, dataDir,
+        ...(uid !== undefined && gid !== undefined ? { user: `${uid}:${gid}` } : {}),
+    });
+    const providers = createProviderRegistry();
+    providers.register(createClaudeProvider({ runtime, credentials, agentToken: containers.token }));
+    real = { providers, containers };
+}
+const server = await startServer({
+    port: Number(env["ORCIE_PORT"] ?? 8088),
+    host: env["ORCIE_HOST"] ?? "127.0.0.1",
+    workspaceId,
+    dataDir,
+    ...(real ?? {}),
+    // ORCIE_HR=1 (set by `orcie up`): the platform starts with its HR agent, on Claude in Docker mode and on the fake provider otherwise (D33).
+    // Docker mode starts with HR only (lead's decision); the owner hires everyone else through HR or the form.
+    ...(env["ORCIE_HR"] === "1" ? { hrProviderId: real ? "claude" : "fake", ...(real ? { hrModel: env["ORCIE_MODEL"] ?? "sonnet" } : {}) } : {}),
+    ...(env["ORCIE_WEB_DIR"] ? { webDir: resolve(env["ORCIE_WEB_DIR"]) } : {}),
+    testLogin: env["ORCIE_TEST_LOGIN"] === "1",
+    publicMode: env["ORCIE_PUBLIC_MODE"] === "1",
+});
+console.log(`orcie listening on ${server.url}`);
+console.log(`Open this one-time sign-in link in your browser (valid for 10 minutes, works once, this machine only):\n${server.newSignInLink()}`);
+const stop = () => void server.stop().then(() => process.exit(0));
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);

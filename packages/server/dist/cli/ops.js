@@ -1,0 +1,294 @@
+// The operator commands (spec 09.1): setup, up, down, status, provider. All side effects go through `Deps`, so the flows are
+// tested with fakes and the real wiring in orcie.ts stays thin. Nothing here uses sudo or deletes anything.
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+export const DEFAULT_PORT = 8088;
+export const DEFAULT_IMAGE = "orcie-agent:1";
+const settingsFile = (d) => join(d.dataDir, "settings.json");
+const pidFile = (d) => join(d.dataDir, "server.pid");
+export const logFile = (d) => join(d.dataDir, "server.log");
+const url = (port) => `http://127.0.0.1:${port}`;
+export function readSettings(d) {
+    try {
+        const j = JSON.parse(readFileSync(settingsFile(d), "utf8"));
+        if (j.version === 1 && Number.isInteger(j.port) && (j.mode === "docker" || j.mode === "fake") && typeof j.image === "string" && typeof j.model === "string")
+            return j;
+    }
+    catch { /* none yet, or unreadable: treat as not set up */ }
+    return undefined;
+}
+function writeSettings(d, s) {
+    mkdirSync(d.dataDir, { recursive: true, mode: 0o700 });
+    writeFileSync(settingsFile(d), JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
+}
+const readPid = (d) => {
+    try {
+        const n = Number(readFileSync(pidFile(d), "utf8").trim());
+        return Number.isInteger(n) && n > 0 ? n : undefined;
+    }
+    catch {
+        return undefined;
+    }
+};
+export const validPort = (n) => Number.isInteger(n) && n >= 1024 && n <= 65535;
+export async function checkPrerequisites(d, mode) {
+    const major = Number(d.nodeVersion.replace(/^v/, "").split(".")[0]);
+    const out = [{ name: "Node.js 22 or newer", ok: major >= 22, detail: d.nodeVersion, fix: "Install Node.js 22 or newer from nodejs.org (or your version manager) and open a new terminal.", required: true }];
+    const probe = async (name, cmd, args, fix, required) => {
+        const r = await d.run(cmd, args).catch(() => ({ code: 127, stdout: "", stderr: "" }));
+        out.push({ name, ok: r.code === 0, detail: r.code === 0 ? r.stdout.trim().split("\n")[0] ?? "" : "not found or not running", fix, required });
+    };
+    await probe("git", "git", ["--version"], "Install git (macOS: `xcode-select --install`; Linux: your package manager).", false);
+    if (mode === "docker") {
+        await probe("container runtime (Docker, running)", "docker", ["version", "--format", "{{.Server.Version}}"], "Install Docker (Docker Desktop, or Docker Engine on Linux) and start it, then run setup again. Setup does not install it for you.", true);
+        await probe("Claude command-line tool", "claude", ["--version"], "Install it with `npm install -g @anthropic-ai/claude-code`, then run setup again.", true);
+    }
+    return out;
+}
+export async function status(d) {
+    const s = readSettings(d);
+    const providers = d.credentials.list("provider");
+    if (!s)
+        return { setUp: false, running: false, providers };
+    const pid = readPid(d);
+    const health = await d.get(`${url(s.port)}/api/health`);
+    const running = health?.status === 200 && pid !== undefined && d.alive(pid);
+    let version, build;
+    if (running) {
+        const token = (() => { try {
+            return readFileSync(join(d.dataDir, "service-token"), "utf8").trim();
+        }
+        catch {
+            return "";
+        } })();
+        const st = await d.get(`${url(s.port)}/api/status`, token ? { authorization: `Bearer ${token}` } : {});
+        const b = st?.status === 200 ? st.body : undefined;
+        version = b?.version;
+        build = b?.build;
+    }
+    return { setUp: true, running, ...(running && pid !== undefined ? { pid } : {}), port: s.port, ...(running ? { url: url(s.port) } : {}), mode: s.mode, ...(version ? { version } : {}), ...(build ? { build } : {}), providers };
+}
+export async function printStatus(d) {
+    const st = await status(d);
+    if (!st.setUp) {
+        d.log(`Not set up yet in ${d.dataDir}. Run \`./orcie setup\`.`);
+        return 1;
+    }
+    d.log(`Data:      ${d.dataDir}`);
+    d.log(`Stack:     ${st.running ? "running" : "stopped"}${st.pid ? ` (pid ${st.pid})` : ""}`);
+    d.log(`Address:   ${st.url ?? `http://127.0.0.1:${st.port} (not running)`}`);
+    d.log(`Mode:      ${st.mode === "fake" ? "fake provider (no Docker, no AI account)" : "real agents in containers"}`);
+    if (st.version)
+        d.log(`Release:   ${st.version}${st.build ? ` (${st.build})` : ""}`);
+    d.log(`Providers: ${st.providers.length ? st.providers.join(", ") : "none signed in"}`);
+    return st.running ? 0 : 1;
+}
+// ---------------------------------------------------------------- up and down
+/** Starts the server in the background from this checkout and waits until it answers. Idempotent. */
+export async function up(d) {
+    const s = readSettings(d);
+    if (!s) {
+        d.log("Not set up yet. Run `./orcie setup` first.");
+        return 1;
+    }
+    if ((await status(d)).running) {
+        d.log(`Already running at ${url(s.port)}`);
+        return 0;
+    }
+    if (s.mode === "docker" && (await d.credentials.get("provider", "claude")) === undefined) {
+        d.log("Claude is not signed in. Run `./orcie setup` (or `./orcie provider signin claude`).");
+        return 1;
+    }
+    if (!(await d.portFree(s.port))) {
+        d.log(`Port ${s.port} is in use by something else. Run \`./orcie setup\` to choose another port.`);
+        return 1;
+    }
+    if (!existsSync(join(d.root, "packages/server/dist/main.js"))) {
+        d.log("The server is not built. Run `./orcie setup`.");
+        return 1;
+    }
+    mkdirSync(d.dataDir, { recursive: true, mode: 0o700 });
+    // Only these settings reach the server (an allow-list, spec 09.1).
+    const env = {
+        ORCIE_PORT: String(s.port), ORCIE_HOST: "127.0.0.1", ORCIE_DATA_DIR: d.dataDir, ORCIE_WORKSPACE: d.workspaceId,
+        ORCIE_WEB_DIR: join(d.root, "apps/web/dist"), ORCIE_MODEL: s.model, ORCIE_HR: "1", ...(s.mode === "docker" ? { ORCIE_AGENT_IMAGE: s.image } : {}),
+    };
+    const pid = d.spawnServer(env);
+    writeFileSync(pidFile(d), `${pid}\n`, { mode: 0o600 });
+    for (let i = 0; i < 100; i++) {
+        if ((await d.get(`${url(s.port)}/api/health`))?.status === 200) {
+            d.log(`Running at ${url(s.port)}`);
+            return 0;
+        }
+        if (!d.alive(pid)) {
+            d.log(`The server stopped right after starting. See ${logFile(d)}`);
+            rmSync(pidFile(d), { force: true });
+            return 1;
+        }
+        await d.sleep(300);
+    }
+    d.log(`The server did not answer in time. See ${logFile(d)}`);
+    return 1;
+}
+/**
+ * Stops the server (letting it finish: SIGTERM, then SIGKILL after the grace period) and this workspace's agent containers.
+ * Says which data folder and port it acted on, and exits 1 when nothing was running there (D34), so a `down`
+ * aimed at the wrong folder never looks like success.
+ */
+export async function down(d, graceMs = 15_000) {
+    const s = readSettings(d);
+    const where = `${d.dataDir}${s ? `, port ${s.port}` : ""}`;
+    const pid = readPid(d);
+    const serverRan = pid !== undefined && d.alive(pid);
+    if (serverRan) {
+        d.signal(pid, "SIGTERM");
+        let waited = 0;
+        while (d.alive(pid) && waited < graceMs) {
+            await d.sleep(200);
+            waited += 200;
+        }
+        if (d.alive(pid)) {
+            d.signal(pid, "SIGKILL");
+            d.log("The server did not stop in time and was killed.");
+        }
+    }
+    rmSync(pidFile(d), { force: true });
+    let stopped = 0;
+    if (s?.mode === "docker")
+        stopped = await d.runtime.stopAll().catch(() => 0);
+    if (!serverRan && stopped === 0) {
+        d.log(`Nothing was running for ${where}.`);
+        return 1;
+    }
+    d.log(`Stopped (${where}).${stopped ? ` ${stopped} agent container${stopped === 1 ? "" : "s"} stopped; their storage is kept.` : ""}`);
+    return 0;
+}
+// ---------------------------------------------------------------- setup
+/** Idempotent and safe to re-run: checks prerequisites, signs in, asks for the port, builds, starts, prints the address. */
+export async function setup(d, flags = {}) {
+    const prior = readSettings(d);
+    const mode = flags.fake === true ? "fake" : flags.fake === false ? "docker" : (prior?.mode ?? "docker"); // a re-run keeps the earlier choice unless told otherwise
+    d.log(mode === "fake" ? "Setup (fake mode: no Docker, no AI account; for trying things out and CI)." : "Setup: this checks your machine, signs you in to your AI provider, builds the agent image and starts Orcie.");
+    d.log("Nothing is installed with sudo and nothing is deleted.\n");
+    const checks = await checkPrerequisites(d, mode);
+    for (const c of checks)
+        d.log(`${c.ok ? "ok     " : c.required ? "MISSING" : "missing"} ${c.name}${c.ok && c.detail ? ` (${c.detail})` : ""}`);
+    const blocked = checks.filter((c) => !c.ok && c.required);
+    if (blocked.length) {
+        d.log("");
+        for (const c of blocked)
+            d.log(`${c.name}: ${c.fix}`);
+        return 1;
+    }
+    // Port: a default is offered, a busy port is refused. Always loopback; there is no way to pick another address.
+    const current = prior ? (await status(d)).running : false;
+    let port = flags.port ?? prior?.port ?? DEFAULT_PORT;
+    for (let tries = 0;; tries++) {
+        if (!flags.port || tries > 0)
+            port = Number(await d.ask("Local web port (the interface is only reachable from this machine)", String(port)));
+        if (!validPort(port)) {
+            d.log("Choose a port from 1024 to 65535.");
+        }
+        else if (!(current && port === prior?.port) && !(await d.portFree(port))) {
+            d.log(`Port ${port} is already in use. Choose another.`);
+        }
+        else
+            break;
+        if (tries >= 4) {
+            d.log("No usable port chosen.");
+            return 1;
+        }
+    }
+    if (mode === "docker") {
+        const have = d.credentials.get("provider", "claude") !== undefined;
+        if (!have || (!flags.yes && await d.confirm("Claude is already signed in. Sign in again?", false))) {
+            d.log("\nSigning in to Claude. Follow the instructions of the Claude tool below (it uses your own subscription).");
+            try {
+                await d.signInClaude();
+            }
+            catch (e) {
+                d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
+            }
+        }
+        if (d.credentials.get("provider", "claude") === undefined) {
+            d.log("Setup needs at least one AI provider signed in. Run setup again when you are ready.");
+            return 1;
+        }
+    }
+    d.log("\nBuilding (this can take a few minutes the first time)...");
+    for (const w of d.prebuilt ? [] : ["@orcie/contract", "@orcie/web", "@orcie/server", ...(mode === "docker" ? ["@orcie/agent"] : [])]) {
+        const r = await d.run("npm", ["run", "build", "-w", w], { cwd: d.root });
+        if (r.code !== 0) {
+            d.log(`Build failed for ${w}:\n${r.stderr.trim().split("\n").slice(-8).join("\n")}`);
+            return 1;
+        }
+    }
+    if (mode === "docker") {
+        const r = await d.run("docker", ["build", "-f", "packages/agent/Dockerfile", "-t", DEFAULT_IMAGE, "."], { cwd: d.root, inherit: true });
+        if (r.code !== 0) {
+            d.log("Building the agent image failed (see above).");
+            return 1;
+        }
+    }
+    writeSettings(d, { version: 1, port, mode, image: prior?.image ?? DEFAULT_IMAGE, model: prior?.model ?? "sonnet" });
+    const code = await up(d);
+    if (code !== 0)
+        return code;
+    const link = await signInLink(d);
+    d.log(`\nOrcie is running: ${url(port)}`);
+    if (link)
+        d.log(`Sign in with this one-time link (works once, within 10 minutes, on this machine only):\n${link}`);
+    d.log("Later: `./orcie status`, `./orcie down`, `./orcie up`, `./orcie signin`.");
+    return 0;
+}
+/** A fresh one-time sign-in link from the running server (the service token never leaves this machine). */
+export async function signInLink(d) {
+    const s = readSettings(d);
+    if (!s)
+        return undefined;
+    let token = "";
+    try {
+        token = readFileSync(join(d.dataDir, "service-token"), "utf8").trim();
+    }
+    catch {
+        return undefined;
+    }
+    const r = await d.post(`${url(s.port)}/api/local-signin/new`, { authorization: `Bearer ${token}` });
+    const link = r?.status === 200 ? r.body.link : undefined;
+    return typeof link === "string" ? link : undefined;
+}
+// ---------------------------------------------------------------- providers
+export async function providerCommand(d, args) {
+    const [sub, name] = args.filter((a) => !a.startsWith("--"));
+    if (sub === "list" || sub === undefined) {
+        const have = d.credentials.list("provider");
+        d.log(have.length ? `Signed in: ${have.join(", ")}` : "No provider is signed in.");
+        return 0;
+    }
+    if (name !== "claude") {
+        d.log("Known provider: claude.");
+        return 1;
+    }
+    if (sub === "signin") {
+        try {
+            await d.signInClaude(args.includes("--paste"));
+        }
+        catch (e) {
+            d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
+            return 1;
+        }
+        d.log("Claude is signed in.");
+        return 0;
+    }
+    if (sub === "remove") {
+        if (!(await d.confirm("Remove the Claude login? Agents on Claude will stop answering until you sign in again.", false))) {
+            d.log("Nothing changed.");
+            return 0;
+        }
+        d.credentials.remove("provider", "claude");
+        d.log("Removed.");
+        return 0;
+    }
+    d.log("Usage: provider list | provider signin claude [--paste] | provider remove claude");
+    return 1;
+}

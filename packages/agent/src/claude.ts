@@ -1,0 +1,110 @@
+import { spawn } from "node:child_process";
+
+/** One line of the agent service's turn stream (newline-delimited JSON). */
+export type TurnLine =
+  | { type: "toolcall"; id: string; name: string; args: unknown }
+  | { type: "session"; id: string }
+  | { type: "text"; text: string }
+  | { type: "tool"; name: string; summary: string }
+  | { type: "usage"; inputTokens: number; outputTokens: number }
+  | { type: "error"; message: string };
+
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._\-[\]]{0,63}$/;
+const SESSION = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+
+export const validModel = (m: unknown): m is string => typeof m === "string" && MODEL.test(m);
+export const validSession = (s: unknown): s is string => typeof s === "string" && SESSION.test(s);
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+/** Maps one line of the Claude CLI's stream-json output to turn lines. Unknown shapes give nothing. */
+export function parseClaudeLine(line: string): TurnLine[] {
+  let j: unknown;
+  try { j = JSON.parse(line); } catch { return []; }
+  if (!isObj(j)) return [];
+  const out: TurnLine[] = [];
+  if (j["type"] === "system" && j["subtype"] === "init" && validSession(j["session_id"])) out.push({ type: "session", id: j["session_id"] });
+  else if (j["type"] === "assistant" && isObj(j["message"]) && Array.isArray(j["message"]["content"])) {
+    for (const b of j["message"]["content"] as unknown[]) {
+      if (!isObj(b)) continue;
+      if (b["type"] === "text" && typeof b["text"] === "string" && b["text"] !== "") out.push({ type: "text", text: b["text"] });
+      else if (b["type"] === "tool_use" && typeof b["name"] === "string") out.push({ type: "tool", name: b["name"], summary: "" });
+    }
+  } else if (j["type"] === "result") {
+    if (validSession(j["session_id"])) out.push({ type: "session", id: j["session_id"] });
+    if (isObj(j["usage"])) out.push({ type: "usage", inputTokens: num(j["usage"]["input_tokens"]), outputTokens: num(j["usage"]["output_tokens"]) });
+    if (j["is_error"] === true) out.push({ type: "error", message: typeof j["result"] === "string" ? j["result"].slice(0, 500) : "turn failed" });
+  }
+  return out;
+}
+
+/**
+ * Tools an agent may use in a headless turn (D29, default deny): the built-in file and shell tools it needs inside its own
+ * container, plus the platform's MCP tools by exact name. Anything else is refused. Never a bypass or skip-permissions flag.
+ */
+export const ALLOWED_TOOLS: readonly string[] = [
+  "Read", "Write", "Edit", "Glob", "Grep", "Bash",
+  "mcp__orcie__remember", "mcp__orcie__recall", "mcp__orcie__read_room", "mcp__orcie__send_message",
+  // HR only: the server refuses them for any other agent and outside an owner-only turn (spec 02.3).
+  "mcp__orcie__hire_agent", "mcp__orcie__create_room",
+];
+
+/** How the MCP tool process reaches this service during one turn (loopback inside the container, a per-turn token). */
+export interface ToolAccess { url: string; token: string }
+export interface RunInput { prompt: string; model: string; sessionId?: string | undefined; tools?: ToolAccess | undefined; system?: string | undefined }
+
+/** The framed profile from the platform (spec 02.3): text only, bounded, no NUL. */
+export const SYSTEM_MAX = 8000;
+export const validSystem = (s: unknown): s is string => typeof s === "string" && s.length > 0 && s.length <= SYSTEM_MAX && !s.includes("\u0000");
+export type Runner = (input: RunInput, signal: AbortSignal) => AsyncIterable<TurnLine>;
+
+/** The environment the CLI gets: its own subscription token only. API keys and everything else are dropped. */
+export function claudeEnv(src: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const k of ["PATH", "HOME", "LANG", "TERM", "CLAUDE_CODE_OAUTH_TOKEN"]) if (src[k] !== undefined) env[k] = src[k];
+  return env;
+}
+
+export const MCP_SERVER_PATH = "/app/dist/mcp.js";
+
+export function claudeArgs(input: RunInput): string[] {
+  if (!validModel(input.model)) throw new Error("invalid model");
+  if (input.sessionId !== undefined && !validSession(input.sessionId)) throw new Error("invalid session");
+  // The prompt goes through stdin, never argv. Headless runs cannot ask for permission, so the tools are an explicit allowlist (D29).
+  return ["-p", "--output-format", "stream-json", "--verbose", "--allowedTools", ALLOWED_TOOLS.join(","), "--model", input.model,
+    ...(input.sessionId ? ["--resume", input.sessionId] : []),
+    // Appended on every call, resumed ones too, so the current profile always applies. argv without a shell: no quoting issues.
+    ...(input.system !== undefined ? (validSystem(input.system) ? ["--append-system-prompt", input.system] : (() => { throw new Error("invalid system text"); })()) : []),
+    ...(input.tools ? ["--mcp-config", JSON.stringify({ mcpServers: { orcie: { command: "node", args: [MCP_SERVER_PATH], env: { ORCIE_TOOL_URL: input.tools.url, ORCIE_TURN_TOKEN: input.tools.token } } } })] : [])];
+}
+
+export function createClaudeRunner(opts: { bin?: string; cwd?: string; env?: NodeJS.ProcessEnv } = {}): Runner {
+  return async function* (input, signal) {
+    const child = spawn(opts.bin ?? "claude", claudeArgs(input), { cwd: opts.cwd, env: claudeEnv(opts.env ?? process.env), stdio: ["pipe", "pipe", "pipe"] });
+    const kill = () => child.kill("SIGTERM");
+    signal.addEventListener("abort", kill, { once: true });
+    child.stdin.end(input.prompt);
+    let stderr = "";
+    child.stderr.on("data", (d: Buffer) => { stderr = (stderr + d.toString()).slice(-2000); });
+    const exited = new Promise<number>((res) => child.on("close", (c) => res(c ?? 1)));
+    let buf = "";
+    let failed = false;
+    try {
+      for await (const chunk of child.stdout) {
+        buf += (chunk as Buffer).toString();
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+          for (const l of parseClaudeLine(line)) { if (l.type === "error") failed = true; yield l; }
+        }
+      }
+      if (buf.trim()) for (const l of parseClaudeLine(buf)) { if (l.type === "error") failed = true; yield l; }
+      const code = await exited;
+      if (code !== 0 && !failed && !signal.aborted) yield { type: "error", message: `claude exited with code ${code}${stderr ? `: ${stderr.trim().split("\n").pop()}` : ""}` };
+    } finally {
+      signal.removeEventListener("abort", kill);
+      kill();
+    }
+  };
+}

@@ -1,0 +1,89 @@
+import type { ContainerRuntime, CredentialStore } from "../ports.js";
+export interface Settings {
+    readonly version: 1;
+    readonly port: number;
+    /** "docker": real agents in containers on the Claude provider. "fake": the scripted provider, no Docker, no token (CI, trial runs). */
+    readonly mode: "docker" | "fake";
+    readonly image: string;
+    readonly model: string;
+}
+export interface Deps {
+    /** The checkout this stack runs from; the server always starts from here, whatever the shell's folder is. */
+    readonly root: string;
+    /** An installed release package: already built, so setup builds only the agent image. */
+    readonly prebuilt?: boolean;
+    readonly dataDir: string;
+    readonly workspaceId: string;
+    readonly log: (line: string) => void;
+    readonly ask: (question: string, fallback: string) => Promise<string>;
+    readonly confirm: (question: string, fallback: boolean) => Promise<boolean>;
+    readonly run: (cmd: string, args: readonly string[], opts?: {
+        cwd?: string;
+        inherit?: boolean;
+    }) => Promise<{
+        code: number;
+        stdout: string;
+        stderr: string;
+    }>;
+    readonly portFree: (port: number) => Promise<boolean>;
+    readonly get: (url: string, headers?: Record<string, string>) => Promise<{
+        status: number;
+        body: unknown;
+    } | undefined>;
+    readonly post: (url: string, headers?: Record<string, string>) => Promise<{
+        status: number;
+        body: unknown;
+    } | undefined>;
+    readonly spawnServer: (env: Record<string, string>) => number;
+    readonly alive: (pid: number) => boolean;
+    readonly signal: (pid: number, sig: "SIGTERM" | "SIGKILL") => void;
+    readonly sleep: (ms: number) => Promise<void>;
+    readonly nodeVersion: string;
+    readonly credentials: CredentialStore;
+    readonly runtime: ContainerRuntime;
+    /** `paste`: skip the Claude tool and ask for the token directly. */
+    readonly signInClaude: (paste?: boolean) => Promise<void>;
+}
+export declare const DEFAULT_PORT = 8088;
+export declare const DEFAULT_IMAGE = "orcie-agent:1";
+export declare const logFile: (d: Deps) => string;
+export declare function readSettings(d: Deps): Settings | undefined;
+export declare const validPort: (n: number) => boolean;
+export interface Check {
+    readonly name: string;
+    readonly ok: boolean;
+    readonly detail: string;
+    readonly fix: string;
+    readonly required: boolean;
+}
+export declare function checkPrerequisites(d: Deps, mode: "docker" | "fake"): Promise<Check[]>;
+export interface Status {
+    readonly setUp: boolean;
+    readonly running: boolean;
+    readonly pid?: number;
+    readonly port?: number;
+    readonly url?: string;
+    readonly mode?: "docker" | "fake";
+    readonly version?: string;
+    readonly build?: string;
+    readonly providers: string[];
+}
+export declare function status(d: Deps): Promise<Status>;
+export declare function printStatus(d: Deps): Promise<number>;
+/** Starts the server in the background from this checkout and waits until it answers. Idempotent. */
+export declare function up(d: Deps): Promise<number>;
+/**
+ * Stops the server (letting it finish: SIGTERM, then SIGKILL after the grace period) and this workspace's agent containers.
+ * Says which data folder and port it acted on, and exits 1 when nothing was running there (D34), so a `down`
+ * aimed at the wrong folder never looks like success.
+ */
+export declare function down(d: Deps, graceMs?: number): Promise<number>;
+/** Idempotent and safe to re-run: checks prerequisites, signs in, asks for the port, builds, starts, prints the address. */
+export declare function setup(d: Deps, flags?: {
+    fake?: boolean;
+    yes?: boolean;
+    port?: number;
+}): Promise<number>;
+/** A fresh one-time sign-in link from the running server (the service token never leaves this machine). */
+export declare function signInLink(d: Deps): Promise<string | undefined>;
+export declare function providerCommand(d: Deps, args: readonly string[]): Promise<number>;

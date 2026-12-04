@@ -1,0 +1,38 @@
+import { createRequire } from "node:module";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
+export function openSqliteSessions(dataDir, workspaceId) {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const db = new DatabaseSync(join(dataDir, "orcie.db"));
+    db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS sessions (
+      workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+      provider_id TEXT NOT NULL, session_ref TEXT NOT NULL, taint_fresh INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (workspace_id, agent_id, conversation_id));
+  `);
+    // The profile frame a session was made under (spec 02.3); sessions from before profiles had none.
+    if (!db.prepare("PRAGMA table_info(sessions)").all().some((c) => c.name === "profile_hash"))
+        db.exec("ALTER TABLE sessions ADD COLUMN profile_hash TEXT NOT NULL DEFAULT ''");
+    return {
+        get(agentId, conversationId) {
+            const r = db.prepare("SELECT provider_id, session_ref, taint_fresh, profile_hash FROM sessions WHERE workspace_id=? AND agent_id=? AND conversation_id=?")
+                .get(workspaceId, agentId, conversationId);
+            return r && { ref: { providerId: r.provider_id, value: r.session_ref }, taintFresh: r.taint_fresh === 1, profileHash: r.profile_hash };
+        },
+        put(agentId, conversationId, ref, taintFresh, profileHash = "") {
+            db.prepare(`INSERT INTO sessions (workspace_id, agent_id, conversation_id, provider_id, session_ref, taint_fresh, profile_hash) VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT (workspace_id, agent_id, conversation_id) DO UPDATE SET provider_id=excluded.provider_id, session_ref=excluded.session_ref, taint_fresh=excluded.taint_fresh, profile_hash=excluded.profile_hash`)
+                .run(workspaceId, agentId, conversationId, ref.providerId, ref.value, taintFresh ? 1 : 0, profileHash);
+        },
+        end(agentId, conversationId) {
+            db.prepare("DELETE FROM sessions WHERE workspace_id=? AND agent_id=? AND conversation_id=?").run(workspaceId, agentId, conversationId);
+        },
+        endForProvider(providerId) {
+            return Number(db.prepare("DELETE FROM sessions WHERE workspace_id=? AND provider_id=?").run(workspaceId, providerId).changes);
+        },
+        close: () => db.close(),
+    };
+}

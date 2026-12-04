@@ -1,0 +1,77 @@
+/** The text of the last "#<seq> <author>: <text>" line of a turn prompt (indented continuation lines belong to it), else the prompt. */
+export function lastMessageText(prompt) {
+    const ms = [...prompt.matchAll(/^#\d+ [^:\n]*: ([\s\S]*?)(?=\n#\d+ [^:\n]*: |$)/gm)];
+    const last = ms[ms.length - 1];
+    return last ? last[1].replace(/\n {4}\| /g, "\n") : prompt;
+}
+/** Scripted provider for CI: no Docker, no token. Replies "echo: <prompt>" and numbers its sessions. */
+export class FakeProvider {
+    id;
+    login = "ok";
+    turns = [];
+    /** Test control surface (served over HTTP only with the test flag): scripted replies and a gate for the next turn. */
+    scripted = [];
+    gate;
+    waiting;
+    n = 0;
+    script(replies) { this.scripted.push(...replies); }
+    blockNext() {
+        if (this.gate)
+            return;
+        let open;
+        this.gate = { promise: new Promise((r) => (open = r)), open };
+    }
+    holds = [];
+    release() { this.gate?.open(); this.waiting?.open(); this.waiting = undefined; for (const h of this.holds.splice(0))
+        h(); }
+    reset() { this.turns.length = 0; this.scripted = []; this.release(); }
+    constructor(id = "fake") {
+        this.id = id;
+    }
+    async signIn() { this.login = "ok"; }
+    async checkLogin() { return this.login; }
+    runTurn(input) {
+        const session = input.sessionRef ?? { providerId: this.id, value: `fake-session-${++this.n}` };
+        const toolResults = [];
+        this.turns.push({ ...input, sessionOut: session.value, toolResults });
+        const next = this.scripted.shift();
+        const reply = typeof next === "string" ? next : next?.text ?? `echo: ${lastMessageText(input.prompt)}`;
+        const calls = typeof next === "object" ? next.tools : [];
+        const gate = this.gate;
+        this.gate = undefined; // only the next turn waits
+        if (gate)
+            this.waiting = gate;
+        const events = [
+            { type: "text", text: reply },
+            { type: "usage", inputTokens: input.prompt.length, outputTokens: input.prompt.length + 6 },
+        ];
+        const holds = this.holds;
+        return {
+            session: Promise.resolve(session),
+            async *[Symbol.asyncIterator]() {
+                if (gate)
+                    await gate.promise;
+                // Scripted tool calls go through the same handler a real provider would use, so the platform's checks apply.
+                for (const c of calls) {
+                    if (c.hold) {
+                        yield { type: "tool", name: c.name, summary: "" };
+                        await new Promise((r) => holds.push(r));
+                        toolResults.push({ name: c.name, ok: true, out: "held, then released" });
+                        continue;
+                    }
+                    if (!input.onToolCall) {
+                        toolResults.push({ name: c.name, ok: false, out: "no tools in this turn" });
+                        continue;
+                    }
+                    try {
+                        toolResults.push({ name: c.name, ok: true, out: String(await input.onToolCall(c.name, c.args)) });
+                    }
+                    catch (e) {
+                        toolResults.push({ name: c.name, ok: false, out: e instanceof Error ? e.message : "error" });
+                    }
+                }
+                yield* events;
+            },
+        };
+    }
+}

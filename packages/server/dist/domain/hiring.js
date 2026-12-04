@@ -1,0 +1,59 @@
+import { agentNameKey, parseCreateAgent, parseCreateRoom } from "./agents.js";
+/** Spec 02.3: a cap on total agents and on hires per hour. Both are configurable defaults (00.4.9). */
+export const HIRE_CAPS = { maxAgents: 40, perHour: 10, perTurn: 3 };
+/** Why a hire must be refused now, or undefined. Shared by HR's tool and the web route. */
+export function checkHireCaps(store, now, caps = HIRE_CAPS) {
+    return hireCapHit(store, now, caps)?.reason;
+}
+/** Which cap a hire hits now: "total" (the workspace is full) or "rate" (too many this hour). */
+export function hireCapHit(store, now, caps = HIRE_CAPS) {
+    if (store.agents().length >= caps.maxAgents)
+        return { cap: "total", reason: `this workspace can have at most ${caps.maxAgents} agents` };
+    if (store.agentsCreatedSince(new Date(now.getTime() - 3600_000)) >= caps.perHour)
+        return { cap: "rate", reason: `at most ${caps.perHour} agents can be hired per hour; try again later` };
+    return undefined;
+}
+export function createHiring(d) {
+    const refuse = (ctx, name, reason) => {
+        d.audit.record({ kind: "hr.refused", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `${name}: ${reason}` }, d.clock.now());
+        throw new Error(reason);
+    };
+    const perTurn = new WeakMap(); // each turn has its own context object
+    return {
+        call(ctx, name, args) {
+            const caller = d.store.agent(ctx.agentId);
+            if (caller?.role !== "hr")
+                return refuse(ctx, name, "only the HR agent can do that");
+            if (ctx.conversationId !== caller.dmId || ctx.ownerOnly !== true)
+                return refuse(ctx, name, "only for a request in the owner's own message in HR's direct message");
+            if (name === "hire_agent") {
+                // Same closed body and bounds as POST /api/agents; the provider defaults to HR's own.
+                const raw = typeof args === "object" && args !== null && !Array.isArray(args) ? { providerId: caller.providerId, ...args } : args;
+                const parsed = parseCreateAgent(raw, d.providerIds(), d.host);
+                if (!parsed.ok)
+                    return refuse(ctx, name, parsed.error);
+                if (d.store.agents().some((a) => agentNameKey(a.name) === agentNameKey(parsed.value.name)))
+                    return refuse(ctx, name, "an agent with that name exists");
+                const capped = checkHireCaps(d.store, d.clock.now(), d.caps);
+                if (capped)
+                    return refuse(ctx, name, capped);
+                const maxPerTurn = d.caps?.perTurn ?? HIRE_CAPS.perTurn;
+                if ((perTurn.get(ctx) ?? 0) >= maxPerTurn)
+                    return refuse(ctx, name, `at most ${maxPerTurn} hires in one turn`);
+                perTurn.set(ctx, (perTurn.get(ctx) ?? 0) + 1);
+                const a = d.store.createAgent({ name: parsed.value.name, providerId: parsed.value.providerId, model: parsed.value.model ?? caller.model, ...(parsed.value.resources ?? {}), ...(parsed.value.profile ? { profile: parsed.value.profile } : {}) });
+                d.audit.record({ kind: "hr.hired", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `hired ${a.id}` }, d.clock.now());
+                d.started?.(a.id);
+                return `hired ${a.name} (id ${a.id}, ${a.cpus} CPU, ${a.memoryMb} MB); the owner can talk to it in its direct message ${a.dmId}`;
+            }
+            const parsed = parseCreateRoom(args);
+            if (!parsed.ok)
+                return refuse(ctx, name, parsed.error);
+            const room = d.store.createRoom(parsed.value);
+            if (room === "no-agent")
+                return refuse(ctx, name, "an agent in agentIds does not exist");
+            d.audit.record({ kind: "hr.room_created", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `created ${room.id}` }, d.clock.now());
+            return `created room ${room.title} (id ${room.id})`;
+        },
+    };
+}
