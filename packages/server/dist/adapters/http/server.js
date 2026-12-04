@@ -20,7 +20,7 @@ import { canSend, OWNER_VIEWER } from "../../domain/stream-filter.js";
 import { createProviderRegistry } from "../../domain/provider-registry.js";
 import { parsePostBody } from "../../domain/messages.js";
 import { cpus, totalmem } from "node:os";
-import { agentNameKey, parseAddMember, parseCreateAgent, parseCreateRoom, parseUpdateAgent } from "../../domain/agents.js";
+import { agentNameKey, parseAddMember, parseCreateAgent, parseCreateRoom, parseUpdateAgent, parseUpdateRoom } from "../../domain/agents.js";
 import { createToolHandlers } from "../../domain/agent-tools.js";
 import { createHiring, hireCapHit } from "../../domain/hiring.js";
 import { createRouter } from "../../domain/conversation-router.js";
@@ -172,6 +172,8 @@ export async function startServer(opts) {
     const toolsFor = createToolHandlers(memory, clock, (agentId, conversationId, text, tainted) => router.post(agentId, conversationId, text, tainted), hiring);
     // An agent as the API shows it: its live status from the router and the time of its last reply.
     const agentView = (a) => agentViewOf(a, router.status(a.id), store.lastReplyAt(a.id), router.workingIn(a.id));
+    /** A system line in a room (member joined or left): stored and streamed, wakes nobody, not unread. */
+    const roomLine = (roomId, text) => { store.append({ conversationId: roomId, senderId: "system", senderName: "System", senderRole: "system", text }); };
     const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
     const registry = createRouteRegistry();
     for (const p of M1_ROUTES)
@@ -882,6 +884,8 @@ export async function startServer(opts) {
                     const parsed = parsePostBody(body.value);
                     if (!parsed.ok)
                         return send(res, 400, { error: parsed.error });
+                    if (store.conversation(id)?.archived)
+                        return send(res, 409, { error: "this room is archived", code: "archived" });
                     const r = store.append({
                         conversationId: id, senderId: "owner", senderName: "Owner", senderRole: "owner",
                         text: parsed.value.text, clientMessageId: parsed.value.clientMessageId,
@@ -906,6 +910,18 @@ export async function startServer(opts) {
                     return send(res, 200, { providers: list });
                 }
                 case "GET /api/agents": return send(res, 200, { agents: store.agents().map(agentView) });
+                case "GET /api/audit": {
+                    const p = url.searchParams;
+                    const num = (k) => (p.has(k) ? (/^[0-9]{1,15}$/.test(p.get(k)) ? Number(p.get(k)) : NaN) : undefined);
+                    const limit = num("limit"), before = num("before"), kind = p.get("kind") ?? undefined;
+                    if (Number.isNaN(limit) || (limit !== undefined && (limit < 1 || limit > 500)))
+                        return send(res, 400, { error: "limit must be 1 to 500" });
+                    if (Number.isNaN(before))
+                        return send(res, 400, { error: "before must be an entry id" });
+                    if (kind !== undefined && !/^[a-z0-9_]+(\.[a-z0-9_]+)*\.?$/.test(kind))
+                        return send(res, 400, { error: "kind is not a valid kind" });
+                    return send(res, 200, { entries: audit.page({ limit: limit ?? 100, ...(before !== undefined ? { before } : {}), ...(kind !== undefined ? { kind } : {}) }) });
+                }
                 case "POST /api/agents": {
                     const body = await readJson(req);
                     if (!body.ok)
@@ -1044,8 +1060,43 @@ export async function startServer(opts) {
                     const parsed = parseAddMember(body.value);
                     if (!parsed.ok)
                         return send(res, 400, { error: parsed.error });
+                    const wasMember = store.conversation(id)?.memberIds.includes(parsed.value.agentId) ?? false;
                     const r = store.addRoomMember(id, parsed.value.agentId);
-                    return r === "ok" ? send(res, 200, store.conversation(id)) : notFound(res);
+                    if (r !== "ok")
+                        return notFound(res);
+                    if (!wasMember) {
+                        audit.record({ kind: "room.member_added", agentId: parsed.value.agentId, detail: id }, clock.now());
+                        roomLine(id, `${store.agent(parsed.value.agentId)?.name ?? parsed.value.agentId} joined the room.`);
+                    }
+                    return send(res, 200, store.conversation(id));
+                }
+                case "PATCH /api/rooms/:id": {
+                    const body = await readJson(req);
+                    if (!body.ok)
+                        return send(res, body.status, { error: "bad_body" });
+                    const parsed = parseUpdateRoom(body.value);
+                    if (!parsed.ok)
+                        return send(res, 400, { error: parsed.error });
+                    const room = store.updateRoom(id, parsed.value);
+                    if (!room)
+                        return notFound(res);
+                    audit.record({ kind: "room.updated", detail: `${id}: ${Object.keys(parsed.value).sort().join(", ")}` }, clock.now());
+                    return send(res, 200, room);
+                }
+                case "DELETE /api/rooms/:id/members/:agentId": {
+                    const agentId = hit.params["agentId"] ?? "";
+                    if (!isValidId(agentId))
+                        return notFound(res);
+                    const r = store.removeRoomMember(id, agentId);
+                    if (r === "no-room")
+                        return notFound(res);
+                    if (r === "not-member")
+                        return send(res, 404, { error: "not a member of this room", code: "not_a_member" });
+                    sessionStore.end(agentId, id); // it loses that room's session; a turn still running there cannot post (router checks membership)
+                    audit.record({ kind: "room.member_removed", agentId, detail: id }, clock.now());
+                    roomLine(id, `${store.agent(agentId)?.name ?? agentId} left the room.`);
+                    res.writeHead(204).end();
+                    return;
                 }
                 default: return send(res, 501, { error: "not_implemented" }); // search and files come later
             }

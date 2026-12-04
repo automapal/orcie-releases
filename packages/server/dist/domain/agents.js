@@ -83,16 +83,37 @@ export function parseUpdateAgent(raw) {
         return p;
     return { ok: true, value: { ...(p ? { profile: p.value } : {}), ...(org ? { org } : {}), ...(o["web"] !== undefined ? { web: o["web"] } : {}) } };
 }
+const badTitle = (title) => typeof title !== "string" || title.trim().length < 1 || title.length > ROOM_TITLE_MAX || CONTROL_CHARS.test(title);
+const TITLE_ERROR = "title must be 1 to 60 characters, without line breaks or control characters";
+const isReplyMode = (v) => v === "parallel" || v === "sequential";
 export function parseCreateRoom(raw) {
-    const o = closedObject(raw, ["title", "agentIds"]);
+    const o = closedObject(raw, ["title", "agentIds", "replyMode"]);
     if (typeof o === "string")
         return { ok: false, error: o };
-    const { title, agentIds } = o;
-    if (typeof title !== "string" || title.trim().length < 1 || title.length > ROOM_TITLE_MAX || CONTROL_CHARS.test(title))
-        return { ok: false, error: "title must be 1 to 60 characters, without line breaks or control characters" };
+    const { title, agentIds, replyMode } = o;
+    if (badTitle(title))
+        return { ok: false, error: TITLE_ERROR };
     if (!Array.isArray(agentIds) || agentIds.length > 50 || !agentIds.every(isValidId))
         return { ok: false, error: "agentIds must be a list of ids" };
-    return { ok: true, value: { title, agentIds: agentIds } };
+    if (replyMode !== undefined && !isReplyMode(replyMode))
+        return { ok: false, error: 'replyMode must be "parallel" or "sequential"' };
+    return { ok: true, value: { title: title, agentIds: agentIds, ...(replyMode !== undefined ? { replyMode } : {}) } };
+}
+/** PATCH /api/rooms/:id: closed body with at least one field. */
+export function parseUpdateRoom(raw) {
+    const o = closedObject(raw, ["title", "replyMode", "archived"]);
+    if (typeof o === "string")
+        return { ok: false, error: o };
+    const { title, replyMode, archived } = o;
+    if (title === undefined && replyMode === undefined && archived === undefined)
+        return { ok: false, error: "give at least one of title, replyMode, archived" };
+    if (title !== undefined && badTitle(title))
+        return { ok: false, error: TITLE_ERROR };
+    if (replyMode !== undefined && !isReplyMode(replyMode))
+        return { ok: false, error: 'replyMode must be "parallel" or "sequential"' };
+    if (archived !== undefined && typeof archived !== "boolean")
+        return { ok: false, error: "archived must be true or false" };
+    return { ok: true, value: { ...(title !== undefined ? { title: title } : {}), ...(replyMode !== undefined ? { replyMode } : {}), ...(archived !== undefined ? { archived } : {}) } };
 }
 export function parseAddMember(raw) {
     const o = closedObject(raw, ["agentId"]);

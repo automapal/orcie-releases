@@ -1,4 +1,4 @@
-import type { AgentOrg, AgentProfile, ConversationView, MessageView, ThreadSummary, StreamEvent } from "@orcie/contract";
+import type { AuditEntry, AgentOrg, AgentProfile, ConversationView, ReplyMode, MessageView, ThreadSummary, StreamEvent } from "@orcie/contract";
 export interface NewMessage {
     readonly conversationId: string;
     readonly senderId: string;
@@ -71,7 +71,16 @@ export interface Store {
     createRoom(input: {
         title: string;
         agentIds: readonly string[];
+        replyMode?: ReplyMode;
     }): ConversationView | "no-agent";
+    /** PATCH /api/rooms/:id (U2). Undefined when there is no such room (DMs are not rooms). */
+    updateRoom(roomId: string, patch: {
+        title?: string;
+        replyMode?: ReplyMode;
+        archived?: boolean;
+    }): ConversationView | undefined;
+    /** The agent leaves the room; its messages stay. */
+    removeRoomMember(roomId: string, agentId: string): "ok" | "no-room" | "not-member";
     addRoomMember(roomId: string, agentId: string): "ok" | "no-room" | "no-agent";
     conversations(): ConversationView[];
     conversation(id: string): ConversationView | undefined;
@@ -290,11 +299,13 @@ export interface DeliveredMessage {
 export interface DeliveryStore {
     kind(conversationId: string): "owner-dm" | "room" | "agent-pair" | undefined;
     title(conversationId: string): string | undefined;
-    /** Agent members: a room's members, or the one agent of an owner DM. */
+    /** Agent members in member order: a room's members (none while it is archived), or the one agent of an owner DM. */
     members(conversationId: string): Array<{
         id: string;
         name: string;
     }>;
+    /** "sequential" only for a room set so (U2); everything else answers in parallel. */
+    replyMode(conversationId: string): ReplyMode;
     /** Last message number the agent has seen in the conversation (0 if none). */
     position(agentId: string, conversationId: string): number;
     /** Moves the position forward, never back. */
@@ -320,4 +331,10 @@ export interface AuditLog {
     recent(limit: number): Array<AuditEvent & {
         at: string;
     }>;
+    /** GET /api/audit (U11): newest first; `before` is an entry id; `kind` is an exact kind or a prefix ending in ".". */
+    page(q: {
+        limit: number;
+        before?: number;
+        kind?: string;
+    }): AuditEntry[];
 }
