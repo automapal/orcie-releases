@@ -1,4 +1,11 @@
 import type { ContainerRuntime } from "../ports.js";
+/** Starts a long-running docker command with stdin and stdout as streams (the live view); injectable for tests. */
+export type Spawn = (argv: readonly string[]) => {
+    stdin: NodeJS.WritableStream;
+    stdout: NodeJS.ReadableStream;
+    kill(): void;
+    on(ev: "exit", fn: () => void): void;
+};
 export type Exec = (argv: readonly string[], input?: string, timeoutMs?: number) => Promise<{
     code: number;
     stdout: string;
@@ -18,4 +25,5 @@ export declare const BROWSER_LABEL = "com.automapal.orcie.browser";
 export declare function createDockerRuntime(opts: {
     workspaceId: string;
     exec?: Exec;
+    spawn?: Spawn;
 }): ContainerRuntime;

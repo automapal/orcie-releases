@@ -2,6 +2,12 @@ import { GATED } from "./agent-tools.js";
 /** Defaults for the tool-call budget (D32; spec 00 rule 9: every number is a default, not a constant of the design). */
 export const TOOL_LIMITS = { perTurn: 30, inFlight: 4, rememberPerTurn: 10, perAgentPerMinute: 60, timeoutMs: 10_000, maxArgBytes: 64 * 1024 };
 /**
+ * Tools that wait for the owner (agent-browser B4): request_browser_help waits up to BROWSER_HELP_WAIT_S for the hand-back, under
+ * the agent service's own 120 s limit for a tool call. Every other tool keeps TOOL_LIMITS.timeoutMs.
+ */
+export const BROWSER_HELP_WAIT_S = 100;
+const TOOL_TIMEOUTS = { request_browser_help: (BROWSER_HELP_WAIT_S + 10) * 1000 };
+/**
  * Budget for tool calls (D32). Per turn: at most 30 calls, 4 in flight, 10 remember calls. Per agent: 60 calls a minute across
  * all its turns. Each call times out after 10 s. A call beyond a limit, or arriving after its turn ended, gets an error and an
  * audit record; a refused call does not count against the budget twice.
@@ -56,7 +62,7 @@ export function createToolGate(deps) {
                     try {
                         return await Promise.race([
                             inner(name, args),
-                            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("tool timed out")), L.timeoutMs); }),
+                            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("tool timed out")), TOOL_TIMEOUTS[name] ?? L.timeoutMs); }),
                         ]);
                     }
                     finally {

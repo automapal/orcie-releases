@@ -1,8 +1,9 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn as nodeSpawn } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isValidId } from "@orcie/contract";
+const cliSpawn = (argv) => nodeSpawn("docker", [...argv], { stdio: ["pipe", "pipe", "ignore"] });
 /** Runs the Docker-compatible CLI without a shell: arguments are an array, never a string. `input` goes to its stdin. */
 export const cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resolve) => {
     const child = execFile(bin, [...argv], { maxBuffer: 32 * 1024 * 1024, ...(timeoutMs ? { timeout: timeoutMs } : {}) }, (err, stdout, stderr) => {
@@ -299,6 +300,31 @@ export function createDockerRuntime(opts) {
         async stopBrowser(agentId) {
             if ((await lookup(agentId, "-browser")).kind === "ours")
                 await exec(["stop", `${nameOf(agentId)}-browser`]);
+        },
+        async browserLive(agentId) {
+            const l = await lookup(agentId, "-browser");
+            if (l.kind !== "ours" || l.j.State?.Running !== true)
+                return undefined;
+            const p = (opts.spawn ?? cliSpawn)(["exec", "-i", `${nameOf(agentId)}-browser`, "node", "/app/src/vncpipe.mjs"]);
+            let ended = false;
+            const ends = [];
+            const end = () => { if (ended)
+                return; ended = true; for (const f of ends)
+                f(); };
+            p.on("exit", end);
+            p.stdout.on("end", end);
+            p.stdin.on("error", end);
+            return {
+                write: (d) => { if (!ended)
+                    p.stdin.write(d); },
+                onData: (fn) => { p.stdout.on("data", (d) => fn(d)); },
+                onEnd: (fn) => { ends.push(fn); },
+                close: () => { try {
+                    p.stdin.end();
+                    p.kill();
+                }
+                catch { /* gone */ } end(); },
+            };
         },
         async browserControl(agentId, command, timeoutMs = 20_000) {
             if ((await lookup(agentId, "-browser")).kind !== "ours")

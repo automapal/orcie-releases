@@ -1,5 +1,5 @@
 import { BROWSER_AVAILABLE } from "../../browser-flag.js";
-import { browserStateOf, screenshotOf } from "../../domain/browser-state.js";
+import { browserStateOf, createBrowserHelp, screenshotOf } from "../../domain/browser-state.js";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -29,7 +29,9 @@ import { loadPeerIdentity } from "../peer-identity.js";
 import { createPeerLink } from "../peer-link.js";
 import { allowedExternalHost, startExternalApi } from "./external-api.js";
 import { checkLimitsBody, effectiveLimits, nextReset, overLimit, utcDay } from "../../domain/budget.js";
-import { BROWSER_LIMITS } from "@orcie/contract";
+import { BROWSER_LIMITS, BROWSER_LIVE_REPLACED } from "@orcie/contract";
+import { acceptUpgrade, refuseUpgrade } from "./ws.js";
+import { RfbClientFilter } from "../../domain/rfb-filter.js";
 import { AGENT_MODELS, WEB_MEMORY_MB, AGENT_NAME_PATTERN, PROFILE_LIMITS, EXTERNAL_BASE, EXTERNAL_LIMITS, PEER_LIMITS } from "@orcie/contract";
 import { agentNameKey, isReservedAgentName, parseAddMember, parseCreateAgent, parseCreateRoom, parseUpdateAgent, parseUpdateRoom } from "../../domain/agents.js";
 import { createToolHandlers } from "../../domain/agent-tools.js";
@@ -241,7 +243,17 @@ export async function startServer(opts) {
             pending.add(p);
         },
     });
-    const toolsFor = createToolHandlers(memory, clock, (agentId, conversationId, text, tainted) => router.post(agentId, conversationId, text, tainted), hiring, reminders);
+    // B4: request_browser_help. Refused in a tainted turn (GATED) and for an agent without its browser. The first call marks help
+    // pending in the sidecar and tells the owner in the turn's conversation; every call then waits up to BROWSER_HELP_WAIT_S for
+    // the owner to hand back. If the owner has not, the agent is told to call again (the owner is not told twice).
+    const browserHelp = createBrowserHelp({
+        hasBrowser: (agentId) => browserAvailable && !!opts.containers && store.agent(agentId)?.browser === true,
+        control: (agentId, cmd, ms) => opts.containers.browserControl(agentId, cmd, ms).catch(() => undefined),
+        tellOwner: (agentId, conversationId, text) => { router.post(agentId, conversationId, text, false); },
+        audit: (agentId) => audit.record({ kind: "browser.help", agentId, detail: "" }, clock.now()),
+        noteState: (agentId, st) => noteBrowserState(agentId, st),
+    });
+    const toolsFor = createToolHandlers(memory, clock, (agentId, conversationId, text, tainted) => router.post(agentId, conversationId, text, tainted), hiring, reminders, browserHelp);
     // An agent as the API shows it: its live status from the router and the time of its last reply.
     const agentView = (a) => {
         const level = control.autonomy(a.id);
@@ -319,8 +331,26 @@ export async function startServer(opts) {
     streamCheck.unref();
     // Owner stream `browser` events (B3): each browser's state, polled about every 2 s while any stream is open, sent on change.
     const lastBrowser = new Map();
+    /** Who holds each browser, as last read from its sidecar; the live view lets input through only for "owner". */
+    const browserHolder = new Map();
+    /**
+     * Controlling or watching a browser (take, release, type, restart, screenshot, live) needs 2FA set up and passed, whether or not
+     * the gate requires it yet (QA on ca26f1b): the browser is signed in to the owner's sites. The one check for routes and upgrade.
+     */
+    /** Records the holder; when control leaves the owner, every open view lets go of the keys and buttons it let through. */
+    const setHolder = (agentId, holder) => {
+        const was = browserHolder.get(agentId);
+        browserHolder.set(agentId, holder);
+        if (was === "owner" && holder !== "owner")
+            for (const v of liveViews.values())
+                if (v.agentId === agentId)
+                    v.releaseKeys();
+    };
+    const browserTwoFactorOk = (s) => !!s && s.passed === true && twofa.enrolled();
+    const BROWSER_2FA = { error: "turn on two-step sign-in to control the browser", code: "2fa_required" };
     const noteBrowserState = (agentId, st) => {
         const { running: _running, ...state } = st;
+        setHolder(agentId, state.holder);
         const j = JSON.stringify(state);
         if (lastBrowser.get(agentId) === j)
             return;
@@ -338,11 +368,14 @@ export async function startServer(opts) {
                     lastBrowser.delete(a.id);
                     continue;
                 }
-                const st = browserStateOf(await opts.containers.browserControl(a.id, { cmd: "state" }, 5000).catch(() => undefined));
-                if (st)
-                    noteBrowserState(a.id, st);
+                try {
+                    const st = browserStateOf(await opts.containers.browserControl(a.id, { cmd: "state" }, 5000).catch(() => undefined));
+                    if (st)
+                        noteBrowserState(a.id, st);
+                }
+                catch { /* a bad answer from one sidecar skips that agent only */ }
             }
-        })().finally(() => { browserPolling = false; });
+        })().catch((e) => { console.error("browser state check failed:", e instanceof Error ? e.message : "unknown error"); }).finally(() => { browserPolling = false; });
     }, 2000);
     browserPoll.unref();
     const webRoot = opts.webDir && existsSync(opts.webDir) ? realpathSync(opts.webDir) : undefined;
@@ -531,6 +564,8 @@ export async function startServer(opts) {
         const now = clock.now().getTime();
         sessions.add(hash(sid), { csrf, created: now, last: now, passed, personId, publicId: randomBytes(16).toString("base64url") }, MAX_SESSIONS);
     };
+    /** The owner's open live browser views (B3), by session key and agent id. */
+    const liveViews = new Map();
     /** Ends sign-ins and cuts their live streams at once (spec 04 section 1: within 5 seconds; this is immediate). */
     const cutStreams = (keys) => {
         for (const k of keys)
@@ -538,6 +573,10 @@ export async function startServer(opts) {
                 r.end();
                 r.destroy();
             }
+        // ...and the live browser views of those sign-ins (B3).
+        for (const [vk, v] of liveViews)
+            if (keys.includes(vk.slice(0, vk.indexOf("\u0000"))))
+                v.ws.close(1008);
     };
     const mintSignInLink = () => {
         const now = clock.now().getTime();
@@ -1003,8 +1042,10 @@ export async function startServer(opts) {
                 }
                 case "POST /api/session/logout": {
                     const t = cookieToken(req);
-                    if (t)
+                    if (t) {
                         sessions.delete(hash(t));
+                        cutStreams([hash(t)]);
+                    } // its streams and live views end now, not at the next check
                     res.setHeader("Set-Cookie", `${SID}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
                     return send(res, 204);
                 }
@@ -1447,6 +1488,7 @@ export async function startServer(opts) {
                 }
                 // The owner's view of an agent's browser (agent-browser B3). Owner only (route policy), behind the 2FA gate when 2FA is on,
                 // writes with CSRF; every write is audited. The sidecar's answers are untrusted and pass browserStateOf / screenshotOf.
+                case "GET /api/agents/:id/browser/live": return send(res, 426, { error: "the live view is a WebSocket" });
                 case "GET /api/agents/:id/browser":
                 case "POST /api/agents/:id/browser/take":
                 case "POST /api/agents/:id/browser/release":
@@ -1467,6 +1509,8 @@ export async function startServer(opts) {
                         return notFound(res);
                     if (!browserAvailable || !a.browser || !opts.containers)
                         return send(res, 409, { error: "this agent has no browser on", code: "browser_off" });
+                    if (key !== "GET /api/agents/:id/browser" && !browserTwoFactorOk(session))
+                        return send(res, 403, BROWSER_2FA);
                     const ctl = (cmd, ms) => opts.containers.browserControl(a.id, cmd, ms).catch(() => undefined);
                     const down = () => send(res, 503, { error: "the agent's browser isn't answering", code: "browser_down" });
                     const viewNow = async () => {
@@ -1699,6 +1743,86 @@ export async function startServer(opts) {
                 send(res, 500, { error: "internal" });
         }
     });
+    // The owner's live view of an agent's browser (B3): a WebSocket relaying raw RFB to the sidecar's VNC socket over
+    // `docker exec`. The server is the only access control (VNC has no password): same host and exact Origin, the owner's
+    // session past the 2FA gate, the browser available and on. The page's bytes pass RfbClientFilter, which drops key, pointer
+    // and clipboard messages unless the owner holds control. One view per agent per session; a newer one closes the older
+    // (BROWSER_LIVE_REPLACED). The view ends when the session ends, the browser goes off or the sidecar's stream ends.
+    server.on("upgrade", (req, sock, head) => {
+        void (async () => {
+            const target = req.url ?? "";
+            const hostHeader = req.headers.host ?? "";
+            if (!LOCAL_HOSTNAMES.has(hostHeader.replace(/:\d+$/, "")))
+                return refuseUpgrade(sock, 421);
+            const m = /^\/api\/agents\/([^/?#]+)\/browser\/live$/.exec(target);
+            if (!m || !isValidId(m[1]))
+                return refuseUpgrade(sock, 404);
+            if (req.headers.origin !== `http://${hostHeader}`)
+                return refuseUpgrade(sock, 403);
+            const session = sessionOf(req);
+            if (!session)
+                return refuseUpgrade(sock, 401);
+            if (session.person.role !== "owner")
+                return refuseUpgrade(sock, 404);
+            if (!session.passed && twofa.required())
+                return refuseUpgrade(sock, 403);
+            const a = store.agent(m[1]);
+            if (!a || a.providerId === EXTERNAL_PROVIDER)
+                return refuseUpgrade(sock, 404);
+            if (!browserAvailable || !a.browser || !opts.containers)
+                return refuseUpgrade(sock, 409);
+            if (!browserTwoFactorOk(session))
+                return refuseUpgrade(sock, 403);
+            const st = browserStateOf(await opts.containers.browserControl(a.id, { cmd: "state" }, 5000).catch(() => undefined));
+            if (st)
+                noteBrowserState(a.id, st);
+            const pipe = await opts.containers.browserLive(a.id).catch(() => undefined);
+            if (!pipe)
+                return refuseUpgrade(sock, 503);
+            const ws = acceptUpgrade(req.headers, sock, head, "binary");
+            if (!ws)
+                return pipe.close();
+            const viewKey = `${session.key}\u0000${a.id}`;
+            liveViews.get(viewKey)?.ws.close(BROWSER_LIVE_REPLACED);
+            const filter = new RfbClientFilter(() => browserHolder.get(a.id) === "owner");
+            let checking = false;
+            const check = setInterval(() => {
+                if (checking)
+                    return;
+                checking = true;
+                void (async () => {
+                    const s = sessions.get(session.key), p = s ? people.get(s.personId) : undefined, now = store.agent(a.id);
+                    if (!s || !p || p.state === "disabled" || !now?.browser)
+                        return ws.close(1008);
+                    const fresh = browserStateOf(await opts.containers.browserControl(a.id, { cmd: "state" }, 5000).catch(() => undefined));
+                    if (fresh)
+                        noteBrowserState(a.id, fresh);
+                    else
+                        setHolder(a.id, "agent"); // no answer: fail closed, input is dropped until the sidecar says otherwise
+                })().catch(() => { setHolder(a.id, "agent"); }).finally(() => { checking = false; });
+            }, 1500);
+            check.unref();
+            const releaseKeys = () => { const r = filter.releaseAll(); if (r.length)
+                pipe.write(r); };
+            // A view closing mid-press (tab closed, crash) lets go too.
+            const stop = () => { clearInterval(check); releaseKeys(); pipe.close(); if (liveViews.get(viewKey)?.ws === ws)
+                liveViews.delete(viewKey); };
+            liveViews.set(viewKey, { ws, stop, agentId: a.id, releaseKeys });
+            ws.onClose = stop;
+            pipe.onEnd(() => ws.close(1011));
+            pipe.onData((d) => ws.send(d));
+            ws.onMessage = (d) => {
+                try {
+                    const out = filter.push(d);
+                    if (out.length)
+                        pipe.write(out);
+                }
+                catch {
+                    ws.close(1008);
+                }
+            };
+        })().catch(() => refuseUpgrade(sock, 500));
+    });
     await new Promise((ok, bad) => { server.once("error", bad); server.listen(opts.port, host, ok); });
     const addr = server.address();
     const urlHost = host === "::1" ? "[::1]" : host;
@@ -1729,6 +1853,11 @@ export async function startServer(opts) {
         async stop() {
             clearInterval(streamCheck);
             clearInterval(browserPoll);
+            for (const v of liveViews.values()) {
+                v.ws.close(1001);
+                v.stop();
+            }
+            ;
             clearInterval(reminderTimer);
             await peers?.stop();
             peerStore.close();

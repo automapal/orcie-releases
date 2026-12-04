@@ -20,6 +20,7 @@ export function createAgentContainers(opts) {
         catch (e) {
             console.error("browser stop failed:", e instanceof Error ? e.message : "unknown error");
         } },
+        async browserLive(agentId) { return opts.runtime.browserLive?.(agentId); },
         async browserControl(agentId, command, timeoutMs) { return opts.runtime.browserControl?.(agentId, command, timeoutMs); },
         storageDir: (agentId) => join(opts.dataDir, "agents", agentId),
         async recreate(agentId) {

@@ -8,6 +8,11 @@ export declare const TOOL_LIMITS: {
     readonly timeoutMs: 10000;
     readonly maxArgBytes: number;
 };
+/**
+ * Tools that wait for the owner (agent-browser B4): request_browser_help waits up to BROWSER_HELP_WAIT_S for the hand-back, under
+ * the agent service's own 120 s limit for a tool call. Every other tool keeps TOOL_LIMITS.timeoutMs.
+ */
+export declare const BROWSER_HELP_WAIT_S = 100;
 export type ToolLimits = {
     -readonly [K in keyof typeof TOOL_LIMITS]: number;
 };

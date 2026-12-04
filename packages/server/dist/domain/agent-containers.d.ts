@@ -13,6 +13,8 @@ export interface AgentContainers {
     useBrowser(browserFor: (agentId: string) => boolean): void;
     /** Stops the agent's browser only (pause): no live Chromium with logged-in sites while paused. The next turn's ensure starts it. */
     stopBrowser(agentId: string): Promise<void>;
+    /** A raw RFB stream to the agent's browser (live view); undefined when it has none running. */
+    browserLive(agentId: string): Promise<import("../ports.js").BrowserLiveStream | undefined>;
     /** One control command to the agent's browser sidecar; undefined when it has none. */
     browserControl(agentId: string, command: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown> | undefined>;
     /** Applies new limits to the agent's container now if it exists; a container not yet made gets them at its start (useLimits). */
