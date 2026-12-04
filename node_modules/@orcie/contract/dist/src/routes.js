@@ -71,11 +71,20 @@ export const M1_ROUTES = [
     { method: "GET", pattern: "/api/promises", access: "owner" },
     /** Autonomy and Pause all (U8, spec 06). */
     { method: "PUT", pattern: "/api/agents/:id/autonomy", access: "owner" },
+    /** Per-agent CPU and memory after hire (D33). */
+    { method: "PUT", pattern: "/api/agents/:id/resources", access: "owner" },
+    { method: "GET", pattern: "/api/resources", access: "owner" },
+    { method: "GET", pattern: "/api/models", access: "owner" },
     { method: "GET", pattern: "/api/pause", access: "owner" },
     { method: "POST", pattern: "/api/pause", access: "owner" },
     { method: "POST", pattern: "/api/resume", access: "owner" },
     /** The owner's audit log (U11), newest first. */
     { method: "GET", pattern: "/api/audit", access: "owner" },
+    /** Requests and approvals, Needs you (spec 05, U6): owner only. */
+    { method: "GET", pattern: "/api/requests", access: "owner" },
+    { method: "POST", pattern: "/api/requests/:id/answer", access: "owner" },
+    { method: "POST", pattern: "/api/requests/:id/snooze", access: "owner" },
+    { method: "POST", pattern: "/api/requests/:id/dismiss", access: "owner" },
     /** The activity feed (U11): agents' tool calls, newest first. */
     { method: "GET", pattern: "/api/activity", access: "owner" },
     { method: "POST", pattern: "/api/files", access: "owner" },

@@ -9,6 +9,16 @@ export interface AgentContainers {
         cpus: number;
         memoryMb: number;
     } | undefined): void;
+    /** Applies new limits to the agent's container now if it exists; a container not yet made gets them at its start (useLimits). */
+    setLimits(agentId: string, limits: {
+        cpus: number;
+        memoryMb: number;
+    }): Promise<void>;
+    /** The engine's CPUs and memory, if the runtime can tell. */
+    engine(): Promise<{
+        cpus: number;
+        memoryMb: number;
+    } | undefined>;
     /** Restart: removes the container and starts a new one on the current image. Storage is kept. */
     recreate(agentId: string): Promise<ContainerInfo>;
     /** Stops the container without removing it (before packing its storage); `ensure` starts it again. */

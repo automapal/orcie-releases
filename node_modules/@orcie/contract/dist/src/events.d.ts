@@ -1,4 +1,5 @@
 import type { ThreadSummary } from "./conversations.js";
+import type { RequestView } from "./requests.js";
 import type { UploadResponse } from "./index.js";
 export interface MessageView {
     readonly conversationId: string;
@@ -125,6 +126,12 @@ export type StreamEvent =
     readonly type: "pause";
     readonly paused: boolean;
     readonly since?: string;
+})
+/** A request was asked, answered, snoozed, woken, dismissed or expired (spec 05.5): its current view. Owner only. */
+ | (Base & {
+    readonly type: "request";
+    readonly request: RequestView;
+    readonly openCount: number;
 })
 /** The session was revoked or the person disabled; the server closes the stream next. */
  | (Base & {

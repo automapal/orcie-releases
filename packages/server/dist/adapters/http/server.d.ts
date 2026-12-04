@@ -1,5 +1,5 @@
 import { type IdentityProvider } from "../google-idp.js";
-import type { HostResources } from "../../domain/resources.js";
+import { type HostResources } from "../../domain/resources.js";
 import { type HireCaps } from "../../domain/hiring.js";
 import type { AgentContainers } from "../../domain/agent-containers.js";
 import type { Clock, CredentialStore, ProviderRegistry, Store } from "../../ports.js";

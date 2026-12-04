@@ -9,6 +9,50 @@ export interface AgentResources {
     readonly cpus: number;
     readonly memoryMb: number;
 }
+/** Models an agent may be switched to after hire (GET /api/models). Aliases the Claude CLI resolves to the current release. */
+export declare const AGENT_MODELS: readonly ["sonnet", "opus", "haiku"];
+/**
+ * PUT /api/agents/:id/resources, owner only, CSRF, 2FA-passed session (R; D33, D36 rule 4). Closed body with at least one of:
+ * `cpus` a whole number from 1 to the engine's CPUs; `memoryMb` a whole number of GB in MB (a multiple of 1024) from 1024 to
+ * three quarters of the engine's memory; `model` one of GET /api/models exactly. CPU and memory apply to the running container
+ * at once (docker update) and are kept for every later start; if docker update refuses (for example memory below what the
+ * agent is using), 503 limits_failed and nothing is stored or audited. A container not yet made gets them at its start. A model change applies from the agent's next turn. A real change is audited once (agent.resources,
+ * from -> to); a repeat is not. 400 bad_resources with the reason, 404 for an unknown or laid-off agent.
+ * Returns {agent, warning?}: the warning (not a refusal) when web access is on and memory is under 4 GB.
+ */
+export interface SetResourcesBody {
+    readonly cpus?: number;
+    readonly memoryMb?: number;
+    readonly model?: string;
+}
+export interface SetResourcesResult {
+    readonly agent: AgentView;
+    readonly warning?: string;
+}
+/** A one-click size in the Resources dialog. */
+export interface ResourcePreset {
+    readonly label: string;
+    readonly cpus: number;
+    readonly memoryMb: number;
+}
+/** GET /api/resources, owner only: the container engine's totals and what one agent may be given. */
+export interface ResourceHostView {
+    /** The engine's CPUs and memory (Docker Desktop's VM on a Mac, not the Mac itself). */
+    readonly cpus: number;
+    readonly memoryMb: number;
+    readonly cpusMin: number;
+    readonly cpusMax: number;
+    readonly memoryMinMb: number;
+    readonly memoryMaxMb: number;
+    /** Only presets that fit. */
+    readonly presets: readonly ResourcePreset[];
+}
+/** GET /api/models, owner only. */
+export interface ModelsView {
+    readonly models: readonly string[];
+}
+/** Web access wants this much memory; below it a change gets a warning. */
+export declare const WEB_MEMORY_MB = 4096;
 export interface AgentView {
     readonly id: string;
     readonly name: string;

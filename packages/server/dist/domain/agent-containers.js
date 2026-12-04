@@ -29,6 +29,17 @@ export function createAgentContainers(opts) {
             if ((await opts.runtime.inspect(agentId)).state === "running")
                 throw new Error("the agent's container is still running");
         },
+        async engine() { try {
+            return await opts.runtime.engine?.();
+        }
+        catch {
+            return undefined;
+        } },
+        async setLimits(agentId, l) {
+            if ((await opts.runtime.inspect(agentId)).state === "missing")
+                return;
+            await opts.runtime.setLimits(agentId, l);
+        },
         async retire(agentId) {
             await opts.runtime.remove(agentId);
             opts.credentials.remove("agent", agentId);

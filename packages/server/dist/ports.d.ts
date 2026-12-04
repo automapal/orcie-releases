@@ -62,6 +62,12 @@ export interface Store {
     }): AgentRow;
     /** Sets the given profile fields and web; the others stay. Undefined for an unknown or retired agent. */
     updateProfile(agentId: string, profile: Partial<AgentProfile>, web?: boolean, org?: Partial<AgentOrg>): AgentRow | undefined;
+    /** Sets CPU and memory (checked by the caller). Undefined for an unknown or retired agent. */
+    setResources(agentId: string, r: {
+        cpus: number;
+        memoryMb: number;
+        model: string;
+    }): AgentRow | undefined;
     /** Lay-off (spec 02.4): the agent is a member of nothing and is woken nowhere; its rows and history stay. False if unknown or already retired. */
     retire(agentId: string): boolean;
     /** Creates the HR agent (id "hr", DM "dm-hr") once; later calls return it unchanged. */
@@ -281,6 +287,11 @@ export interface ContainerRuntime {
         cpus: number;
         memoryMb: number;
     }): Promise<void>;
+    /** The engine's CPUs and memory (Docker Desktop's VM on a Mac); undefined if it cannot be read. */
+    engine?(): Promise<{
+        cpus: number;
+        memoryMb: number;
+    } | undefined>;
     logs(agentId: string, tail: number): Promise<string>;
     exec(agentId: string, argv: readonly string[]): Promise<{
         code: number;

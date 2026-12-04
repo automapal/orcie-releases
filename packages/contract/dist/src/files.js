@@ -1,0 +1,31 @@
+export const FILE_LIMITS = {
+    maxBytes: 25 * 1024 * 1024, nameMax: 120, attachmentsPerMessage: 10,
+    /** share_file bytes per agent per UTC day; over it: 429 file_quota. Every quota refusal is audited as file.refused, with
+     *  the limit's name (agentBytesPerDay, agentTotalBytes or instanceBytes) in the detail. */
+    agentBytesPerDay: 200 * 1024 * 1024,
+    /** All files agents shared, together; over it: 507 agent_disk_quota, so the owner always keeps room for uploads. */
+    agentTotalBytes: 4 * 1024 * 1024 * 1024,
+    /** All stored files of the instance, owner uploads included; over it: 507 disk_quota. */
+    instanceBytes: 5 * 1024 * 1024 * 1024,
+};
+/** Shown inline (as an image) only when the bytes are one of these; everything else, SVG included, always downloads. */
+export const INLINE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/**
+ * Attaching: PostMessageBody.attachmentIds (owner only, at most 10). Each id must be an upload of this same conversation that is
+ * not yet attached to another message; otherwise 400 bad_attachment and nothing is posted. Members cannot attach (400).
+ *
+ * GET /api/files/:id, access "viewer": served only to someone who can read the conversation the file belongs to; anyone else
+ * gets the same 404 as for a file that does not exist. Every response has `X-Content-Type-Options: nosniff`, the CSP
+ * `sandbox; default-src 'none'`, and `Content-Disposition: attachment` with the stored name, except an INLINE_IMAGE_TYPES file,
+ * which is `inline`. The Content-Type is the detected one. The name is sent as `filename*=UTF-8''<percent-encoded>` plus an ASCII
+ * `filename="..."` fallback with `"`, `\`, CR, LF and other control characters dropped, so no name can break the header.
+ *
+ * Agents (spec 03.5):
+ * - fetch_file {id}: a file of a conversation the agent is a member of now. Membership is checked on every read, so after
+ *   removal from the room or a lay-off it is the same 404 as a missing file. Fetching any file the owner did not upload taints
+ *   the rest of the turn, since another agent may have written it from untrusted input (a downloaded web page, say).
+ * - share_file {path}: uploads from the agent's own storage into the current conversation. Refused in a tainted turn. Same
+ *   size, name and type rules, plus FILE_LIMITS.agentBytesPerDay (429 file_quota), agentTotalBytes (507 agent_disk_quota) and the instance total (507
+ *   disk_quota).
+ */
+export const FILE_NAME_HEADER = "X-Orcie-File-Name";
