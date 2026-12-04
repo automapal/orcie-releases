@@ -48,6 +48,13 @@ export type SessionBody = Message<"orcie.v1.SessionBody"> & {
      * @generated from field: bool second_factor_enrolled = 7;
      */
     secondFactorEnrolled: boolean;
+    /**
+     * The person's state (spec 04 section 1). A pending person sees only this body and sign-out; every
+     * other route answers 403 {error: "pending"}. Clients pick the waiting screen from this field.
+     *
+     * @generated from field: string person_state = 8;
+     */
+    personState: string;
 };
 /**
  * GET /api/session: who am I. Callable before the second factor. A revoked, expired or unknown
@@ -93,6 +100,13 @@ export type SessionBodyJson = {
      * @generated from field: bool second_factor_enrolled = 7;
      */
     secondFactorEnrolled?: boolean;
+    /**
+     * The person's state (spec 04 section 1). A pending person sees only this body and sign-out; every
+     * other route answers 403 {error: "pending"}. Clients pick the waiting screen from this field.
+     *
+     * @generated from field: string person_state = 8;
+     */
+    personState?: string;
 };
 /**
  * Describes the message orcie.v1.SessionBody.

@@ -1,0 +1,27 @@
+import type { AuthMethodsJson, GoogleSettingsJson, GoogleSettingsUpdateJson, PersonPatchJson, PersonViewJson, SessionViewJson } from "../gen/orcie/v1/people_pb.js";
+import type { PeopleRefusalError, PersonPatchState, PersonViewRole, PersonViewState, SigninOutcomeSignin } from "../gen/rules.js";
+import type { Wire } from "./wire.js";
+export type PersonState = PersonViewState;
+export type PersonView = Omit<Wire<PersonViewJson>, "state" | "role" | "lastSeenAt"> & {
+    readonly state: PersonState;
+    readonly role: PersonViewRole;
+    readonly lastSeenAt?: string;
+};
+export interface PeopleListBody {
+    readonly people: readonly PersonView[];
+}
+export type PersonPatch = Omit<Wire<PersonPatchJson>, "state"> & {
+    readonly state: PersonPatchState;
+};
+export type SessionView = Wire<SessionViewJson>;
+export interface SessionListBody {
+    readonly sessions: readonly SessionView[];
+}
+export type AuthMethods = Wire<AuthMethodsJson>;
+export type GoogleSettings = Omit<Wire<GoogleSettingsJson>, "clientId"> & {
+    readonly clientId?: string;
+};
+export type GoogleSettingsUpdate = Wire<GoogleSettingsUpdateJson>;
+/** The `?signin=` code a failed Google callback adds to its redirect to "/". */
+export type SigninOutcome = SigninOutcomeSignin;
+export type PeopleRefusal = PeopleRefusalError;

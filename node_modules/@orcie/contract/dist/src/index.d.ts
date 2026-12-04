@@ -1,5 +1,5 @@
 /** Who may call a route. Anything not registered is treated as "owner". */
-export type Access = "owner" | "member" | "viewer" | "session" | "health" | "local";
+export type Access = "owner" | "member" | "viewer" | "session" | "health" | "public" | "local";
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export interface RoutePolicy {
     readonly method: HttpMethod;
@@ -27,6 +27,7 @@ export * from "./ids.js";
 export * from "./events.js";
 export * from "./session.js";
 export * from "./twofa.js";
+export * from "./people.js";
 export * from "./routes.js";
 export * from "./harness.js";
 export * from "./conversations.js";

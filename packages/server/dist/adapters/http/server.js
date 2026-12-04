@@ -355,7 +355,7 @@ export async function startServer(opts) {
                 rawHeaders: req.rawHeaders, requestTarget: target,
             });
             const { access } = hit.policy;
-            if (access !== "health") {
+            if (access !== "health" && access !== "public") {
                 const allowed = access === "local" ? local || !!session : !!session;
                 if (!allowed)
                     return send(res, 401);
@@ -478,6 +478,7 @@ export async function startServer(opts) {
                     const body = {
                         personId: "owner", displayName: "Owner", role: "owner", csrfToken: session.csrf,
                         secondFactorPassed: session.passed || !required, secondFactorRequired: required, secondFactorEnrolled: twofa.enrolled(),
+                        personState: "approved", // every session is the owner's until people land (L2.2)
                     };
                     return send(res, 200, body);
                 }

@@ -8,7 +8,13 @@ export type MemberStreamEventType = "message" | "conversation" | "agent" | "typi
 export type MemberStreamEventStatus = "idle" | "working" | "browsing" | "stopped" | "unhealthy";
 export type OwnerStreamEventType = "message" | "conversation" | "agent" | "typing" | "session-revoked" | "resync";
 export type OwnerStreamEventStatus = "idle" | "working" | "browsing" | "stopped" | "unhealthy";
+export type PersonViewState = "pending" | "approved" | "disabled";
+export type PersonViewRole = "owner" | "member" | "viewer";
+export type PersonPatchState = "approved" | "disabled";
+export type SigninOutcomeSignin = "failed" | "rate_limited" | "disabled";
+export type PeopleRefusalError = "pending" | "not_found" | "owner_record" | "bad_request";
 export type SessionBodyRole = "owner" | "member" | "viewer";
+export type SessionBodyPersonState = "pending" | "approved" | "disabled";
 export type TooManyAttemptsError = "too_many_attempts";
 export type TwoFactorRefusalError = "bad_code" | "not_enrolled" | "already_enrolled" | "2fa_key_unavailable" | "2fa_required";
 export declare const RULES: {
@@ -296,6 +302,136 @@ export declare const RULES: {
             readonly kind: "bool";
         };
     };
+    readonly "orcie.v1.PersonView": {
+        readonly id: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+            readonly required: true;
+        };
+        readonly displayName: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly email: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly state: {
+            readonly kind: "string";
+            readonly allowed: readonly ["pending", "approved", "disabled"];
+            readonly required: true;
+        };
+        readonly role: {
+            readonly kind: "string";
+            readonly allowed: readonly ["owner", "member", "viewer"];
+            readonly required: true;
+        };
+        readonly createdAt: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly lastSeenAt: {
+            readonly kind: "string";
+        };
+        readonly googleLinked: {
+            readonly kind: "bool";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.PeopleList": {
+        readonly people: {
+            readonly kind: "message";
+            readonly message: "orcie.v1.PersonView";
+            readonly repeated: true;
+        };
+    };
+    readonly "orcie.v1.PersonPatch": {
+        readonly state: {
+            readonly kind: "string";
+            readonly allowed: readonly ["approved", "disabled"];
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.SessionView": {
+        readonly id: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{16,64}$";
+            readonly required: true;
+        };
+        readonly personId: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9_-]{1,64}$";
+            readonly required: true;
+        };
+        readonly createdAt: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly lastUsedAt: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+        readonly current: {
+            readonly kind: "bool";
+            readonly required: true;
+        };
+        readonly secondFactorPassed: {
+            readonly kind: "bool";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.SessionList": {
+        readonly sessions: {
+            readonly kind: "message";
+            readonly message: "orcie.v1.SessionView";
+            readonly repeated: true;
+        };
+    };
+    readonly "orcie.v1.AuthMethods": {
+        readonly google: {
+            readonly kind: "bool";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.GoogleSettings": {
+        readonly configured: {
+            readonly kind: "bool";
+            readonly required: true;
+        };
+        readonly clientId: {
+            readonly kind: "string";
+        };
+        readonly redirectUri: {
+            readonly kind: "string";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.GoogleSettingsUpdate": {
+        readonly clientId: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9._-]{8,200}$";
+            readonly required: true;
+        };
+        readonly clientSecret: {
+            readonly kind: "string";
+            readonly pattern: "^[A-Za-z0-9._~-]{8,200}$";
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.SigninOutcome": {
+        readonly signin: {
+            readonly kind: "string";
+            readonly allowed: readonly ["failed", "rate_limited", "disabled"];
+            readonly required: true;
+        };
+    };
+    readonly "orcie.v1.PeopleRefusal": {
+        readonly error: {
+            readonly kind: "string";
+            readonly allowed: readonly ["pending", "not_found", "owner_record", "bad_request"];
+            readonly required: true;
+        };
+    };
     readonly "orcie.v1.SessionBody": {
         readonly personId: {
             readonly kind: "string";
@@ -325,6 +461,11 @@ export declare const RULES: {
         };
         readonly secondFactorEnrolled: {
             readonly kind: "bool";
+            readonly required: true;
+        };
+        readonly personState: {
+            readonly kind: "string";
+            readonly allowed: readonly ["pending", "approved", "disabled"];
             readonly required: true;
         };
     };
