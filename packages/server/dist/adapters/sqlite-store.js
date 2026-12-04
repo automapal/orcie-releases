@@ -125,6 +125,9 @@ export function openSqliteStore(dataDir, clock, workspaceId, opts = {}) {
         agents() {
             return q("SELECT * FROM agents WHERE workspace_id=? AND retired=0 ORDER BY id").all(workspaceId).map(agentRow);
         },
+        retiredAgents() {
+            return q("SELECT * FROM agents WHERE workspace_id=? AND retired=1 ORDER BY id").all(workspaceId).map(agentRow);
+        },
         agent(id) {
             const r = q("SELECT * FROM agents WHERE workspace_id=? AND id=?").get(workspaceId, id);
             return r ? agentRow(r) : undefined;

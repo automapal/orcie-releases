@@ -120,6 +120,12 @@ export type StreamEvent =
     readonly agentId: string;
     readonly update: ActivityUpdate;
 })
+/** Pause all switched on or off (U8). Owner stream only. */
+ | (Base & {
+    readonly type: "pause";
+    readonly paused: boolean;
+    readonly since?: string;
+})
 /** The session was revoked or the person disabled; the server closes the stream next. */
  | (Base & {
     readonly type: "session-revoked";

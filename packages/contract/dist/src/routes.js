@@ -69,8 +69,15 @@ export const M1_ROUTES = [
     { method: "GET", pattern: "/api/reminders", access: "owner" },
     { method: "DELETE", pattern: "/api/reminders/:id", access: "owner" },
     { method: "GET", pattern: "/api/promises", access: "owner" },
+    /** Autonomy and Pause all (U8, spec 06). */
+    { method: "PUT", pattern: "/api/agents/:id/autonomy", access: "owner" },
+    { method: "GET", pattern: "/api/pause", access: "owner" },
+    { method: "POST", pattern: "/api/pause", access: "owner" },
+    { method: "POST", pattern: "/api/resume", access: "owner" },
     /** The owner's audit log (U11), newest first. */
     { method: "GET", pattern: "/api/audit", access: "owner" },
+    /** The activity feed (U11): agents' tool calls, newest first. */
+    { method: "GET", pattern: "/api/activity", access: "owner" },
     { method: "POST", pattern: "/api/files", access: "owner" },
     { method: "GET", pattern: "/api/files/:id", access: "viewer" },
 ];

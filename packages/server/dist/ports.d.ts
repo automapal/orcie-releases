@@ -1,4 +1,4 @@
-import type { AuditEntry, PromiseView, ReminderView, AgentOrg, AgentProfile, ConversationView, ReplyMode, MessageView, ThreadSummary, StreamEvent } from "@orcie/contract";
+import type { ActivityEntry, AuditEntry, AutonomyLevel, PauseState, PromiseView, ReminderView, AgentOrg, AgentProfile, ConversationView, ReplyMode, MessageView, ThreadSummary, StreamEvent } from "@orcie/contract";
 export interface NewMessage {
     readonly conversationId: string;
     readonly senderId: string;
@@ -45,6 +45,8 @@ export interface AgentRow {
 }
 export interface Store {
     agents(): AgentRow[];
+    /** Laid-off agents (spec 02.4), for GET /api/agents?include=retired. */
+    retiredAgents(): AgentRow[];
     agent(id: string): AgentRow | undefined;
     agentForDm(conversationId: string): AgentRow | undefined;
     /** Derives a unique id from the name and creates the owner DM. */
@@ -106,10 +108,20 @@ export interface Store {
     /** Puts a platform event (typing, agent status, activity) on the stream, with the next event id. */
     /** Sends a live-only event: it gets the next event id but is not stored, so it is never replayed after Last-Event-ID. */
     publishEvent(event: {
-        type: "typing" | "agent" | "activity";
+        type: "typing" | "agent" | "activity" | "pause";
         [k: string]: unknown;
     }): void;
     close(): void;
+}
+/** Pause all and autonomy (spec 06, U8). */
+export interface ControlStore {
+    pauseState(): PauseState;
+    paused(): boolean;
+    /** True when it changed (a repeated pause or resume is a no-op). */
+    setPaused(on: boolean, now: Date): boolean;
+    autonomy(agentId: string): AutonomyLevel;
+    /** Returns the level before. */
+    setAutonomy(agentId: string, level: AutonomyLevel): AutonomyLevel;
 }
 /** Reminders and promises (spec 03.3-03.4, U7). `agentId` on an end call limits it to that agent's own (agent tools). */
 export interface ReminderStore {
@@ -346,6 +358,23 @@ export interface AuditEvent {
     readonly detail: string;
 }
 /** Append-only record of refusals and other security-relevant events (spec 04). */
+/** The activity feed (U11): one line per tool call, holding only what the live activity event shows. */
+export interface ActivityLog {
+    start(e: {
+        callId: string;
+        agentId: string;
+        conversationId: string;
+        tool: string;
+        summary: string;
+    }, at: Date): void;
+    end(callId: string, ok: boolean, at: Date): void;
+    page(q: {
+        limit: number;
+        before?: number;
+        agentId?: string;
+        conversationId?: string;
+    }): ActivityEntry[];
+}
 export interface AuditLog {
     record(e: AuditEvent, at: Date): void;
     recent(limit: number): Array<AuditEvent & {

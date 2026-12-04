@@ -18,6 +18,7 @@ export function createRouter(d) {
         d.store.publishEvent({ type: "agent", agentId, status: where.length > 0 ? "working" : "idle", workingIn: where });
     };
     const aborts = new Map(); // agent -> its running turns, for Stop
+    const held = new Set(); // agents being laid off: no turn starts, nothing is posted
     const agentTainted = (agentId) => (taintedInFlight.get(agentId) ?? 0) > 0;
     const gate = createToolGate({ clock: d.clock, audit: d.audit, agentTainted, ...(d.toolLimits ? { limits: d.toolLimits } : {}) });
     const notice = (conversationId, text) => {
@@ -26,6 +27,10 @@ export function createRouter(d) {
         d.store.append({ conversationId, senderId: "system", senderName: "System", senderRole: "system", text });
     };
     async function runTurn(agentId, conversationId, asked) {
+        if (d.control?.paused())
+            return; // paused: the messages stay unseen and are delivered on resume
+        if (held.has(agentId))
+            return; // being laid off: the messages stay unseen and are delivered if the lay-off rolls back
         const agent = d.store.agent(agentId);
         const kind = d.delivery.kind(conversationId);
         if (!agent || !kind)
@@ -91,7 +96,9 @@ export function createRouter(d) {
             const startItem = (name, args, summary) => {
                 const id = `${turnKey}-${++itemN}`;
                 openItems.add(id);
-                d.store.publishEvent({ type: "activity", conversationId, agentId, item: { id, tool: toolLabel(name), summary: summary ?? activitySummary(name, args), startedAt: d.clock.now().toISOString() } });
+                const item = { id, tool: toolLabel(name), summary: summary ?? activitySummary(name, args), startedAt: d.clock.now().toISOString() };
+                d.store.publishEvent({ type: "activity", conversationId, agentId, item });
+                d.activity?.start({ callId: id, agentId, conversationId, tool: item.tool, summary: item.summary }, d.clock.now());
                 return id;
             };
             // Web pages are untrusted text (agent-browser B1, spec 04.5): from the first web call the rest of the turn is tainted.
@@ -109,6 +116,7 @@ export function createRouter(d) {
                 if (id === undefined || !openItems.delete(id))
                     return;
                 d.store.publishEvent({ type: "activity", conversationId, agentId, update: { id, ok, endedAt: d.clock.now().toISOString() } });
+                d.activity?.end(id, ok, d.clock.now());
             };
             try {
                 const turn = found.provider.runTurn({
@@ -200,7 +208,7 @@ export function createRouter(d) {
             notice(conversationId, `${agent.name} could not answer. Send the message again or try later.`);
     });
     function post(agentId, conversationId, text, tainted, agent = d.store.agent(agentId)) {
-        if (!agent)
+        if (!agent || d.control?.paused() || held.has(agentId))
             return false;
         if (!d.delivery.members(conversationId).some((a) => a.id === agentId))
             return false; // laid off, removed, or the room was archived mid-turn
@@ -213,7 +221,7 @@ export function createRouter(d) {
     }
     function onMessage(conversationId, m) {
         const kind = d.delivery.kind(conversationId);
-        if (!kind || m.senderRole === "system")
+        if (!kind || m.senderRole === "system" || d.control?.paused())
             return;
         if (m.senderRole === "agent") {
             const limit = LOOP_LIMITS[kind];
@@ -252,6 +260,40 @@ export function createRouter(d) {
             return post(agentId, conversationId, text, tainted);
         },
         idle: () => scheduler.idle(),
+        pauseAll() {
+            const ids = new Set([...aborts.keys(), ...d.store.agents().map((a) => a.id)]);
+            let n = 0;
+            for (const id of ids) {
+                scheduler.cancel(id);
+                for (const a of [...(aborts.get(id) ?? [])]) {
+                    a.abort();
+                    n++;
+                }
+            }
+            return n;
+        },
+        resumeAll() {
+            for (const c of d.store.conversations()) {
+                for (const m of d.delivery.members(c.id))
+                    if (d.delivery.unseen(m.id, c.id, 1).length > 0)
+                        scheduler.wake(m.id, c.id, c.kind === "owner-dm");
+            }
+        },
+        hold(agentId) {
+            if (held.has(agentId))
+                return false;
+            held.add(agentId);
+            scheduler.cancel(agentId);
+            return true;
+        },
+        release(agentId) {
+            if (!held.delete(agentId))
+                return;
+            for (const c of d.store.conversations()) {
+                if (d.delivery.members(c.id).some((m) => m.id === agentId) && d.delivery.unseen(agentId, c.id, 1).length > 0)
+                    scheduler.wake(agentId, c.id, c.kind === "owner-dm");
+            }
+        },
         remind(r) {
             const agent = d.store.agent(r.agentId);
             const now = d.clock.now();

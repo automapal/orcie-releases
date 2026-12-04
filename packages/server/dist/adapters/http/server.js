@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
-import { M1_ROUTES, isValidId, isValidSeq } from "@orcie/contract";
+import { AUTONOMY_LEVELS, M1_ROUTES, isValidId, isValidSeq } from "@orcie/contract";
 import { createRouteRegistry, isLocalRequest } from "../../route-registry.js";
 import { openSqliteStore } from "../sqlite-store.js";
 import { FakeProvider } from "../fake-provider.js";
@@ -26,6 +26,8 @@ import { createHiring, hireCapHit } from "../../domain/hiring.js";
 import { createRouter } from "../../domain/conversation-router.js";
 import { openSqliteAudit } from "../sqlite-audit.js";
 import { openSqliteReminders } from "../sqlite-reminders.js";
+import { openSqliteControl } from "../sqlite-control.js";
+import { openSqliteActivity } from "../sqlite-activity.js";
 import { openSqliteDelivery } from "../sqlite-delivery.js";
 import { openSqliteMemory } from "../sqlite-memory.js";
 const LOOPBACK_BIND = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -42,7 +44,7 @@ const agentViewOf = (a, status, lastReplyAt, workingIn = []) => ({ id: a.id, nam
 /** Packs a folder into a .tar.gz with tar (argument list, no shell) and checks it lists back. */
 function packArchive(dir, out) {
     return new Promise((resolve) => {
-        execFile("tar", ["-czf", out, "-C", dir, "."], { timeout: 120_000 }, (err) => {
+        execFile("tar", ["-czf", out, "--exclude=./.cache", "--exclude=.cache", "--exclude=*/.cache", "-C", dir, "."], { timeout: 120_000 }, (err) => {
             if (err) {
                 resolve(false);
                 return;
@@ -120,6 +122,8 @@ export async function startServer(opts) {
     const delivery = openSqliteDelivery(opts.dataDir, workspaceId);
     const audit = openSqliteAudit(opts.dataDir, workspaceId);
     const reminders = openSqliteReminders(opts.dataDir, workspaceId);
+    const control = openSqliteControl(opts.dataDir, workspaceId);
+    const activity = openSqliteActivity(opts.dataDir, workspaceId);
     const twofaStore = openSqliteTwoFactor(opts.dataDir, workspaceId);
     const people = openSqlitePeople(opts.dataDir, workspaceId, clock.now());
     const credentials = opts.credentials ?? openFileCredentials(opts.dataDir, workspaceId);
@@ -173,12 +177,16 @@ export async function startServer(opts) {
     });
     const toolsFor = createToolHandlers(memory, clock, (agentId, conversationId, text, tainted) => router.post(agentId, conversationId, text, tainted), hiring, reminders);
     // An agent as the API shows it: its live status from the router and the time of its last reply.
-    const agentView = (a) => agentViewOf(a, router.status(a.id), store.lastReplyAt(a.id), router.workingIn(a.id));
+    const agentView = (a) => {
+        const level = control.autonomy(a.id);
+        return { ...agentViewOf(a, router.status(a.id), store.lastReplyAt(a.id), router.workingIn(a.id)), ...(level !== "off" ? { autonomy: level } : {}) };
+    };
     /** A system line in a room (member joined or left): stored and streamed, wakes nobody, not unread. */
     const roomLine = (roomId, text) => { store.append({ conversationId: roomId, senderId: "system", senderName: "System", senderRole: "system", text }); };
-    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, reminders, onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
+    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, reminders, control, activity, onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
     // Due reminders (spec 03.4): checked every 5 s against the server clock, and at once when a test moves the clock.
-    const fireDue = () => { try {
+    const fireDue = () => { if (control.paused())
+        return; try {
         for (const r of reminders.due(clock.now()))
             router.remind(r);
     }
@@ -923,7 +931,14 @@ export async function startServer(opts) {
                     const list = await Promise.all(providers.ids().map(async (pid) => ({ id: pid, ready: (await providers.resolve(pid)).ok })));
                     return send(res, 200, { providers: list });
                 }
-                case "GET /api/agents": return send(res, 200, { agents: store.agents().map(agentView) });
+                case "GET /api/agents": {
+                    const inc = url.searchParams.get("include");
+                    if (inc !== null && inc !== "retired")
+                        return send(res, 400, { error: 'include must be "retired"' });
+                    // Laid-off agents only on request (the audit log names them); shown as retired and stopped, never as working.
+                    const retired = inc === "retired" ? store.retiredAgents().map((a) => ({ ...agentViewOf(a, "stopped", store.lastReplyAt(a.id)), retired: true })) : [];
+                    return send(res, 200, { agents: [...store.agents().map(agentView), ...retired] });
+                }
                 case "GET /api/reminders":
                 case "GET /api/promises": {
                     const p = url.searchParams;
@@ -944,6 +959,49 @@ export async function startServer(opts) {
                     res.writeHead(204).end();
                     return;
                 }
+                case "GET /api/pause": return send(res, 200, control.pauseState());
+                case "POST /api/pause":
+                case "POST /api/resume": {
+                    const body = await readJson(req);
+                    if (!body.ok)
+                        return send(res, body.status, { error: "bad_body" });
+                    const b = body.value;
+                    if (typeof b !== "object" || b === null || Array.isArray(b) || Object.keys(b).length > 0)
+                        return send(res, 400, { error: "the body must be {}" });
+                    const on = key === "POST /api/pause";
+                    if (control.setPaused(on, clock.now())) {
+                        if (on) {
+                            const n = router.pauseAll(); // flag first, so nothing new starts while the running turns are cancelled
+                            audit.record({ kind: "pause.on", detail: `cancelled ${n} running turn(s)` }, clock.now());
+                        }
+                        else {
+                            audit.record({ kind: "pause.off", detail: "resumed" }, clock.now());
+                            router.resumeAll();
+                            fireDue();
+                        }
+                        store.publishEvent({ type: "pause", ...control.pauseState() });
+                    }
+                    return send(res, 200, control.pauseState());
+                }
+                case "PUT /api/agents/:id/autonomy": {
+                    const body = await readJson(req);
+                    if (!body.ok)
+                        return send(res, body.status, { error: "bad_body" });
+                    const b = body.value;
+                    if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "level" || !AUTONOMY_LEVELS.includes(b["level"])) {
+                        return send(res, 400, { error: 'send {level: "off" | "supervised"}' });
+                    }
+                    const level = b["level"];
+                    if (level === "autonomous")
+                        return send(res, 400, { error: "autonomous is not available yet", code: "not_available" });
+                    const a = store.agents().find((x) => x.id === id);
+                    if (!a)
+                        return notFound(res);
+                    const before = control.setAutonomy(a.id, level);
+                    if (before !== level)
+                        audit.record({ kind: "agent.autonomy", agentId: a.id, detail: `${before} -> ${level}` }, clock.now());
+                    return send(res, 200, agentView(a));
+                }
                 case "GET /api/audit": {
                     const p = url.searchParams;
                     const num = (k) => (p.has(k) ? (/^[0-9]{1,15}$/.test(p.get(k)) ? Number(p.get(k)) : NaN) : undefined);
@@ -955,6 +1013,20 @@ export async function startServer(opts) {
                     if (kind !== undefined && !/^[a-z0-9_]+(\.[a-z0-9_]+)*\.?$/.test(kind))
                         return send(res, 400, { error: "kind is not a valid kind" });
                     return send(res, 200, { entries: audit.page({ limit: limit ?? 100, ...(before !== undefined ? { before } : {}), ...(kind !== undefined ? { kind } : {}) }) });
+                }
+                case "GET /api/activity": {
+                    const p = url.searchParams;
+                    const num = (k) => (p.has(k) ? (/^[0-9]{1,15}$/.test(p.get(k)) ? Number(p.get(k)) : NaN) : undefined);
+                    const limit = num("limit"), before = num("before");
+                    const agentId = p.get("agentId") ?? undefined, conversationId = p.get("conversationId") ?? undefined;
+                    if (Number.isNaN(limit) || (limit !== undefined && (limit < 1 || limit > 500)))
+                        return send(res, 400, { error: "limit must be 1 to 500" });
+                    if (Number.isNaN(before))
+                        return send(res, 400, { error: "before must be an entry id" });
+                    const idOk = (v) => v === undefined || /^[A-Za-z0-9_-]{1,64}$/.test(v);
+                    if (!idOk(agentId) || !idOk(conversationId))
+                        return send(res, 400, { error: "agentId and conversationId must be ids" });
+                    return send(res, 200, { entries: activity.page({ limit: limit ?? 100, ...(before !== undefined ? { before } : {}), ...(agentId ? { agentId } : {}), ...(conversationId ? { conversationId } : {}) }) });
                 }
                 case "POST /api/agents": {
                     const body = await readJson(req);
@@ -1039,32 +1111,60 @@ export async function startServer(opts) {
                         return send(res, 409, { error: "the HR agent cannot be laid off", code: "hr" });
                     if (b["confirm"] !== a.name)
                         return send(res, 400, { error: "type the agent's name exactly to confirm", code: "confirm_mismatch" });
-                    router.stop(a.id);
-                    let archive;
-                    if (b["archive"] === true) {
-                        // Packed on the host from the agent's own storage: no container, no root, no network. tar gets an argument list, never
-                        // a shell string, and the archive is listed back before the agent is retired, so a broken archive stops the lay-off.
-                        const dir = opts.containers?.storageDir(a.id) ?? join(opts.dataDir, "agents", a.id);
-                        const outDir = join(opts.dataDir, "archives");
-                        mkdirSync(outDir, { recursive: true, mode: 0o700 });
-                        mkdirSync(dir, { recursive: true, mode: 0o700 });
-                        const name = `${a.id}-${clock.now().toISOString().replace(/[:.]/g, "-")}.tar.gz`;
-                        const ok = await packArchive(dir, join(outDir, name));
-                        if (!ok)
-                            return send(res, 500, { error: "the archive could not be made; nothing was changed" });
-                        archive = name;
-                    }
-                    if (!store.retire(a.id))
-                        return notFound(res);
-                    if (opts.containers) {
-                        try {
-                            await opts.containers.retire(a.id);
+                    // Held for the whole lay-off (QA review of 6a841b5): no message, room post or reminder can wake the agent, and so start
+                    // its container again, while it is stopped and packed. A second lay-off of the same agent meanwhile gets 409.
+                    if (!router.hold(a.id))
+                        return send(res, 409, { error: "this agent is already being laid off", code: "laying_off" });
+                    try {
+                        router.stop(a.id);
+                        for (let i = 0; i < 100 && router.status(a.id) !== "idle"; i++)
+                            await new Promise((r) => setTimeout(r, 50));
+                        let archive;
+                        if (b["archive"] === true) {
+                            // Packed on the host from the agent's own storage: no container, no root, no network. tar gets an argument list,
+                            // never a shell string, and the archive is listed back before the agent is retired, so a broken archive stops it.
+                            const dir = opts.containers?.storageDir(a.id) ?? join(opts.dataDir, "agents", a.id);
+                            const outDir = join(opts.dataDir, "archives");
+                            mkdirSync(outDir, { recursive: true, mode: 0o700 });
+                            mkdirSync(dir, { recursive: true, mode: 0o700 });
+                            const name = `${a.id}-${clock.now().toISOString().replace(/[:.]/g, "-")}.tar.gz`;
+                            // The container must be confirmed stopped, so the agent cannot change its files while tar reads them.
+                            if (opts.containers) {
+                                try {
+                                    await opts.containers.halt(a.id);
+                                }
+                                catch {
+                                    return send(res, 503, { error: "the agent's container could not be stopped; nothing was changed", code: "halt_failed" });
+                                }
+                            }
+                            const ok = await packArchive(dir, join(outDir, name));
+                            if (!ok) {
+                                rmSync(join(outDir, name), { force: true });
+                                if (opts.containers) {
+                                    try {
+                                        await opts.containers.ensure(a.id);
+                                    }
+                                    catch { /* it starts again before its next turn */ }
+                                }
+                                return send(res, 500, { error: "the archive could not be made; nothing was changed" });
+                            }
+                            archive = name;
                         }
-                        catch { /* the container is gone or will not start: it has no token now */ }
+                        if (!store.retire(a.id))
+                            return notFound(res);
+                        if (opts.containers) {
+                            try {
+                                await opts.containers.retire(a.id);
+                            }
+                            catch { /* the container is gone or will not start: it has no token now */ }
+                        }
+                        audit.record({ kind: "agent.laid_off", agentId: a.id, detail: archive ? `archived as ${archive}` : "no archive" }, clock.now());
+                        store.publishEvent({ type: "agent", agentId: a.id, status: "stopped", workingIn: [] });
+                        return send(res, 200, { retired: true, ...(archive ? { archive } : {}) });
                     }
-                    audit.record({ kind: "agent.laid_off", agentId: a.id, detail: archive ? `archived as ${archive}` : "no archive" }, clock.now());
-                    store.publishEvent({ type: "agent", agentId: a.id, status: "stopped", workingIn: [] });
-                    return send(res, 200, { retired: true, ...(archive ? { archive } : {}) });
+                    finally {
+                        router.release(a.id); // after a roll-back the agent answers what arrived meanwhile; a retired agent is in no conversation
+                    }
                 }
                 case "POST /api/agents/:id/stop": {
                     const body = await readJson(req);
@@ -1170,6 +1270,8 @@ export async function startServer(opts) {
             delivery.close();
             audit.close();
             reminders.close();
+            control.close();
+            activity.close();
         },
     };
 }

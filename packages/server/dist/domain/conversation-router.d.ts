@@ -1,5 +1,5 @@
 import type { ReminderView } from "@orcie/contract";
-import type { AuditLog, Clock, DeliveryStore, MemoryStore, ProviderRegistry, ReminderStore, SessionStore, Store, ToolContext, ToolHandler } from "../ports.js";
+import type { ActivityLog, AuditLog, Clock, ControlStore, DeliveryStore, MemoryStore, ProviderRegistry, ReminderStore, SessionStore, Store, ToolContext, ToolHandler } from "../ports.js";
 import type { AgentContainers } from "./agent-containers.js";
 import { type ToolLimits } from "./tool-gate.js";
 /** Consecutive agent messages without a person before automatic fan-out pauses (spec 01.5). */
@@ -21,6 +21,10 @@ export interface RouterDeps {
     audit: AuditLog;
     /** Reminders and promises (U7): open promises go in the memory block; due reminders are delivered by `remind`. */
     reminders?: ReminderStore | undefined;
+    /** Pause all (U8): while paused no turn starts and nothing is posted; messages stay unseen until resume. */
+    control?: ControlStore | undefined;
+    /** The stored activity feed (U11); every live activity item and its end are also written here. */
+    activity?: ActivityLog | undefined;
     toolLimits?: Partial<ToolLimits>;
     onError?: (e: unknown) => void;
 }
@@ -48,5 +52,16 @@ export interface Router {
      * a retired or unknown agent is cancelled instead.
      */
     remind(r: ReminderView): void;
+    /** Pause all (U8): cancels every running and queued turn of every agent; returns how many turns were cancelled. */
+    pauseAll(): number;
+    /** After resume: every agent with unseen messages in a conversation it belongs to gets a turn there. */
+    resumeAll(): void;
+    /**
+     * Lay-off in progress (QA review of 6a841b5): no turn of the agent starts and it posts nothing until `release`. Returns false if
+     * the agent is already held, so a second lay-off of the same agent is refused.
+     */
+    hold(agentId: string): boolean;
+    /** Ends a hold. The agent gets a turn wherever it has unseen messages (a rolled-back lay-off loses nothing). */
+    release(agentId: string): void;
 }
 export declare function createRouter(d: RouterDeps): Router;

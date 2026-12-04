@@ -10,3 +10,5 @@ export const REMINDER_LIMITS = {
     maxAheadMs: 14 * 24 * 3600_000,
 };
 export const PROMISE_LIMITS = { text: 500, openPerAgent: 100 };
+export const ACTIVITY_RETENTION_DAYS = 30;
+export const ACTIVITY_MAX_ROWS = 20_000;
