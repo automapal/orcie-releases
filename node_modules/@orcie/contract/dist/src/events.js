@@ -13,7 +13,7 @@ export function noticeVisibleToMembers(code) {
     }
 }
 /** Events only the owner's stream carries; a member's stream must drop them. */
-export const OWNER_ONLY_EVENT_TYPES = ["activity", "pause", "request"];
+export const OWNER_ONLY_EVENT_TYPES = ["activity", "pause", "request", "browser"];
 /** Compile-time exhaustiveness helper for clients: `default: return assertNever(ev)`. */
 export function assertNever(value) {
     throw new Error(`unhandled stream event: ${JSON.stringify(value)}`);

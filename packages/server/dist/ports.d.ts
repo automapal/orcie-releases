@@ -40,6 +40,8 @@ export interface AgentRow {
     readonly profile: AgentProfile;
     /** Web search and page reading allowed (agent-browser B1). */
     readonly web: boolean;
+    /** Its own browser in a sidecar (agent-browser B2); only with `web`. */
+    readonly browser: boolean;
     /** Team, manager (agent id or "" for the owner) and responsibilities, for the org chart (U3). */
     readonly org: AgentOrg;
 }
@@ -59,9 +61,10 @@ export interface Store {
         memoryMb?: number;
         profile?: Partial<AgentProfile>;
         web?: boolean;
+        browser?: boolean;
     }): AgentRow;
-    /** Sets the given profile fields and web; the others stay. Undefined for an unknown or retired agent. */
-    updateProfile(agentId: string, profile: Partial<AgentProfile>, web?: boolean, org?: Partial<AgentOrg>): AgentRow | undefined;
+    /** Sets the given profile fields, web and browser; the others stay. Undefined for an unknown or retired agent. */
+    updateProfile(agentId: string, profile: Partial<AgentProfile>, web?: boolean, org?: Partial<AgentOrg>, browser?: boolean): AgentRow | undefined;
     /** Sets CPU and memory (checked by the caller). Undefined for an unknown or retired agent. */
     setResources(agentId: string, r: {
         cpus: number;
@@ -115,7 +118,7 @@ export interface Store {
     /** Puts a platform event (typing, agent status, activity) on the stream, with the next event id. */
     /** Sends a live-only event: it gets the next event id but is not stored, so it is never replayed after Last-Event-ID. */
     publishEvent(event: {
-        type: "typing" | "agent" | "activity" | "pause";
+        type: "typing" | "agent" | "activity" | "pause" | "browser";
         [k: string]: unknown;
     }): void;
     close(): void;
@@ -226,6 +229,7 @@ export interface AiProvider {
         signal?: AbortSignal;
         system?: string;
         web?: boolean;
+        browser?: boolean;
     }): AsyncIterable<TurnEvent> & {
         /** Resolves after the stream ends with the session to resume next time. */
         readonly session: Promise<SessionRef>;
@@ -283,6 +287,15 @@ export interface ContainerSpec {
     readonly user?: string;
     /** Port the agent service listens on inside the container; published on loopback only, random host port. */
     readonly servicePort: number;
+    /**
+     * The agent's browser sidecar (agent-browser B2), when `browser` is on: its image and its own storage folder (never inside
+     * storageDir, never mounted into the agent). Absent: no sidecar, and one left from before is removed.
+     */
+    readonly browser?: {
+        readonly image: string;
+        readonly storageDir: string;
+        readonly seccompProfile: string;
+    };
 }
 export type ContainerState = "running" | "stopped" | "missing";
 export interface ContainerInfo {
@@ -318,6 +331,10 @@ export interface ContainerRuntime {
         stdout: string;
         stderr: string;
     }>;
+    /** Stops only the agent's browser sidecar, if it has one (pause); `ensure` starts it again. */
+    stopBrowser?(agentId: string): Promise<void>;
+    /** One control command to the agent's browser sidecar (B3, B4); undefined when it has none. */
+    browserControl?(agentId: string, command: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown> | undefined>;
 }
 export interface JournalMessage {
     readonly conversationId: string;

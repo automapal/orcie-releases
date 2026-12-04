@@ -31,6 +31,8 @@ export interface RouterDeps {
     onError?: (e: unknown) => void;
     /** True when the text holds a live external-agent token (QA on 13edcd8): such a post is refused, whoever the agent is. */
     containsLiveToken?: ((text: string) => boolean) | undefined;
+    /** Whether agents may use their browser (B2, browser-flag.ts); off unless given, so a stored `browser: true` alone gives nothing. */
+    browserAvailable?: boolean | undefined;
 }
 export interface Router {
     /** Call for every stored message: decides who is woken, applies the loop guard. */

@@ -1,3 +1,5 @@
+import { BROWSER_AVAILABLE } from "../../browser-flag.js";
+import { browserStateOf, screenshotOf } from "../../domain/browser-state.js";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -27,6 +29,7 @@ import { loadPeerIdentity } from "../peer-identity.js";
 import { createPeerLink } from "../peer-link.js";
 import { allowedExternalHost, startExternalApi } from "./external-api.js";
 import { checkLimitsBody, effectiveLimits, nextReset, overLimit, utcDay } from "../../domain/budget.js";
+import { BROWSER_LIMITS } from "@orcie/contract";
 import { AGENT_MODELS, WEB_MEMORY_MB, AGENT_NAME_PATTERN, PROFILE_LIMITS, EXTERNAL_BASE, EXTERNAL_LIMITS, PEER_LIMITS } from "@orcie/contract";
 import { agentNameKey, isReservedAgentName, parseAddMember, parseCreateAgent, parseCreateRoom, parseUpdateAgent, parseUpdateRoom } from "../../domain/agents.js";
 import { createToolHandlers } from "../../domain/agent-tools.js";
@@ -38,6 +41,7 @@ import { openSqliteControl } from "../sqlite-control.js";
 import { openSqliteActivity } from "../sqlite-activity.js";
 import { openSqliteDelivery } from "../sqlite-delivery.js";
 import { openSqliteMemory } from "../sqlite-memory.js";
+const BROWSER_HELD = { error: "the browser isn't available in this version yet", code: "browser_unavailable" };
 const LOOPBACK_BIND = new Set(["127.0.0.1", "::1", "localhost"]);
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
@@ -48,7 +52,8 @@ const MIME = {
 };
 const BODY_LIMIT = 64 * 1024;
 const REPLAY_WINDOW = 1000;
-const agentViewOf = (a, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: a.providerId === EXTERNAL_PROVIDER ? "external" : "container", providerId: a.providerId, model: a.model, status, workingIn, ...(lastReplyAt ? { lastReplyAt } : {}), role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web, org: a.org });
+// `browser` shows what the agent really has: false while the browser is held (browser-flag.ts), whatever is stored.
+const agentViewOf = (a, browserOn, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: a.providerId === EXTERNAL_PROVIDER ? "external" : "container", providerId: a.providerId, model: a.model, status, workingIn, ...(lastReplyAt ? { lastReplyAt } : {}), role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web, browser: a.browser && browserOn, org: a.org });
 /** Packs a folder into a .tar.gz with tar (argument list, no shell) and checks it lists back. */
 function packArchive(dir, out) {
     return new Promise((resolve) => {
@@ -117,6 +122,9 @@ export async function startServer(opts) {
     };
     const hostSize = opts.hostResources ?? { cpus: cpus().length, memoryMb: Math.floor(totalmem() / (1024 * 1024)) };
     opts.containers?.useLimits((id) => { const a = store.agent(id); return a ? { cpus: a.cpus, memoryMb: a.memoryMb } : undefined; });
+    const browserAvailable = opts.browserAvailable ?? BROWSER_AVAILABLE;
+    // While the browser is held (browser-flag.ts) no sidecar starts, whatever an agent's stored switch says.
+    opts.containers?.useBrowser((id) => browserAvailable && store.agent(id)?.browser === true);
     if (opts.hrProviderId !== undefined) {
         if (!providers.ids().includes(opts.hrProviderId)) {
             store.close();
@@ -238,7 +246,7 @@ export async function startServer(opts) {
     const agentView = (a) => {
         const level = control.autonomy(a.id);
         const stop = router.blocked(a.id);
-        return { ...agentViewOf(a, router.status(a.id), store.lastReplyAt(a.id), router.workingIn(a.id)), ...(level !== "off" ? { autonomy: level } : {}),
+        return { ...agentViewOf(a, browserAvailable, router.status(a.id), store.lastReplyAt(a.id), router.workingIn(a.id)), ...(level !== "off" ? { autonomy: level } : {}),
             ...(stop === "paused" ? { paused: true } : stop ? { overLimit: stop } : {}),
             ...(a.providerId === EXTERNAL_PROVIDER && external.lastSeen(a.id) ? { lastSeenAt: external.lastSeen(a.id) } : {}) };
     };
@@ -254,7 +262,7 @@ export async function startServer(opts) {
     };
     /** A system line in a room (member joined or left): stored and streamed, wakes nobody, not unread. */
     const roomLine = (roomId, text) => { store.append({ conversationId: roomId, senderId: "system", senderName: "System", senderRole: "system", text }); };
-    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, reminders, control, activity,
+    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, reminders, control, activity,
         containsLiveToken: (t) => external.containsLiveToken(t), onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
     // Due reminders (spec 03.4): checked every 5 s against the server clock, and at once when a test moves the clock.
     const fireDue = () => { if (control.paused())
@@ -309,6 +317,34 @@ export async function startServer(opts) {
         }
     }, 2000);
     streamCheck.unref();
+    // Owner stream `browser` events (B3): each browser's state, polled about every 2 s while any stream is open, sent on change.
+    const lastBrowser = new Map();
+    const noteBrowserState = (agentId, st) => {
+        const { running: _running, ...state } = st;
+        const j = JSON.stringify(state);
+        if (lastBrowser.get(agentId) === j)
+            return;
+        lastBrowser.set(agentId, j);
+        store.publishEvent({ type: "browser", agentId, state });
+    };
+    let browserPolling = false;
+    const browserPoll = setInterval(() => {
+        if (!browserAvailable || !opts.containers || streams.size === 0 || browserPolling)
+            return;
+        browserPolling = true;
+        void (async () => {
+            for (const a of store.agents()) {
+                if (!a.browser) {
+                    lastBrowser.delete(a.id);
+                    continue;
+                }
+                const st = browserStateOf(await opts.containers.browserControl(a.id, { cmd: "state" }, 5000).catch(() => undefined));
+                if (st)
+                    noteBrowserState(a.id, st);
+            }
+        })().finally(() => { browserPolling = false; });
+    }, 2000);
+    browserPoll.unref();
     const webRoot = opts.webDir && existsSync(opts.webDir) ? realpathSync(opts.webDir) : undefined;
     const baseHeaders = (res) => {
         res.setHeader("Content-Security-Policy", CSP);
@@ -1029,7 +1065,7 @@ export async function startServer(opts) {
                     if (inc !== null && inc !== "retired")
                         return send(res, 400, { error: 'include must be "retired"' });
                     // Laid-off agents only on request (the audit log names them); shown as retired and stopped, never as working.
-                    const retired = inc === "retired" ? store.retiredAgents().map((a) => ({ ...agentViewOf(a, "stopped", store.lastReplyAt(a.id)), retired: true })) : [];
+                    const retired = inc === "retired" ? store.retiredAgents().map((a) => ({ ...agentViewOf(a, browserAvailable, "stopped", store.lastReplyAt(a.id)), retired: true })) : [];
                     return send(res, 200, { agents: [...store.agents().map(agentView), ...retired] });
                 }
                 case "GET /api/reminders":
@@ -1066,6 +1102,10 @@ export async function startServer(opts) {
                         if (on) {
                             const n = router.pauseAll(); // flag first, so nothing new starts while the running turns are cancelled
                             audit.record({ kind: "pause.on", detail: `cancelled ${n} running turn(s)` }, clock.now());
+                            // Browsers stop while paused (backend on 6709669); the next turn after resuming starts them again.
+                            for (const x of store.agents())
+                                if (x.browser && opts.containers)
+                                    void opts.containers.stopBrowser(x.id);
                         }
                         else {
                             audit.record({ kind: "pause.off", detail: "resumed" }, clock.now());
@@ -1135,6 +1175,8 @@ export async function startServer(opts) {
                         if (on) {
                             const n = router.pauseAgent(a.id);
                             audit.record({ kind: "agent.pause", agentId: a.id, detail: `cancelled ${n} running turn(s)` }, clock.now());
+                            if (a.browser && opts.containers)
+                                void opts.containers.stopBrowser(a.id);
                         }
                         else {
                             audit.record({ kind: "agent.resume", agentId: a.id, detail: "resumed" }, clock.now());
@@ -1341,6 +1383,8 @@ export async function startServer(opts) {
                     const parsed = parseCreateAgent(body.value, providers.ids(), hostSize);
                     if (!parsed.ok)
                         return send(res, 400, refusal(parsed));
+                    if (parsed.value.browser === true && !browserAvailable)
+                        return send(res, 409, BROWSER_HELD);
                     if (store.agents().some((a) => agentNameKey(a.name) === agentNameKey(parsed.value.name)))
                         return send(res, 409, { error: "an agent with that name exists", code: "name_taken" });
                     // Its own status per cap, so a client can tell "limit reached" from a bad body: 409 full, 429 too many this hour.
@@ -1349,7 +1393,7 @@ export async function startServer(opts) {
                         audit.record({ kind: "hire.refused", detail: capped.reason }, clock.now());
                         return send(res, capped.cap === "total" ? 409 : 429, { error: capped.reason, code: capped.cap === "total" ? "agent_limit" : "hire_rate" });
                     }
-                    const created = store.createAgent({ name: parsed.value.name, providerId: parsed.value.providerId, model: parsed.value.model ?? parsed.value.providerId, ...(parsed.value.resources ? parsed.value.resources : {}), ...(parsed.value.profile ? { profile: parsed.value.profile } : {}), ...(parsed.value.web !== undefined ? { web: parsed.value.web } : {}) });
+                    const created = store.createAgent({ name: parsed.value.name, providerId: parsed.value.providerId, model: parsed.value.model ?? parsed.value.providerId, ...(parsed.value.resources ? parsed.value.resources : {}), ...(parsed.value.profile ? { profile: parsed.value.profile } : {}), ...(parsed.value.web !== undefined ? { web: parsed.value.web } : {}), ...(parsed.value.browser !== undefined && parsed.value.providerId !== EXTERNAL_PROVIDER ? { browser: parsed.value.browser } : {}) });
                     // Start the container now so the first turn is quick; a failure is retried by the first turn.
                     if (opts.containers) {
                         const p = opts.containers.ensure(created.id).then(() => undefined, (e) => { console.error("agent container failed:", e instanceof Error ? e.message : "unknown error"); }).finally(() => pending.delete(p));
@@ -1377,12 +1421,115 @@ export async function startServer(opts) {
                             at = known.get(at).org.manager || undefined;
                         }
                     }
-                    const updated = store.updateProfile(id, parsed.value.profile ?? {}, parsed.value.web, org);
+                    const before = store.agent(id);
+                    if (!before)
+                        return notFound(res);
+                    if (parsed.value.browser === true) {
+                        if (!browserAvailable)
+                            return send(res, 409, BROWSER_HELD);
+                        if (before.providerId === EXTERNAL_PROVIDER)
+                            return send(res, 409, { error: "an external agent has no container for a browser", code: "no_container" });
+                        if (!(parsed.value.web ?? before.web))
+                            return send(res, 400, { error: "the browser needs web access on", code: "needs_web" });
+                    }
+                    const updated = store.updateProfile(id, parsed.value.profile ?? {}, parsed.value.web, org, parsed.value.browser);
                     if (!updated)
                         return notFound(res);
-                    const changed = [...Object.keys(parsed.value.profile ?? {}), ...Object.keys(org ?? {}).map((k) => `org.${k}`), ...(parsed.value.web !== undefined ? [`web=${parsed.value.web}`] : [])];
+                    const changed = [...Object.keys(parsed.value.profile ?? {}), ...Object.keys(org ?? {}).map((k) => `org.${k}`), ...(parsed.value.web !== undefined ? [`web=${parsed.value.web}`] : []), ...(updated.browser !== before.browser ? [`browser=${updated.browser}`] : [])];
                     audit.record({ kind: "agent.profile_changed", agentId: id, detail: `fields: ${changed.join(", ") || "none"}` }, clock.now());
+                    // The browser sidecar starts or goes with the switch; the agent's container is recreated with or without its socket.
+                    if (updated.browser !== before.browser && opts.containers) {
+                        router.stop(updated.id);
+                        const p = opts.containers.ensure(updated.id).then(() => undefined, (e) => { console.error("agent container failed:", e instanceof Error ? e.message : "unknown error"); }).finally(() => pending.delete(p));
+                        pending.add(p);
+                    }
                     return send(res, 200, agentView(updated));
+                }
+                // The owner's view of an agent's browser (agent-browser B3). Owner only (route policy), behind the 2FA gate when 2FA is on,
+                // writes with CSRF; every write is audited. The sidecar's answers are untrusted and pass browserStateOf / screenshotOf.
+                case "GET /api/agents/:id/browser":
+                case "POST /api/agents/:id/browser/take":
+                case "POST /api/agents/:id/browser/release":
+                case "POST /api/agents/:id/browser/type":
+                case "POST /api/agents/:id/browser/restart":
+                case "GET /api/agents/:id/browser/screenshot": {
+                    let body = {};
+                    if (method === "POST") {
+                        const b = await readJson(req);
+                        if (!b.ok)
+                            return send(res, b.status, { error: "bad_body", code: "bad_body" });
+                        if (typeof b.value !== "object" || b.value === null || Array.isArray(b.value))
+                            return send(res, 400, { error: "the body must be an object", code: "bad_body" });
+                        body = b.value;
+                    }
+                    const a = store.agent(id ?? "");
+                    if (!a || a.providerId === EXTERNAL_PROVIDER)
+                        return notFound(res);
+                    if (!browserAvailable || !a.browser || !opts.containers)
+                        return send(res, 409, { error: "this agent has no browser on", code: "browser_off" });
+                    const ctl = (cmd, ms) => opts.containers.browserControl(a.id, cmd, ms).catch(() => undefined);
+                    const down = () => send(res, 503, { error: "the agent's browser isn't answering", code: "browser_down" });
+                    const viewNow = async () => {
+                        const st = browserStateOf(await ctl({ cmd: "state" }));
+                        if (!st)
+                            return undefined;
+                        noteBrowserState(a.id, st);
+                        return { agentId: a.id, ...st };
+                    };
+                    const only = (keys) => Object.keys(body).every((k) => keys.includes(k));
+                    switch (key) {
+                        case "GET /api/agents/:id/browser": {
+                            const v = await viewNow();
+                            return v ? send(res, 200, v) : down();
+                        }
+                        case "GET /api/agents/:id/browser/screenshot": {
+                            const png = screenshotOf(await ctl({ cmd: "screenshot" }));
+                            if (!png)
+                                return down();
+                            res.writeHead(200, { "Content-Type": "image/png", "Content-Length": png.length, "Cache-Control": "no-store" });
+                            return res.end(png);
+                        }
+                        case "POST /api/agents/:id/browser/take":
+                        case "POST /api/agents/:id/browser/restart": {
+                            if (!only([]))
+                                return send(res, 400, { error: "the body must be {}", code: "bad_body" });
+                            const take = key.endsWith("/take");
+                            if (!(await ctl({ cmd: take ? "take" : "restart" })))
+                                return down();
+                            audit.record({ kind: take ? "browser.take" : "browser.restart", agentId: a.id, detail: "" }, clock.now());
+                            const v = await viewNow();
+                            return v ? send(res, 200, v) : down();
+                        }
+                        case "POST /api/agents/:id/browser/release": {
+                            const note = body["note"];
+                            if (!only(["note"]) || (note !== undefined && (typeof note !== "string" || [...note].length > BROWSER_LIMITS.noteMax)))
+                                return send(res, 400, { error: `note: plain text, at most ${BROWSER_LIMITS.noteMax} characters`, code: "bad_body" });
+                            if (!(await ctl({ cmd: "release", ...(note ? { note } : {}) })))
+                                return down();
+                            audit.record({ kind: "browser.release", agentId: a.id, detail: note ? "with a note" : "" }, clock.now());
+                            const v = await viewNow();
+                            return v ? send(res, 200, v) : down();
+                        }
+                        case "POST /api/agents/:id/browser/type": {
+                            const text = body["text"], submit = body["submit"];
+                            if (!only(["text", "submit"]) || typeof text !== "string" || text.length === 0 || [...text].length > BROWSER_LIMITS.typeMax || (submit !== undefined && typeof submit !== "boolean")) {
+                                return send(res, 400, { error: `text: 1 to ${BROWSER_LIMITS.typeMax} characters; submit: true or false`, code: "bad_body" });
+                            }
+                            const st = browserStateOf(await ctl({ cmd: "state" }));
+                            if (!st)
+                                return down();
+                            if (st.holder !== "owner")
+                                return send(res, 409, { error: "take control first", code: "not_holding" });
+                            const r = await ctl({ cmd: "type", text, ...(submit ? { submit: true } : {}) });
+                            if (!r)
+                                return down();
+                            if (r["ok"] !== true)
+                                return send(res, 409, { error: "take control first", code: "not_holding" });
+                            audit.record({ kind: "browser.type", agentId: a.id, detail: `${[...text].length} characters${submit ? ", submitted" : ""}` }, clock.now());
+                            return send(res, 200, { ok: true });
+                        }
+                    }
+                    return notFound(res);
                 }
                 case "POST /api/agents/:id/restart": {
                     const body = await readJson(req);
@@ -1581,6 +1728,7 @@ export async function startServer(opts) {
         } while (pending.size > 0); },
         async stop() {
             clearInterval(streamCheck);
+            clearInterval(browserPoll);
             clearInterval(reminderTimer);
             await peers?.stop();
             peerStore.close();

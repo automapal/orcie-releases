@@ -31,6 +31,8 @@ export function createHiring(d) {
                 // Web access is the owner's to grant (agent-browser B1): HR cannot set it, even to off.
                 if (typeof args === "object" && args !== null && "web" in args)
                     return refuse(ctx, name, "only the owner can switch web access");
+                if (typeof args === "object" && args !== null && "browser" in args)
+                    return refuse(ctx, name, "only the owner can switch the browser");
                 const raw = typeof args === "object" && args !== null && !Array.isArray(args) ? { providerId: caller.providerId, ...args } : args;
                 const parsed = parseCreateAgent(raw, d.providerIds(), d.host);
                 if (!parsed.ok)

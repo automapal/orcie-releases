@@ -65,6 +65,8 @@ export interface ServerOptions {
         readonly host: string;
         readonly port: number;
     };
+    /** Whether agents may have a browser (B2). Defaults to BROWSER_AVAILABLE in browser-flag.ts; only tests pass true. */
+    readonly browserAvailable?: boolean;
 }
 export interface RunningServer {
     readonly url: string;

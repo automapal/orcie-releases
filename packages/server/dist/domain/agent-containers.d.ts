@@ -9,6 +9,12 @@ export interface AgentContainers {
         cpus: number;
         memoryMb: number;
     } | undefined): void;
+    /** Whether the agent has its browser on (agent-browser B2), asked at every start. */
+    useBrowser(browserFor: (agentId: string) => boolean): void;
+    /** Stops the agent's browser only (pause): no live Chromium with logged-in sites while paused. The next turn's ensure starts it. */
+    stopBrowser(agentId: string): Promise<void>;
+    /** One control command to the agent's browser sidecar; undefined when it has none. */
+    browserControl(agentId: string, command: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown> | undefined>;
     /** Applies new limits to the agent's container now if it exists; a container not yet made gets them at its start (useLimits). */
     setLimits(agentId: string, limits: {
         cpus: number;
@@ -40,4 +46,9 @@ export declare function createAgentContainers(opts: {
     cpus?: number;
     memoryMb?: number;
     user?: string;
+    /** The browser sidecar's image and seccomp profile; without them no agent gets a browser. */
+    browser?: {
+        image: string;
+        seccompProfile: string;
+    };
 }): AgentContainers;

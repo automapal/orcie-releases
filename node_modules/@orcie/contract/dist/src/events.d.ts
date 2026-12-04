@@ -1,5 +1,6 @@
 import type { ThreadSummary } from "./conversations.js";
 import type { RequestView } from "./requests.js";
+import type { BrowserState } from "./browser.js";
 import type { UploadResponse } from "./index.js";
 export interface MessageView {
     readonly conversationId: string;
@@ -132,6 +133,12 @@ export type StreamEvent =
     readonly type: "request";
     readonly request: RequestView;
     readonly openCount: number;
+})
+/** The agent's browser changed state (agent-browser B3, B4): who holds control, help pending, page host and title. Owner only. */
+ | (Base & {
+    readonly type: "browser";
+    readonly agentId: string;
+    readonly state: BrowserState;
 })
 /** The session was revoked or the person disabled; the server closes the stream next. */
  | (Base & {

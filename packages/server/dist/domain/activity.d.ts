@@ -10,6 +10,9 @@ export declare function toolLabel(name: string): string;
 export declare const isPlatformToolEvent: (name: string) => boolean;
 /** The CLI's own web tools (agent-browser B1). Any call to one taints the rest of the turn. */
 export declare const WEB_TOOLS: ReadonlySet<string>;
+/** The agent's browser tools (agent-browser B2): the browser MCP server's, all tainting like a web call. */
+export declare const BROWSER_TOOL_PREFIX = "mcp__browser__";
+export declare const isBrowserTool: (name: string) => boolean;
 export declare const isWebTool: (name: string) => boolean;
 export declare const safeHost: (h: unknown) => string | undefined;
 /** "Searching the web", or "Reading <host>" (host only: a URL's path and query can hold tokens). */

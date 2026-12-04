@@ -3,12 +3,16 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isValidId } from "@orcie/contract";
-/** Runs the Docker-compatible CLI without a shell: arguments are an array, never a string. */
-export const cliExec = (bin = "docker") => (argv) => new Promise((resolve) => {
-    execFile(bin, [...argv], { maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+/** Runs the Docker-compatible CLI without a shell: arguments are an array, never a string. `input` goes to its stdin. */
+export const cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resolve) => {
+    const child = execFile(bin, [...argv], { maxBuffer: 32 * 1024 * 1024, ...(timeoutMs ? { timeout: timeoutMs } : {}) }, (err, stdout, stderr) => {
         const code = err ? (typeof err.code === "number" ? (err.code) : 1) : 0;
         resolve({ code, stdout: String(stdout), stderr: String(stderr) });
     });
+    if (input !== undefined)
+        child.stdin?.end(input);
+    else
+        child.stdin?.end();
 });
 // Registry/name[:tag][@digest]; never starts with "-" so it cannot be read as a flag.
 const IMAGE_REF = /^[a-z0-9][a-z0-9._\-/:@]{0,254}$/i;
@@ -24,6 +28,11 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  */
 export const WORKSPACE_LABEL = "com.automapal.orcie.workspace";
 export const containerName = (workspaceId, agentId) => `automapal-orcie-${workspaceId}-${agentId}`.toLowerCase();
+/** Set on an agent container that has its browser socket mounted, so turning the browser on or off recreates it. */
+export const BROWSER_LABEL = "com.automapal.orcie.browser";
+const BROWSER_PIDS_LIMIT = 512; // Chromium runs a process per tab and per helper
+/** The egress proxy's name on each sidecar's network. */
+const EGRESS_ALIAS = "orcie-egress";
 export function createDockerRuntime(opts) {
     if (!isValidId(opts.workspaceId))
         throw new Error("invalid workspace id");
@@ -34,6 +43,7 @@ export function createDockerRuntime(opts) {
         return containerName(opts.workspaceId, agentId);
     };
     const label = `${WORKSPACE_LABEL}=${opts.workspaceId}`;
+    const egressName = `automapal-orcie-${opts.workspaceId}-browser-egress`.toLowerCase();
     const must = async (argv) => {
         const r = await exec(argv);
         if (r.code !== 0)
@@ -46,8 +56,8 @@ export function createDockerRuntime(opts) {
         return String(n);
     };
     /** The container with this agent's name: ours (labelled for this workspace), foreign (same name, not ours) or absent. */
-    async function lookup(agentId) {
-        const r = await exec(["container", "inspect", "--format", "{{json .}}", nameOf(agentId)]);
+    async function lookup(agentId, suffix = "") {
+        const r = await exec(["container", "inspect", "--format", "{{json .}}", nameOf(agentId) + suffix]);
         if (r.code !== 0)
             return { kind: "absent" };
         let j;
@@ -82,6 +92,112 @@ export function createDockerRuntime(opts) {
             ...(running && bind?.HostPort ? { hostPort: Number(bind.HostPort) } : {}),
         };
     }
+    /**
+     * The agent's browser sidecar (agent-browser B2): Chromium with its own sandbox (the shipped seccomp profile allows its
+     * namespaces; capabilities stay dropped), on a network of its own where it can reach no other container, with only the
+     * browser storage and the socket volume mounted. No environment from the agent, so no token of the agent's.
+     */
+    async function ensureBrowser(spec, user, cpus) {
+        const b = spec.browser;
+        if (!IMAGE_REF.test(b.image))
+            throw new Error("invalid browser image reference");
+        if (!STORAGE_DIR.test(b.storageDir) || b.storageDir.split("/").includes(".."))
+            throw new Error("invalid browser storage folder");
+        if (!STORAGE_DIR.test(b.seccompProfile) || b.seccompProfile.split("/").includes(".."))
+            throw new Error("invalid seccomp profile path");
+        const base = nameOf(spec.agentId), sc = `${base}-browser`, net = `${base}-browser-net`, vol = `${base}-browser-sock`;
+        const l = await lookup(spec.agentId, "-browser");
+        if (l.kind === "foreign")
+            throw new Error("container runtime refused: a container with this name is not ours (D34)");
+        const want = await exec(["image", "inspect", "--format", "{{.Id}}", b.image]);
+        if (want.code !== 0)
+            throw new Error("browser image not found; run setup again to build it");
+        if (l.kind === "ours" && l.j.State?.Running === true && l.j.Image === want.stdout.trim())
+            return;
+        if (l.kind === "ours")
+            await must(["rm", "--force", sc]);
+        // The sidecar's network is --internal: no route out at all. Only the egress proxy container joins it, so the sidecar
+        // reaches nothing but that proxy, and no other container (QA on 6709669). A network from before (not internal) is replaced.
+        const ni = await exec(["network", "inspect", "--format", `{{.Internal}} {{index .Labels "${WORKSPACE_LABEL}"}}`, net]);
+        if (ni.code === 0 && ni.stdout.trim() !== `true ${opts.workspaceId}`) {
+            if (!ni.stdout.trim().endsWith(` ${opts.workspaceId}`))
+                throw new Error("container runtime refused: a network with this name is not ours (D34)");
+            await exec(["network", "disconnect", "--force", net, egressName]);
+            await must(["network", "rm", net]);
+        }
+        if (ni.code !== 0 || ni.stdout.trim() !== `true ${opts.workspaceId}`)
+            await must(["network", "create", "--internal", "--label", label, net]);
+        await ensureEgress(b.image, user, net);
+        if ((await exec(["volume", "inspect", vol])).code !== 0)
+            await must(["volume", "create", "--label", label, vol]);
+        await must([
+            "run", "--detach", "--init", "--name", sc, "--label", label, "--label", `${BROWSER_LABEL}=sidecar`, "--network", net,
+            "--env", `ORCIE_EGRESS=${EGRESS_ALIAS}:3128`,
+            "--user", user, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--security-opt", `seccomp=${b.seccompProfile}`,
+            "--cpus", cpus, "--memory", "2048m", "--memory-swap", "2048m", "--pids-limit", String(BROWSER_PIDS_LIMIT),
+            "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--shm-size", "1g",
+            "--mount", `type=volume,src=${vol},dst=/sock`, "--mount", `type=bind,src=${b.storageDir},dst=/browser`,
+            "--restart", "unless-stopped",
+            "--", b.image,
+        ]);
+    }
+    /**
+     * The browsers' egress proxy: one hardened container per workspace on the default bridge, joined to every sidecar's internal
+     * network under the alias EGRESS_ALIAS. It runs the same image with `node /app/src/egress.mjs` and lets through only the
+     * public internet. It holds nothing: no mount, no env, no storage.
+     */
+    async function ensureEgress(image, user, net) {
+        const l = await lookupName(egressName);
+        if (l.kind === "foreign")
+            throw new Error("container runtime refused: a container with this name is not ours (D34)");
+        const want = (await exec(["image", "inspect", "--format", "{{.Id}}", image])).stdout.trim();
+        if (!(l.kind === "ours" && l.j.State?.Running === true && l.j.Image === want)) {
+            if (l.kind === "ours")
+                await must(["rm", "--force", egressName]);
+            await must([
+                "run", "--detach", "--init", "--name", egressName, "--label", label, "--label", `${BROWSER_LABEL}=egress`,
+                "--user", user, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m",
+                "--cpus", "1", "--memory", "256m", "--memory-swap", "256m", "--pids-limit", "64",
+                "--restart", "unless-stopped",
+                "--", image, "node", "/app/src/egress.mjs",
+            ]);
+        }
+        const nets = await exec(["container", "inspect", "--format", "{{json .NetworkSettings.Networks}}", egressName]);
+        let joined = {};
+        try {
+            joined = JSON.parse(nets.stdout);
+        }
+        catch { /* none */ }
+        if (!(net in joined))
+            await must(["network", "connect", "--alias", EGRESS_ALIAS, net, egressName]);
+    }
+    async function lookupName(name) {
+        const r = await exec(["container", "inspect", "--format", "{{json .}}", name]);
+        if (r.code !== 0)
+            return { kind: "absent" };
+        let j;
+        try {
+            j = JSON.parse(r.stdout);
+        }
+        catch {
+            return { kind: "foreign" };
+        }
+        return j.Config?.Labels?.[WORKSPACE_LABEL] === opts.workspaceId ? { kind: "ours", j } : { kind: "foreign" };
+    }
+    /** Removes the sidecar, its network and its socket volume; the browser storage stays on disk. */
+    async function removeBrowser(agentId) {
+        const base = nameOf(agentId);
+        const l = await lookup(agentId, "-browser");
+        if (l.kind === "ours")
+            await exec(["rm", "--force", `${base}-browser`]);
+        if ((await lookupName(egressName)).kind === "ours")
+            await exec(["network", "disconnect", "--force", `${base}-browser-net`, egressName]);
+        for (const [kind, n] of [["network", `${base}-browser-net`], ["volume", `${base}-browser-sock`]]) {
+            const r = await exec([kind, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n]);
+            if (r.code === 0 && r.stdout.trim() === opts.workspaceId)
+                await exec([kind, "rm", n]);
+        }
+    }
     return {
         inspect,
         async ensure(spec) {
@@ -103,15 +219,20 @@ export function createDockerRuntime(opts) {
                 throw new Error("containers must not run as root (uid or gid 0)");
             const cpus = num(spec.cpus, "cpus"), mem = num(spec.memoryMb, "memory");
             const port = Number(num(spec.servicePort, "port"));
-            if ((await lookup(spec.agentId)).kind === "foreign")
+            const l = await lookup(spec.agentId);
+            if (l.kind === "foreign")
                 throw new Error("container runtime refused: a container with this name is not ours (D34)");
+            const hadBrowser = l.kind === "ours" && l.j.Config?.Labels?.[BROWSER_LABEL] === "1";
             const current = await inspect(spec.agentId);
             // Compare image ids, not tags: rebuilding the same tag must recreate the container (02.4).
             const want = await exec(["image", "inspect", "--format", "{{.Id}}", spec.image]);
             if (want.code !== 0)
                 throw new Error("agent image not found; build it first");
             const wantId = want.stdout.trim();
-            if (current.state === "running" && current.imageId === wantId)
+            const withBrowser = spec.browser !== undefined;
+            if (withBrowser)
+                await ensureBrowser(spec, user, cpus);
+            if (current.state === "running" && current.imageId === wantId && hadBrowser === withBrowser)
                 return current;
             if (current.state !== "missing")
                 await must(["rm", "--force", name]);
@@ -131,6 +252,8 @@ export function createDockerRuntime(opts) {
                     "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m",
                     "--publish", `127.0.0.1::${port}`,
                     "--mount", `type=bind,src=${spec.storageDir},dst=/data`,
+                    // The browser sidecar's MCP socket, and nothing else of the browser's (never its profile or downloads).
+                    ...(withBrowser ? ["--label", `${BROWSER_LABEL}=1`, "--mount", `type=volume,src=${nameOf(spec.agentId)}-browser-sock,dst=/browser-sock`] : []),
                     "--restart", "unless-stopped",
                     "--", spec.image,
                 ]);
@@ -138,9 +261,18 @@ export function createDockerRuntime(opts) {
             finally {
                 rmSync(dir, { recursive: true, force: true });
             }
+            // Turned off: the sidecar, its network and socket volume go once the agent's container no longer mounts the volume.
+            if (hadBrowser && !withBrowser)
+                await removeBrowser(spec.agentId);
             return inspect(spec.agentId);
         },
-        async stop(agentId) { await must(["stop", await owned(agentId)]); },
+        async stop(agentId) {
+            // The browser stops with its agent (paused, halted, laid off): no live Chromium with logged-in sites left running
+            // (backend on 6709669). `ensure` starts both again.
+            if ((await lookup(agentId, "-browser")).kind === "ours")
+                await exec(["stop", `${nameOf(agentId)}-browser`]);
+            await must(["stop", await owned(agentId)]);
+        },
         async stopAll() {
             // Selected by our label only (D34). Each is acted on by id, and the label is checked again on the id.
             const r = await exec(["ps", "--filter", `label=${label}`, "--format", "{{.ID}}"]);
@@ -162,6 +294,23 @@ export function createDockerRuntime(opts) {
                 throw new Error("container runtime refused: a container with this name is not ours (D34)");
             if (l.kind === "ours")
                 await exec(["rm", "--force", nameOf(agentId)]);
+            await removeBrowser(agentId);
+        },
+        async stopBrowser(agentId) {
+            if ((await lookup(agentId, "-browser")).kind === "ours")
+                await exec(["stop", `${nameOf(agentId)}-browser`]);
+        },
+        async browserControl(agentId, command, timeoutMs = 20_000) {
+            if ((await lookup(agentId, "-browser")).kind !== "ours")
+                return undefined;
+            const r = await exec(["exec", "-i", `${nameOf(agentId)}-browser`, "node", "/app/src/ctl.mjs"], `${JSON.stringify(command)}\n`, timeoutMs);
+            try {
+                const j = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "");
+                return typeof j === "object" && j !== null ? j : undefined;
+            }
+            catch {
+                return undefined;
+            }
         },
         async setLimits(agentId, l) { const name = await owned(agentId); await must(["update", "--cpus", num(l.cpus, "cpus"), "--memory", `${num(l.memoryMb, "memory")}m`, "--memory-swap", `${num(l.memoryMb, "memory")}m`, name]); },
         async engine() {

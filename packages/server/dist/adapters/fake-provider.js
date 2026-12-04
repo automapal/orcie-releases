@@ -54,9 +54,14 @@ export class FakeProvider {
                 // Scripted tool calls go through the same handler a real provider would use, so the platform's checks apply.
                 for (const c of calls) {
                     // A scripted web read (agent-browser B1): reported like the CLI's own WebSearch or WebFetch, with the host only.
-                    if (c.name === "WebSearch" || c.name === "WebFetch") {
+                    if (c.name === "WebSearch" || c.name === "WebFetch" || c.name.startsWith("mcp__browser__")) {
                         if (input.web !== true) {
                             toolResults.push({ name: c.name, ok: false, out: "web is off for this agent" });
+                            continue;
+                        }
+                        // A scripted browser call (agent-browser B2): refused like the agent service refuses it without the browser on.
+                        if (c.name.startsWith("mcp__browser__") && input.browser !== true) {
+                            toolResults.push({ name: c.name, ok: false, out: "the browser is off for this agent" });
                             continue;
                         }
                         let host;

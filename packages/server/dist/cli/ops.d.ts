@@ -46,6 +46,8 @@ export interface Deps {
 }
 export declare const DEFAULT_PORT = 8088;
 export declare const DEFAULT_IMAGE = "orcie-agent:1";
+/** The browser sidecar's image (agent-browser B2), built next to the agent's; used only for agents with their browser on. */
+export declare const BROWSER_IMAGE = "orcie-browser:1";
 export declare const logFile: (d: Deps) => string;
 export declare function readSettings(d: Deps): Settings | undefined;
 export declare const validPort: (n: number) => boolean;

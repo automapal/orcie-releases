@@ -9,9 +9,18 @@ import { claudeContainerEnv } from "../adapters/claude-provider.js";
 export function createAgentContainers(opts) {
     const token = (agentId) => opts.credentials.get("agent", agentId);
     let limitsFor = () => undefined;
+    let browserFor = () => false;
     const api = {
         token,
         useLimits(fn) { limitsFor = fn; },
+        useBrowser(fn) { browserFor = fn; },
+        async stopBrowser(agentId) { try {
+            await opts.runtime.stopBrowser?.(agentId);
+        }
+        catch (e) {
+            console.error("browser stop failed:", e instanceof Error ? e.message : "unknown error");
+        } },
+        async browserControl(agentId, command, timeoutMs) { return opts.runtime.browserControl?.(agentId, command, timeoutMs); },
         storageDir: (agentId) => join(opts.dataDir, "agents", agentId),
         async recreate(agentId) {
             await opts.runtime.remove(agentId);
@@ -52,7 +61,11 @@ export function createAgentContainers(opts) {
             }
             const storageDir = join(opts.dataDir, "agents", agentId);
             mkdirSync(storageDir, { recursive: true, mode: 0o700 });
+            // The browser's storage is its own folder, outside the agent's: the agent's container never has the path (B2).
+            const browserDir = join(opts.dataDir, "browser", agentId);
+            const browser = opts.browser && browserFor(agentId) ? (mkdirSync(browserDir, { recursive: true, mode: 0o700 }), { ...opts.browser, storageDir: browserDir }) : undefined;
             return opts.runtime.ensure({
+                ...(browser ? { browser } : {}),
                 agentId, image: opts.image, storageDir, env: claudeContainerEnv(opts.credentials, t),
                 ...(limitsFor(agentId) ?? { cpus: opts.cpus ?? 1, memoryMb: opts.memoryMb ?? 2048 }), servicePort: 7000,
                 ...(opts.user ? { user: opts.user } : {}),

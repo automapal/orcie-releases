@@ -54,6 +54,7 @@ export declare class FakeProvider implements AiProvider {
         signal?: AbortSignal;
         system?: string;
         web?: boolean;
+        browser?: boolean;
     }): {
         session: Promise<SessionRef>;
         [Symbol.asyncIterator](): AsyncGenerator<TurnEvent, void, unknown>;

@@ -16,5 +16,10 @@ export declare function neutralise(text: string): string;
  * The manager id is never included: it identifies another agent and means nothing to this one.
  */
 export declare function profileFrame(agentName: string, p: AgentProfile, org?: Pick<AgentOrg, "team" | "responsibilities">): string;
+/**
+ * Platform guidance for an agent with its own browser (agent-browser B2), appended to its system instructions. Adapted from
+ * the legacy harness's browser note (harness/entrypoint.sh), under D38.
+ */
+export declare const BROWSER_NOTE: string;
 /** Short stable hash of the framed text; a provider session made under another hash is not resumed. */
 export declare const frameHash: (frame: string) => string;
