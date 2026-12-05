@@ -2,6 +2,7 @@ import type { ReminderView } from "@orcie/contract";
 import type { ActivityLog, AuditLog, Clock, ControlStore, DeliveryStore, MemoryStore, ProviderRegistry, ReminderStore, SessionStore, Store, ToolContext, ToolHandler } from "../ports.js";
 import type { AgentContainers } from "./agent-containers.js";
 import { type ToolLimits } from "./tool-gate.js";
+import { type RedactSecret } from "./redact.js";
 /** The provider id of external agents (spec 07.5): no container and no provider; a remote client drives them. */
 export declare const EXTERNAL_PROVIDER = "external";
 /** Consecutive agent messages without a person before automatic fan-out pauses (spec 01.5). */
@@ -35,6 +36,8 @@ export interface RouterDeps {
     browserAvailable?: boolean | undefined;
     /** P0: true while the agent's AI provider isn't signed in (the server keeps this current); shown as `provider_signed_out`. */
     providerSignedOut?: ((agentId: string) => boolean) | undefined;
+    /** V 1b (07.3): the workspace's grantable secrets for this agent's turn; read once as each turn starts. None: nothing to redact. */
+    redactionFor?: ((agentId: string) => readonly RedactSecret[]) | undefined;
 }
 export interface Router {
     /** Call for every stored message: decides who is woken, applies the loop guard. */

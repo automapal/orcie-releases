@@ -268,6 +268,9 @@ export declare const VaultGrantsSchema: GenMessage<VaultGrants, {
  * - secret_too_short (400): granting a secret under 8 characters, or shortening a granted one.
  * - duplicate_service (409): another entry has this service name.
  * - not_found (404), bad_request (400).
+ * - vault_unavailable (503): the vault cannot be opened (the server key was replaced, or the vault id or key
+ *   fingerprint is missing under existing entries). Every vault route answers this, never an empty list; the
+ *   rest of the server keeps running.
  *
  * @generated from message orcie.v1.VaultRefusal
  */
@@ -276,12 +279,22 @@ export type VaultRefusal = Message<"orcie.v1.VaultRefusal"> & {
      * @generated from field: string error = 1;
      */
     error: string;
+    /**
+     * Only with vault_unavailable: why, in words the owner can act on ("restore the server key"). Never a key,
+     * a secret or a path.
+     *
+     * @generated from field: optional string message = 2;
+     */
+    message?: string | undefined;
 };
 /**
  * Refusals on the vault routes, as {error}.
  * - secret_too_short (400): granting a secret under 8 characters, or shortening a granted one.
  * - duplicate_service (409): another entry has this service name.
  * - not_found (404), bad_request (400).
+ * - vault_unavailable (503): the vault cannot be opened (the server key was replaced, or the vault id or key
+ *   fingerprint is missing under existing entries). Every vault route answers this, never an empty list; the
+ *   rest of the server keeps running.
  *
  * @generated from message orcie.v1.VaultRefusal
  */
@@ -290,6 +303,13 @@ export type VaultRefusalJson = {
      * @generated from field: string error = 1;
      */
     error?: string;
+    /**
+     * Only with vault_unavailable: why, in words the owner can act on ("restore the server key"). Never a key,
+     * a secret or a path.
+     *
+     * @generated from field: optional string message = 2;
+     */
+    message?: string;
 };
 /**
  * Describes the message orcie.v1.VaultRefusal.

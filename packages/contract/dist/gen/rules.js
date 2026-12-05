@@ -708,9 +708,13 @@ export const RULES = {
                 "secret_too_short",
                 "duplicate_service",
                 "not_found",
-                "bad_request"
+                "bad_request",
+                "vault_unavailable"
             ],
             "required": true
+        },
+        "message": {
+            "kind": "string"
         }
     },
     "orcie.v1.ToolDecision": {

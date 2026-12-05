@@ -41,11 +41,26 @@ export interface VaultStore {
     grantedEntry(agentId: string, service: string): VaultEntryView | undefined;
     /** Opens one secret. Throws VaultUnavailable(VAULT_ENTRY_UNREADABLE) if the value was changed, truncated or moved. */
     secretFor(id: string): string;
+    /** Every grantable (8+ character) secret in the workspace, opened, with whether it is granted to this agent: the turn's
+     *  redaction list (07.3). An entry that cannot be opened is left out: secretFor fails on it too, so it was never handed out. */
+    redactionSecrets(agentId: string): {
+        service: string;
+        secret: string;
+        granted: boolean;
+    }[];
     close(): void;
 }
 export declare function sealSecret(key: Buffer, vaultId: string, entryId: string, secret: string): string;
 export declare function openSecret(key: Buffer, vaultId: string, entryId: string, sealed: string): string;
 /** The vault database and its WAL files, all mode 0600 (QA, 1a). */
+/** The one lower-casing for service names: fills service_lc and every lookup (QA: the two must never disagree). */
+export declare const serviceKey: (service: string) => string;
+/**
+ * The plus-tag fallback for vault_get (lead, 2026-12-05): "it+prod@x" also finds the entry "it@x". Only the requested name is
+ * stripped, never a stored one. Exactly one "@", exactly one "+" before it, and a non-empty local part and tag; anything else
+ * (a name that isn't an email, "a+b+c@x", "+tag@x", "it+@x", two "@") gets no fallback.
+ */
+export declare function plusTagBase(requested: string): string | undefined;
 export declare const vaultDbPath: (dataDir: string) => string;
 export declare function openSqliteVault(opts: {
     dataDir: string;

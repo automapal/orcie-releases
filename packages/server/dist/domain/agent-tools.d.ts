@@ -1,4 +1,5 @@
 import type { Clock, MemoryStore, ReminderStore, ToolContext, ToolHandler } from "../ports.js";
+import type { VaultTools } from "./vault-tools.js";
 /** Tools refused during a tainted turn (spec 04.5): they read or write the owner's private memory and conversations. */
 export declare const GATED: ReadonlySet<string>;
 /** B4: asks the owner to take over the agent's browser and waits for the hand-back; see server.ts. */
@@ -17,4 +18,4 @@ export interface HiringTools {
  * Executes the agent's tool calls (D29 allowlist, default deny). The caller is fixed by the running turn, never by an argument,
  * so an agent can only reach its own notes and its own conversations. Unknown tools and extra arguments are refused.
  */
-export declare function createToolHandlers(memory: MemoryStore, clock: Clock, send?: (agentId: string, conversationId: string, text: string, tainted: boolean) => boolean, hiring?: HiringTools, reminders?: ReminderStore, browserHelp?: BrowserHelp, requests?: RequestTools): (ctx: ToolContext) => ToolHandler;
+export declare function createToolHandlers(memory: MemoryStore, clock: Clock, send?: (agentId: string, conversationId: string, text: string, tainted: boolean) => boolean, hiring?: HiringTools, reminders?: ReminderStore, browserHelp?: BrowserHelp, requests?: RequestTools, vault?: VaultTools): (ctx: ToolContext) => ToolHandler;

@@ -64,7 +64,7 @@ export interface PairingCodeCreated {
     readonly code: string;
     readonly expiresAt: string;
 }
-export type PeerRefusal = "bad_body" | "bad_code" | "code_expired" | "code_spoiled" | "peer_unreachable" | "already_paired" | "peer_refused" | "fingerprint_mismatch" | "too_many" | "not_found" | "no_listener";
+export type PeerRefusal = "bad_body" | "bad_code" | "code_expired" | "code_spoiled" | "peer_unreachable" | "already_paired" | "peer_refused" | "peer_closed" | "fingerprint_mismatch" | "too_many" | "not_found" | "no_listener";
 export declare const PAIRING_CODE_PREFIX = "orcie-pair:1:";
 export interface PairingCodeBody {
     readonly v: 1;

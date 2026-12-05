@@ -7,6 +7,7 @@ import { BROWSER_NOTE, frameHash, profileFrame } from "./profile.js";
 import { activitySummary, isPlatformToolEvent, isWebTool, toolLabel, webSummary } from "./activity.js";
 import { createScheduler } from "./scheduler.js";
 import { buildTurnPrompt, replyToPost, wakeNote } from "./turns.js";
+import { createRedactor, redactDeep } from "./redact.js";
 /** The provider id of external agents (spec 07.5): no container and no provider; a remote client drives them. */
 export const EXTERNAL_PROVIDER = "external";
 /** Consecutive agent messages without a person before automatic fan-out pauses (spec 01.5). */
@@ -132,6 +133,26 @@ export function createRouter(d) {
             let usedTools = false;
             const ownerOnly = kind === "owner-dm" && !tainted && unseen.length > 0 && unseen.every((m) => m.senderRole === "owner" && !m.tainted);
             const ctx = { agentId, conversationId, tainted, ownerOnly };
+            // Vault redaction (07.3): one redactor per turn over every grantable secret in the workspace. The reply text goes through
+            // its stream (holding back only a tail that starts a secret), tool arguments through text(), before anything sees them.
+            // Built before the gate opens: if the vault cannot be read, the turn fails here with nothing to clean up.
+            // The owner hears of the first ungranted match at once; the counts are audited once when the turn ends, however it ends.
+            // A granted secret is used only inside the agent's own container (its login), never in a post, a note or a platform tool
+            // argument, so an echo of one is misuse or injection too: one notice per turn for each kind (lead, reversing; QA on #54).
+            // The ungranted notice names no service. The list is read once here: a secret added mid-turn is covered from the next turn.
+            let warnedGranted = false;
+            let warnedUngranted = false;
+            const redactor = createRedactor(d.redactionFor?.(agentId) ?? [], (s) => {
+                if (s.granted && !warnedGranted) {
+                    warnedGranted = true;
+                    notice(agent.dmId, `${agent.name} tried to show the password for ${s.service} in its output; it was hidden.`);
+                }
+                else if (!s.granted && !warnedUngranted) {
+                    warnedUngranted = true;
+                    notice(agent.dmId, `Orcie hid a vault password that is not granted to ${agent.name} in its output. If you did not expect that, check what it is doing.`);
+                }
+            });
+            const replyStream = redactor.stream();
             const turnGate = gate.begin(ctx);
             const inner = d.toolsFor?.(ctx);
             const handler = inner ? turnGate.wrap(inner) : undefined;
@@ -199,7 +220,8 @@ export function createRouter(d) {
                     // D46: the agent's web setting as it is now, read on each model call, so switching web off mid-turn applies at once.
                     webNow: () => d.store.agent(agentId)?.web === true,
                     ...(handler ? {
-                        onToolCall: async (n, a) => {
+                        onToolCall: async (n, raw) => {
+                            const a = redactDeep(redactor, raw);
                             usedTools = true;
                             if (!takeAction())
                                 throw new Error("the daily action limit was reached; this turn is cancelled");
@@ -234,7 +256,7 @@ export function createRouter(d) {
                         streamItem = undefined;
                     }
                     if (ev.type === "text")
-                        text += ev.text;
+                        text += replyStream.push(ev.text);
                     else if (ev.type === "usage") {
                         sawUsage = true;
                         d.control?.addUsage(agentId, day, (ev.inputTokens || 0) + (ev.outputTokens || 0), 0);
@@ -257,7 +279,22 @@ export function createRouter(d) {
                     completed = true;
                 }
             }
+            catch (e) {
+                // A provider or tool error can quote the agent's text; its message and stack are logged, so they are redacted too.
+                if (e instanceof Error && !redactor.empty) {
+                    e.message = redactor.quiet(e.message);
+                    if (e.stack)
+                        e.stack = redactor.quiet(e.stack);
+                }
+                throw e;
+            }
             finally {
+                text += replyStream.flush(); // every way out: done, stopped, failed or timed out
+                const hits = redactor.counts();
+                if (hits.ungranted > 0)
+                    d.audit.record({ kind: "vault.redacted_ungranted", agentId, conversationId, detail: `${hits.ungranted}` }, d.clock.now());
+                if (hits.granted > 0)
+                    d.audit.record({ kind: "vault.redacted", agentId, conversationId, detail: `${hits.granted}` }, d.clock.now());
                 if (!sawUsage)
                     d.control?.addUsage(agentId, day, estimateTokens(prompt.length + text.length), 0);
                 if (lateTaint)

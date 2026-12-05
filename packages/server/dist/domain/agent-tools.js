@@ -3,7 +3,9 @@ import { flatten, line, neutralize, QUOTED_DATA_HEADER } from "./memory-block.js
 /** Tools refused during a tainted turn (spec 04.5): they read or write the owner's private memory and conversations. */
 export const GATED = new Set(["remember", "recall", "read_room", "hire_agent", "create_room",
     // Reminders and promises (spec 03.3-03.4): refused while handling untrusted input.
-    "remind_me", "list_reminders", "cancel_reminder", "promise_add", "promise_list", "promise_done", "promise_cancel"]);
+    "remind_me", "list_reminders", "cancel_reminder", "promise_add", "promise_list", "promise_done", "promise_cancel",
+    // The vault (D37): never in a tainted turn. vault-tools.ts refuses it again on its own.
+    "vault_list", "vault_get"]);
 const UNIT_MS = { m: 60_000, h: 3600_000, d: 24 * 3600_000 };
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z$/;
 /** When a reminder is due: exactly one of `in` ("20m", "2h", "1d") or `at` (ISO UTC), 1 minute to 14 days ahead. */
@@ -52,7 +54,7 @@ const count = (v, def, max) => {
  * Executes the agent's tool calls (D29 allowlist, default deny). The caller is fixed by the running turn, never by an argument,
  * so an agent can only reach its own notes and its own conversations. Unknown tools and extra arguments are refused.
  */
-export function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests) {
+export function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests, vault) {
     return (ctx) => async (name, args) => {
         // Defence in depth (D30): the gate already refuses these while any turn of the agent is tainted; refuse here too.
         if (ctx.tainted && GATED.has(name))
@@ -162,6 +164,11 @@ export function createToolHandlers(memory, clock, send, hiring, reminders, brows
                 if (!hiring)
                     throw new Error("unknown tool");
                 return hiring.call(ctx, name, args);
+            case "vault_list":
+            case "vault_get":
+                if (!vault)
+                    throw new Error("unknown tool");
+                return vault.call(ctx, name, args);
             default:
                 throw new Error("unknown tool");
         }
