@@ -20,6 +20,7 @@ export function createAgentContainers(opts) {
     const token = (agentId) => opts.credentials.get("agent", agentId);
     let limitsFor = () => undefined;
     let browserFor = () => false;
+    let browserOffFor;
     let providerFor = () => undefined;
     const imageFor = (providerId) => {
         if (providerId === "claude")
@@ -33,6 +34,7 @@ export function createAgentContainers(opts) {
         token,
         useLimits(fn) { limitsFor = fn; },
         useBrowser(fn) { browserFor = fn; },
+        useBrowserOff(fn) { browserOffFor = fn; },
         useProvider(fn) { providerFor = fn; },
         canRun: (providerId) => providerId === "claude" || !!opts.images?.[providerId],
         async stopBrowser(agentId) { try {
@@ -95,12 +97,15 @@ export function createAgentContainers(opts) {
             const browser = opts.browser && providerId === "claude" && browserFor(agentId) ? (mkdirSync(browserDir, { recursive: true, mode: 0o700 }), { ...opts.browser, storageDir: browserDir }) : undefined;
             if (browser)
                 await requireBuild(browser.image);
-            return opts.runtime.ensure({
+            const info = await opts.runtime.ensure({
                 ...(browser ? { browser } : {}),
                 agentId, image, storageDir, env: { AGENT_TOKEN: t, AGENT_PORT: "7000" },
                 ...(limitsFor(agentId) ?? { cpus: opts.cpus ?? 1, memoryMb: opts.memoryMb ?? 2048 }), servicePort: 7000,
                 ...(opts.user ? { user: opts.user } : {}),
             });
+            if (browser)
+                browserOffFor?.(agentId, info.browserOff);
+            return info;
         },
     };
     return api;

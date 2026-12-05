@@ -1,6 +1,7 @@
 import type { ThreadSummary } from "./conversations.js";
 import type { RequestView } from "./requests.js";
 import type { BrowserState } from "./browser.js";
+import type { AgentBrowserStatus } from "./agents.js";
 import type { UploadResponse } from "./index.js";
 export interface MessageView {
     readonly conversationId: string;
@@ -96,6 +97,7 @@ export type StreamEvent =
     readonly agentId: string;
     readonly status: AgentStatus;
     readonly workingIn?: readonly string[];
+    readonly browserStatus?: AgentBrowserStatus;
 })
 /**
  * Typing indicator: an agent started or stopped working in a conversation. Transient, not

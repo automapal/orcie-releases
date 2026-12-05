@@ -42,15 +42,24 @@ export declare const BROWSER_APPARMOR = "orcie-browser";
  * silently (docker-in-docker starts it `unconfined`), so Docker accepting the flag proves nothing; anything else is `wrong_profile`.
  */
 export declare const BROWSER_APPARMOR_CURRENT = "orcie-browser (enforce)";
+/**
+ * How a sidecar that had to go went: removed; not removable but killed and kept from restarting; or not even that (the per-call
+ * profile checks then still stand in the way). Fixed words only, nothing the sidecar wrote.
+ */
+export type SidecarRemoval = "removed" | "killed" | "kill_failed";
 /** D58(d): the browser sidecar is not under its AppArmor profile; the sidecar is removed and the browser and its view stay off. */
+/** The exit code of the sidecar's entrypoint when its own profile check fails (packages/browser/src/main.mjs). */
+export declare const WRONG_PROFILE_EXIT = 78;
 export declare class WrongProfileError extends Error {
+    readonly removal: SidecarRemoval;
     readonly code = "wrong_profile";
-    constructor();
+    constructor(removal: SidecarRemoval);
 }
-/** The browser sidecar exited (or vanished) right after it was started, so its profile could not be read; it is not a profile problem. */
+/** The sidecar was not running right after its start (it exited or crashed): not a profile problem, so not wrong_profile. */
 export declare class BrowserStartFailedError extends Error {
+    readonly removal: SidecarRemoval;
     readonly code = "browser_start_failed";
-    constructor();
+    constructor(removal: SidecarRemoval);
 }
 /** `envKey`: the ENV_LABEL key, kept across restarts by main.ts; without it a random key for this runtime's lifetime (every container is recreated once). */
 export declare function createDockerRuntime(opts: {

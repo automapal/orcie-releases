@@ -1,6 +1,6 @@
 /** The image label naming the build an image came from (setup and `up` set it; see cli/ops.ts). */
 export declare const IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
-import type { ContainerRuntime, CredentialStore, ContainerInfo } from "../ports.js";
+import type { BrowserOff, ContainerRuntime, CredentialStore, ContainerInfo } from "../ports.js";
 export interface AgentContainers {
     /** Starts the agent's container if it is not running on the current image; idempotent. Storage is kept. */
     ensure(agentId: string): Promise<ContainerInfo>;
@@ -17,6 +17,8 @@ export interface AgentContainers {
     useProvider(providerFor: (agentId: string) => string | undefined): void;
     /** Whether the agent has its browser on (agent-browser B2), asked at every start. */
     useBrowser(browserFor: (agentId: string) => boolean): void;
+    /** Told at each start whether the agent's browser had to stay off (D58(d)), so the server can audit it and say so once. */
+    useBrowserOff?(fn: (agentId: string, off: BrowserOff | undefined) => void): void;
     /** Stops the agent's browser only (pause): no live Chromium with logged-in sites while paused. The next turn's ensure starts it. */
     stopBrowser(agentId: string): Promise<void>;
     /** A raw RFB stream to the agent's browser (live view); undefined when it has none running. */
