@@ -1,5 +1,5 @@
 import type { Ask } from "./domain/requests.js";
-import type { NoticeCode, ActivityEntry, AuditEntry, AutonomyLevel, PauseState, PromiseView, ReminderView, RequestAnswer, RequestView, AgentOrg, AgentProfile, ConversationView, ReplyMode, MessageView, ThreadSummary, StreamEvent } from "@orcie/contract";
+import type { NoticeCode, ActivityEndReason, ActivityEntry, AuditEntry, AutonomyLevel, PauseState, PromiseView, ReminderView, RequestAnswer, RequestView, AgentOrg, AgentProfile, ConversationView, ReplyMode, MessageView, ThreadSummary, StreamEvent } from "@orcie/contract";
 export interface NewMessage {
     readonly conversationId: string;
     readonly senderId: string;
@@ -235,6 +235,14 @@ export type TurnEvent = {
     name: string;
     summary: string;
     host?: string;
+    id?: string;
+}
+/** How a `tool` with that `id` ended; a provider that doesn't send it has each call end when the next event comes. */
+ | {
+    type: "tool_end";
+    id: string;
+    ok: boolean;
+    reason?: "refused" | "error";
 } | {
     type: "usage";
     inputTokens: number;
@@ -515,7 +523,8 @@ export interface ActivityLog {
         argsHash: string | null;
         ok: boolean | null;
     }>;
-    end(callId: string, ok: boolean, at: Date): void;
+    /** `reason`: the code for a failed call whose cause is known, never the tool's own text. */
+    end(callId: string, ok: boolean, at: Date, reason?: ActivityEndReason): void;
     /** Ties every call of a turn to the reply that turn posted (its seq in the conversation). */
     attachReply(turnId: string, replySeq: number): void;
     page(q: {

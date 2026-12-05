@@ -27,8 +27,11 @@ export declare const CLIENT_BETAS: readonly string[];
  */
 export declare const BLOCK_TYPES: readonly string[];
 export declare const SOURCE_TYPES: readonly string[];
-/** Walks content (a string, or a list of blocks, whose `content` may nest). Returns why not, or undefined. */
-export declare function contentRefusal(v: unknown, depth?: number): string | undefined;
+/**
+ * Walks content (a string, or a list of blocks, whose `content` may nest). Returns why not, or undefined. `toolNames`: the
+ * request's tool names, for tool_reference; `inToolResult`: whether `v` is a tool_result's content.
+ */
+export declare function contentRefusal(v: unknown, depth?: number, toolNames?: ReadonlySet<string>, inToolResult?: boolean): string | undefined;
 /** Every beta must be on CLIENT_BETAS. Returns why not, or undefined. */
 export declare function betaRefusal(header: unknown): string | undefined;
 /**

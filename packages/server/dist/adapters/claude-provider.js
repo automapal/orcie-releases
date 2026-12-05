@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { safeHost } from "../domain/activity.js";
 import { anthropicRules, createModelLimiter, proxyModelCall } from "./model-proxy.js";
 import { ProviderTurnError } from "../ports.js";
+/** A tool_use id as the CLI makes them; anything else from the container is dropped. */
+const TOOL_USE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const CLAUDE_PROVIDER_ID = "claude";
 /** One NDJSON line from a container is at most this long; longer aborts the turn (D32). */
 export const MAX_LINE_BYTES = 1024 * 1024;
@@ -130,7 +132,12 @@ export function runContainerTurn(t, input) {
                     yield { type: "text", text: l["text"] };
                 else if (l.type === "tool" && typeof l["name"] === "string") {
                     const host = safeHost(l["host"]); // re-checked here: the container is not trusted to send only a host
-                    yield { type: "tool", name: l["name"], summary: typeof l["summary"] === "string" ? l["summary"] : "", ...(host ? { host } : {}) };
+                    const id = typeof l["id"] === "string" && TOOL_USE_ID.test(l["id"]) ? l["id"] : undefined;
+                    yield { type: "tool", name: l["name"], summary: typeof l["summary"] === "string" ? l["summary"] : "", ...(host ? { host } : {}), ...(id ? { id } : {}) };
+                }
+                else if (l.type === "tool_end" && typeof l["id"] === "string" && TOOL_USE_ID.test(l["id"]) && typeof l["ok"] === "boolean") {
+                    const reason = l["reason"] === "refused" || l["reason"] === "error" ? l["reason"] : undefined;
+                    yield { type: "tool_end", id: l["id"], ok: l["ok"], ...(!l["ok"] && reason ? { reason } : {}) };
                 }
                 else if (l.type === "usage")
                     yield { type: "usage", inputTokens: Number(l["inputTokens"]) || 0, outputTokens: Number(l["outputTokens"]) || 0 };

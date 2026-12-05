@@ -12,6 +12,7 @@ export type ScriptedReply = string | {
         name: string;
         args: Record<string, unknown>;
         hold?: true;
+        end?: "ok" | "refused" | "error";
     }>;
 }
 /** P0b: the turn fails, with the provider's "model not found" code or as an ordinary (transient) failure. */

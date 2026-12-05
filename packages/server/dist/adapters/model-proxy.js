@@ -49,11 +49,22 @@ export const CLIENT_BETAS = ["advanced-tool-use-2025-11-20", "claude-code-202502
  * search's own blocks, and a PDF or text document. Sources are base64 or text only: a `url` (or `file`) source would make
  * Anthropic fetch it from its own side, past egress and /decide (QA on 5c82bfe).
  */
-export const BLOCK_TYPES = ["text", "image", "document", "tool_use", "tool_result", "thinking", "redacted_thinking", "server_tool_use", "web_search_tool_result", "web_search_result"];
+export const BLOCK_TYPES = ["text", "image", "document", "tool_use", "tool_result", "thinking", "redacted_thinking", "server_tool_use", "web_search_tool_result", "web_search_result",
+    "tool_reference"];
+/**
+ * `tool_reference` (owner's HR report): what ToolSearch's result hands back, naming a deferred tool the CLI already holds. QA's
+ * narrow form: only inside a tool_result's content, exactly {type, tool_name}, and the name is a tool in the same request's
+ * `tools`, so a reference can't bring in anything new. Loading a tool unlocks nothing: calls still go through the allowlist
+ * and the hook.
+ */
+const TOOL_REFERENCE = "tool_reference";
 export const SOURCE_TYPES = ["base64", "text"];
 const MAX_DEPTH = 32;
-/** Walks content (a string, or a list of blocks, whose `content` may nest). Returns why not, or undefined. */
-export function contentRefusal(v, depth = 0) {
+/**
+ * Walks content (a string, or a list of blocks, whose `content` may nest). Returns why not, or undefined. `toolNames`: the
+ * request's tool names, for tool_reference; `inToolResult`: whether `v` is a tool_result's content.
+ */
+export function contentRefusal(v, depth = 0, toolNames = new Set(), inToolResult = false) {
     if (depth > MAX_DEPTH)
         return "content is nested too deep";
     if (typeof v === "string" || v === undefined || v === null)
@@ -66,12 +77,21 @@ export function contentRefusal(v, depth = 0) {
         const o = b;
         if (typeof o["type"] !== "string" || !BLOCK_TYPES.includes(o["type"]))
             return `content block ${String(o["type"]).slice(0, 40)} is not allowed through the platform`;
+        if (o["type"] === TOOL_REFERENCE) {
+            if (!inToolResult)
+                return "a tool_reference is allowed only inside a tool_result";
+            if (Object.keys(o).some((k) => k !== "type" && k !== "tool_name"))
+                return "a tool_reference may hold only type and tool_name";
+            if (typeof o["tool_name"] !== "string" || !toolNames.has(o["tool_name"]))
+                return "a tool_reference must name a tool in this request";
+            continue;
+        }
         if (o["source"] !== undefined) {
             const st = typeof o["source"] === "object" && o["source"] !== null ? o["source"]["type"] : undefined;
             if (typeof st !== "string" || !SOURCE_TYPES.includes(st))
                 return `a ${o["type"]} source of type ${String(st).slice(0, 40)} is not allowed through the platform`;
         }
-        const inner = contentRefusal(o["content"], depth + 1);
+        const inner = contentRefusal(o["content"], depth + 1, toolNames, o["type"] === "tool_result");
         if (inner)
             return inner;
     }
@@ -123,13 +143,14 @@ export function bodyRefusal(hired, raw, web = false) {
             return `tool type ${String(type).slice(0, 40)} is not allowed through the platform`;
         }
     }
+    const toolNames = new Set(Array.isArray(o["tools"]) ? o["tools"].flatMap((t) => (typeof t === "object" && t !== null && typeof t["name"] === "string" ? [t["name"]] : [])) : []);
     if (o["messages"] !== undefined) {
         if (!Array.isArray(o["messages"]))
             return "messages must be a list";
         for (const m of o["messages"]) {
             if (typeof m !== "object" || m === null)
                 return "a message must be an object";
-            const why = contentRefusal(m["content"]);
+            const why = contentRefusal(m["content"], 0, toolNames);
             if (why)
                 return why;
         }

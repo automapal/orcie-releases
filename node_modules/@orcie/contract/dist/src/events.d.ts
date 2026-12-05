@@ -158,10 +158,16 @@ export interface ActivityItem {
     readonly summary: string;
     readonly startedAt: string;
 }
+/** Why a provider tool call failed (owner's HR report): a code; clients choose the words. Older rows have none. */
+export type ActivityEndReason = "refused" | "error";
+export declare const ACTIVITY_END_REASONS: readonly ActivityEndReason[];
+export declare const isActivityEndReason: (v: unknown) => v is ActivityEndReason;
 export interface ActivityUpdate {
     readonly id: string;
     /** False when the call failed, or the turn was stopped or failed before it ended. */
     readonly ok: boolean;
+    /** Why a failed call failed, when known: a code, never the tool's own output. */
+    readonly reason?: ActivityEndReason;
     readonly endedAt: string;
 }
 /** Events only the owner's stream carries; a member's stream must drop them. */

@@ -91,6 +91,14 @@ export class FakeProvider {
                         toolResults.push({ name: c.name, ok: true, out: "page read" });
                         continue;
                     }
+                    // A provider-own call that says how it ended (the agent service's tool_end), e.g. a ToolSearch the CLI refused.
+                    if (c.end) {
+                        const id = `toolu_fake_${toolResults.length + 1}`;
+                        yield { type: "tool", name: c.name, summary: "", id };
+                        yield { type: "tool_end", id, ok: c.end === "ok", ...(c.end === "ok" ? {} : { reason: c.end }) };
+                        toolResults.push({ name: c.name, ok: c.end === "ok", out: c.end });
+                        continue;
+                    }
                     if (c.hold) {
                         yield { type: "tool", name: c.name, summary: "" };
                         await new Promise((r) => holds.push(r));

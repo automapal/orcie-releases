@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { ACTIVITY_MAX_ROWS, ACTIVITY_RETENTION_DAYS } from "@orcie/contract";
+import { ACTIVITY_MAX_ROWS, ACTIVITY_RETENTION_DAYS, isActivityEndReason } from "@orcie/contract";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 /** The activity feed (U11). Only what the live event already shows is stored: tool label, safe summary, times and outcome. */
 export function openSqliteActivity(dataDir, workspaceId) {
@@ -22,6 +22,8 @@ export function openSqliteActivity(dataDir, workspaceId) {
         db.exec("ALTER TABLE activity_log ADD COLUMN reply_seq INTEGER");
     if (!cols.includes("args_hash"))
         db.exec("ALTER TABLE activity_log ADD COLUMN args_hash TEXT");
+    if (!cols.includes("reason"))
+        db.exec("ALTER TABLE activity_log ADD COLUMN reason TEXT");
     db.exec("CREATE INDEX IF NOT EXISTS activity_log_turn ON activity_log (workspace_id, turn_id)"); // calls() and attachReply
     let inserts = 0;
     const prune = (now) => {
@@ -41,8 +43,8 @@ export function openSqliteActivity(dataDir, workspaceId) {
             return db.prepare("SELECT tool, summary, args_hash, ok FROM activity_log WHERE workspace_id=? AND turn_id=? AND agent_id=? AND conversation_id=? ORDER BY id").all(workspaceId, turnId, agentId, conversationId)
                 .map((r) => ({ tool: r.tool, summary: r.summary, argsHash: r.args_hash, ok: r.ok === null ? null : r.ok === 1 }));
         },
-        end(callId, ok, at) {
-            db.prepare("UPDATE activity_log SET ended_at=?, ok=? WHERE workspace_id=? AND call_id=? AND ended_at IS NULL").run(at.toISOString(), ok ? 1 : 0, workspaceId, callId);
+        end(callId, ok, at, reason) {
+            db.prepare("UPDATE activity_log SET ended_at=?, ok=?, reason=? WHERE workspace_id=? AND call_id=? AND ended_at IS NULL").run(at.toISOString(), ok ? 1 : 0, !ok && reason ? reason : null, workspaceId, callId);
         },
         attachReply(turnId, replySeq) {
             db.prepare("UPDATE activity_log SET reply_seq=? WHERE workspace_id=? AND turn_id=?").run(replySeq, workspaceId, turnId);
@@ -67,9 +69,9 @@ export function openSqliteActivity(dataDir, workspaceId) {
                 args.push(replySeq);
             }
             args.push(Math.min(Math.max(1, limit), 500));
-            return db.prepare(`SELECT id, agent_id, conversation_id, tool, summary, started_at, ended_at, ok, reply_seq FROM activity_log WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT ?`).all(...args)
+            return db.prepare(`SELECT id, agent_id, conversation_id, tool, summary, started_at, ended_at, ok, reason, reply_seq FROM activity_log WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT ?`).all(...args)
                 .map((r) => ({ id: Number(r.id), agentId: r.agent_id, conversationId: r.conversation_id, tool: r.tool, summary: r.summary, startedAt: r.started_at,
-                ...(r.ended_at ? { endedAt: r.ended_at } : {}), ...(r.ok !== null ? { ok: r.ok === 1 } : {}), ...(r.reply_seq !== null ? { replySeq: Number(r.reply_seq) } : {}) }));
+                ...(r.ended_at ? { endedAt: r.ended_at } : {}), ...(r.ok !== null ? { ok: r.ok === 1 } : {}), ...(r.ok === 0 && isActivityEndReason(r.reason) ? { reason: r.reason } : {}), ...(r.reply_seq !== null ? { replySeq: Number(r.reply_seq) } : {}) }));
         },
         close: () => db.close(),
     };
