@@ -339,7 +339,7 @@ export function createRouter(d) {
                     }
                     else if (ev.type === "tool") {
                         usedTools = true;
-                        if (!isPlatformToolEvent(ev.name))
+                        if (!isPlatformToolEvent(ev.name) && !NO_ACTION_TOOLS.has(ev.name))
                             countRanAction();
                         const opened = isWebTool(ev.name) ? (taintNow(), startItem(ev.name, undefined, webSummary(ev.name, ev.host)))
                             : !isPlatformToolEvent(ev.name) ? startItem(ev.name) : undefined;
@@ -629,6 +629,11 @@ export function createRouter(d) {
 }
 /** 02.7: a turn interrupted by a restart is retried at most twice, so three attempts in all. */
 const MAX_ATTEMPTS = 3;
+/**
+ * Provider tools that cost no action (lead's ruling, after the HR fix): ToolSearch only loads a deferred tool's definition and
+ * acts on nothing, and the call it enables is counted when it runs. They are still logged in the activity log.
+ */
+const NO_ACTION_TOOLS = new Set(["ToolSearch"]);
 /**
  * Platform tools whose effect a retry must not repeat (posts, reminders, promises, notes, hires, rooms). A call the kill cut
  * mid-run (no end logged) counts as done: repeating a post is worse than missing one, and the retry line tells the agent to check.
