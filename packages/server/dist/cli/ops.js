@@ -6,6 +6,7 @@ export const DEFAULT_PORT = 8088;
 export const DEFAULT_IMAGE = "orcie-agent:1";
 /** The browser sidecar's image (agent-browser B2), built next to the agent's; used only for agents with their browser on. */
 export const BROWSER_IMAGE = "orcie-browser:1";
+export const CODEX_IMAGE = "orcie-agent-codex:1";
 const settingsFile = (d) => join(d.dataDir, "settings.json");
 const pidFile = (d) => join(d.dataDir, "server.pid");
 export const logFile = (d) => join(d.dataDir, "server.log");
@@ -113,7 +114,7 @@ export async function up(d) {
     // Only these settings reach the server (an allow-list, spec 09.1).
     const env = {
         ORCIE_PORT: String(s.port), ORCIE_HOST: "127.0.0.1", ORCIE_DATA_DIR: d.dataDir, ORCIE_WORKSPACE: d.workspaceId,
-        ORCIE_WEB_DIR: join(d.root, "apps/web/dist"), ORCIE_MODEL: s.model, ORCIE_HR: "1", ...(s.mode === "docker" ? { ORCIE_AGENT_IMAGE: s.image } : {}),
+        ORCIE_WEB_DIR: join(d.root, "apps/web/dist"), ORCIE_MODEL: s.model, ORCIE_HR: "1", ...(s.mode === "docker" ? { ORCIE_AGENT_IMAGE: s.image, ...(s.codexImage ? { ORCIE_CODEX_IMAGE: s.codexImage } : {}) } : {}),
     };
     const pid = d.spawnServer(env);
     writeFileSync(pidFile(d), `${pid}\n`, { mode: 0o600 });
@@ -186,7 +187,12 @@ export async function setup(d, flags = {}) {
     const current = prior ? (await status(d)).running : false;
     let port = flags.port ?? prior?.port ?? DEFAULT_PORT;
     for (let tries = 0;; tries++) {
-        if (!flags.port || tries > 0)
+        // --yes takes the earlier (or default) port without asking; asking again after a refusal would loop in a pipe, so it stops.
+        if (flags.yes && tries > 0) {
+            d.log("Run setup with --port=N to choose a free port.");
+            return 1;
+        }
+        if (!flags.yes && (!flags.port || tries > 0))
             port = Number(await d.ask("Local web port (the interface is only reachable from this machine)", String(port)));
         if (!validPort(port)) {
             d.log("Choose a port from 1024 to 65535.");
@@ -212,12 +218,14 @@ export async function setup(d, flags = {}) {
                 d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
             }
         }
+        // Claude stays required: HR runs on it. OpenAI is optional, for Codex agents (P1).
         if (d.credentials.get("provider", "claude") === undefined) {
-            d.log("Setup needs at least one AI provider signed in. Run setup again when you are ready.");
+            d.log("Setup needs Claude signed in (HR runs on it). Run setup again when you are ready.");
             return 1;
         }
     }
     d.log("\nBuilding (this can take a few minutes the first time)...");
+    let codexBuilt = false;
     for (const w of d.prebuilt ? [] : ["@orcie/contract", "@orcie/web", "@orcie/server", ...(mode === "docker" ? ["@orcie/agent"] : [])]) {
         const r = await d.run("npm", ["run", "build", "-w", w], { cwd: d.root });
         if (r.code !== 0) {
@@ -235,8 +243,44 @@ export async function setup(d, flags = {}) {
         const b = await d.run("docker", ["build", "-f", "packages/browser/Dockerfile", "-t", BROWSER_IMAGE, "."], { cwd: d.root, inherit: true });
         if (b.code !== 0)
             d.log("Building the browser image failed (see above). Agents work; an agent's browser will not start until setup builds it.");
+        // P1: the Codex image. A failure does not stop setup: Claude agents work, and OpenAI is simply not offered.
+        const c = await d.run("docker", ["build", "-f", "packages/agent/Dockerfile.codex", "-t", CODEX_IMAGE, "."], { cwd: d.root, inherit: true });
+        // Fails closed (lead on aa2d987): a failed rebuild drops the recorded image, so Codex agents never keep running on an older
+        // image (same tag) without the hardening added since. OpenAI is offered again once a build succeeds.
+        if (c.code !== 0)
+            d.log(`Building the Codex (OpenAI) agent image failed (see above). Claude agents work; OpenAI agents are ${prior?.codexImage ? "no longer" : "not"} offered until setup builds it.`);
+        codexBuilt = c.code === 0;
+        // The key may also be saved later in Settings → AI providers (needs two-step sign-in there); here, on the machine, it doesn't.
+        if (codexBuilt && d.signInOpenAI) {
+            const haveKey = d.credentials.get("provider", "openai") !== undefined;
+            const want = haveKey ? !flags.yes && await d.confirm("OpenAI is already signed in. Replace its API key?", false)
+                : !flags.yes && await d.confirm("Also use OpenAI (Codex) agents? You need an OpenAI API key (platform.openai.com); you can also add it later in Settings.", false);
+            if (want) {
+                try {
+                    await d.signInOpenAI();
+                    d.log("OpenAI is signed in.");
+                }
+                catch (e) {
+                    d.log(`OpenAI sign-in failed: ${e instanceof Error ? e.message : "unknown error"}. Claude agents work; add the key later in Settings → AI providers.`);
+                }
+            }
+        }
     }
-    writeSettings(d, { version: 1, port, mode, image: prior?.image ?? DEFAULT_IMAGE, model: prior?.model ?? "sonnet" });
+    const next = { version: 1, port, mode, image: prior?.image ?? DEFAULT_IMAGE, model: prior?.model ?? "sonnet", ...(codexBuilt ? { codexImage: CODEX_IMAGE } : {}) };
+    // A running server keeps the settings it started with: when they change (the Codex image gained or dropped, the port, the
+    // mode), restart it, or a re-run of setup would report success while the server still runs on the old ones.
+    if (current && JSON.stringify(next) !== JSON.stringify(prior)) {
+        const why = [
+            next.codexImage !== prior?.codexImage ? (next.codexImage ? "OpenAI (Codex) agents are now available" : "OpenAI (Codex) agents are no longer available") : "",
+            next.port !== prior?.port ? `the port changes to ${next.port}` : "",
+            next.mode !== prior?.mode ? `the mode changes to ${next.mode}` : "",
+        ].filter(Boolean).join("; ") || "the settings changed";
+        d.log(`\nRestarting Orcie because ${why}. Any agent turn running now is stopped; the agents and their storage are kept.`);
+        const stopped = await down(d);
+        if (stopped !== 0)
+            return stopped;
+    }
+    writeSettings(d, next);
     const code = await up(d);
     if (code !== 0)
         return code;
@@ -271,8 +315,34 @@ export async function providerCommand(d, args) {
         d.log(have.length ? `Signed in: ${have.join(", ")}` : "No provider is signed in.");
         return 0;
     }
-    if (name !== "claude") {
-        d.log("Known provider: claude.");
+    if (name === "openai") {
+        if (sub === "signin") {
+            if (!d.signInOpenAI) {
+                d.log("OpenAI sign-in is not available here.");
+                return 1;
+            }
+            try {
+                await d.signInOpenAI();
+            }
+            catch (e) {
+                d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
+                return 1;
+            }
+            d.log("OpenAI is signed in. Agents can use it once setup has built the Codex image.");
+            return 0;
+        }
+        if (sub === "remove") {
+            if (!(await d.confirm("Remove the OpenAI API key? Agents on OpenAI will stop answering until you sign in again.", false))) {
+                d.log("Nothing changed.");
+                return 0;
+            }
+            d.credentials.remove("provider", "openai");
+            d.log("Removed.");
+            return 0;
+        }
+    }
+    if (name !== "claude" && name !== "openai") {
+        d.log("Known providers: claude, openai.");
         return 1;
     }
     if (sub === "signin") {
@@ -295,6 +365,6 @@ export async function providerCommand(d, args) {
         d.log("Removed.");
         return 0;
     }
-    d.log("Usage: provider list | provider signin claude [--paste] | provider remove claude");
+    d.log("Usage: provider list | provider signin claude [--paste] | provider signin openai | provider remove claude|openai");
     return 1;
 }

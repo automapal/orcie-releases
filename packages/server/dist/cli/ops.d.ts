@@ -6,6 +6,8 @@ export interface Settings {
     readonly mode: "docker" | "fake";
     readonly image: string;
     readonly model: string;
+    /** P1: the Codex agent image, once setup has built it. Only then does the server offer OpenAI (ORCIE_CODEX_IMAGE). */
+    readonly codexImage?: string;
 }
 export interface Deps {
     /** The checkout this stack runs from; the server always starts from here, whatever the shell's folder is. */
@@ -43,11 +45,14 @@ export interface Deps {
     readonly runtime: ContainerRuntime;
     /** `paste`: skip the Claude tool and ask for the token directly. */
     readonly signInClaude: (paste?: boolean) => Promise<void>;
+    /** P1: asks for an OpenAI API key (hidden), checks it with OpenAI and stores it. API keys only (request #7). */
+    readonly signInOpenAI?: () => Promise<void>;
 }
 export declare const DEFAULT_PORT = 8088;
 export declare const DEFAULT_IMAGE = "orcie-agent:1";
 /** The browser sidecar's image (agent-browser B2), built next to the agent's; used only for agents with their browser on. */
 export declare const BROWSER_IMAGE = "orcie-browser:1";
+export declare const CODEX_IMAGE = "orcie-agent-codex:1";
 export declare const logFile: (d: Deps) => string;
 export declare function readSettings(d: Deps): Settings | undefined;
 export declare const validPort: (n: number) => boolean;
