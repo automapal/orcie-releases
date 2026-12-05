@@ -34,7 +34,7 @@ export interface PeerStore {
      * erased when it ends; its state is kept for PEER_LIMITS.codeStateKeepMs (the code panel polls it).
      */
     takeCode(id: string, now: Date): TakeResult;
-    endCode(id: string, state: "accepted" | "spoiled", peerId?: string): void;
+    endCode(id: string, state: "accepted" | "spoiled", now: Date, peerId?: string): void;
     codeState(id: string, now: Date): {
         state: CodeState;
         expiresAt: string;

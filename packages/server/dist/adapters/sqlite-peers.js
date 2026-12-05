@@ -44,8 +44,9 @@ export function openSqlitePeers(dataDir, workspaceId) {
             q("UPDATE peer_codes SET state='taken' WHERE workspace_id=? AND id=? AND state='waiting'").run(workspaceId, id);
             return { ok: true, code: { id: r.id, label: r.label, secret: Buffer.from(r.secret), expiresAt: r.expires_at } };
         },
-        endCode(id, state, peerId) {
-            q("UPDATE peer_codes SET state=?, peer_id=?, secret=X'', ended_at=? WHERE workspace_id=? AND id=?").run(state, peerId ?? null, new Date().toISOString(), workspaceId, id);
+        endCode(id, state, now, peerId) {
+            // The injected clock, as purge() uses: the wall clock here deleted a just-ended code under a clock set ahead (QA, #48).
+            q("UPDATE peer_codes SET state=?, peer_id=?, secret=X'', ended_at=? WHERE workspace_id=? AND id=?").run(state, peerId ?? null, now.toISOString(), workspaceId, id);
         },
         codeState(id, now) {
             purge(now);
