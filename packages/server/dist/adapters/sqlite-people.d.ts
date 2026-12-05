@@ -8,6 +8,13 @@ export interface Person {
     googleSub: string | null;
     createdAt: string;
     lastSeenAt: string | null;
+    /** L2.3: the owner's per-person "can send" grant. Default off. Meaningless for the owner and for viewers. */
+    canSend: boolean;
+}
+/** L2.3: what a member may see. Rooms give access; an agent grant only lets them address that agent in a room they can see. */
+export interface Grants {
+    rooms: string[];
+    agents: string[];
 }
 export interface PeopleStore {
     get(id: string): Person | undefined;
@@ -23,6 +30,14 @@ export interface PeopleStore {
     /** Binds (or with null, removes) the Google account of a person. */
     setSub(id: string, sub: string | null, email?: string): void;
     seen(id: string, at: Date): void;
+    grants(id: string): Grants;
+    /** Replaces the member's grants, can-send and role (member or viewer) in one transaction. Never touches the owner record. */
+    setAccess(id: string, a: {
+        role: "member" | "viewer";
+        canSend: boolean;
+        rooms: readonly string[];
+        agents: readonly string[];
+    }): boolean;
     close(): void;
 }
 export declare const OWNER_ID = "owner";

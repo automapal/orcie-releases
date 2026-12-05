@@ -41,7 +41,11 @@ export interface Deps {
         status: number;
         body: unknown;
     } | undefined>;
-    readonly post: (url: string, headers?: Record<string, string>) => Promise<{
+    /** `json`: a JSON body; `timeoutMs`: longer than the default 2 s, for a call that starts containers. */
+    readonly post: (url: string, headers?: Record<string, string>, o?: {
+        json?: unknown;
+        timeoutMs?: number;
+    }) => Promise<{
         status: number;
         body: unknown;
     } | undefined>;

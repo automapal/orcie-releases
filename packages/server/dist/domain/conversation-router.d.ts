@@ -61,6 +61,7 @@ export interface Router {
         senderId: string;
         senderRole: "owner" | "member" | "agent" | "system";
         text: string;
+        addressable?: readonly string[];
     }): void;
     /** An agent posts into a conversation it takes part in (the send tool). */
     post(agentId: string, conversationId: string, text: string, tainted?: boolean): boolean;

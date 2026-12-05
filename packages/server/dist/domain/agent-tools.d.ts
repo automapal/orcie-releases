@@ -6,7 +6,7 @@ export declare const GATED: ReadonlySet<string>;
 export type BrowserHelp = (ctx: ToolContext, reason: string) => Promise<string>;
 /** When a reminder is due: exactly one of `in` ("20m", "2h", "1d") or `at` (ISO UTC), 1 minute to 14 days ahead. */
 export declare function reminderDue(a: Record<string, unknown>, now: Date): Date;
-/** Requests for input and approvals (spec 05.2, G1): ask_owner, check_request, use_approval. Never gated by taint. */
+/** Requests for input and approvals (spec 05.2, G1): ask_owner, check_request, use_approval. Only use_approval is gated by taint (GATED). */
 export interface RequestTools {
     call(ctx: ToolContext, name: "ask_owner" | "check_request" | "use_approval", args: unknown): string;
 }

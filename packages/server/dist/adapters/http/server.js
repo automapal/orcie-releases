@@ -26,7 +26,7 @@ import { createProviderRegistry } from "../../domain/provider-registry.js";
 import { parsePostBody } from "../../domain/messages.js";
 import { cleanFileName, contentDisposition, detectType, isInlineImage, UNATTACHED_TTL_MS, UPLOAD_DRAIN_BYTES, UPLOAD_DRAIN_MS, uploadBudget } from "../../domain/files.js";
 import { openFileDisk } from "../file-disk.js";
-import { FILE_LIMITS, FILE_NAME_HEADER, fileUrl } from "@orcie/contract";
+import { SEARCH_LIMITS, FILE_LIMITS, FILE_NAME_HEADER, fileUrl } from "@orcie/contract";
 import { cpus, totalmem } from "node:os";
 import { checkResourceChange, hostView } from "../../domain/resources.js";
 import { openSqliteExternal } from "../sqlite-external.js";
@@ -86,6 +86,10 @@ function packArchive(dir, out) {
 const refusal = (p) => ({ error: p.error, ...(p.code ? { code: p.code } : {}), ...(p.field ? { field: p.field } : {}) });
 const LOCAL_SIGNIN = { method: "GET", pattern: "/api/local-signin", access: "local" };
 const MINT_LINK = { method: "POST", pattern: "/api/local-signin/new", access: "local" };
+/** `orcie restart` and `orcie doctor`: each agent's id and live status. Local plus the service token, like MINT_LINK. */
+const FLEET = { method: "GET", pattern: "/api/fleet", access: "local" };
+/** `orcie recreate`: a new container on the same storage, for one agent or all. Local plus the service token; no CSRF (no session). */
+const FLEET_RECREATE = { method: "POST", pattern: "/api/fleet/recreate", access: "local" };
 const SIGNIN_TTL_MS = 10 * 60_000;
 const MAX_PENDING_LINKS = 20;
 const MAX_SESSIONS = 10; // spec 04 section 1: the oldest end first
@@ -587,6 +591,8 @@ export async function startServer(opts) {
         registry.register(p);
     registry.register(LOCAL_SIGNIN);
     registry.register(MINT_LINK);
+    registry.register(FLEET);
+    registry.register(FLEET_RECREATE);
     if (opts.testLogin)
         registry.register(TEST_LOGIN);
     if (opts.testLogin && defaultFake)
@@ -827,11 +833,35 @@ export async function startServer(opts) {
         res.writeHead(200, { "Content-Type": MIME[extname(file)] ?? "application/octet-stream", "Content-Length": data.length });
         res.end(req.method === "HEAD" ? undefined : data);
     }
+    // L2.3: what a person may see, read fresh on every call so a revoked grant or a disabled person drops out at once. Only rooms the owner
+    // granted by id count (a DM or an agent pair never does, whatever is granted), and an unknown id is the same as an ungranted one.
+    const NOBODY = { role: "member", canSeeConversation: () => false, sharesAgent: () => false };
+    const canSee = (p, cid) => {
+        if (p.role === "owner")
+            return true;
+        if (p.state !== "approved" || !people.grants(p.id).rooms.includes(cid))
+            return false;
+        return store.conversation(cid)?.kind === "room";
+    };
+    const viewerFor = (p) => {
+        if (!p)
+            return NOBODY;
+        if (p.role === "owner")
+            return OWNER_VIEWER;
+        if (p.state !== "approved")
+            return NOBODY;
+        return {
+            role: "member", canSeeConversation: (cid) => canSee(p, cid),
+            sharesAgent: (aid) => people.grants(p.id).rooms.some((r) => { const c = store.conversation(r); return c?.kind === "room" && c.memberIds.includes(aid); }),
+        };
+    };
+    /** The agents a member may address: granted, and in the room. */
+    const addressableFor = (p, cid) => { const c = store.conversation(cid), g = new Set(people.grants(p.id).agents); return c ? c.memberIds.filter((a) => g.has(a)) : []; };
     function sse(req, res, sessionKey, person) {
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
         res.write(": ok\n\n");
-        // A member sees only what is granted to them; grants come in L2.3, so for now a member is granted nothing.
-        const viewer = person.role === "owner" ? OWNER_VIEWER : { role: "member", canSeeConversation: () => false, sharesAgent: () => false };
+        // A member sees only the rooms granted to them (L2.3).
+        const viewer = viewerFor(person);
         if (!streamsByKey.has(sessionKey))
             streamsByKey.set(sessionKey, new Set());
         streamsByKey.get(sessionKey).add(res);
@@ -941,7 +971,7 @@ export async function startServer(opts) {
             const hit = registry.lookup(method, path);
             const session = sessionOf(req);
             // Who reads a response: `tainted` and other owner-only fields are dropped for anyone else (spec 04 section 5).
-            const reqViewer = () => (session?.person.role === "owner" ? OWNER_VIEWER : { role: "member", canSeeConversation: () => false, sharesAgent: () => false });
+            const reqViewer = () => viewerFor(session?.person);
             // The 2FA gate (spec 04 section 2): a session that must pass the second factor and has not gets only the refusal, on
             // every owner or viewer route and on unknown ones, before anything else is looked at. Session, sign-out and the 2FA
             // routes stay open; routes that never use a session (health, local sign-in, test controls) are not affected.
@@ -956,14 +986,14 @@ export async function startServer(opts) {
                         req.resume();
                         return send(res, 403, { error: "pending" });
                     }
-                    const memberOk = hit && method === "GET" && (hit.policy.pattern === "/api/events" || hit.policy.pattern === "/api/conversations");
+                    // L2.3: an approved member reaches only the event stream and the conversation routes; each of those filters by grant itself.
+                    const pat = hit?.policy.pattern;
+                    const memberOk = !!hit && ((method === "GET" && (pat === "/api/events" || pat === "/api/conversations" || pat === "/api/conversations/:id" || pat === "/api/conversations/:id/messages"))
+                        || (method === "POST" && pat === "/api/conversations/:id/messages"));
                     if (!memberOk) {
                         req.resume();
                         return send(res, 404, { error: "not_found" });
                     }
-                    if (hit.policy.pattern === "/api/conversations")
-                        return send(res, 200, { conversations: [] });
-                    return sse(req, res, session.key, session.person);
                 }
             }
             if (session && session.person.role === "owner" && !session.passed && twofa.required() && (!hit || hit.policy.access === "owner" || hit.policy.access === "viewer")) {
@@ -982,7 +1012,7 @@ export async function startServer(opts) {
                 if (!allowed)
                     return send(res, 401);
             }
-            if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && hit.policy.pattern === "/api/2fa/reset")) {
+            if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && hit.policy !== FLEET_RECREATE && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && hit.policy.pattern === "/api/2fa/reset")) {
                 const tok = req.headers["x-csrf-token"];
                 if (!session || typeof tok !== "string" || !sameToken(tok, session.csrf))
                     return send(res, 403, { error: "csrf" });
@@ -1008,6 +1038,48 @@ export async function startServer(opts) {
                     addSession(sid, randomBytes(24).toString("base64url"));
                     res.writeHead(303, { Location: "/", "Set-Cookie": `${SID}=${sid}; ${cookieAttrs}`, "Content-Length": 0 });
                     return res.end();
+                }
+                case "GET /api/fleet": {
+                    const auth = req.headers.authorization ?? "";
+                    const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+                    if (!local || !given || !sameToken(given, serviceToken))
+                        return send(res, 401);
+                    return send(res, 200, { agents: store.agents().map((a) => ({ id: a.id, name: a.name, status: router.status(a.id) })) });
+                }
+                case "POST /api/fleet/recreate": {
+                    const auth = req.headers.authorization ?? "";
+                    const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+                    if (!local || !given || !sameToken(given, serviceToken)) {
+                        req.resume();
+                        return send(res, 401);
+                    }
+                    const body = await readJson(req);
+                    if (!body.ok)
+                        return send(res, body.status, { error: "bad_body" });
+                    const b = body.value;
+                    const keys = typeof b === "object" && b !== null && !Array.isArray(b) ? Object.keys(b) : ["?"];
+                    const one = typeof b?.agent === "string" && keys.length === 1;
+                    if (!one && !(b?.all === true && keys.length === 1))
+                        return send(res, 400, { error: 'the body must be {"agent": name} or {"all": true}' });
+                    const withContainer = store.agents().filter((a) => a.providerId !== EXTERNAL_PROVIDER);
+                    const targets = one ? withContainer.filter((a) => a.name.toLowerCase() === b.agent.trim().toLowerCase()) : withContainer;
+                    if (one && targets.length === 0)
+                        return send(res, 404, { error: "no agent with that name has a container" });
+                    const recreated = [], failed = [];
+                    for (const a of targets) {
+                        router.stop(a.id); // as the owner's restart: running turns end and the queue is cleared first
+                        try {
+                            if (opts.containers)
+                                await opts.containers.recreate(a.id);
+                            recreated.push(a.name);
+                        }
+                        catch {
+                            failed.push(a.name);
+                            continue;
+                        }
+                        audit.record({ kind: "agent.restarted", agentId: a.id, detail: "orcie recreate" }, clock.now());
+                    }
+                    return send(res, failed.length ? 503 : 200, { recreated, failed });
                 }
                 case "POST /api/local-signin/new": {
                     // Service token plus a local request. A session cookie alone is not enough.
@@ -1302,8 +1374,34 @@ export async function startServer(opts) {
                     const list = people.list().map((p) => ({
                         id: p.id, displayName: p.displayName, email: p.email, state: p.state, role: p.role, createdAt: p.createdAt,
                         ...(p.lastSeenAt ? { lastSeenAt: p.lastSeenAt } : {}), googleLinked: p.googleSub !== null,
+                        ...(p.role === "owner" ? {} : { canSend: p.canSend, grants: people.grants(p.id) }),
                     }));
                     return send(res, 200, { people: list });
+                }
+                case "PUT /api/people/:id/access": {
+                    const body = await readJson(req);
+                    const b = body.ok ? body.value : undefined;
+                    const strs = (v) => (Array.isArray(v) && v.length <= 500 && v.every((x) => typeof x === "string" && x.length > 0 && x.length <= 100) ? [...new Set(v)] : undefined);
+                    if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).sort().join() !== "agents,canSend,role,rooms"
+                        || (b["role"] !== "member" && b["role"] !== "viewer") || typeof b["canSend"] !== "boolean" || !strs(b["rooms"]) || !strs(b["agents"])) {
+                        return send(res, 400, { error: "bad_request", detail: "exactly {role: member|viewer, canSend: boolean, rooms: string[], agents: string[]}" });
+                    }
+                    const person = people.get(id);
+                    if (!person)
+                        return send(res, 404, { error: "not_found" });
+                    if (person.role === "owner")
+                        return send(res, 409, { error: "owner_record" });
+                    const rooms = strs(b["rooms"]), agentIds = strs(b["agents"]);
+                    if (!rooms.every((r) => store.conversation(r)?.kind === "room"))
+                        return send(res, 400, { error: "bad_request", detail: "rooms must be existing rooms (a DM can never be granted)" });
+                    const known = new Set(store.agents().map((a) => a.id));
+                    if (!agentIds.every((a) => known.has(a)))
+                        return send(res, 400, { error: "bad_request", detail: "unknown agent" });
+                    const role = b["role"], can = b["canSend"] === true && role === "member"; // a viewer never sends
+                    people.setAccess(person.id, { role, canSend: can, rooms, agents: agentIds });
+                    audit.record({ kind: "person.access", detail: `${person.id}: role ${role}, canSend ${can}, ${rooms.length} room(s), ${agentIds.length} agent(s)` }, clock.now());
+                    const p = people.get(person.id);
+                    return send(res, 200, { id: p.id, role: p.role, canSend: p.canSend, grants: people.grants(p.id) });
                 }
                 case "PATCH /api/people/:id": {
                     const body = await readJson(req);
@@ -1416,12 +1514,18 @@ export async function startServer(opts) {
                     return send(res, 204);
                 }
                 case "GET /api/events": return sse(req, res, session.key, session.person);
-                case "GET /api/conversations": return send(res, 200, { conversations: store.conversations() });
+                case "GET /api/conversations": {
+                    const me = session.person;
+                    // A member gets only granted rooms, with no unread count: that is the owner's own read state.
+                    return send(res, 200, { conversations: me.role === "owner" ? store.conversations() : store.conversations().filter((c) => canSee(me, c.id)).map((c) => ({ ...c, unread: 0 })) });
+                }
                 case "GET /api/conversations/:id": {
-                    const c = store.conversation(id);
-                    return c ? send(res, 200, c) : notFound(res);
+                    const c = canSee(session.person, id) ? store.conversation(id) : undefined;
+                    return c ? send(res, 200, session.person.role === "owner" ? c : { ...c, unread: 0 }) : notFound(res);
                 }
                 case "GET /api/conversations/:id/messages": {
+                    if (!canSee(session.person, id))
+                        return notFound(res); // ungranted, a DM and unknown are the same 404
                     const before = url.searchParams.get("before");
                     const limit = url.searchParams.get("limit");
                     const msgs = store.messages(id, {
@@ -1431,20 +1535,38 @@ export async function startServer(opts) {
                     });
                     if (!msgs)
                         return notFound(res);
-                    store.markRead(id);
+                    if (session.person.role === "owner")
+                        store.markRead(id); // read state is the owner's; a member's read never moves it
                     return send(res, 200, { messages: msgs.map((m) => messageForViewer(reqViewer(), m)) });
                 }
                 case "POST /api/conversations/:id/messages": {
+                    const me = session.person, isOwner = me.role === "owner";
+                    // L2.3: a member posts only where granted (else the same 404 as an unknown id), and only with every condition met. Checked before the body is read.
+                    if (!isOwner) {
+                        if (!canSee(me, id)) {
+                            req.resume();
+                            return notFound(res);
+                        }
+                        if (me.role !== "member" || !me.canSend || opts.memberSending !== true) {
+                            req.resume();
+                            audit.record({ kind: "member.send_refused", detail: me.id }, clock.now());
+                            return send(res, 403, { error: "cannot_send" });
+                        }
+                    }
                     const body = await readJson(req);
                     if (!body.ok)
                         return send(res, body.status, { error: "bad_body" });
                     const parsed = parsePostBody(body.value);
                     if (!parsed.ok)
                         return send(res, 400, { error: parsed.error, ...(parsed.code ? { code: parsed.code } : {}) });
+                    // A member's post is text only: no thread parent, no attachments.
+                    if (!isOwner && (parsed.value.parentSeq !== undefined || parsed.value.attachmentIds))
+                        return send(res, 400, { error: "members post text only" });
                     if (store.conversation(id)?.archived)
                         return send(res, 409, { error: "this room is archived", code: "archived" });
                     const r = store.append({
-                        conversationId: id, senderId: "owner", senderName: "Owner", senderRole: "owner",
+                        // The sender comes from the session, never from the body; a member's message is stored tainted (the store forces it).
+                        conversationId: id, senderId: isOwner ? "owner" : me.id, senderName: isOwner ? "Owner" : me.displayName, senderRole: isOwner ? "owner" : "member",
                         text: parsed.value.text, clientMessageId: parsed.value.clientMessageId,
                         ...(parsed.value.parentSeq !== undefined ? { parentSeq: parsed.value.parentSeq } : {}),
                         ...(parsed.value.attachmentIds ? { attachmentIds: parsed.value.attachmentIds } : {}),
@@ -1455,7 +1577,9 @@ export async function startServer(opts) {
                     if (r.status === "bad-attachment")
                         return send(res, 400, { error: "an attachment is not an unused upload of this conversation", code: "bad_attachment" });
                     if (r.status === "created" && r.message.parentSeq === undefined)
-                        router.onMessage(id, { senderId: r.message.senderId, senderRole: "owner", text: parsed.value.text });
+                        router.onMessage(id, { senderId: r.message.senderId, senderRole: isOwner ? "owner" : "member", text: parsed.value.text, ...(isOwner ? {} : { addressable: addressableFor(me, id) }) });
+                    if (r.status === "created" && !isOwner)
+                        audit.record({ kind: "member.posted", detail: `${me.id} in ${id}` }, clock.now());
                     return send(res, r.status === "created" ? 201 : 200, { message: messageForViewer(reqViewer(), r.message), ...(r.thread ? { thread: r.thread } : {}) });
                 }
                 case "GET /api/conversations/:id/threads/:seq": {
@@ -2486,7 +2610,28 @@ export async function startServer(opts) {
                     body.stream.pipe(res);
                     return;
                 }
-                default: return send(res, 501, { error: "not_implemented" }); // search comes later
+                // U9 message search. Visibility is the same check as reading a file (owner: everything; a member only what is granted to them,
+                // which is nothing until L2.3), and an unseen conversationId looks exactly like one that does not exist.
+                case "GET /api/search": {
+                    const qtext = (url.searchParams.get("q") ?? "").trim();
+                    if ([...qtext].length < SEARCH_LIMITS.queryMin || [...qtext].length > SEARCH_LIMITS.queryMax)
+                        return send(res, 400, { error: "bad_query" });
+                    const limitRaw = url.searchParams.get("limit");
+                    const limit = limitRaw === null ? SEARCH_LIMITS.limitDefault : Number(limitRaw);
+                    if (!Number.isInteger(limit) || limit < 1 || limit > SEARCH_LIMITS.limitMax)
+                        return send(res, 400, { error: "bad_query" });
+                    const beforeRaw = url.searchParams.get("before");
+                    const before = beforeRaw === null ? undefined : Number(beforeRaw);
+                    if (before !== undefined && (!Number.isSafeInteger(before) || before < 1))
+                        return send(res, 400, { error: "bad_query" });
+                    const only = url.searchParams.get("conversationId") ?? undefined;
+                    const v = reqViewer();
+                    const canSee = (cid) => v.role === "owner" || v.canSeeConversation(cid);
+                    if (only !== undefined && !canSee(only))
+                        return send(res, 200, { results: [] });
+                    return send(res, 200, store.search(qtext, { limit, ...(before !== undefined ? { before } : {}), ...(only !== undefined ? { conversationId: only } : {}), showTaint: v.role === "owner", canSee }));
+                }
+                default: return send(res, 501, { error: "not_implemented" });
             }
         }
         catch {

@@ -5,7 +5,9 @@ export const GATED = new Set(["remember", "recall", "read_room", "hire_agent", "
     // Reminders and promises (spec 03.3-03.4): refused while handling untrusted input.
     "remind_me", "list_reminders", "cancel_reminder", "promise_add", "promise_list", "promise_done", "promise_cancel",
     // The vault (D37): never in a tainted turn. vault-tools.ts refuses it again on its own.
-    "vault_list", "vault_get"]);
+    "vault_list", "vault_get",
+    // Spec 04 (taint) and scenario 13: no approval is redeemed while handling untrusted input. Asking and checking stay open.
+    "use_approval"]);
 const UNIT_MS = { m: 60_000, h: 3600_000, d: 24 * 3600_000 };
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z$/;
 /** When a reminder is due: exactly one of `in` ("20m", "2h", "1d") or `at` (ISO UTC), 1 minute to 14 days ahead. */

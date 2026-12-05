@@ -400,6 +400,12 @@ export function createRouter(d) {
             if (out)
                 post(agentId, conversationId, out, ctx.tainted, agent, (seq) => { if (itemN > 0)
                     d.activity?.attachReply(turnKey, seq); });
+            // Silent turn (owner's OpenAI agent): asked, no text, no tool work and no error. Say so instead of ending in silence.
+            // An exact NO_REPLY is the agent's choice and stays silent; a turn that did tool work may have answered elsewhere.
+            else if (asked && !usedTools && text.trim() === "") {
+                d.audit.record({ kind: "agent.empty_turn", agentId, conversationId, detail: "the turn ended with no answer and no error" }, d.clock.now());
+                notice(conversationId, `${agent.name} gave no answer. Send the message again or try later.`);
+            }
         }
         finally {
             browserRelease?.();
@@ -484,8 +490,8 @@ export function createRouter(d) {
                     scheduler.wake(x.id, conversationId, m.direct === true || waiting === x.id);
             return;
         }
-        const t = wakeTargets({ ...m }, members);
-        const woken = [...t.woken], asked = new Set(t.asked);
+        const t = wakeTargets({ senderId: m.senderId, senderRole: m.senderRole, text: m.text }, members);
+        let woken = [...t.woken], asked = new Set(t.asked);
         if (kind === "room" && m.senderRole === "agent") {
             // Reply-to-asker (Test Room bug): an agent's post in a room wakes the agent that last asked it there, @ or not. One hop only:
             // the asker is not marked as asked back, so replies without @ never chain on their own (LOOP_LIMITS backstops @ chains).
@@ -501,6 +507,12 @@ export function createRouter(d) {
                     woken.push(asker);
                 asked.add(asker);
             }
+        }
+        // L2.3: a member may address only the agents the owner granted them. A message naming nobody wakes only those, never the whole room.
+        if (m.addressable) {
+            const may = new Set(m.addressable);
+            woken = woken.filter((id) => may.has(id));
+            asked = new Set([...asked].filter((id) => may.has(id)));
         }
         const isAsked = (id) => asked.has(id) || (kind === "owner-dm" && m.senderRole === "owner");
         // Sequential rooms (U2): a person's message is answered one agent at a time, in member order. Agent messages wake as usual.
