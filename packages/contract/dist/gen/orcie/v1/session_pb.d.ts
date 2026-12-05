@@ -55,6 +55,13 @@ export type SessionBody = Message<"orcie.v1.SessionBody"> & {
      * @generated from field: string person_state = 8;
      */
     personState: string;
+    /**
+     * Which optional route groups this server serves. The page calls a group's routes only when its flag
+     * is true; until then those routes answer 501. Absent means every flag is false (older servers).
+     *
+     * @generated from field: orcie.v1.SessionFeatures features = 9;
+     */
+    features?: SessionFeatures | undefined;
 };
 /**
  * GET /api/session: who am I. Callable before the second factor. A revoked, expired or unknown
@@ -107,6 +114,13 @@ export type SessionBodyJson = {
      * @generated from field: string person_state = 8;
      */
     personState?: string;
+    /**
+     * Which optional route groups this server serves. The page calls a group's routes only when its flag
+     * is true; until then those routes answer 501. Absent means every flag is false (older servers).
+     *
+     * @generated from field: orcie.v1.SessionFeatures features = 9;
+     */
+    features?: SessionFeaturesJson;
 };
 /**
  * Describes the message orcie.v1.SessionBody.
@@ -114,6 +128,51 @@ export type SessionBodyJson = {
  */
 export declare const SessionBodySchema: GenMessage<SessionBody, {
     jsonType: SessionBodyJson;
+}>;
+/**
+ * Route groups that land after the first release. Each flag turns true in the change that serves it.
+ *
+ * @generated from message orcie.v1.SessionFeatures
+ */
+export type SessionFeatures = Message<"orcie.v1.SessionFeatures"> & {
+    /**
+     * GET /api/requests and the needs bell (spec 06).
+     *
+     * @generated from field: bool requests = 1;
+     */
+    requests: boolean;
+    /**
+     * /api/files (spec 05).
+     *
+     * @generated from field: bool files = 2;
+     */
+    files: boolean;
+};
+/**
+ * Route groups that land after the first release. Each flag turns true in the change that serves it.
+ *
+ * @generated from message orcie.v1.SessionFeatures
+ */
+export type SessionFeaturesJson = {
+    /**
+     * GET /api/requests and the needs bell (spec 06).
+     *
+     * @generated from field: bool requests = 1;
+     */
+    requests?: boolean;
+    /**
+     * /api/files (spec 05).
+     *
+     * @generated from field: bool files = 2;
+     */
+    files?: boolean;
+};
+/**
+ * Describes the message orcie.v1.SessionFeatures.
+ * Use `create(SessionFeaturesSchema)` to create a new message.
+ */
+export declare const SessionFeaturesSchema: GenMessage<SessionFeatures, {
+    jsonType: SessionFeaturesJson;
 }>;
 /**
  * Same body for every locked attempt, whichever scope tripped (spec 04 section 2).

@@ -1,4 +1,5 @@
 import type { ContainerRuntime } from "../ports.js";
+export declare const LOG_LIMIT: readonly ["--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"];
 /** Starts a long-running docker command with stdin and stdout as streams (the live view); injectable for tests. */
 export type Spawn = (argv: readonly string[]) => {
     stdin: NodeJS.WritableStream;

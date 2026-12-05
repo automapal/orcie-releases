@@ -24,6 +24,10 @@ export interface Deps {
     readonly log: (line: string) => void;
     readonly ask: (question: string, fallback: string) => Promise<string>;
     readonly confirm: (question: string, fallback: boolean) => Promise<boolean>;
+    /** A person is at a terminal (stdin and stdout are TTYs). `uninstall` refuses to run without one. */
+    readonly interactive?: boolean;
+    /** The user's home folder (tests give a fake one); uninstall never deletes it, an ancestor of it, or `/`. */
+    readonly home?: string;
     readonly run: (cmd: string, args: readonly string[], opts?: {
         cwd?: string;
         inherit?: boolean;
@@ -53,7 +57,8 @@ export interface Deps {
     /** Which Orcie this is: "<version>+<commit>" for a release (RELEASE), "dev+<commit>" for a clone. Images are labelled with it. */
     readonly buildId?: string;
     /** P1: asks for an OpenAI API key (hidden), checks it with OpenAI and stores it. API keys only (request #7). */
-    readonly signInOpenAI?: () => Promise<void>;
+    /** D49: the ChatGPT sign-in by device code; `browser` (the CLI's --browser) uses the callback flow on this machine instead. */
+    readonly signInOpenAI?: (browser?: boolean) => Promise<void>;
 }
 export declare const DEFAULT_PORT = 8088;
 export declare const DEFAULT_IMAGE = "orcie-agent:1";
@@ -124,4 +129,16 @@ export declare function signInLink(d: Deps): Promise<string | undefined>;
  * Only the owner runs it; nothing else in Orcie removes images.
  */
 export declare function imagesCommand(d: Deps, args: readonly string[]): Promise<number>;
+/**
+ * Why a data folder must not be deleted, or undefined when it may be: never `/`, the home folder or anything above it, the
+ * install folder or anything holding it, and only a folder with an Orcie marker file. Judged on the real path (a symlink's
+ * target), which is also what gets deleted.
+ */
+export declare function dataFolderRefusal(dataDir: string, o: {
+    home: string;
+    root: string;
+}): string | undefined;
+export declare function uninstall(d: Deps, o?: {
+    keyPath?: string;
+}): Promise<number>;
 export declare function providerCommand(d: Deps, args: readonly string[]): Promise<number>;

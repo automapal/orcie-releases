@@ -79,19 +79,27 @@ export function createRouter(d) {
         const unseen = d.delivery.unseen(agentId, conversationId, BATCH);
         if (unseen.length === 0)
             return;
-        // Taint is decided here, from what is delivered: a message from a member, or one written while working on tainted input.
-        const tainted = unseen.some((m) => m.tainted);
+        // Taint is decided here (D30, spec 04.5), from what is delivered: a message from a member, or one written while working on
+        // tainted input. It also lasts for the rest of the conversation's session: a session that has held tainted text (stored, so
+        // it survives a restart) keeps every later turn tainted, until a batch with an owner message and nothing tainted in it is
+        // handled (lead's ruling). That batch starts a fresh session (the earlier context, which holds the tainted text, is
+        // dropped). Safe because whatever an agent posts while any of its turns is tainted, session taint included, is stored
+        // tainted (post() below), so a clean agent message in the batch can't carry tainted text.
+        const batchTainted = unseen.some((m) => m.tainted);
+        const sessionTainted = d.sessions.get(agentId, conversationId)?.taintFresh === true;
+        const ownerClears = sessionTainted && !batchTainted && unseen.some((m) => m.senderRole === "owner");
+        const tainted = batchTainted || (sessionTainted && !ownerClears);
         if (tainted)
             taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 0) + 1);
         try {
-            await turnBody(agent, agentId, conversationId, kind, asked, unseen, tainted);
+            await turnBody(agent, agentId, conversationId, kind, asked, unseen, tainted, ownerClears);
         }
         finally {
             if (tainted)
                 taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 1) - 1);
         }
     }
-    async function turnBody(agent, agentId, conversationId, kind, asked, unseen, tainted) {
+    async function turnBody(agent, agentId, conversationId, kind, asked, unseen, tainted, freshAfterTaint = false) {
         const found = await d.providers.resolve(agent.providerId);
         if (!found.ok) { // fail closed: no turn, no other provider; say so once (spec 09.1)
             notice(conversationId, `${agent.name} cannot answer: its AI provider is ${found.reason === "unknown-provider" ? "not available" : "not signed in"}.`, "provider_signed_out");
@@ -117,7 +125,8 @@ export function createRouter(d) {
             const system = [profileFrame(agent.name, agent.profile, agent.org), browserOn ? BROWSER_NOTE : ""].filter(Boolean).join("\n\n");
             const hash = system ? frameHash(system) : "";
             const saved = d.sessions.get(agentId, conversationId);
-            const prior = saved && saved.profileHash === hash ? saved : undefined;
+            // Not resumed: a session made under another profile, or one that held tainted text when the owner's batch ends the taint.
+            const prior = saved?.ref && saved.profileHash === hash && !freshAfterTaint ? saved : undefined;
             const block = tainted ? "" : buildMemoryBlock(d.memory, { agentId, conversationId, prompt: unseen.map((m) => m.text).join("\n"), sessionIsNew: prior === undefined, ...(d.reminders ? { promises: d.reminders.promises({ agentId }, d.clock.now()) } : {}) });
             const prompt = buildTurnPrompt({ note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked }), memoryBlock: block, messages: unseen });
             let usedTools = false;
@@ -242,8 +251,9 @@ export function createRouter(d) {
                             streamItem = startItem(ev.name);
                     }
                 }
+                // The session is marked tainted if this turn was, from the start or from a web call or tool result mid-turn (04.5).
                 if (!abort.signal.aborted) {
-                    d.sessions.put(agentId, conversationId, await turn.session, false, hash);
+                    d.sessions.put(agentId, conversationId, await turn.session, ctx.tainted, hash);
                     completed = true;
                 }
             }
@@ -252,6 +262,9 @@ export function createRouter(d) {
                     d.control?.addUsage(agentId, day, estimateTokens(prompt.length + text.length), 0);
                 if (lateTaint)
                     taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 1) - 1);
+                // Stopped or failed while tainted: the provider may have kept part of the turn in the old session, so it stays marked.
+                if (!completed && ctx.tainted && saved?.ref)
+                    d.sessions.put(agentId, conversationId, saved.ref, true, saved.profileHash);
                 turnGate.end();
                 for (const id of [...openItems])
                     endItem(id, completed); // stopped or failed: whatever is still open ends, not ok

@@ -113,7 +113,14 @@ export async function startServer(opts) {
     const cookieAttrs = sessionCookieAttrs({ publicMode: publicMode, maxAgeSec: Math.floor(sessionMaxMs / 1000) });
     const workspaceId = opts.workspaceId ?? "default";
     const defaultFake = opts.providers ? undefined : new FakeProvider();
-    const providers = opts.providers ?? (() => { const r = createProviderRegistry(); r.register(defaultFake); return r; })();
+    const providers = opts.providers ?? (() => {
+        const r = createProviderRegistry();
+        r.register(defaultFake);
+        if (opts.testLogin)
+            for (const p of opts.testProviders ?? [])
+                r.register(p);
+        return r;
+    })();
     // The echo test agent exists only where the fake provider does; a real setup starts with HR alone (D33).
     const store = openSqliteStore(opts.dataDir, clock, workspaceId, { seedEcho: providers.ids().includes("fake") });
     const pending = new Set();
@@ -154,6 +161,13 @@ export async function startServer(opts) {
     const memory = openSqliteMemory(opts.dataDir, workspaceId);
     const delivery = openSqliteDelivery(opts.dataDir, workspaceId);
     const audit = openSqliteAudit(opts.dataDir, workspaceId);
+    // D49: one device-code sign-in manager per provider that offers it; audited without the code or any token.
+    const deviceSignIns = new Map();
+    for (const [pid, keys] of Object.entries(opts.providerKeys ?? {})) {
+        const d = keys.deviceSignIns?.((kind) => audit.record({ kind, detail: `${pid} chatgpt` }, clock.now()));
+        if (d)
+            deviceSignIns.set(pid, d);
+    }
     const reminders = openSqliteReminders(opts.dataDir, workspaceId);
     const control = openSqliteControl(opts.dataDir, workspaceId);
     const external = openSqliteExternal(opts.dataDir, workspaceId);
@@ -1067,6 +1081,8 @@ export async function startServer(opts) {
                         personId: me.id, displayName: me.displayName, role: me.role, csrfToken: session.csrf,
                         secondFactorPassed: !isOwner || session.passed || !required, secondFactorRequired: required, secondFactorEnrolled: isOwner && twofa.enrolled(),
                         personState: me.state,
+                        // Route groups served here. The page calls one only when its flag is on (no 501s at start-up).
+                        features: { requests: false, files: false },
                     };
                     return send(res, 200, body);
                 }
@@ -1176,7 +1192,49 @@ export async function startServer(opts) {
                     }));
                     return send(res, 200, { providers: list });
                 }
-                // P1 (plan row P): save or delete a provider's API key. The key is never returned, logged or audited, even masked.
+                // D49 (request #7): OpenAI signs in only with a ChatGPT account, by device code, from any browser. Start, poll and cancel
+                // need 2FA set up and passed; a flow belongs to the session that started it (404 for any other). The user code is in the
+                // start response only; polls return the status only; the tokens never leave the server.
+                case "POST /api/providers/:id/signin":
+                case "DELETE /api/providers/:id/signin":
+                case "GET /api/providers/:id/signin/:flow":
+                case "DELETE /api/providers/:id/signin/:flow": {
+                    const pid = hit.params["id"] ?? "";
+                    if (!providers.ids().includes(pid))
+                        return send(res, 404, { error: "provider_unknown", code: "provider_unknown" });
+                    const signIns = deviceSignIns.get(pid);
+                    if (!signIns)
+                        return send(res, 400, { error: "this provider signs in with orcie setup on the server's machine", code: "sign_in_not_here" });
+                    // Whose account receives every agent's conversation: the same check as pairing and browser control (2FA set up and passed).
+                    if (!browserTwoFactorOk(session))
+                        return send(res, 403, { error: "turn on two-step sign-in in Settings before changing a provider's sign-in", code: "2fa_required" });
+                    const sk = hash(cookieToken(req) ?? "");
+                    if (req.method === "POST") {
+                        const r = await signIns.start(sk);
+                        if (!r.ok)
+                            return send(res, r.code === "signin_in_progress" ? 409 : r.code === "device_code_unavailable" ? 503 : 502, {
+                                error: r.code === "signin_in_progress" ? "a sign-in is already running; cancel it first" : r.code === "device_code_unavailable" ? "OpenAI has turned off sign-in by code; run `orcie provider signin openai --browser` on the computer running Orcie" : "OpenAI could not be reached; try again",
+                                code: r.code
+                            });
+                        return send(res, 200, r.value);
+                    }
+                    // A reloaded page lost its flow id: it may cancel its own session's waiting flow without it (frontend), never another's.
+                    if (req.method === "DELETE" && hit.params["flow"] === undefined) {
+                        if (!signIns.cancelMine(sk))
+                            return send(res, 404, { error: "not_found" });
+                        res.writeHead(204).end();
+                        return;
+                    }
+                    const fid = hit.params["flow"] ?? "";
+                    if (req.method === "DELETE") {
+                        if (!signIns.cancel(fid, sk))
+                            return send(res, 404, { error: "not_found" });
+                        res.writeHead(204).end();
+                        return;
+                    }
+                    const st = signIns.status(fid, sk);
+                    return st ? send(res, 200, { status: st }) : send(res, 404, { error: "not_found" });
+                }
                 case "PUT /api/providers/:id":
                 case "DELETE /api/providers/:id": {
                     const pid = hit.params["id"] ?? "";
@@ -1185,6 +1243,8 @@ export async function startServer(opts) {
                     const keys = opts.providerKeys?.[pid];
                     if (!keys)
                         return send(res, 400, { error: "this provider signs in with orcie setup on the server's machine", code: "sign_in_not_here" });
+                    if (req.method === "PUT")
+                        return send(res, 400, { error: "OpenAI signs in with a ChatGPT account, not an API key", code: "sign_in_with_chatgpt" });
                     // The key decides whose account receives every agent's conversation: the same check as pairing and browser control,
                     // 2FA set up and passed (QA, lead a3e33cf). Nothing is stored or removed without it; `orcie setup` on the machine stays open.
                     if (!browserTwoFactorOk(session))
@@ -1196,16 +1256,7 @@ export async function startServer(opts) {
                         res.writeHead(204).end();
                         return;
                     }
-                    const body = await readJson(req);
-                    const b = body.ok ? body.value : undefined;
-                    const apiKey = typeof b === "object" && b !== null && !Array.isArray(b) && Object.keys(b).join() === "apiKey" ? b["apiKey"] : undefined;
-                    const r = await keys.save(apiKey);
-                    if (!r.ok)
-                        return send(res, r.code === "provider_unreachable" ? 502 : 400, { error: r.code === "bad_key" ? "the provider did not accept this key" : "the provider could not be reached; nothing was saved", code: r.code });
-                    audit.record({ kind: "provider.signed_in", detail: `${pid} api_key` }, clock.now());
-                    const ok = (await providers.resolve(pid)).ok;
-                    const kind = ok ? keys.kind() : undefined;
-                    return send(res, 200, { id: pid, signedIn: ok, ...(kind ? { kind } : {}) });
+                    return send(res, 405, { error: "method_not_allowed" });
                 }
                 case "GET /api/agents": {
                     const inc = url.searchParams.get("include");
@@ -1989,6 +2040,8 @@ export async function startServer(opts) {
             await router.idle();
         } while (pending.size > 0); },
         async stop() {
+            for (const d of deviceSignIns.values())
+                d.close();
             clearInterval(streamCheck);
             clearInterval(browserPoll);
             clearInterval(providerPoll);

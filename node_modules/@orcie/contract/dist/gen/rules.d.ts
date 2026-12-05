@@ -469,6 +469,18 @@ export declare const RULES: {
             readonly allowed: readonly ["pending", "approved", "disabled"];
             readonly required: true;
         };
+        readonly features: {
+            readonly kind: "message";
+            readonly message: "orcie.v1.SessionFeatures";
+        };
+    };
+    readonly "orcie.v1.SessionFeatures": {
+        readonly requests: {
+            readonly kind: "bool";
+        };
+        readonly files: {
+            readonly kind: "bool";
+        };
     };
     readonly "orcie.v1.TooManyAttempts": {
         readonly error: {

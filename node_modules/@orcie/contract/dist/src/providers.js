@@ -21,12 +21,10 @@
 // are refused until the owner signs in again.
 /**
  * The providers this release ships, by id. P2 adds grok. OpenAI (P1) runs the Codex CLI and lists only models that passed the
- * entry tests (gpt-5.5); a server offers it only once setup has built the Codex image and the owner has saved an API key.
+ * entry tests (gpt-5.5); a server offers it only once setup has built the Codex image and the owner has signed in with ChatGPT (D49).
  */
 export const PROVIDERS = {
     claude: { name: "Claude", models: ["sonnet", "opus", "haiku"] },
     openai: { name: "OpenAI", models: ["gpt-5.5"] },
 };
 export const defaultModel = (providerId) => PROVIDERS[providerId]?.models[0];
-/** An OpenAI API key as the owner pastes it: sk-, then key characters (sk-proj-…, sk-svcacct-… included). */
-export const OPENAI_API_KEY_PATTERN = /^sk-[A-Za-z0-9_-]{20,400}$/;

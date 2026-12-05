@@ -6,14 +6,19 @@ import { file_orcie_v1_options } from "./options_pb.js";
 /**
  * Describes the file orcie/v1/session.proto.
  */
-export const file_orcie_v1_session = /*@__PURE__*/ fileDesc("ChZvcmNpZS92MS9zZXNzaW9uLnByb3RvEghvcmNpZS52MSLXAgoLU2Vzc2lvbkJvZHkSMAoJcGVyc29uX2lkGAEgASgJQh2KtRgZEhVeW0EtWmEtejAtOV8tXXsxLDY0fSQgARIcCgxkaXNwbGF5X25hbWUYAiABKAlCBoq1GAIgARIrCgRyb2xlGAMgASgJQh2KtRgZCgVvd25lcgoGbWVtYmVyCgZ2aWV3ZXIgARIkChRzZWNvbmRfZmFjdG9yX3Bhc3NlZBgEIAEoCEIGirUYAiABEhoKCmNzcmZfdG9rZW4YBSABKAlCBoq1GAIgARImChZzZWNvbmRfZmFjdG9yX3JlcXVpcmVkGAYgASgIQgaKtRgCIAESJgoWc2Vjb25kX2ZhY3Rvcl9lbnJvbGxlZBgHIAEoCEIGirUYAiABEjkKDHBlcnNvbl9zdGF0ZRgIIAEoCUIjirUYHwoHcGVuZGluZwoIYXBwcm92ZWQKCGRpc2FibGVkIAEiWwoPVG9vTWFueUF0dGVtcHRzEigKBWVycm9yGAEgASgJQhmKtRgVChF0b29fbWFueV9hdHRlbXB0cyABEh4KC3JldHJ5X2FmdGVyGAIgASgNQgmKtRgFGIQHIAFiBnByb3RvMw", [file_orcie_v1_options]);
+export const file_orcie_v1_session = /*@__PURE__*/ fileDesc("ChZvcmNpZS92MS9zZXNzaW9uLnByb3RvEghvcmNpZS52MSKEAwoLU2Vzc2lvbkJvZHkSMAoJcGVyc29uX2lkGAEgASgJQh2KtRgZEhVeW0EtWmEtejAtOV8tXXsxLDY0fSQgARIcCgxkaXNwbGF5X25hbWUYAiABKAlCBoq1GAIgARIrCgRyb2xlGAMgASgJQh2KtRgZCgVvd25lcgoGbWVtYmVyCgZ2aWV3ZXIgARIkChRzZWNvbmRfZmFjdG9yX3Bhc3NlZBgEIAEoCEIGirUYAiABEhoKCmNzcmZfdG9rZW4YBSABKAlCBoq1GAIgARImChZzZWNvbmRfZmFjdG9yX3JlcXVpcmVkGAYgASgIQgaKtRgCIAESJgoWc2Vjb25kX2ZhY3Rvcl9lbnJvbGxlZBgHIAEoCEIGirUYAiABEjkKDHBlcnNvbl9zdGF0ZRgIIAEoCUIjirUYHwoHcGVuZGluZwoIYXBwcm92ZWQKCGRpc2FibGVkIAESKwoIZmVhdHVyZXMYCSABKAsyGS5vcmNpZS52MS5TZXNzaW9uRmVhdHVyZXMiMgoPU2Vzc2lvbkZlYXR1cmVzEhAKCHJlcXVlc3RzGAEgASgIEg0KBWZpbGVzGAIgASgIIlsKD1Rvb01hbnlBdHRlbXB0cxIoCgVlcnJvchgBIAEoCUIZirUYFQoRdG9vX21hbnlfYXR0ZW1wdHMgARIeCgtyZXRyeV9hZnRlchgCIAEoDUIJirUYBRiEByABYgZwcm90bzM", [file_orcie_v1_options]);
 /**
  * Describes the message orcie.v1.SessionBody.
  * Use `create(SessionBodySchema)` to create a new message.
  */
 export const SessionBodySchema = /*@__PURE__*/ messageDesc(file_orcie_v1_session, 0);
 /**
+ * Describes the message orcie.v1.SessionFeatures.
+ * Use `create(SessionFeaturesSchema)` to create a new message.
+ */
+export const SessionFeaturesSchema = /*@__PURE__*/ messageDesc(file_orcie_v1_session, 1);
+/**
  * Describes the message orcie.v1.TooManyAttempts.
  * Use `create(TooManyAttemptsSchema)` to create a new message.
  */
-export const TooManyAttemptsSchema = /*@__PURE__*/ messageDesc(file_orcie_v1_session, 1);
+export const TooManyAttemptsSchema = /*@__PURE__*/ messageDesc(file_orcie_v1_session, 2);

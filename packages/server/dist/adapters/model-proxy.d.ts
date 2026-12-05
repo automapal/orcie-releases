@@ -79,7 +79,7 @@ export interface ModelProxyDeps {
     hiredModel: string;
     /** Whether web search may run: the agent's web setting, read as each call arrives (lead and QA, 5165349). */
     webAllowed(): boolean;
-    credential(): string | undefined;
+    credential(): string | undefined | Promise<string | undefined>;
     /** The hired provider's rules (anthropicRules, openaiRules). Required: there is no default. */
     rules: ModelRules;
     /** Per-agent limits, shared across turns (see createModelLimiter). */

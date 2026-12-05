@@ -264,8 +264,12 @@ export interface ProviderRegistry {
 /** Session table keyed by (workspace, agent, conversation); never shared across conversations (D22). */
 export interface SessionStore {
     /** `profileHash` is the hash of the profile frame the session was made under ("" for none). */
+    /**
+     * `taintFresh`: the session has held tainted text (04.5); stays set until the owner ends it, across restarts and ended sessions.
+     * `ref` is absent for an ended session kept only for its taint.
+     */
     get(agentId: string, conversationId: string): {
-        ref: SessionRef;
+        ref?: SessionRef;
         taintFresh: boolean;
         profileHash: string;
     } | undefined;
@@ -335,6 +339,15 @@ export interface ContainerRuntime {
     remove(agentId: string): Promise<void>;
     /** Stops every container of this workspace (for `down`); returns how many were stopped. Storage stays. */
     stopAll(): Promise<number>;
+    /**
+     * `orcie uninstall`: removes every container, network and volume carrying this install's workspace label, by label only and
+     * checked again per object (D34). Files in the data folder are not touched here.
+     */
+    removeWorkspace?(): Promise<{
+        containers: number;
+        networks: number;
+        volumes: number;
+    }>;
     setLimits(agentId: string, limits: {
         cpus: number;
         memoryMb: number;

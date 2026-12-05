@@ -17,13 +17,12 @@ export declare const OPENAI_PART_TYPES: readonly string[];
 export declare const OPENAI_INCLUDE: readonly string[];
 /** Why this Responses body may not go to OpenAI, or undefined. */
 export declare function openaiBodyRefusal(hired: string, raw: ArrayBuffer): string | undefined;
-export declare const OPENAI_API = "https://api.openai.com";
 export declare const CHATGPT_CODEX = "https://chatgpt.com/backend-api/codex";
-/** The owner's OpenAI sign-in, as stored in the CredentialStore: an API key, or a ChatGPT login (OAuth). */
+/**
+ * The owner's OpenAI sign-in, as stored in the CredentialStore: a ChatGPT login (OAuth) only. No API key (owner, request #7,
+ * 2026-12-05: too expensive); one stored before then reads as not signed in.
+ */
 export type OpenAICredential = {
-    kind: "api_key";
-    key: string;
-} | {
     kind: "chatgpt";
     accessToken: string;
     accountId: string;
@@ -38,14 +37,9 @@ export declare function parseOpenAICredential(stored: string): OpenAICredential 
  */
 export declare function stripClientMetadata(raw: ArrayBuffer): ArrayBuffer;
 /**
- * Each credential goes only to its own host, with no fallback: an API key to api.openai.com/v1/responses, a ChatGPT login to
- * chatgpt.com/backend-api/codex/responses. The account header is set here from the stored credential, never from the client.
- * `bases` is only for tests (fakes).
- * `allowChatGPT`: the ChatGPT-login route is off unless this is set (lead, 2026-12-05): it calls a non-public endpoint as the
- * Codex app on the owner's account, which waits on the owner's terms decision (request #7). API keys need no such switch.
+ * The ChatGPT login goes only to chatgpt.com/backend-api/codex/responses, with no fallback. The account header is set here
+ * from the stored credential, never from the client. `bases` is only for tests (a fake).
  */
 export declare function openaiRules(bases?: {
-    api?: string;
     chatgpt?: string;
-    allowChatGPT?: boolean;
 }): ModelRules;

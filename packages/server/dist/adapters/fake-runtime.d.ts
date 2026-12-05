@@ -9,6 +9,11 @@ export declare class FakeRuntime implements ContainerRuntime {
     inspect(agentId: string): Promise<ContainerInfo>;
     stop(agentId: string): Promise<void>;
     stopAll(): Promise<number>;
+    removeWorkspace(): Promise<{
+        containers: number;
+        networks: number;
+        volumes: number;
+    }>;
     remove(agentId: string): Promise<void>;
     setLimits(agentId: string, l: {
         cpus: number;

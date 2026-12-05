@@ -1,8 +1,10 @@
 // The operator commands (spec 09.1): setup, up, down, status, provider. All side effects go through `Deps`, so the flows are
-// tested with fakes and the real wiring in orcie.ts stays thin. Nothing here uses sudo or deletes anything.
+// tested with fakes and the real wiring in orcie.ts stays thin. Nothing here uses sudo. Only `uninstall` and `images prune`
+// delete anything, and only after the owner says yes to each step.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join, relative, isAbsolute, resolve } from "node:path";
 export const DEFAULT_PORT = 8088;
 export const DEFAULT_IMAGE = "orcie-agent:1"; // the default agent image as settings record it (D48: the tag is by build)
 /** The browser sidecar's image (agent-browser B2), built next to the agent's; used only for agents with their browser on. */
@@ -355,18 +357,19 @@ export async function setup(d, flags = {}) {
         if (!built.agent)
             return 1;
         codexBuilt = built.codex;
-        // The key may also be saved later in Settings → AI providers (needs two-step sign-in there); here, on the machine, it doesn't.
+        // OpenAI signs in with the owner's ChatGPT account only (request #7), in a browser on this machine. It can also be done
+        // later in Settings → AI providers (needs two-step sign-in there); here, on the machine, it doesn't.
         if (codexBuilt && d.signInOpenAI) {
-            const haveKey = d.credentials.get("provider", "openai") !== undefined;
-            const want = haveKey ? !flags.yes && await d.confirm("OpenAI is already signed in. Replace its API key?", false)
-                : !flags.yes && await d.confirm("Also use OpenAI (Codex) agents? You need an OpenAI API key (platform.openai.com); you can also add it later in Settings.", false);
+            const signedIn = d.credentials.get("provider", "openai") !== undefined;
+            const want = signedIn ? !flags.yes && await d.confirm("OpenAI is already signed in. Sign in with a different ChatGPT account?", false)
+                : !flags.yes && await d.confirm("Also use OpenAI (Codex) agents? You sign in with your ChatGPT account and a one-time code, in any browser; you can also do it later in Settings.", false);
             if (want) {
                 try {
                     await d.signInOpenAI();
-                    d.log("OpenAI is signed in.");
+                    d.log("OpenAI is signed in with your ChatGPT account.");
                 }
                 catch (e) {
-                    d.log(`OpenAI sign-in failed: ${e instanceof Error ? e.message : "unknown error"}. Claude agents work; add the key later in Settings → AI providers.`);
+                    d.log(`OpenAI sign-in failed: ${e instanceof Error ? e.message : "unknown error"}. Claude agents work; sign in later in Settings → AI providers.`);
                 }
             }
         }
@@ -465,6 +468,139 @@ export async function imagesCommand(d, args) {
     d.log(`${removed} removed, ${others.length - removed} kept.`);
     return 0;
 }
+// ---------------------------------------------------------------- uninstall
+/**
+ * `orcie uninstall` (owner's request, 2026-12-05): removes this install from the machine, one step at a time, each asked
+ * first with "no" as the default, and only in a terminal. Deleting the data folder needs its name typed. The server key is
+ * shared by every Orcie on the machine and we can't see every data folder that uses it, so it is never deleted here: the last
+ * step only says where it is and what deleting it would break (lead's ruling). The command itself is left for the
+ * package manager (or the clone folder) to remove, as its last line says: removing it from inside would delete what is
+ * running, and Homebrew may remove other formulae with it.
+ */
+/** Files only an Orcie data folder has; uninstall deletes a folder only when it holds one of them (QA, backend). */
+// Not settings.json alone: many apps keep one (backend). A folder Orcie never started in has neither, and is left to the owner.
+const DATA_MARKERS = ["orcie.db", "service-token"];
+const within = (child, parent) => { const r = relative(parent, child); return r === "" || (!r.startsWith("..") && !isAbsolute(r)); };
+const real = (p) => { try {
+    return realpathSync(p);
+}
+catch {
+    return resolve(p);
+} };
+/**
+ * Why a data folder must not be deleted, or undefined when it may be: never `/`, the home folder or anything above it, the
+ * install folder or anything holding it, and only a folder with an Orcie marker file. Judged on the real path (a symlink's
+ * target), which is also what gets deleted.
+ */
+export function dataFolderRefusal(dataDir, o) {
+    const p = real(dataDir), home = real(o.home), root = real(o.root);
+    if (p === "/" || p === resolve("/"))
+        return "it is the root of the disk";
+    if (within(home, p))
+        return p === home ? "it is your home folder" : "it holds your home folder";
+    if (within(root, p))
+        return "it holds this Orcie install";
+    if (!DATA_MARKERS.some((f) => existsSync(join(p, f))))
+        return `it has none of Orcie's files (${DATA_MARKERS.join(", ")})`;
+    return undefined;
+}
+export async function uninstall(d, o = {}) {
+    if (!d.interactive) {
+        d.log("orcie uninstall asks before every step, so it only runs in a terminal. Nothing changed.");
+        return 1;
+    }
+    const s = readSettings(d);
+    const done = [];
+    const kept = [];
+    d.log("This removes Orcie from this machine, one step at a time. Each step asks first; answer no to keep that part.");
+    d.log(`  install: ${d.root}`);
+    d.log(`  data folder: ${d.dataDir}${s ? ` (port ${s.port})` : ""}`);
+    // 1. The server and this install's containers (their files stay in the data folder until step 3).
+    if (await d.confirm("1/4 Stop Orcie and remove this install's agent containers, with their networks and volumes? Other Orcie installs and other containers are not touched.", false)) {
+        await down(d).catch(() => 1);
+        const r = await d.runtime.removeWorkspace?.().catch(() => undefined);
+        // Containers from before D48, under the workspace id: only those whose every mount is in this data folder (backend).
+        const legacy = await d.runtime.removeLegacy?.(d.workspaceId, d.dataDir).catch(() => undefined);
+        for (const l of legacy?.left ?? [])
+            d.log(`  left ${l.name} in place: ${l.reason}`);
+        done.push(`${r ? `server stopped; ${r.containers} container(s), ${r.networks} network(s), ${r.volumes} volume(s) removed` : "server stopped"}${legacy?.removed.length ? `; ${legacy.removed.length} older container(s) removed` : ""}`);
+    }
+    else
+        kept.push("the server and its containers");
+    const pid = readPid(d);
+    // A server started by hand has no pid file: anything answering on the saved port counts as running (backend).
+    const running = (pid !== undefined && d.alive(pid)) || (s !== undefined && (await d.get(`http://127.0.0.1:${s.port}/api/health`))?.status === 200);
+    // 2. Images: every Orcie image, whatever build; Docker keeps any a container still uses (never --force).
+    const ls = await d.run("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}\t{{.Size}}"]);
+    const images = ls.code === 0 ? ls.stdout.split("\n").map((x) => x.trim().split("\t")).filter(([n]) => /^orcie-(agent|agent-codex|browser):[A-Za-z0-9_.-]+$/.test(n ?? "")) : [];
+    if (images.length) {
+        // Each image's build (D47 label), so the owner sees when they remove more than this install's: another install's images
+        // that no container uses right now go too, and that install rebuilds them on its next `up`.
+        d.log("2/4 Orcie images on this machine:");
+        for (const [n, size] of images) {
+            const b = await imageBuild(d, n);
+            d.log(`  ${n}  ${size ?? ""}  ${b === undefined ? "build unknown" : b === d.buildId ? `this install (${b})` : `other build (${b})`}`);
+        }
+        if (await d.confirm(`2/4 Remove all ${images.length} Orcie image(s) above, other builds' included? Docker keeps any image a container still uses; another install rebuilds what it needs on its next up.`, false)) {
+            let removed = 0;
+            for (const [n] of images)
+                if ((await d.run("docker", ["image", "rm", n])).code === 0)
+                    removed++;
+                else
+                    d.log(`  kept ${n} (in use, or Docker refused)`);
+            done.push(`${removed} image(s) removed`);
+            if (removed < images.length)
+                kept.push(`${images.length - removed} image(s) still in use`);
+        }
+        else
+            kept.push("the images");
+    }
+    else
+        d.log(ls.code === 0 ? "2/4 No Orcie images here." : "2/4 Docker isn't reachable, so images are left as they are.");
+    // 3. The data folder: conversations, agents' files and memory, sign-ins, 2FA. Gone for good, so its name must be typed.
+    if (existsSync(d.dataDir)) {
+        const refusal = dataFolderRefusal(d.dataDir, { home: d.home ?? homedir(), root: d.root });
+        const target = real(d.dataDir);
+        const link = lstatSync(d.dataDir).isSymbolicLink();
+        if (refusal) {
+            d.log(`3/4 Not offered: ${d.dataDir} won't be deleted, because ${refusal}. Delete Orcie's files there yourself if you mean to.`);
+            kept.push(`the data folder (${d.dataDir})`);
+        }
+        else if (running) {
+            d.log(`3/4 Skipped: Orcie is still running${s ? ` (something answers on port ${s.port})` : ""}, so its data folder stays. Stop it (step 1) first.`);
+            kept.push("the data folder");
+        }
+        else {
+            d.log(`3/4 The data folder ${target}${link ? ` (linked from ${d.dataDir})` : ""} holds every conversation, the agents' files and memory, your AI sign-ins and two-step sign-in. Deleting it can't be undone.`);
+            const name = basename(target);
+            const typed = (await d.ask(`    To delete it, type its name (${name}); anything else keeps it`, "")).trim();
+            if (typed === name) {
+                // The real folder, not just a link to it: otherwise the secrets would stay on disk (QA).
+                rmSync(target, { recursive: true, force: true });
+                if (link)
+                    rmSync(d.dataDir, { force: true });
+                done.push(`data folder deleted (${target}${link ? `, and the link ${d.dataDir}` : ""})`);
+            }
+            else {
+                kept.push(`the data folder (${target})`);
+                d.log("    Kept.");
+            }
+        }
+    }
+    // 4. The server key: shared by every Orcie on this machine. Never deleted here (we can't see every data folder that uses it).
+    if (o.keyPath && existsSync(o.keyPath)) {
+        d.log(`4/4 Kept the server key: ${o.keyPath}. Every Orcie on this machine shares it (a clone, a second install, a test stack),`);
+        d.log("    and deleting it would sign each of them out of two-step sign-in (orcie 2fa-reset). If no other Orcie is left here,");
+        d.log("    you can delete that file yourself.");
+        kept.push(`the server key (${o.keyPath})`);
+    }
+    d.log("");
+    d.log(done.length ? `Removed: ${done.join("; ")}.` : "Nothing was removed.");
+    if (kept.length)
+        d.log(`Kept: ${kept.join("; ")}.`);
+    d.log(d.prebuilt ? "To remove the orcie command itself: brew uninstall --cask automapal/tap/orcie" : `To remove the orcie command itself, delete this folder: ${d.root}`);
+    return 0;
+}
 // ---------------------------------------------------------------- providers
 export async function providerCommand(d, args) {
     const [sub, name] = args.filter((a) => !a.startsWith("--"));
@@ -480,7 +616,7 @@ export async function providerCommand(d, args) {
                 return 1;
             }
             try {
-                await d.signInOpenAI();
+                await d.signInOpenAI(args.includes("--browser"));
             }
             catch (e) {
                 d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
@@ -490,7 +626,7 @@ export async function providerCommand(d, args) {
             return 0;
         }
         if (sub === "remove") {
-            if (!(await d.confirm("Remove the OpenAI API key? Agents on OpenAI will stop answering until you sign in again.", false))) {
+            if (!(await d.confirm("Sign out of ChatGPT? Agents on OpenAI will stop answering until you sign in again.", false))) {
                 d.log("Nothing changed.");
                 return 0;
             }
