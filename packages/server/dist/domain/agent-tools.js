@@ -52,7 +52,7 @@ const count = (v, def, max) => {
  * Executes the agent's tool calls (D29 allowlist, default deny). The caller is fixed by the running turn, never by an argument,
  * so an agent can only reach its own notes and its own conversations. Unknown tools and extra arguments are refused.
  */
-export function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp) {
+export function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests) {
     return (ctx) => async (name, args) => {
         // Defence in depth (D30): the gate already refuses these while any turn of the agent is tainted; refuse here too.
         if (ctx.tainted && GATED.has(name))
@@ -151,6 +151,12 @@ export function createToolHandlers(memory, clock, send, hiring, reminders, brows
                     throw new Error("no open promise of yours with that id");
                 return name === "promise_done" ? "marked done" : "cancelled";
             }
+            case "ask_owner":
+            case "check_request":
+            case "use_approval":
+                if (!requests)
+                    throw new Error("unknown tool");
+                return requests.call(ctx, name, args);
             case "hire_agent":
             case "create_room":
                 if (!hiring)
