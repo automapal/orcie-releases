@@ -22,6 +22,9 @@ import { preSigninCookie, preSigninCookieName, readCookie, sessionCookieAttrs, s
 import { eventForViewer, messageForViewer, OWNER_VIEWER } from "../../domain/stream-filter.js";
 import { createProviderRegistry } from "../../domain/provider-registry.js";
 import { parsePostBody } from "../../domain/messages.js";
+import { cleanFileName, contentDisposition, detectType, isInlineImage, UNATTACHED_TTL_MS } from "../../domain/files.js";
+import { openFileDisk } from "../file-disk.js";
+import { FILE_LIMITS, FILE_NAME_HEADER, fileUrl } from "@orcie/contract";
 import { cpus, totalmem } from "node:os";
 import { checkResourceChange, hostView } from "../../domain/resources.js";
 import { openSqliteExternal } from "../sqlite-external.js";
@@ -134,6 +137,22 @@ export async function startServer(opts) {
         defaultFake?.blockNext();
     // The echo test agent exists only where the fake provider does; a real setup starts with HR alone (D33).
     const store = openSqliteStore(opts.dataDir, clock, workspaceId, { seedEcho: providers.ids().includes("fake") });
+    // G5 files (spec 03.5, D15): bytes under the data folder by random id; uploads never attached go after 24 hours.
+    const fileDisk = openFileDisk(opts.dataDir);
+    const sweepFiles = () => {
+        for (const fid of store.unattachedFiles(new Date(clock.now().getTime() - UNATTACHED_TTL_MS))) {
+            fileDisk.remove(fid);
+            store.deleteFile(fid);
+        }
+    };
+    sweepFiles();
+    const fileSweep = setInterval(() => { try {
+        sweepFiles();
+    }
+    catch (e) {
+        console.error("file sweep failed:", e instanceof Error ? e.message : "unknown error");
+    } }, 60 * 60 * 1000);
+    fileSweep.unref();
     const pending = new Set();
     // The engine's size for R (Docker Desktop's VM on a Mac), read once and kept; the machine's own size until it answers.
     let engineCache;
@@ -1212,7 +1231,7 @@ export async function startServer(opts) {
                         secondFactorPassed: !isOwner || session.passed || !required, secondFactorRequired: required, secondFactorEnrolled: isOwner && twofa.enrolled(),
                         personState: me.state,
                         // Route groups served here. The page calls one only when its flag is on (no 501s at start-up).
-                        features: { requests: true, files: false, browser: browserAvailable && !!opts.containers }, // the same pair the browser routes check
+                        features: { requests: true, files: true, browser: browserAvailable && !!opts.containers }, // the same pair the browser routes check
                     };
                     return send(res, 200, body);
                 }
@@ -1291,16 +1310,20 @@ export async function startServer(opts) {
                         return send(res, body.status, { error: "bad_body" });
                     const parsed = parsePostBody(body.value);
                     if (!parsed.ok)
-                        return send(res, 400, { error: parsed.error });
+                        return send(res, 400, { error: parsed.error, ...(parsed.code ? { code: parsed.code } : {}) });
                     if (store.conversation(id)?.archived)
                         return send(res, 409, { error: "this room is archived", code: "archived" });
                     const r = store.append({
                         conversationId: id, senderId: "owner", senderName: "Owner", senderRole: "owner",
                         text: parsed.value.text, clientMessageId: parsed.value.clientMessageId,
                         ...(parsed.value.parentSeq !== undefined ? { parentSeq: parsed.value.parentSeq } : {}),
+                        ...(parsed.value.attachmentIds ? { attachmentIds: parsed.value.attachmentIds } : {}),
                     });
                     if (r.status === "no-conversation" || r.status === "no-parent")
                         return notFound(res);
+                    // G5: an id that is unknown, of another conversation or already attached; nothing was posted.
+                    if (r.status === "bad-attachment")
+                        return send(res, 400, { error: "an attachment is not an unused upload of this conversation", code: "bad_attachment" });
                     if (r.status === "created" && r.message.parentSeq === undefined)
                         router.onMessage(id, { senderId: r.message.senderId, senderRole: "owner", text: parsed.value.text });
                     return send(res, r.status === "created" ? 201 : 200, { message: messageForViewer(reqViewer(), r.message), ...(r.thread ? { thread: r.thread } : {}) });
@@ -2212,7 +2235,71 @@ export async function startServer(opts) {
                     }
                     return;
                 }
-                default: return send(res, 501, { error: "not_implemented" }); // search and files come later
+                // G5 (spec 03.5, D15, contract files.ts). Owner only (the route table): the raw bytes, the name in X-Orcie-File-Name.
+                // Counted as they arrive: over 25 MB or the instance total, the upload is refused part way and nothing is kept. The type
+                // is read from the bytes; the request's Content-Type and the name are never used for it.
+                case "POST /api/files": {
+                    const cid = url.searchParams.get("conversationId") ?? "";
+                    const conv = isValidId(cid) ? store.conversation(cid) : undefined;
+                    if (!conv) {
+                        req.resume();
+                        return notFound(res);
+                    }
+                    if (conv.archived) {
+                        req.resume();
+                        return send(res, 409, { error: "this room is archived", code: "archived" });
+                    }
+                    const declared = Number(req.headers["content-length"]);
+                    if (Number.isFinite(declared) && declared > FILE_LIMITS.maxBytes) {
+                        req.resume();
+                        return send(res, 413, { error: "the file is over 25 MB", code: "too_large" });
+                    }
+                    const quotaLeft = Math.max(0, FILE_LIMITS.instanceBytes - store.fileBytes());
+                    const got = await fileDisk.receive(req, { maxBytes: FILE_LIMITS.maxBytes, quotaLeft });
+                    if (!got.ok) {
+                        if (got.code === "aborted")
+                            return;
+                        if (got.code === "disk_quota") {
+                            audit.record({ kind: "file.refused", detail: "instanceBytes" }, clock.now());
+                            return send(res, 507, { error: "the file store is full", code: "disk_quota" });
+                        }
+                        return send(res, 413, { error: "the file is over 25 MB", code: "too_large" });
+                    }
+                    const fid = `f_${randomBytes(16).toString("base64url")}`;
+                    const name = cleanFileName(typeof req.headers[FILE_NAME_HEADER.toLowerCase()] === "string" ? req.headers[FILE_NAME_HEADER.toLowerCase()] : undefined);
+                    const contentType = detectType(got.head);
+                    try {
+                        fileDisk.commit(got.tmp, fid);
+                    }
+                    catch {
+                        fileDisk.discard(got.tmp);
+                        return send(res, 500, { error: "internal" });
+                    }
+                    store.addFile({ id: fid, conversationId: cid, name, contentType, size: got.size, createdAt: clock.now().toISOString() });
+                    const uploaded = { id: fid, conversationId: cid, url: fileUrl(fid), contentType, name, size: got.size };
+                    return send(res, 201, uploaded);
+                }
+                // Served to whoever can read the file's conversation (the owner; members see nothing before L2.3), the same 404 for
+                // a file that is missing or not theirs. Never rendered as the app: its own CSP is a sandbox with nothing allowed, the
+                // type is the detected one with nosniff, and only INLINE_IMAGE_TYPES are inline; everything else downloads.
+                case "GET /api/files/:id": {
+                    const f = store.file(id);
+                    const v = reqViewer();
+                    if (!f || (v.role !== "owner" && !v.canSeeConversation(f.conversationId)))
+                        return notFound(res);
+                    const body = fileDisk.open(f.id);
+                    if (!body)
+                        return notFound(res);
+                    res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
+                    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+                    res.setHeader("Cache-Control", "private, no-store"); // behind the session: no copy left on disk after sign-out (QA)
+                    res.writeHead(200, { "Content-Type": f.contentType, "Content-Length": body.size,
+                        "Content-Disposition": contentDisposition(isInlineImage(f.contentType) ? "inline" : "attachment", f.name) });
+                    body.stream.on("error", () => res.destroy());
+                    body.stream.pipe(res);
+                    return;
+                }
+                default: return send(res, 501, { error: "not_implemented" }); // search comes later
             }
         }
         catch {
@@ -2350,6 +2437,7 @@ export async function startServer(opts) {
             }
             ;
             clearInterval(reminderTimer);
+            clearInterval(fileSweep);
             await peers?.stop();
             peerStore.close();
             await externalSync.catch(() => undefined);

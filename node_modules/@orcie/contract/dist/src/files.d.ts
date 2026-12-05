@@ -52,3 +52,11 @@ export type UploadedFile = UploadResponse & {
  *   disk_quota).
  */
 export declare const FILE_NAME_HEADER = "X-Orcie-File-Name";
+/** A file id: `f_` plus 22 URL-safe characters. The server makes them; the page checks every id and URL against these. */
+export declare const FILE_ID_PATTERN: RegExp;
+/**
+ * The only URL an attachment may have (QA on G5): the whole string, no query, fragment, percent-escape or "..". A prefix check
+ * would let `/api/files/../vault` through, which the browser normalises before following it.
+ */
+export declare const FILE_URL_PATTERN: RegExp;
+export declare const fileUrl: (id: string) => string;

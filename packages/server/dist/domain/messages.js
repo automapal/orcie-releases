@@ -1,5 +1,5 @@
 // Pure message rules. No I/O, no clock (docs/ARCHITECTURE.md section 11).
-import { FORBIDDEN_POST_FIELDS, POST_MESSAGE_FIELDS, isValidId, isValidSeq } from "@orcie/contract";
+import { FILE_ID_PATTERN, FILE_LIMITS, FORBIDDEN_POST_FIELDS, POST_MESSAGE_FIELDS, isValidId, isValidSeq } from "@orcie/contract";
 export const MEMBER_TEXT_MAX = 8000;
 /** Closed body: only the allowed fields, text 1..8000, valid clientMessageId, optional valid parentSeq. */
 export function parsePostBody(raw) {
@@ -12,14 +12,19 @@ export function parsePostBody(raw) {
         if (!POST_MESSAGE_FIELDS.includes(k))
             return { ok: false, error: `unknown field: ${k}` };
     }
-    const { text, clientMessageId, parentSeq } = body;
+    const { text, clientMessageId, parentSeq, attachmentIds } = body;
     if (typeof text !== "string" || text.length < 1 || text.length > MEMBER_TEXT_MAX)
         return { ok: false, error: "text must be 1 to 8000 characters" };
     if (!isValidId(clientMessageId))
         return { ok: false, error: "clientMessageId is not a valid id" };
     if (parentSeq !== undefined && !isValidSeq(parentSeq))
         return { ok: false, error: "parentSeq is not valid" };
-    return { ok: true, value: { text, clientMessageId, ...(parentSeq !== undefined ? { parentSeq } : {}) } };
+    if (attachmentIds !== undefined && (!Array.isArray(attachmentIds) || attachmentIds.length > FILE_LIMITS.attachmentsPerMessage
+        || !attachmentIds.every((x) => typeof x === "string" && FILE_ID_PATTERN.test(x)))) {
+        return { ok: false, error: `attachmentIds must be up to ${FILE_LIMITS.attachmentsPerMessage} file ids`, code: "bad_attachment" };
+    }
+    const ids = (attachmentIds ?? []);
+    return { ok: true, value: { text, clientMessageId, ...(parentSeq !== undefined ? { parentSeq } : {}), ...(ids.length ? { attachmentIds: ids } : {}) } };
 }
 /** A reply to a reply attaches to the same top-level message (spec 01 section 6). */
 export function resolveParent(requested, parentOf) {

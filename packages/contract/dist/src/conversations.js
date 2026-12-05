@@ -15,7 +15,7 @@ export function countsTowardOwnerUnread(kind) {
     return kind !== "agent-pair";
 }
 /** Fields a post body may carry. Anything else is a 400. */
-export const POST_MESSAGE_FIELDS = ["text", "clientMessageId", "parentSeq"];
+export const POST_MESSAGE_FIELDS = ["text", "clientMessageId", "parentSeq", "attachmentIds"];
 /** Names that must never appear in a post body, kept for clear error messages and tests. */
 export const FORBIDDEN_POST_FIELDS = [
     "sender", "senderId", "senderName", "senderRole", "role", "tainted", "taint", "extras", "seq", "createdAt",

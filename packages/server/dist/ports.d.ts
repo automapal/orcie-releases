@@ -10,6 +10,8 @@ export interface NewMessage {
     readonly parentSeq?: number;
     /** Set by the platform on its own notices only (system messages); clients show their fixed text for it. */
     readonly noticeCode?: NoticeCode;
+    /** G5: uploads of this conversation not yet attached anywhere; checked and attached in the same transaction as the post. */
+    readonly attachmentIds?: readonly string[];
     /**
      * Set by the platform, never by a client body: the message was written while working on tainted input (spec 04.5). A member's
      * message is always tainted, whatever is passed here.
@@ -24,7 +26,22 @@ export type AppendResult = {
     status: "no-conversation";
 } | {
     status: "no-parent";
+}
+/** An attachment id that is unknown, of another conversation, or already attached: nothing was posted. */
+ | {
+    status: "bad-attachment";
 };
+/** An uploaded file's row (G5). The bytes are in the data folder under files/<id>, never at a path built from the name. */
+export interface StoredFile {
+    readonly id: string;
+    readonly conversationId: string;
+    readonly name: string;
+    readonly contentType: string;
+    readonly size: number;
+    readonly createdAt: string;
+    /** The message it is attached to, once posted. */
+    readonly messageSeq: number | null;
+}
 export type EventInput = Omit<Extract<StreamEvent, {
     type: "message";
 }>, "id"> | Omit<Extract<StreamEvent, {
@@ -109,6 +126,14 @@ export interface Store {
         replies: MessageView[];
     } | undefined;
     append(m: NewMessage): AppendResult;
+    /** G5 files: the row only; the caller has already written the bytes. */
+    addFile(f: Omit<StoredFile, "messageSeq">): void;
+    file(id: string): StoredFile | undefined;
+    /** Uploads never attached, created before `before`: the 24-hour sweep. */
+    unattachedFiles(before: Date): string[];
+    deleteFile(id: string): void;
+    /** Bytes of every stored file (the instance quota). */
+    fileBytes(): number;
     markRead(conversationId: string): void;
     /** Events with an id above `after`, oldest first. */
     eventsAfter(after: number, limit: number): Array<{
