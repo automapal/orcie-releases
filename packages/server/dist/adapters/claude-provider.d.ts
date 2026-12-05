@@ -1,3 +1,4 @@
+import { type ModelLimiter, type ModelRules } from "./model-proxy.js";
 import { type AiProvider, type ContainerRuntime, type CredentialStore } from "../ports.js";
 export declare const CLAUDE_PROVIDER_ID = "claude";
 /** One NDJSON line from a container is at most this long; longer aborts the turn (D32). */
@@ -8,11 +9,6 @@ export declare const SESSION_ID: RegExp;
 export declare const PASTED_TOKEN: RegExp;
 /** Pulls the long-lived subscription token out of the CLI's sign-in output. */
 export declare const extractToken: (output: string) => string | undefined;
-/**
- * Environment for an agent's container: its own platform token, nothing else. The provider's credential never enters the
- * container (D46): the agent's model calls are tunnelled over its turns and the server adds the credential (model-proxy.ts).
- */
-export declare function claudeContainerEnv(credentials: CredentialStore, agentToken: string): Record<string, string>;
 export interface ClaudeProviderOptions {
     runtime: ContainerRuntime;
     credentials: CredentialStore;
@@ -29,3 +25,19 @@ export interface ClaudeProviderOptions {
     modelUpstream?: string;
 }
 export declare function createClaudeProvider(opts: ClaudeProviderOptions): AiProvider;
+type TurnInput = Parameters<AiProvider["runTurn"]>[0];
+/** What a turn in an agent container needs; shared by every provider whose CLI runs behind our agent service (Claude, Codex). */
+export interface ContainerTurnDeps {
+    providerId: string;
+    runtime: ContainerRuntime;
+    agentToken(agentId: string): string | undefined;
+    fetch: typeof fetch;
+    /** Per agent, across all its turns. */
+    limiter: ModelLimiter;
+    credential(): string | undefined;
+    rules: ModelRules;
+    modelAudit?(agentId: string, detail: string): void;
+}
+/** One turn: POST /turn to the agent's service, then its NDJSON lines (text, tools, usage, tool calls, D46 model calls). */
+export declare function runContainerTurn(t: ContainerTurnDeps, input: TurnInput): ReturnType<AiProvider["runTurn"]>;
+export {};

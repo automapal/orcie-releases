@@ -9,6 +9,8 @@ export interface AgentContainers {
         cpus: number;
         memoryMb: number;
     } | undefined): void;
+    /** The agent's provider (fixed at the hire), asked at every start: it picks the image (P1). */
+    useProvider(providerFor: (agentId: string) => string | undefined): void;
     /** Whether the agent has its browser on (agent-browser B2), asked at every start. */
     useBrowser(browserFor: (agentId: string) => boolean): void;
     /** Stops the agent's browser only (pause): no live Chromium with logged-in sites while paused. The next turn's ensure starts it. */
@@ -37,14 +39,17 @@ export interface AgentContainers {
     storageDir(agentId: string): string;
 }
 /**
- * Per-agent container lifecycle: its storage folder, its own token (issued once, spec 02.5) and the one provider token it is
- * allowed to see (D21, D25). Only the Claude provider exists in v1, so every container gets the Claude token.
+ * Per-agent container lifecycle: its storage folder, its own token (issued once, spec 02.5), and the image of its provider (P1).
+ * No provider credential enters any container (D46): the env is the agent's own token and the service port, nothing else.
  */
 export declare function createAgentContainers(opts: {
     runtime: ContainerRuntime;
     credentials: CredentialStore;
-    image: string;
     dataDir: string;
+    /** The Claude agent image (the default provider). */
+    image: string;
+    /** Other providers' images by provider id (P1: openai → the Codex image). A provider with none here can't start. */
+    images?: Readonly<Record<string, string>>;
     cpus?: number;
     memoryMb?: number;
     user?: string;

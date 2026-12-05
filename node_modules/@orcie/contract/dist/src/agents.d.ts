@@ -210,10 +210,13 @@ export interface AgentListBody {
     readonly agents: readonly AgentView[];
 }
 export type RoomView = ConversationView;
-/** GET /api/providers: the providers the server has registered. `ready` is false when sign-in is missing or expired. */
+/** GET /api/providers: the providers the server has registered (plan row P, 2026-12-05). */
 export interface ProviderView {
     readonly id: string;
-    readonly ready: boolean;
+    /** False when sign-in is missing or expired. */
+    readonly signedIn: boolean;
+    /** How it is signed in, for providers with more than one way (OpenAI). Never the credential itself. */
+    readonly kind?: "api_key" | "chatgpt";
 }
 export interface ProviderListBody {
     readonly providers: readonly ProviderView[];

@@ -129,6 +129,7 @@ export async function startServer(opts) {
     opts.containers?.useLimits((id) => { const a = store.agent(id); return a ? { cpus: a.cpus, memoryMb: a.memoryMb } : undefined; });
     const browserAvailable = opts.browserAvailable ?? BROWSER_AVAILABLE;
     // While the browser is held (browser-flag.ts) no sidecar starts, whatever an agent's stored switch says.
+    opts.containers?.useProvider((id) => store.agent(id)?.providerId);
     opts.containers?.useBrowser((id) => browserAvailable && store.agent(id)?.browser === true);
     if (opts.hrProviderId !== undefined) {
         if (!providers.ids().includes(opts.hrProviderId)) {
@@ -1146,7 +1147,7 @@ export async function startServer(opts) {
                 }
                 case "GET /api/providers": {
                     // Only the id and whether it can run a turn; never why a login failed.
-                    const list = await Promise.all(providers.ids().map(async (pid) => ({ id: pid, ready: (await providers.resolve(pid)).ok })));
+                    const list = await Promise.all(providers.ids().map(async (pid) => { const ok = (await providers.resolve(pid)).ok; return { id: pid, signedIn: ok }; }));
                     return send(res, 200, { providers: list });
                 }
                 case "GET /api/agents": {
