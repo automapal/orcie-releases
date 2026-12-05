@@ -23,6 +23,7 @@ export function createAgentContainers(opts) {
         useLimits(fn) { limitsFor = fn; },
         useBrowser(fn) { browserFor = fn; },
         useProvider(fn) { providerFor = fn; },
+        canRun: (providerId) => providerId === "claude" || !!opts.images?.[providerId],
         async stopBrowser(agentId) { try {
             await opts.runtime.stopBrowser?.(agentId);
         }

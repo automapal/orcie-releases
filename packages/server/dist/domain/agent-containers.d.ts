@@ -9,6 +9,8 @@ export interface AgentContainers {
         cpus: number;
         memoryMb: number;
     } | undefined): void;
+    /** Whether an agent of this provider can be started here at all: Claude always, any other only with its image (P1). */
+    canRun?(providerId: string): boolean;
     /** The agent's provider (fixed at the hire), asked at every start: it picks the image (P1). */
     useProvider(providerFor: (agentId: string) => string | undefined): void;
     /** Whether the agent has its browser on (agent-browser B2), asked at every start. */

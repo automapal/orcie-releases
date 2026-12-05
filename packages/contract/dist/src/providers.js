@@ -19,9 +19,13 @@
 //   (b) when a turn fails because the provider itself reports the model doesn't exist (P0b).
 // A fetched list, or a failed fetch, never resets anything. An agent whose provider is signed out keeps its record; its turns
 // are refused until the owner signs in again.
-/** The providers this release ships, by id. P1 adds openai, P2 grok. */
+/**
+ * The providers this release ships, by id. P2 adds grok. OpenAI (P1) runs the Codex CLI and lists only models that passed the
+ * entry tests (gpt-5.5); a server offers it only once setup has built the Codex image and the owner has saved an API key.
+ */
 export const PROVIDERS = {
     claude: { name: "Claude", models: ["sonnet", "opus", "haiku"] },
+    openai: { name: "OpenAI", models: ["gpt-5.5"] },
 };
 export const defaultModel = (providerId) => PROVIDERS[providerId]?.models[0];
 /** An OpenAI API key as the owner pastes it: sk-, then key characters (sk-proj-…, sk-svcacct-… included). */

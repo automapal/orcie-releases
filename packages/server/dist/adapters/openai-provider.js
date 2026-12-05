@@ -60,3 +60,11 @@ export function createOpenAIProvider(opts) {
             credential: () => opts.credentials.get("provider", OPENAI_PROVIDER_ID), rules, ...(opts.modelAudit ? { modelAudit: opts.modelAudit } : {}) }, input),
     };
 }
+/** The web sign-in for OpenAI (PUT/DELETE /api/providers/openai): API keys only. */
+export function openaiProviderKeys(credentials, doFetch = fetch, base = OPENAI_API) {
+    return {
+        save: (apiKey) => saveOpenAIKey(credentials, apiKey, doFetch, base),
+        remove: () => credentials.remove("provider", OPENAI_PROVIDER_ID),
+        kind: () => openaiKind(credentials),
+    };
+}

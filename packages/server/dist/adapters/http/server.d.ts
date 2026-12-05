@@ -4,6 +4,18 @@ import { type PeerLink } from "../peer-link.js";
 import { type HireCaps } from "../../domain/hiring.js";
 import type { AgentContainers } from "../../domain/agent-containers.js";
 import type { Clock, CredentialStore, ProviderRegistry, Store } from "../../ports.js";
+/** One provider's web sign-in (P1): save a key (checked with the provider first), delete it, and the stored kind. */
+export interface ProviderKeys {
+    save(apiKey: unknown): Promise<{
+        ok: true;
+    } | {
+        ok: false;
+        code: "bad_key" | "provider_unreachable";
+    }>;
+    /** Deletes the stored credential; whether there was one. */
+    remove(): boolean;
+    kind(): "api_key" | "chatgpt" | undefined;
+}
 export interface ServerOptions {
     readonly port: number;
     readonly host?: string;
@@ -50,6 +62,11 @@ export interface ServerOptions {
     readonly googleIdp?: IdentityProvider;
     /** Providers by id. Defaults to the fake provider only. */
     readonly providers?: ProviderRegistry;
+    /**
+     * Providers whose API key the owner saves from the web (P1, PUT/DELETE /api/providers/:id): OpenAI. A registered provider
+     * missing here signs in another way (Claude: `orcie setup`) and gets sign_in_not_here.
+     */
+    readonly providerKeys?: Readonly<Record<string, ProviderKeys>>;
     readonly clock?: Clock;
     /** Peer listener for direct pairing (C2, D44): same address rules as the external listener; absent means none opens. */
     readonly peer?: {

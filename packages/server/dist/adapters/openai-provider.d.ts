@@ -31,3 +31,9 @@ export interface OpenAIProviderOptions {
     allowChatGPT?: boolean;
 }
 export declare function createOpenAIProvider(opts: OpenAIProviderOptions): AiProvider;
+/** The web sign-in for OpenAI (PUT/DELETE /api/providers/openai): API keys only. */
+export declare function openaiProviderKeys(credentials: CredentialStore, doFetch?: typeof fetch, base?: string): {
+    save: (apiKey: unknown) => Promise<SaveKeyResult>;
+    remove: () => boolean;
+    kind: () => "api_key" | "chatgpt" | undefined;
+};

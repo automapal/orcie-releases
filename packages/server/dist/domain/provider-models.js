@@ -11,7 +11,12 @@ export function checkModelFor(providerId, model, lists = PROVIDERS) {
     return { error: `model must be one of ${p.name}'s: ${p.models.join(", ")}`, code: "model_not_for_provider" };
 }
 export const PROVIDER_FIXED = { error: "an agent's provider is fixed at the hire; hire a new agent to use another provider", code: "provider_fixed" };
-export const providerNotSignedIn = (providerId) => ({ error: `sign in to ${PROVIDERS[providerId]?.name ?? providerId} first (orcie setup or Settings)`, code: "provider_not_signed_in" });
+/** Where each provider signs in: OpenAI from the web (Settings → AI providers, P1); Claude only with `orcie setup`. */
+const SIGN_IN_WHERE = { openai: "under Settings → AI providers", claude: "with orcie setup on the server's machine" };
+export const providerNotSignedIn = (providerId) => ({
+    error: `${PROVIDERS[providerId]?.name ?? providerId} isn't signed in: the owner can sign in ${SIGN_IN_WHERE[providerId] ?? "under Settings → AI providers or with orcie setup"}`,
+    code: "provider_not_signed_in",
+});
 /** A body that names `providerId` at all, after the hire: refused, never ignored. */
 export const touchesProvider = (raw) => typeof raw === "object" && raw !== null && !Array.isArray(raw) && "providerId" in raw;
 /**

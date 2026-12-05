@@ -90,6 +90,7 @@ const TEST_CONTROLS = [
     { method: "POST", pattern: "/api/test/reset", access: "local" },
     { method: "POST", pattern: "/api/test/clock", access: "local" },
     { method: "POST", pattern: "/api/test/provider-login", access: "local" },
+    { method: "POST", pattern: "/api/test/seed-agent", access: "local" },
     { method: "POST", pattern: "/api/test/peers/reconnect", access: "local" },
 ];
 export async function startServer(opts) {
@@ -239,7 +240,10 @@ export async function startServer(opts) {
         key: openServerKey({ dataDir: opts.dataDir, ...(opts.serverKeyPath ? { path: opts.serverKeyPath } : {}), ...(opts.serverKey ? { envKey: opts.serverKey } : {}), ...(opts.repoDir ? { repoDir: opts.repoDir } : {}) }),
     });
     /** P0: a provider the owner has signed in to on this server (fails closed: unknown or not signed in is false). */
-    const providerSignedIn = async (providerId) => providerId === EXTERNAL_PROVIDER || (await providers.resolve(providerId).catch(() => ({ ok: false }))).ok;
+    // A provider counts as signed in only if its agents can also start here: with containers, it needs its image (P1). Never a
+    // fallback to another provider's image (lead, before OpenAI joined PROVIDERS).
+    const providerSignedIn = async (providerId) => providerId === EXTERNAL_PROVIDER
+        || ((opts.containers?.canRun?.(providerId) ?? true) && (await providers.resolve(providerId).catch(() => ({ ok: false }))).ok);
     /** Ids a hire may name: every shipped provider (set up or not: the sign-in check refuses it) and every registered one. */
     const hireableProviderIds = () => [...new Set([...Object.keys(PROVIDERS), ...providers.ids()])];
     const hiring = createHiring({
@@ -737,7 +741,8 @@ export async function startServer(opts) {
                 case "POST /api/test/release":
                 case "POST /api/test/reset":
                 case "POST /api/test/clock":
-                case "POST /api/test/provider-login": {
+                case "POST /api/test/provider-login":
+                case "POST /api/test/seed-agent": {
                     const auth = req.headers.authorization ?? "";
                     const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
                     if (!local || !given || !sameToken(given, serviceToken) || !defaultFake) {
@@ -780,6 +785,23 @@ export async function startServer(opts) {
                         defaultFake.login = b["signedIn"] ? "ok" : "missing";
                         await checkProviders();
                         return send(res, 200, { signedIn: b["signedIn"] });
+                    }
+                    // Test-only: an agent on a shipped provider that isn't signed in on this test server (lead: seed a Claude agent rather
+                    // than fake a Claude sign-in). Its turns are refused as provider_signed_out; e2e uses it for screens that only store.
+                    if (key === "POST /api/test/seed-agent") {
+                        const body = await readJson(req);
+                        if (!body.ok)
+                            return send(res, body.status, { error: "bad_body" });
+                        const b = body.value;
+                        const name = b?.["name"], providerId = b?.["providerId"], model = b?.["model"];
+                        if (!b || Object.keys(b).sort().join() !== "model,name,providerId" || typeof name !== "string" || !AGENT_NAME_PATTERN.test(name)
+                            || typeof providerId !== "string" || !PROVIDERS[providerId] || typeof model !== "string" || !PROVIDERS[providerId].models.includes(model)) {
+                            return send(res, 400, { error: "send {name, providerId, model}: a shipped provider and one of its models" });
+                        }
+                        if (store.agents().some((a) => a.name.toLowerCase() === name.toLowerCase()))
+                            return send(res, 409, { error: "name_taken", code: "name_taken" });
+                        const created = store.createAgent({ name, providerId, model });
+                        return send(res, 201, agentView(created));
                     }
                     if (key === "POST /api/test/clock") {
                         const body = await readJson(req);
@@ -1146,9 +1168,44 @@ export async function startServer(opts) {
                     return t ? send(res, 200, { parent: messageForViewer(v, t.parent), replies: t.replies.map((m) => messageForViewer(v, m)) }) : notFound(res);
                 }
                 case "GET /api/providers": {
-                    // Only the id and whether it can run a turn; never why a login failed.
-                    const list = await Promise.all(providers.ids().map(async (pid) => { const ok = (await providers.resolve(pid)).ok; return { id: pid, signedIn: ok }; }));
+                    // Only the id, whether it can run a turn, and how it is signed in; never why a login failed, never the credential.
+                    const list = await Promise.all(providers.ids().map(async (pid) => {
+                        const ok = (await providers.resolve(pid)).ok;
+                        const kind = ok ? opts.providerKeys?.[pid]?.kind() : undefined;
+                        return { id: pid, signedIn: ok, ...(kind ? { kind } : {}) };
+                    }));
                     return send(res, 200, { providers: list });
+                }
+                // P1 (plan row P): save or delete a provider's API key. The key is never returned, logged or audited, even masked.
+                case "PUT /api/providers/:id":
+                case "DELETE /api/providers/:id": {
+                    const pid = hit.params["id"] ?? "";
+                    if (!providers.ids().includes(pid))
+                        return send(res, 404, { error: "provider_unknown", code: "provider_unknown" });
+                    const keys = opts.providerKeys?.[pid];
+                    if (!keys)
+                        return send(res, 400, { error: "this provider signs in with orcie setup on the server's machine", code: "sign_in_not_here" });
+                    // The key decides whose account receives every agent's conversation: the same check as pairing and browser control,
+                    // 2FA set up and passed (QA, lead a3e33cf). Nothing is stored or removed without it; `orcie setup` on the machine stays open.
+                    if (!browserTwoFactorOk(session))
+                        return send(res, 403, { error: "turn on two-step sign-in in Settings before changing a provider's key", code: "2fa_required" });
+                    if (req.method === "DELETE") {
+                        const had = keys.remove();
+                        if (had)
+                            audit.record({ kind: "provider.signed_out", detail: pid }, clock.now());
+                        res.writeHead(204).end();
+                        return;
+                    }
+                    const body = await readJson(req);
+                    const b = body.ok ? body.value : undefined;
+                    const apiKey = typeof b === "object" && b !== null && !Array.isArray(b) && Object.keys(b).join() === "apiKey" ? b["apiKey"] : undefined;
+                    const r = await keys.save(apiKey);
+                    if (!r.ok)
+                        return send(res, r.code === "provider_unreachable" ? 502 : 400, { error: r.code === "bad_key" ? "the provider did not accept this key" : "the provider could not be reached; nothing was saved", code: r.code });
+                    audit.record({ kind: "provider.signed_in", detail: `${pid} api_key` }, clock.now());
+                    const ok = (await providers.resolve(pid)).ok;
+                    const kind = ok ? keys.kind() : undefined;
+                    return send(res, 200, { id: pid, signedIn: ok, ...(kind ? { kind } : {}) });
                 }
                 case "GET /api/agents": {
                     const inc = url.searchParams.get("include");
