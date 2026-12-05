@@ -346,6 +346,10 @@ export async function startServer(opts) {
                     audit.record({ kind: "request.asked", agentId: ctx.agentId, detail: `#${r.request.id} ${r.request.kind}${r.request.tainted ? " tainted" : ""}` }, now);
                     publishRequest(r.request);
                 }
+                else if (r.marked) {
+                    audit.record({ kind: "request.tainted", agentId: ctx.agentId, detail: `#${r.request.id} asked again from a tainted turn` }, now);
+                    publishRequest(r.request);
+                }
                 return JSON.stringify(r.request);
             }
             if (name === "check_request") {
