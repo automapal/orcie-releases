@@ -1,13 +1,5 @@
 export declare class RfbRefused extends Error {
 }
-/**
- * Encodings the page may not ask for, so the sidecar never sends a frame the page would have to draw from a data: URL, which our
- * CSP (img-src 'self') blocks (QA on #64 at 25287b2). noVNC draws Tight JPEG and TightPNG rects through img.src = "data:...".
- * Without a JPEG quality level, Tight sends no JPEG (RFC 6143 7.7.6; libvncserver's tight encoder), so Tight itself stays.
- * - TightPNG (-260);
- * - JPEG quality level 0-9 (-32..-23), fine-grained quality (-512..-412) and chroma subsampling (-768..-763).
- */
-export declare function refusedEncoding(e: number): boolean;
 export declare class RfbClientFilter {
     private readonly inputAllowed;
     private buf;
