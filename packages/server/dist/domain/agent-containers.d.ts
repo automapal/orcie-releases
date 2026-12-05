@@ -1,3 +1,5 @@
+/** The image label naming the build an image came from (setup and `up` set it; see cli/ops.ts). */
+export declare const IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
 import type { ContainerRuntime, CredentialStore, ContainerInfo } from "../ports.js";
 export interface AgentContainers {
     /** Starts the agent's container if it is not running on the current image; idempotent. Storage is kept. */
@@ -60,4 +62,9 @@ export declare function createAgentContainers(opts: {
         image: string;
         seccompProfile: string;
     };
+    /**
+     * This server's build ("<version>+<commit>", from `orcie up`). When set, an image whose build label differs is refused:
+     * an upgrade without setup must not run agents on images that lack the fixes since (lead on 0.0.37).
+     */
+    build?: string;
 }): AgentContainers;

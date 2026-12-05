@@ -45,6 +45,8 @@ export interface Deps {
     readonly runtime: ContainerRuntime;
     /** `paste`: skip the Claude tool and ask for the token directly. */
     readonly signInClaude: (paste?: boolean) => Promise<void>;
+    /** Which Orcie this is: "<version>+<commit>" for a release (RELEASE), "dev+<commit>" for a clone. Images are labelled with it. */
+    readonly buildId?: string;
     /** P1: asks for an OpenAI API key (hidden), checks it with OpenAI and stores it. API keys only (request #7). */
     readonly signInOpenAI?: () => Promise<void>;
 }
@@ -53,6 +55,10 @@ export declare const DEFAULT_IMAGE = "orcie-agent:1";
 /** The browser sidecar's image (agent-browser B2), built next to the agent's; used only for agents with their browser on. */
 export declare const BROWSER_IMAGE = "orcie-browser:1";
 export declare const CODEX_IMAGE = "orcie-agent-codex:1";
+/** The label every image setup builds carries: the build it came from. `up` and the server refuse an image from another build. */
+export { IMAGE_BUILD_LABEL } from "../domain/agent-containers.js";
+/** The build label of a local image, or undefined (no such image, no label, Docker unreachable). */
+export declare function imageBuild(d: Deps, image: string): Promise<string | undefined>;
 export declare const logFile: (d: Deps) => string;
 export declare function readSettings(d: Deps): Settings | undefined;
 export declare const validPort: (n: number) => boolean;

@@ -236,6 +236,13 @@ export function createDockerRuntime(opts) {
     }
     return {
         inspect,
+        async imageLabel(image, key) {
+            if (!/^[A-Za-z0-9][A-Za-z0-9._\/:@-]{0,254}$/.test(image) || !/^[a-z0-9.-]{1,100}$/.test(key))
+                throw new Error("invalid image or label");
+            const r = await exec(["image", "inspect", "--format", `{{ index .Config.Labels "${key}" }}`, image]);
+            const v = r.code === 0 ? r.stdout.trim() : "";
+            return v && v !== "<no value>" ? v : undefined;
+        },
         async ensure(spec) {
             const name = nameOf(spec.agentId);
             for (const k of Object.keys(spec.env))

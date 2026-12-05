@@ -1,3 +1,5 @@
+/** The image label naming the build an image came from (setup and `up` set it; see cli/ops.ts). */
+export const IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -6,6 +8,15 @@ import { join } from "node:path";
  * No provider credential enters any container (D46): the env is the agent's own token and the service port, nothing else.
  */
 export function createAgentContainers(opts) {
+    const current = new Set(); // images already found to match this build; a rebuild means a server restart (up)
+    const requireBuild = async (image) => {
+        if (!opts.build || current.has(image) || !opts.runtime.imageLabel)
+            return;
+        const got = await opts.runtime.imageLabel(image, IMAGE_BUILD_LABEL);
+        if (got !== opts.build)
+            throw new Error(`the agent image ${image.slice(0, 80)} is not from this Orcie; run \`orcie setup\``);
+        current.add(image);
+    };
     const token = (agentId) => opts.credentials.get("agent", agentId);
     let limitsFor = () => undefined;
     let browserFor = () => false;
@@ -70,6 +81,7 @@ export function createAgentContainers(opts) {
             if (!opts.credentials.get("provider", providerId))
                 throw new Error(`${providerId.slice(0, 40)} is not signed in`);
             const image = imageFor(providerId);
+            await requireBuild(image);
             let t = token(agentId);
             if (!t) {
                 t = randomBytes(32).toString("hex");
@@ -81,6 +93,8 @@ export function createAgentContainers(opts) {
             const browserDir = join(opts.dataDir, "browser", agentId);
             // The browser sidecar is a Claude agent's only (a Codex agent has no browser tools in P1).
             const browser = opts.browser && providerId === "claude" && browserFor(agentId) ? (mkdirSync(browserDir, { recursive: true, mode: 0o700 }), { ...opts.browser, storageDir: browserDir }) : undefined;
+            if (browser)
+                await requireBuild(browser.image);
             return opts.runtime.ensure({
                 ...(browser ? { browser } : {}),
                 agentId, image, storageDir, env: { AGENT_TOKEN: t, AGENT_PORT: "7000" },
