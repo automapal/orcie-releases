@@ -85,6 +85,10 @@ export interface Store {
     }): AgentRow;
     /** Sets the given profile fields, web and browser; the others stay. Undefined for an unknown or retired agent. */
     updateProfile(agentId: string, profile: Partial<AgentProfile>, web?: boolean, org?: Partial<AgentOrg>, browser?: boolean): AgentRow | undefined;
+    /** D62: the active agents the one-time migration switched on whose owner hasn't been told yet (none once d62Told). */
+    d62Switched(): AgentRow[];
+    /** D62: the owner has been told about these; they are never listed again. */
+    d62Told(agentIds: readonly string[]): void;
     /** Sets CPU and memory (checked by the caller). Undefined for an unknown or retired agent. */
     setResources(agentId: string, r: {
         cpus: number;
@@ -376,6 +380,7 @@ export interface ContainerSpec {
     /**
      * The agent's browser sidecar (agent-browser B2), when `browser` is on: its image and its own storage folder (never inside
      * storageDir, never mounted into the agent). Absent: no sidecar, and one left from before is removed.
+     * D62: `ensure` only mounts the sidecar's socket volume into the agent; the sidecar itself starts per turn (startBrowser).
      */
     readonly browser?: {
         readonly image: string;
@@ -393,6 +398,15 @@ export interface ContainerInfo {
     readonly hostPort?: number;
     /** Set when the agent was started with its browser off because the sidecar could not start safely (D58(d)). */
     readonly browserOff?: BrowserOff;
+}
+/** D62: what startBrowser needs; the same fields as ContainerSpec.browser plus the agent's id, user and CPUs. */
+export interface BrowserStartSpec {
+    readonly agentId: string;
+    readonly image: string;
+    readonly storageDir: string;
+    readonly seccompProfile: string;
+    readonly user?: string;
+    readonly cpus: number;
 }
 /** Why an agent's browser stayed off at its start, and what happened to the sidecar (fixed words; D58(d)). */
 export interface BrowserOff {
@@ -456,6 +470,20 @@ export interface ContainerRuntime {
     }>;
     /** Stops only the agent's browser sidecar, if it has one (pause); `ensure` starts it again. */
     stopBrowser?(agentId: string): Promise<void>;
+    /**
+     * D62: starts the agent's sidecar (its network, the egress proxy and the socket volume as needed) and checks its profile.
+     * Fails with WrongProfileError or BrowserStartFailedError (docker-runtime) when it can't run safely; then nothing is left running.
+     */
+    startBrowser?(spec: BrowserStartSpec): Promise<void>;
+    /** D62: removes the sidecar container only (never pauses it); its socket volume, network and profile folder stay. */
+    removeBrowser?(agentId: string): Promise<void>;
+    /** D62: the sidecar's state and, once it has exited, its exit code. */
+    inspectBrowser?(agentId: string): Promise<{
+        state: "running" | "exited" | "missing";
+        exitCode?: number;
+    }>;
+    /** D62: the engine's memory minus the agent containers' limits (not the sidecars'), in MB; undefined when unknown. */
+    freeMemoryMb?(): Promise<number | undefined>;
     /** One control command to the agent's browser sidecar (B3, B4); undefined when it has none. */
     browserControl?(agentId: string, command: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown> | undefined>;
     /** A byte stream to the sidecar's VNC socket (B3 live view), over `docker exec -i`; undefined when it has no browser. */

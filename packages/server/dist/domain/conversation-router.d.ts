@@ -36,6 +36,15 @@ export interface RouterDeps {
     containsLiveToken?: ((text: string) => boolean) | undefined;
     /** Whether agents may use their browser (B2, browser-flag.ts); off unless given, so a stored `browser: true` alone gives nothing. */
     browserAvailable?: boolean | undefined;
+    /**
+     * D62: the agent's browser sidecar for one turn, started if needed (per turn, not with the agent). `ok: false`: the turn runs
+     * without browser tools (no room, a failed start, wrong profile) and the agent still answers. `release` is called once the
+     * turn ends, however it ends. Starting the sidecar never taints the turn.
+     */
+    browserLease?: ((agentId: string) => Promise<{
+        ok: boolean;
+        release: () => void;
+    }>) | undefined;
     /** P0: true while the agent's AI provider isn't signed in (the server keeps this current); shown as `provider_signed_out`. */
     providerSignedOut?: ((agentId: string) => boolean) | undefined;
     /** V 1b (07.3): the workspace's grantable secrets for this agent's turn; read once as each turn starts. None: nothing to redact. */

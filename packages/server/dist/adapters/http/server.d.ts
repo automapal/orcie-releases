@@ -92,6 +92,12 @@ export interface ServerOptions {
     };
     /** Whether agents may have a browser (B2). Defaults to BROWSER_AVAILABLE in browser-flag.ts; only tests pass true. */
     readonly browserAvailable?: boolean;
+    /** D62: at most this many browser sidecars at once (default 10; free memory may allow fewer). */
+    readonly browserMax?: number;
+    /** D62: a sidecar idle this long is removed (default 10 minutes; `ORCIE_BROWSER_IDLE_MIN`). */
+    readonly browserIdleMs?: number;
+    /** D62: how long a turn waits for a starting sidecar's `state` answer before going on without it (default 20 s). */
+    readonly browserReadyMs?: number;
 }
 export interface RunningServer {
     readonly url: string;
@@ -103,6 +109,8 @@ export interface RunningServer {
     stop(): Promise<void>;
     /** Waits for background work (the fake agent's replies). */
     idle(): Promise<void>;
+    /** Test seam (D62): one idle-stop pass over the browser sidecars at the clock's current time. */
+    browserSweep(): Promise<void>;
     /** The external agents' listener's base URL, when it runs. */
     readonly externalUrl: string | null;
     /** Test seam: the peer link (C2). */

@@ -21,6 +21,14 @@ export interface AgentContainers {
     useBrowserOff?(fn: (agentId: string, off: BrowserOff | undefined) => void): void;
     /** Stops the agent's browser only (pause): no live Chromium with logged-in sites while paused. The next turn's ensure starts it. */
     stopBrowser(agentId: string): Promise<void>;
+    /** D62: starts the agent's sidecar now (per turn); fails as runtime.startBrowser does. Not for an agent without its browser. */
+    startBrowser(agentId: string): Promise<void>;
+    /** D62: whether this agent can have a browser here at all (a Claude agent, with the browser image); its switch aside. */
+    hasBrowser?(agentId: string): boolean;
+    /** D62: removes the sidecar container only; the profile folder stays. */
+    removeBrowser(agentId: string): Promise<void>;
+    /** D62: the engine's memory left after the agent containers, in MB; undefined when unknown. */
+    freeMemoryMb(): Promise<number | undefined>;
     /** A raw RFB stream to the agent's browser (live view); undefined when it has none running. */
     browserLive(agentId: string): Promise<import("../ports.js").BrowserLiveStream | undefined>;
     /** One control command to the agent's browser sidecar; undefined when it has none. */

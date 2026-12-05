@@ -31,7 +31,7 @@ export function parseCreateAgent(raw, providerIds, host) {
         return { ok: false, error: "web must be true or false" };
     if (browser !== undefined && typeof browser !== "boolean")
         return { ok: false, error: "browser must be true or false" };
-    if (browser === true && web !== true)
+    if (browser === true && web === false)
         return { ok: false, error: "the browser needs web access on", code: "needs_web" };
     const profile = o["profile"] === undefined ? undefined : parseProfile(o["profile"]);
     if (profile && !profile.ok)

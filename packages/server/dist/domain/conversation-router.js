@@ -148,6 +148,7 @@ export function createRouter(d) {
         if (here.get(conversationId) === 1)
             publishStatus(agentId); // working, or working in one more conversation
         let rowKey; // the turn's in-flight row (G4), deleted however the turn ends in this process
+        let browserRelease;
         try {
             // G4: one turn key for every attempt, so the activity log tells a retry what its earlier attempts did. The row (and a retry's
             // attempt number) is stored before anything slow (backend on #63): a kill while the container starts is retried too, and a
@@ -161,6 +162,14 @@ export function createRouter(d) {
             // The profile goes into the system instructions (spec 02.3). A session made under another profile is not resumed, so an
             // edited or removed instruction can never linger in an old conversation; the memory block carries continuity instead.
             const browserOn = d.browserAvailable === true && agent.browser === true;
+            // D62: the sidecar for this turn. The note stays in the instructions either way (the session's hash must not change with
+            // the sidecar), but the tools come only with a running sidecar.
+            let browserNow = browserOn;
+            if (browserOn && d.browserLease) {
+                const l = await d.browserLease(agentId);
+                browserRelease = l.release;
+                browserNow = l.ok;
+            }
             const system = [profileFrame(agent.name, agent.profile, agent.org), browserOn ? BROWSER_NOTE : ""].filter(Boolean).join("\n\n");
             const hash = system ? frameHash(system) : "";
             const saved = d.sessions.get(agentId, conversationId);
@@ -278,7 +287,7 @@ export function createRouter(d) {
                     done.set(`${c.tool}\u0000${c.argsHash}`, (done.get(`${c.tool}\u0000${c.argsHash}`) ?? 0) + 1);
             try {
                 const turn = found.provider.runTurn({
-                    agentId, sessionRef: prior?.ref, prompt, model: agent.model, signal: abort.signal, ...(system ? { system } : {}), web: agent.web, browser: browserOn,
+                    agentId, sessionRef: prior?.ref, prompt, model: agent.model, signal: abort.signal, ...(system ? { system } : {}), web: agent.web, browser: browserNow,
                     // D46: the agent's web setting as it is now, read on each model call, so switching web off mid-turn applies at once.
                     webNow: () => d.store.agent(agentId)?.web === true,
                     ...(handler ? {
@@ -393,6 +402,7 @@ export function createRouter(d) {
                     d.activity?.attachReply(turnKey, seq); });
         }
         finally {
+            browserRelease?.();
             if (rowKey)
                 d.turns?.end(rowKey); // ended in this process: done, stopped, failed or cancelled; only a kill leaves the row
             d.store.publishEvent({ type: "typing", conversationId, agentId, on: false });
@@ -426,7 +436,7 @@ export function createRouter(d) {
         }
         notice(conversationId, `${agent.name} could not answer. Send the message again or try later.`);
     });
-    function post(agentId, conversationId, text, tainted, agent = d.store.agent(agentId), onSeq) {
+    function post(agentId, conversationId, text, tainted, agent = d.store.agent(agentId), onSeq, direct = false) {
         if (!agent || d.control?.paused() || held.has(agentId) || blocked(agentId) === "paused")
             return false;
         if (!d.delivery.members(conversationId).some((a) => a.id === agentId))
@@ -440,9 +450,10 @@ export function createRouter(d) {
         if (r.status !== "created")
             return false;
         onSeq?.(r.message.seq);
-        onMessage(conversationId, { senderId: agent.id, senderRole: "agent", text });
+        onMessage(conversationId, { senderId: agent.id, senderRole: "agent", text, direct });
         return true;
     }
+    /** `direct`: the agent sent it on purpose with send_message, not as the answer of its turn. */
     function onMessage(conversationId, m) {
         const kind = d.delivery.kind(conversationId);
         if (!kind || m.senderRole === "system" || d.control?.paused())
@@ -455,11 +466,12 @@ export function createRouter(d) {
             }
         }
         const members = d.delivery.members(conversationId);
-        // An agent-pair chat is a DM between two agents: the other one always answers, @name or not (LOOP_LIMITS stops a ping-pong).
+        // An agent-pair chat is a DM between two agents: the other one is always woken, @name or not. A message sent on purpose with
+        // send_message asks it; a turn's answer only wakes it unasked, so it may end the exchange with NO_REPLY (LOOP_LIMITS backstops).
         if (kind === "agent-pair" && m.senderRole === "agent") {
             for (const x of members)
                 if (x.id !== m.senderId)
-                    scheduler.wake(x.id, conversationId, true);
+                    scheduler.wake(x.id, conversationId, m.direct === true);
             return;
         }
         const { woken, asked } = wakeTargets({ ...m }, members);
@@ -490,7 +502,7 @@ export function createRouter(d) {
         post(agentId, conversationId, text, tainted = false) {
             if (!d.delivery.members(conversationId).some((a) => a.id === agentId))
                 return false;
-            return post(agentId, conversationId, text, tainted);
+            return post(agentId, conversationId, text, tainted, undefined, undefined, true);
         },
         idle: () => scheduler.idle(),
         pauseAll() {

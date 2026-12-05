@@ -62,9 +62,20 @@ export declare class BrowserStartFailedError extends Error {
     constructor(removal: SidecarRemoval);
 }
 /** `envKey`: the ENV_LABEL key, kept across restarts by main.ts; without it a random key for this runtime's lifetime (every container is recreated once). */
+/** How long ensure waits for a new agent container's service (QA's conditions on B), and how often it asks. */
+export declare const AGENT_READY_MS = 30000;
+/**
+ * `waitReady` (main.ts sets it): after starting an agent container, ensure returns only once the service answers `/health` with
+ * 200 and the run id given to this start, so the first turn doesn't fail with "fetch failed" (commander's step-2 run, item B).
+ */
 export declare function createDockerRuntime(opts: {
     workspaceId: string;
     exec?: Exec;
     spawn?: Spawn;
     envKey?: Buffer;
+    waitReady?: {
+        fetch?: typeof fetch;
+        timeoutMs?: number;
+        everyMs?: number;
+    };
 }): ContainerRuntime;

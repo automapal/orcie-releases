@@ -37,6 +37,25 @@ export function createAgentContainers(opts) {
         useBrowserOff(fn) { browserOffFor = fn; },
         useProvider(fn) { providerFor = fn; },
         canRun: (providerId) => providerId === "claude" || !!opts.images?.[providerId],
+        async startBrowser(agentId) {
+            const providerId = providerFor(agentId) ?? "claude";
+            if (!opts.browser || providerId !== "claude" || !browserFor(agentId))
+                throw new Error("this agent has no browser");
+            if (!opts.runtime.startBrowser)
+                throw new Error("this runtime has no browser");
+            await requireBuild(opts.browser.image);
+            const storageDir = join(opts.dataDir, "browser", agentId);
+            mkdirSync(storageDir, { recursive: true, mode: 0o700 });
+            await opts.runtime.startBrowser({ agentId, image: opts.browser.image, seccompProfile: opts.browser.seccompProfile, storageDir, cpus: limitsFor(agentId)?.cpus ?? opts.cpus ?? 1, ...(opts.user ? { user: opts.user } : {}) });
+        },
+        async removeBrowser(agentId) { await opts.runtime.removeBrowser?.(agentId); },
+        hasBrowser: (agentId) => !!opts.browser && (providerFor(agentId) ?? "claude") === "claude",
+        async freeMemoryMb() { try {
+            return await opts.runtime.freeMemoryMb?.();
+        }
+        catch {
+            return undefined;
+        } },
         async stopBrowser(agentId) { try {
             await opts.runtime.stopBrowser?.(agentId);
         }
@@ -103,7 +122,8 @@ export function createAgentContainers(opts) {
                 ...(limitsFor(agentId) ?? { cpus: opts.cpus ?? 1, memoryMb: opts.memoryMb ?? 2048 }), servicePort: 7000,
                 ...(opts.user ? { user: opts.user } : {}),
             });
-            if (browser)
+            // D62: the sidecar starts per turn (browser-sidecars.ts), so a start here no longer says anything about the browser.
+            if (browser && info.browserOff)
                 browserOffFor?.(agentId, info.browserOff);
             return info;
         },
