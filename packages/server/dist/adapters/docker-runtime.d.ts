@@ -22,8 +22,22 @@ export declare const WORKSPACE_LABEL = "com.automapal.orcie.workspace";
 export declare const containerName: (workspaceId: string, agentId: string) => string;
 /** Set on an agent container that has its browser socket mounted, so turning the browser on or off recreates it. */
 export declare const BROWSER_LABEL = "com.automapal.orcie.browser";
+/**
+ * What the container was made from (lead, after D46): HMAC-SHA256 over the image id and the sorted name=value pairs of its
+ * environment, keyed with a secret the server keeps in its data folder and never gives to a container. A container with no
+ * label or another value is recreated, so a removed secret or a rotated value never lingers in a running container's env.
+ */
+export declare const ENV_LABEL = "com.automapal.orcie.env-hmac";
+/**
+ * The ENV_LABEL key: 32 random bytes in `<dataDir>/env-label.key` (mode 0600), made on first use and kept across restarts,
+ * so a restart doesn't recreate every container. A file that isn't 32 bytes is replaced (containers are recreated once).
+ */
+export declare function loadEnvLabelKey(dataDir: string): Buffer;
+export declare function envLabel(key: Buffer, imageId: string, env: Readonly<Record<string, string>>): string;
+/** `envKey`: the ENV_LABEL key, kept across restarts by main.ts; without it a random key for this runtime's lifetime (every container is recreated once). */
 export declare function createDockerRuntime(opts: {
     workspaceId: string;
     exec?: Exec;
     spawn?: Spawn;
+    envKey?: Buffer;
 }): ContainerRuntime;

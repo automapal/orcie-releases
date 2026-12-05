@@ -9,8 +9,8 @@ export declare const PASTED_TOKEN: RegExp;
 /** Pulls the long-lived subscription token out of the CLI's sign-in output. */
 export declare const extractToken: (output: string) => string | undefined;
 /**
- * Environment for an agent's container: its own platform token and the Claude subscription token, nothing else.
- * Only this provider's token is mounted, so an agent never sees another provider's token (D21, D25).
+ * Environment for an agent's container: its own platform token, nothing else. The provider's credential never enters the
+ * container (D46): the agent's model calls are tunnelled over its turns and the server adds the credential (model-proxy.ts).
  */
 export declare function claudeContainerEnv(credentials: CredentialStore, agentToken: string): Record<string, string>;
 export interface ClaudeProviderOptions {
@@ -23,5 +23,9 @@ export interface ClaudeProviderOptions {
     runSignIn?(): Promise<string>;
     /** Fallback when the sign-in tool's output holds no recognisable token (or the tool is missing): asks the owner to paste it. */
     askToken?(): Promise<string | undefined>;
+    /** D46: every model call an agent makes through the server, and every refusal (no headers, ever). */
+    modelAudit?(agentId: string, detail: string): void;
+    /** D46: the provider's API host; a test points it at a fake. */
+    modelUpstream?: string;
 }
 export declare function createClaudeProvider(opts: ClaudeProviderOptions): AiProvider;

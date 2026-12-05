@@ -239,6 +239,7 @@ export interface AiProvider {
         system?: string;
         web?: boolean;
         browser?: boolean;
+        webNow?: () => boolean;
     }): AsyncIterable<TurnEvent> & {
         /** Resolves after the stream ends with the session to resume next time. */
         readonly session: Promise<SessionRef>;

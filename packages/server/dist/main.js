@@ -1,9 +1,10 @@
+import { openSqliteAudit } from "./adapters/sqlite-audit.js";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClaudeProvider } from "./adapters/claude-provider.js";
 import { openFileCredentials } from "./adapters/file-credentials.js";
-import { createDockerRuntime } from "./adapters/docker-runtime.js";
+import { createDockerRuntime, loadEnvLabelKey } from "./adapters/docker-runtime.js";
 import { createAgentContainers } from "./domain/agent-containers.js";
 import { createProviderRegistry } from "./domain/provider-registry.js";
 import { startServer } from "./adapters/http/server.js";
@@ -32,7 +33,8 @@ if (image) {
         console.error("orcie: refusing to start agent containers as root. Run the server as a normal user (no sudo): agent containers run as the server's own user.");
         process.exit(1);
     }
-    const runtime = createDockerRuntime({ workspaceId });
+    // The env label key stays in the data folder, never in a container: a restart reuses containers whose env is unchanged.
+    const runtime = createDockerRuntime({ workspaceId, envKey: loadEnvLabelKey(dataDir) });
     const containers = createAgentContainers({
         runtime, credentials, image, dataDir,
         // The browser sidecar (agent-browser B2): its image is built by setup next to the agent's; the seccomp profile ships here.
@@ -40,7 +42,9 @@ if (image) {
         ...(uid !== undefined && gid !== undefined ? { user: `${uid}:${gid}` } : {}),
     });
     const providers = createProviderRegistry();
-    providers.register(createClaudeProvider({ runtime, credentials, agentToken: containers.token }));
+    // D46: model calls go through the server, which audits each one (its own handle on the audit log; WAL, so it can share).
+    const modelAudit = openSqliteAudit(dataDir, workspaceId);
+    providers.register(createClaudeProvider({ runtime, credentials, agentToken: containers.token, modelAudit: (agentId, detail) => modelAudit.record({ kind: "model.call", agentId, detail }, new Date()) }));
     real = { providers, containers };
 }
 // Test-only hiring caps (ORCIE_TEST_MAX_AGENTS, ORCIE_TEST_HIRES_PER_HOUR): honoured only with ORCIE_TEST_LOGIN=1, so the shared e2e

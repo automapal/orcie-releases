@@ -7,6 +7,20 @@ import { appendFileSync } from "node:fs";
 
 const port = Number(process.env.FAKE_PORT ?? 8099);
 const log = process.env.FAKE_LOG;
+/** Block and source types at every depth of messages and system (D46 allow-lists). */
+function blockShape(body) {
+  const blocks = new Set(), sources = new Set();
+  const walk = (v) => {
+    if (Array.isArray(v)) { for (const x of v) walk(x); return; }
+    if (!v || typeof v !== "object") return;
+    if (typeof v.type === "string") blocks.add(v.type);
+    if (v.source && typeof v.source === "object" && typeof v.source.type === "string") sources.add(v.source.type);
+    if (v.content !== undefined) walk(v.content);
+  };
+  for (const m of body.messages ?? []) walk(m.content);
+  walk(body.system);
+  return { blockTypes: [...blocks].sort(), sourceTypes: [...sources].sort() };
+}
 let n = 0;
 
 const textOf = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => (b.type === "text" ? b.text : b.type === "tool_result" ? textOf(b.content) : "")).join("\n") : "");
@@ -54,12 +68,15 @@ createServer((req, res) => {
     const path = (req.url ?? "").split("?")[0];
     let body = {};
     try { body = raw ? JSON.parse(raw) : {}; } catch { /* not json */ }
-    if (req.method === "POST" && path === "/v1/messages/count_tokens") { res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify({ input_tokens: 10 })); }
+    if (req.method === "POST" && path === "/v1/messages/count_tokens") {
+      if (log) appendFileSync(log, JSON.stringify({ path, auth: { beta: req.headers["anthropic-beta"] ?? null }, shape: { keys: Object.keys(body).sort(), toolTypes: [...new Set((body.tools ?? []).map((t) => t.type ?? "(none)"))].sort() } }) + "\n"); res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify({ input_tokens: 10 })); }
     if (req.method === "POST" && path === "/v1/messages") {
       const p = plan(body);
       // Which credential the CLI sent (D46): the scheme only for Authorization, and x-api-key (a test placeholder) as is.
       const auth = { authorization: req.headers.authorization?.split(" ")[0] ?? null, xApiKey: req.headers["x-api-key"] ?? null, beta: req.headers["anthropic-beta"] ?? null };
-      if (log) appendFileSync(log, JSON.stringify({ path, scripted: p.scripted, step: p.step, results: p.results, auth, tools: (body.tools ?? []).map((t) => t.name).slice(0, 80) }) + "\n");
+      // The shape of what the CLI sends (D46 allow-lists): top-level keys, tool types, betas.
+      const shape = { keys: Object.keys(body).sort(), toolTypes: [...new Set((body.tools ?? []).map((t) => t.type ?? "(none)"))].sort(), ...blockShape(body) };
+      if (log) appendFileSync(log, JSON.stringify({ path, scripted: p.scripted, step: p.step, results: p.results, auth, shape, tools: (body.tools ?? []).map((t) => t.name).slice(0, 80) }) + "\n");
       const r = reply(body, p);
       const model = typeof body.model === "string" ? body.model : "fake";
       if (body.stream) return sse(res, model, r);
