@@ -147,6 +147,13 @@ export type SessionFeatures = Message<"orcie.v1.SessionFeatures"> & {
      * @generated from field: bool files = 2;
      */
     files: boolean;
+    /**
+     * Agents may have a browser (agent-browser B2, BROWSER_AVAILABLE): the owner's live view and its routes (spec 07.1). Off, every
+     * browser route answers 409 browser_off, so the page shows no browser controls at all.
+     *
+     * @generated from field: bool browser = 3;
+     */
+    browser: boolean;
 };
 /**
  * Route groups that land after the first release. Each flag turns true in the change that serves it.
@@ -166,6 +173,13 @@ export type SessionFeaturesJson = {
      * @generated from field: bool files = 2;
      */
     files?: boolean;
+    /**
+     * Agents may have a browser (agent-browser B2, BROWSER_AVAILABLE): the owner's live view and its routes (spec 07.1). Off, every
+     * browser route answers 409 browser_off, so the page shows no browser controls at all.
+     *
+     * @generated from field: bool browser = 3;
+     */
+    browser?: boolean;
 };
 /**
  * Describes the message orcie.v1.SessionFeatures.

@@ -521,6 +521,7 @@ export async function startServer(opts) {
     };
     const browserTwoFactorOk = (s) => !!s && s.passed === true && twofa.enrolled();
     const BROWSER_2FA = { error: "turn on two-step sign-in to control the browser", code: "2fa_required" };
+    const VAULT_2FA = { error: "turn on two-step sign-in to add or share passwords", code: "2fa_required" };
     const noteBrowserState = (agentId, st) => {
         const { running: _running, ...state } = st;
         setHolder(agentId, state.holder);
@@ -1204,7 +1205,7 @@ export async function startServer(opts) {
                         secondFactorPassed: !isOwner || session.passed || !required, secondFactorRequired: required, secondFactorEnrolled: isOwner && twofa.enrolled(),
                         personState: me.state,
                         // Route groups served here. The page calls one only when its flag is on (no 501s at start-up).
-                        features: { requests: true, files: false },
+                        features: { requests: true, files: false, browser: browserAvailable && !!opts.containers }, // the same pair the browser routes check
                     };
                     return send(res, 200, body);
                 }
@@ -2124,6 +2125,12 @@ export async function startServer(opts) {
                     if (!vault) {
                         req.resume();
                         return send(res, 503, { error: "vault_unavailable", message: vaultDown ?? "the vault is closed" });
+                    }
+                    // D56: adding, changing, removing or sharing a password needs the owner's two-step sign-in (enrolled and passed this
+                    // session), the same rule as browser control. Reading the list stays open: it never holds a secret.
+                    if (key !== "GET /api/vault" && !browserTwoFactorOk(session)) {
+                        req.resume();
+                        return send(res, 403, VAULT_2FA);
                     }
                     const v = vault;
                     const vid = hit.params["id"] ?? "";
