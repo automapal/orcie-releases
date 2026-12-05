@@ -126,9 +126,26 @@ export async function up(d) {
         d.log("Not set up yet. Run `./orcie setup` first.");
         return 1;
     }
-    if ((await status(d)).running) {
-        d.log(`Already running at ${url(s0.port)}`);
-        return 0;
+    // Without a build id the image checks can't run (QA on 6c26b10): a release then refuses to start; a clone only warns.
+    if (s0.mode === "docker" && !d.buildId) {
+        if (d.prebuilt) {
+            d.log("This Orcie install is damaged: its RELEASE file doesn't name a valid version and commit, so the agent images can't be checked. Reinstall Orcie (brew reinstall --cask automapal/tap/orcie).");
+            return 1;
+        }
+        d.log("Warning: can't tell which build this checkout is (no git?), so the agent images aren't checked against it.");
+    }
+    const st = await status(d);
+    if (st.running) {
+        // After an upgrade the old server keeps running on its own build. `brew upgrade` then `orcie up` must be enough (lead on
+        // f40d6cb): restart it, saying why, and go on to the image check and start below.
+        if (!(d.buildId && st.build && st.build !== d.buildId)) {
+            d.log(`Already running at ${url(s0.port)}`);
+            return 0;
+        }
+        d.log(`Restarting Orcie because this is a new build (${d.buildId}; running ${st.build}). Any agent turn running now is stopped; the agents and their storage are kept.`);
+        const stopped = await down(d);
+        if (stopped !== 0)
+            return stopped;
     }
     if (s0.mode === "docker" && (await d.credentials.get("provider", "claude")) === undefined) {
         d.log("Claude is not signed in. Run `./orcie setup` (or `./orcie provider signin claude`).");
@@ -241,7 +258,8 @@ export async function setup(d, flags = {}) {
         return 1;
     }
     // Port: a default is offered, a busy port is refused. Always loopback; there is no way to pick another address.
-    const current = prior ? (await status(d)).running : false;
+    const before = prior ? await status(d) : undefined;
+    const current = before?.running ?? false;
     let port = flags.port ?? prior?.port ?? DEFAULT_PORT;
     for (let tries = 0;; tries++) {
         // --yes takes the earlier (or default) port without asking; asking again after a refusal would loop in a pipe, so it stops.
@@ -263,6 +281,10 @@ export async function setup(d, flags = {}) {
             d.log("No usable port chosen.");
             return 1;
         }
+    }
+    if (mode === "docker" && d.prebuilt && !d.buildId) {
+        d.log("This Orcie install is damaged: its RELEASE file doesn't name a valid version and commit. Reinstall Orcie (brew reinstall --cask automapal/tap/orcie).");
+        return 1;
     }
     if (mode === "docker") {
         const have = d.credentials.get("provider", "claude") !== undefined;
@@ -314,8 +336,10 @@ export async function setup(d, flags = {}) {
     const next = { version: 1, port, mode, image: prior?.image ?? DEFAULT_IMAGE, model: prior?.model ?? "sonnet", ...(codexBuilt ? { codexImage: CODEX_IMAGE } : {}) };
     // A running server keeps the settings it started with: when they change (the Codex image gained or dropped, the port, the
     // mode), restart it, or a re-run of setup would report success while the server still runs on the old ones.
-    if (current && JSON.stringify(next) !== JSON.stringify(prior)) {
+    const otherBuild = d.buildId !== undefined && before?.build !== undefined && before.build !== d.buildId;
+    if (current && (JSON.stringify(next) !== JSON.stringify(prior) || otherBuild)) {
         const why = [
+            otherBuild ? `this is a new build (${d.buildId}; running ${before.build})` : "",
             next.codexImage !== prior?.codexImage ? (next.codexImage ? "OpenAI (Codex) agents are now available" : "OpenAI (Codex) agents are no longer available") : "",
             next.port !== prior?.port ? `the port changes to ${next.port}` : "",
             next.mode !== prior?.mode ? `the mode changes to ${next.mode}` : "",
