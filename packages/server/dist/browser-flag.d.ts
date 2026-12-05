@@ -1,1 +1,1 @@
-export declare const BROWSER_AVAILABLE = false;
+export declare const BROWSER_AVAILABLE = true;
