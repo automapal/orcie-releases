@@ -1,4 +1,5 @@
 import type { DeviceSignIns } from "../chatgpt-login.js";
+import { type ScriptedReply } from "../fake-provider.js";
 import { type IdentityProvider } from "../google-idp.js";
 import { type HostResources } from "../../domain/resources.js";
 import { type PeerLink } from "../peer-link.js";
@@ -59,6 +60,10 @@ export interface ServerOptions {
     readonly googleIdp?: IdentityProvider;
     /** Providers by id. Defaults to the fake provider only. */
     readonly providers?: ProviderRegistry;
+    /** Tests only (with testLogin): replies the built-in fake provider gives first, set before start-up's retries run (G4). */
+    readonly fakeScript?: readonly ScriptedReply[];
+    /** Tests only (with testLogin): the fake provider's first turn waits for POST /api/test/release, a start-up retry included (G4). */
+    readonly fakeBlockFirstTurn?: boolean;
     /** Only with testLogin and the default registry: providers added next to the fake one (e2e of the ChatGPT sign-in, D49). */
     readonly testProviders?: readonly AiProvider[];
     /**

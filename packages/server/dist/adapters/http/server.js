@@ -10,6 +10,7 @@ import { createRouteRegistry, isLocalRequest } from "../../route-registry.js";
 import { openSqliteStore } from "../sqlite-store.js";
 import { FakeProvider } from "../fake-provider.js";
 import { openSqliteSessions } from "../sqlite-sessions.js";
+import { openSqliteTurns } from "../sqlite-turns.js";
 import { openSqliteWebSessions } from "../sqlite-web-sessions.js";
 import { openSqliteTwoFactor } from "../sqlite-twofa.js";
 import { openServerKey } from "../server-key.js";
@@ -127,6 +128,10 @@ export async function startServer(opts) {
                 r.register(p);
         return r;
     })();
+    if (opts.testLogin && opts.fakeScript)
+        defaultFake?.script(opts.fakeScript);
+    if (opts.testLogin && opts.fakeBlockFirstTurn)
+        defaultFake?.blockNext();
     // The echo test agent exists only where the fake provider does; a real setup starts with HR alone (D33).
     const store = openSqliteStore(opts.dataDir, clock, workspaceId, { seedEcho: providers.ids().includes("fake") });
     const pending = new Set();
@@ -218,6 +223,7 @@ export async function startServer(opts) {
         }
     }));
     const activity = openSqliteActivity(opts.dataDir, workspaceId);
+    const turns = openSqliteTurns(opts.dataDir, workspaceId);
     const twofaStore = openSqliteTwoFactor(opts.dataDir, workspaceId);
     // One server key for 2FA and the vault; each derives its own key from it (D36).
     const serverKey = openServerKey({ dataDir: opts.dataDir, ...(opts.serverKeyPath ? { path: opts.serverKeyPath } : {}), ...(opts.serverKey ? { envKey: opts.serverKey } : {}), ...(opts.repoDir ? { repoDir: opts.repoDir } : {}) });
@@ -440,7 +446,7 @@ export async function startServer(opts) {
     })().catch((e) => { console.error("provider sign-in check failed:", e instanceof Error ? e.message : "unknown error"); }).finally(() => { checking = undefined; }));
     const providerPoll = setInterval(() => { void checkProviders(); }, 3000);
     providerPoll.unref();
-    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, reminders, control, activity, providerSignedOut,
+    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, reminders, control, activity, turns, providerSignedOut,
         // V 1b (07.3): every grantable secret, opened as each turn starts; a vault error fails the turn rather than skip redaction.
         redactionFor: (id) => vault?.redactionSecrets(id) ?? [],
         containsLiveToken: (t) => external.containsLiveToken(t), onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
@@ -466,6 +472,7 @@ export async function startServer(opts) {
     } }, 5000);
     reminderTimer.unref();
     fireDue(); // reminders that fell due while the server was down
+    router.recover(); // G4: turns a restart interrupted are retried (at most twice) or given up with a notice
     const registry = createRouteRegistry();
     for (const p of M1_ROUTES)
         registry.register(p);
@@ -2365,6 +2372,7 @@ export async function startServer(opts) {
             requests.close();
             control.close();
             activity.close();
+            turns.close();
         },
     };
 }

@@ -1,5 +1,5 @@
 import type { ReminderView } from "@orcie/contract";
-import type { ActivityLog, AuditLog, Clock, ControlStore, DeliveryStore, MemoryStore, ProviderRegistry, ReminderStore, SessionStore, Store, ToolContext, ToolHandler } from "../ports.js";
+import type { ActivityLog, AuditLog, Clock, ControlStore, DeliveryStore, MemoryStore, ProviderRegistry, ReminderStore, SessionStore, Store, ToolContext, ToolHandler, TurnLog } from "../ports.js";
 import type { AgentContainers } from "./agent-containers.js";
 import { type ToolLimits } from "./tool-gate.js";
 import { type RedactSecret } from "./redact.js";
@@ -28,6 +28,8 @@ export interface RouterDeps {
     control?: ControlStore | undefined;
     /** The stored activity feed (U11); every live activity item and its end are also written here. */
     activity?: ActivityLog | undefined;
+    /** Turns in flight (G4): a turn a restart interrupted is retried at most twice, told it is a retry (02.7, 09.4). */
+    turns?: TurnLog | undefined;
     toolLimits?: Partial<ToolLimits>;
     onError?: (e: unknown) => void;
     /** True when the text holds a live external-agent token (QA on 13edcd8): such a post is refused, whoever the agent is. */
@@ -40,6 +42,11 @@ export interface RouterDeps {
     redactionFor?: ((agentId: string) => readonly RedactSecret[]) | undefined;
 }
 export interface Router {
+    /**
+     * Start-up (G4, 02.7, 09.4): finds the turns the last process left in flight. Each is retried through the normal scheduler
+     * (pause and limits still apply), at most twice; a turn interrupted on its third attempt is given up with a notice.
+     */
+    recover(): void;
     /** Call for every stored message: decides who is woken, applies the loop guard. */
     onMessage(conversationId: string, m: {
         senderId: string;
@@ -93,3 +100,13 @@ export interface Router {
     blocked(agentId: string): "paused" | "tokens" | "actions" | undefined;
 }
 export declare function createRouter(d: RouterDeps): Router;
+/**
+ * The server's line at the top of a retried turn (02.7: the agent is told it is a retry). What earlier attempts called is listed
+ * by tool and summary, each quoted as data (neutralised like profile fields, one line, capped), so nothing an agent wrote can read
+ * as server text.
+ */
+export declare function retryLine(attempt: number, earlier: ReadonlyArray<{
+    tool: string;
+    summary: string;
+    ok: boolean | null;
+}>): string;

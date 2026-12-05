@@ -37,24 +37,32 @@ export class FakeProvider {
         const session = input.sessionRef ?? { providerId: this.id, value: `fake-session-${++this.n}` };
         const toolResults = [];
         this.turns.push({ ...input, sessionOut: session.value, toolResults });
-        const next = this.scripted.shift();
-        const fail = typeof next === "object" && "fail" in next ? next.fail : undefined;
-        const reply = typeof next === "string" ? next : (next && "text" in next ? next.text : undefined) ?? `echo: ${lastMessageText(input.prompt)}`;
-        const calls = typeof next === "object" && "tools" in next ? next.tools : [];
         const gate = this.gate;
         this.gate = undefined; // only the next turn waits
         if (gate)
             this.waiting = gate;
-        const events = [
-            { type: "text", text: reply },
-            { type: "usage", inputTokens: input.prompt.length, outputTokens: input.prompt.length + 6 },
-        ];
+        // An ungated turn takes its script now; a gated one when the gate opens, so a test can script a turn that started before it
+        // could (a retry that starts during start-up, G4). `self`, since reset() replaces the queue.
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        const self = this;
+        const early = gate ? undefined : this.scripted.shift();
+        const plan = (next) => {
+            const fail = typeof next === "object" && "fail" in next ? next.fail : undefined;
+            const reply = typeof next === "string" ? next : (next && "text" in next ? next.text : undefined) ?? `echo: ${lastMessageText(input.prompt)}`;
+            const calls = typeof next === "object" && "tools" in next ? next.tools : [];
+            const events = [
+                { type: "text", text: reply },
+                { type: "usage", inputTokens: input.prompt.length, outputTokens: input.prompt.length + 6 },
+            ];
+            return { fail, calls, events };
+        };
         const holds = this.holds;
         return {
             session: Promise.resolve(session),
             async *[Symbol.asyncIterator]() {
                 if (gate)
                     await gate.promise;
+                const { fail, calls, events } = plan(gate ? self.scripted.shift() : early);
                 if (fail === "model_not_found")
                     throw new ProviderTurnError("the provider reports that this model doesn't exist", "model_not_found");
                 if (fail === "transient")

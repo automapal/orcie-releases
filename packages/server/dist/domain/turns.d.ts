@@ -15,11 +15,13 @@ export declare const IMITATION_PLACEHOLDER = "[line removed: it imitated a speak
  */
 export declare function messageLine(m: Delivered): string;
 /** The platform's note at the top of every turn: why the agent was woken and where its answer goes (spec 01.3). */
+/** `retry` (G4): the server's retry line, built by retryLine() from quoted data, placed first so the agent reads it before anything. */
 export declare function wakeNote(input: {
     agentName: string;
     conversationTitle: string;
     kind: "owner-dm" | "room" | "agent-pair";
     asked: boolean;
+    retry?: string;
 }): string;
 export declare function buildTurnPrompt(parts: {
     note: string;

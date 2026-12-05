@@ -20,6 +20,9 @@ export function openSqliteActivity(dataDir, workspaceId) {
         db.exec("ALTER TABLE activity_log ADD COLUMN turn_id TEXT");
     if (!cols.includes("reply_seq"))
         db.exec("ALTER TABLE activity_log ADD COLUMN reply_seq INTEGER");
+    if (!cols.includes("args_hash"))
+        db.exec("ALTER TABLE activity_log ADD COLUMN args_hash TEXT");
+    db.exec("CREATE INDEX IF NOT EXISTS activity_log_turn ON activity_log (workspace_id, turn_id)"); // calls() and attachReply
     let inserts = 0;
     const prune = (now) => {
         const cutoff = new Date(now.getTime() - ACTIVITY_RETENTION_DAYS * 86_400_000).toISOString();
@@ -29,10 +32,14 @@ export function openSqliteActivity(dataDir, workspaceId) {
     };
     return {
         start(e, at) {
-            db.prepare("INSERT INTO activity_log (workspace_id, call_id, turn_id, agent_id, conversation_id, tool, summary, started_at) VALUES (?,?,?,?,?,?,?,?)")
-                .run(workspaceId, e.callId, e.turnId, e.agentId, e.conversationId, e.tool.slice(0, 64), e.summary.slice(0, 200), at.toISOString());
+            db.prepare("INSERT INTO activity_log (workspace_id, call_id, turn_id, agent_id, conversation_id, tool, summary, started_at, args_hash) VALUES (?,?,?,?,?,?,?,?,?)")
+                .run(workspaceId, e.callId, e.turnId, e.agentId, e.conversationId, e.tool.slice(0, 64), e.summary.slice(0, 200), at.toISOString(), e.argsHash ?? null);
             if (++inserts % 200 === 1)
                 prune(at);
+        },
+        calls(turnId, agentId, conversationId) {
+            return db.prepare("SELECT tool, summary, args_hash, ok FROM activity_log WHERE workspace_id=? AND turn_id=? AND agent_id=? AND conversation_id=? ORDER BY id").all(workspaceId, turnId, agentId, conversationId)
+                .map((r) => ({ tool: r.tool, summary: r.summary, argsHash: r.args_hash, ok: r.ok === null ? null : r.ok === 1 }));
         },
         end(callId, ok, at) {
             db.prepare("UPDATE activity_log SET ended_at=?, ok=? WHERE workspace_id=? AND call_id=? AND ended_at IS NULL").run(at.toISOString(), ok ? 1 : 0, workspaceId, callId);
