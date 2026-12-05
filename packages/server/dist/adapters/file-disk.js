@@ -17,7 +17,7 @@ export function openFileDisk(dataDir) {
             rmSync(join(dir, n), { force: true });
     const pathOf = (id) => (FILE_ID_PATTERN.test(id) ? join(dir, id) : undefined);
     return {
-        receive(body, { maxBytes, quotaLeft }) {
+        receive(body, { maxBytes, take }) {
             return new Promise((done) => {
                 const tmp = join(dir, `.up-${randomBytes(8).toString("hex")}`);
                 const out = createWriteStream(tmp, { flags: "wx", mode: 0o600 });
@@ -31,7 +31,9 @@ export function openFileDisk(dataDir) {
                     settled = true;
                     body.unpipe?.(out);
                     body.removeAllListeners("data");
-                    body.resume(); // drain the rest, so the refusal can be answered
+                    body.pause(); // the caller answers and closes (#83); nothing more is read here
+                    // The file may still be opening (the stream opens it asynchronously): remove it again once the stream has closed.
+                    out.once("close", () => rmSync(tmp, { force: true }));
                     out.destroy();
                     rmSync(tmp, { force: true });
                     done({ ok: false, code });
@@ -42,7 +44,7 @@ export function openFileDisk(dataDir) {
                     size += c.length;
                     if (size > maxBytes)
                         return fail("too_large");
-                    if (size > quotaLeft)
+                    if (!take(c.length))
                         return fail("disk_quota");
                     if (headLen < HEAD_BYTES) {
                         const part = c.subarray(0, HEAD_BYTES - headLen);

@@ -22,7 +22,7 @@ import { preSigninCookie, preSigninCookieName, readCookie, sessionCookieAttrs, s
 import { eventForViewer, messageForViewer, OWNER_VIEWER } from "../../domain/stream-filter.js";
 import { createProviderRegistry } from "../../domain/provider-registry.js";
 import { parsePostBody } from "../../domain/messages.js";
-import { cleanFileName, contentDisposition, detectType, isInlineImage, UNATTACHED_TTL_MS } from "../../domain/files.js";
+import { cleanFileName, contentDisposition, detectType, isInlineImage, UNATTACHED_TTL_MS, UPLOAD_DRAIN_BYTES, UPLOAD_DRAIN_MS, uploadBudget } from "../../domain/files.js";
 import { openFileDisk } from "../file-disk.js";
 import { FILE_LIMITS, FILE_NAME_HEADER, fileUrl } from "@orcie/contract";
 import { cpus, totalmem } from "node:os";
@@ -139,6 +139,26 @@ export async function startServer(opts) {
     const store = openSqliteStore(opts.dataDir, clock, workspaceId, { seedEcho: providers.ids().includes("fake") });
     // G5 files (spec 03.5, D15): bytes under the data folder by random id; uploads never attached go after 24 hours.
     const fileDisk = openFileDisk(opts.dataDir);
+    const uploads = uploadBudget(FILE_LIMITS.instanceBytes, () => store.fileBytes());
+    /**
+     * #83: a refused upload is answered, and only a little more of its body is read (UPLOAD_DRAIN_BYTES, at most UPLOAD_DRAIN_MS)
+     * so the client can see the answer before the socket goes; then the socket is destroyed. A refused 2 GB upload is never read
+     * in full. (Node 26 also ends such a connection itself once the answer is sent; this bound does not depend on that.)
+     */
+    const refuseUpload = (req, res, status, body) => {
+        let left = UPLOAD_DRAIN_BYTES;
+        const cut = () => { clearTimeout(timer); req.socket.destroy(); };
+        const timer = setTimeout(cut, UPLOAD_DRAIN_MS);
+        timer.unref();
+        req.removeAllListeners("data");
+        req.on("data", (c) => { left -= c.length; if (left < 0)
+            cut(); });
+        req.on("end", () => clearTimeout(timer));
+        req.resume();
+        // No "Connection: close" header: with it, Node destroys the socket the moment the answer is sent, while the client's bytes
+        // are still unread, and the client gets a reset instead of the answer. The cut above ends the connection instead.
+        send(res, status, body);
+    };
     const sweepFiles = () => {
         for (const fid of store.unattachedFiles(new Date(clock.now().getTime() - UNATTACHED_TTL_MS))) {
             fileDisk.remove(fid);
@@ -2323,28 +2343,33 @@ export async function startServer(opts) {
                     const cid = url.searchParams.get("conversationId") ?? "";
                     const conv = isValidId(cid) ? store.conversation(cid) : undefined;
                     if (!conv) {
-                        req.resume();
-                        return notFound(res);
+                        return refuseUpload(req, res, 404, { error: "not_found" });
                     }
                     if (conv.archived) {
-                        req.resume();
-                        return send(res, 409, { error: "this room is archived", code: "archived" });
+                        return refuseUpload(req, res, 409, { error: "this room is archived", code: "archived" });
                     }
                     const declared = Number(req.headers["content-length"]);
                     if (Number.isFinite(declared) && declared > FILE_LIMITS.maxBytes) {
-                        req.resume();
-                        return send(res, 413, { error: "the file is over 25 MB", code: "too_large" });
+                        return refuseUpload(req, res, 413, { error: "the file is over 25 MB", code: "too_large" });
                     }
-                    const quotaLeft = Math.max(0, FILE_LIMITS.instanceBytes - store.fileBytes());
-                    const got = await fileDisk.receive(req, { maxBytes: FILE_LIMITS.maxBytes, quotaLeft });
+                    const claim = uploads.start();
+                    let got;
+                    try {
+                        got = await fileDisk.receive(req, { maxBytes: FILE_LIMITS.maxBytes, take: claim.take });
+                    }
+                    catch (e) {
+                        claim.release();
+                        throw e;
+                    }
                     if (!got.ok) {
+                        claim.release();
                         if (got.code === "aborted")
                             return;
                         if (got.code === "disk_quota") {
                             audit.record({ kind: "file.refused", detail: "instanceBytes" }, clock.now());
-                            return send(res, 507, { error: "the file store is full", code: "disk_quota" });
+                            return refuseUpload(req, res, 507, { error: "the file store is full", code: "disk_quota" });
                         }
-                        return send(res, 413, { error: "the file is over 25 MB", code: "too_large" });
+                        return refuseUpload(req, res, 413, { error: "the file is over 25 MB", code: "too_large" });
                     }
                     const fid = `f_${randomBytes(16).toString("base64url")}`;
                     const name = cleanFileName(typeof req.headers[FILE_NAME_HEADER.toLowerCase()] === "string" ? req.headers[FILE_NAME_HEADER.toLowerCase()] : undefined);
@@ -2353,10 +2378,16 @@ export async function startServer(opts) {
                         fileDisk.commit(got.tmp, fid);
                     }
                     catch {
+                        claim.release();
                         fileDisk.discard(got.tmp);
                         return send(res, 500, { error: "internal" });
                     }
-                    store.addFile({ id: fid, conversationId: cid, name, contentType, size: got.size, createdAt: clock.now().toISOString() });
+                    try {
+                        store.addFile({ id: fid, conversationId: cid, name, contentType, size: got.size, createdAt: clock.now().toISOString() });
+                    }
+                    finally {
+                        claim.release();
+                    } // its bytes are counted as stored now
                     const uploaded = { id: fid, conversationId: cid, url: fileUrl(fid), contentType, name, size: got.size };
                     return send(res, 201, uploaded);
                 }

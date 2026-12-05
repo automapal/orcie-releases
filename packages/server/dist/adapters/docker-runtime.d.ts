@@ -35,6 +35,23 @@ export declare const ENV_LABEL = "com.automapal.orcie.env-hmac";
  */
 export declare function loadEnvLabelKey(dataDir: string): Buffer;
 export declare function envLabel(key: Buffer, imageId: string, env: Readonly<Record<string, string>>): string;
+/** D58: the AppArmor profile the browser sidecar runs under (`packages/browser/apparmor/orcie-browser`, loaded once by the owner). */
+export declare const BROWSER_APPARMOR = "orcie-browser";
+/**
+ * D58(d): what `/proc/1/attr/current` in the sidecar must read, exactly. A Docker engine can drop `--security-opt apparmor=`
+ * silently (docker-in-docker starts it `unconfined`), so Docker accepting the flag proves nothing; anything else is `wrong_profile`.
+ */
+export declare const BROWSER_APPARMOR_CURRENT = "orcie-browser (enforce)";
+/** D58(d): the browser sidecar is not under its AppArmor profile; the sidecar is removed and the browser and its view stay off. */
+export declare class WrongProfileError extends Error {
+    readonly code = "wrong_profile";
+    constructor();
+}
+/** The browser sidecar exited (or vanished) right after it was started, so its profile could not be read; it is not a profile problem. */
+export declare class BrowserStartFailedError extends Error {
+    readonly code = "browser_start_failed";
+    constructor();
+}
 /** `envKey`: the ENV_LABEL key, kept across restarts by main.ts; without it a random key for this runtime's lifetime (every container is recreated once). */
 export declare function createDockerRuntime(opts: {
     workspaceId: string;

@@ -14,9 +14,13 @@ export type Received = {
     code: "too_large" | "disk_quota" | "aborted";
 };
 export interface FileDisk {
+    /**
+     * `take(n)` claims each chunk's bytes against the instance total (domain/files.ts uploadBudget); false refuses the upload.
+     * On a refusal the body is left paused, unread: the caller answers and closes the connection (#83).
+     */
     receive(body: Readable, limits: {
         maxBytes: number;
-        quotaLeft: number;
+        take(n: number): boolean;
     }): Promise<Received>;
     /** Moves a received upload to its id. */
     commit(tmp: string, id: string): void;

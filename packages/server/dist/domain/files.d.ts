@@ -21,3 +21,21 @@ export declare const isInlineImage: (contentType: string) => boolean;
 export declare function contentDisposition(kind: "inline" | "attachment", name: string): string;
 /** Unattached uploads go after this long (contract files.ts). */
 export declare const UNATTACHED_TTL_MS: number;
+/**
+ * The instance total (FILE_LIMITS.instanceBytes) with uploads in progress counted as their bytes arrive (#84): each upload
+ * takes from the same budget, so parallel uploads cannot together go past the limit. `stored` is what is on disk now; an
+ * upload's bytes move from in-progress to stored when it is committed, and its claim ends then (or when it is refused).
+ */
+export declare function uploadBudget(limit: number, stored: () => number): {
+    /** One upload's claim on the budget. */
+    start(): {
+        /** Adds `n` bytes; false (and nothing added) when they would take the total past the limit. */
+        take(n: number): boolean;
+        /** Ends the claim; call it once the upload is stored (its bytes now in `stored`) or refused. */
+        release(): void;
+    };
+    inProgress: () => number;
+};
+/** #83: how much more of a refused upload is read, and for how long, before its connection is cut. */
+export declare const UPLOAD_DRAIN_BYTES: number;
+export declare const UPLOAD_DRAIN_MS = 2000;
