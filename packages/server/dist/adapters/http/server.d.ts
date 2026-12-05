@@ -13,6 +13,10 @@ export interface ProviderKeys {
     /** Deletes the stored credential; whether there was one. */
     remove(): boolean;
     kind(): "chatgpt" | undefined;
+    /** D59: stores a pasted token that already passed the provider's check (Claude). Absent: PUT is refused. */
+    paste?(token: string): void;
+    /** D59: the provider's own check of a pasted token; the cleaned token, or undefined. Required with `paste`. */
+    check?(raw: string): string | undefined;
 }
 export interface ServerOptions {
     readonly port: number;

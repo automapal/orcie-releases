@@ -5,8 +5,19 @@ export declare const CLAUDE_PROVIDER_ID = "claude";
 export declare const MAX_LINE_BYTES: number;
 /** What a session id looks like; anything else from a container is refused (D32). */
 export declare const SESSION_ID: RegExp;
-/** A pasted token: visible characters only, so it can never break the environment file it is mounted from. */
-export declare const PASTED_TOKEN: RegExp;
+/**
+ * A pasted token, from the terminal or the page (D59): ASCII whitespace removed, then the contract's CLAUDE_TOKEN_PATTERN, the
+ * same check on both. Undefined when it isn't one; the input is never echoed. Its alphabet can't break the environment file.
+ */
+export declare const cleanPastedToken: (raw: string) => string | undefined;
+/** D59: the page's pasted-token sign-in and sign-out for Claude (PUT / DELETE /api/providers/claude), on the server's store. */
+export declare function claudeProviderKeys(credentials: CredentialStore): {
+    check: (raw: string) => string | undefined;
+    /** Stores an already checked token (cleanPastedToken). */
+    paste: (token: string) => void;
+    remove: () => boolean;
+    kind: () => undefined;
+};
 /** Pulls the long-lived subscription token out of the CLI's sign-in output. */
 export declare const extractToken: (output: string) => string | undefined;
 export interface ClaudeProviderOptions {
