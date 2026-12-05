@@ -51,10 +51,24 @@ const count = (v, def, max) => {
     return v;
 };
 /**
+ * send_message {to}: the caller's own agent-pair chat with the named agent, created on first use. Names match case-insensitively,
+ * laid-off agents and agents of `excludedProvider` (external agents, reached through their own API) are not found.
+ */
+export function agentPairResolver(store, excludedProvider) {
+    return (agentId, toName) => {
+        const want = toName.trim().replace(/^@/, "").toLowerCase();
+        const other = store.agents().find((a) => a.name.toLowerCase() === want && a.providerId !== excludedProvider);
+        if (!other)
+            return undefined;
+        const c = store.ensurePair(agentId, other.id);
+        return c === "self" ? "self" : c === "no-agent" ? undefined : c.id;
+    };
+}
+/**
  * Executes the agent's tool calls (D29 allowlist, default deny). The caller is fixed by the running turn, never by an argument,
  * so an agent can only reach its own notes and its own conversations. Unknown tools and extra arguments are refused.
  */
-export function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests, vault) {
+export function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests, vault, pair) {
     return (ctx) => async (name, args) => {
         // Defence in depth (D30): the gate already refuses these while any turn of the agent is tainted; refuse here too.
         if (ctx.tainted && GATED.has(name))
@@ -85,10 +99,24 @@ export function createToolHandlers(memory, clock, send, hiring, reminders, brows
                 return msgs.length ? `${QUOTED_DATA_HEADER}\n${msgs.map(line).join("\n")}` : "no messages";
             }
             case "send_message": {
-                // Async, fire and forget: to the agent's own owner DM or to a room it is in. Same refusal for "unknown" and "not yours".
-                const a = obj(args, ["conversationId", "text"]);
-                const id = a["conversationId"];
+                // Async, fire and forget: to the agent's own owner DM, a room it is in, or (with `to`) its own chat with another agent.
+                // Same refusal for "unknown" and "not yours".
+                const a = obj(args, ["conversationId", "to", "text"]);
                 const body = text(a["text"], "text", 8000);
+                if ((a["conversationId"] === undefined) === (a["to"] === undefined))
+                    throw new Error("give exactly one of conversationId or to");
+                let id = a["conversationId"];
+                if (a["to"] !== undefined) {
+                    // Opening a chat with another agent is a new channel: refused while handling untrusted input, like create_room (D30).
+                    if (ctx.tainted)
+                        throw new Error("not available while handling untrusted input");
+                    const found = pair?.(ctx.agentId, text(a["to"], "to", 80));
+                    if (found === "self")
+                        throw new Error("that is you; to is another agent's name");
+                    if (found === undefined)
+                        throw new Error("no agent with that name");
+                    id = found;
+                }
                 const ok = send !== undefined && isValidId(id) && memory.conversationIds(ctx.agentId).includes(id) && send(ctx.agentId, id, body, ctx.tainted);
                 if (!ok)
                     throw new Error("not a conversation you are part of");

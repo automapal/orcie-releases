@@ -105,6 +105,8 @@ export interface Store {
         agentIds: readonly string[];
         replyMode?: ReplyMode;
     }): ConversationView | "no-agent";
+    /** The one agent-pair conversation of two agents (spec 01: agents message each other), created on first use. */
+    ensurePair(agentId: string, otherId: string): ConversationView | "no-agent" | "self";
     /** PATCH /api/rooms/:id (U2). Undefined when there is no such room (DMs are not rooms). */
     updateRoom(roomId: string, patch: {
         title?: string;
