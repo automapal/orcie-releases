@@ -106,7 +106,11 @@ export function createToolHandlers(memory, clock, send, hiring, reminders, brows
                 if ((a["conversationId"] === undefined) === (a["to"] === undefined))
                     throw new Error("give exactly one of conversationId or to");
                 let id = a["conversationId"];
-                if (a["to"] !== undefined) {
+                if (a["to"] !== undefined && text(a["to"], "to", 80).trim().toLowerCase() === "owner") {
+                    // The agent's own DM with the owner, which it may always write to (tainted or not, like conversationId does).
+                    id = memory.conversationIds(ctx.agentId)[0];
+                }
+                else if (a["to"] !== undefined) {
                     // Opening a chat with another agent is a new channel: refused while handling untrusted input, like create_room (D30).
                     if (ctx.tainted)
                         throw new Error("not available while handling untrusted input");

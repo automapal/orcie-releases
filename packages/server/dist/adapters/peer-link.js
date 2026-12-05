@@ -123,7 +123,8 @@ export function createPeerLink(d) {
             sessions.delete(p.id); });
         const cur = d.store.peer(p.id);
         if (cur?.confirmedByMe && cur.state !== "cut")
-            void fingerprint(cur).then((fp) => send(c, { t: "confirm", fingerprint: fp }));
+            void fingerprint(cur).then((fp) => { if (!stopped)
+                send(c, { t: "confirm", fingerprint: fp }); });
     }
     function onSessionFrame(c, f) {
         const p = c.peerId ? d.store.peer(c.peerId) : undefined;
@@ -147,6 +148,8 @@ export function createPeerLink(d) {
         }
         if (f.t === "confirm") {
             void fingerprint(p).then((mine) => {
+                if (stopped)
+                    return; // the store may already be closed
                 if (typeof f.fingerprint !== "string" || f.fingerprint !== mine) {
                     // Each side saw a different fingerprint: a key was changed on the way. The pairing never becomes active.
                     d.store.update(p.id, { confirmedByPeer: false });
@@ -176,7 +179,7 @@ export function createPeerLink(d) {
         }
         const c = attach(socket, () => undefined);
         void firstFrame(c).then((f) => {
-            if (!f)
+            if (!f || stopped)
                 return;
             if (f.t === "hello") {
                 const p = d.store.byKey(key);

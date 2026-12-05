@@ -154,6 +154,13 @@ export type SessionFeatures = Message<"orcie.v1.SessionFeatures"> & {
      * @generated from field: bool browser = 3;
      */
     browser: boolean;
+    /**
+     * Agents may use the vault (VAULT_ENABLED, D39): vault_list and vault_get. The owner's /api/vault routes work either way; off,
+     * the Passwords page says agents can't use passwords yet.
+     *
+     * @generated from field: bool vault = 4;
+     */
+    vault: boolean;
 };
 /**
  * Route groups that land after the first release. Each flag turns true in the change that serves it.
@@ -180,6 +187,13 @@ export type SessionFeaturesJson = {
      * @generated from field: bool browser = 3;
      */
     browser?: boolean;
+    /**
+     * Agents may use the vault (VAULT_ENABLED, D39): vault_list and vault_get. The owner's /api/vault routes work either way; off,
+     * the Passwords page says agents can't use passwords yet.
+     *
+     * @generated from field: bool vault = 4;
+     */
+    vault?: boolean;
 };
 /**
  * Describes the message orcie.v1.SessionFeatures.

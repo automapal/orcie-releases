@@ -484,6 +484,9 @@ export declare const RULES: {
         readonly browser: {
             readonly kind: "bool";
         };
+        readonly vault: {
+            readonly kind: "bool";
+        };
     };
     readonly "orcie.v1.TooManyAttempts": {
         readonly error: {

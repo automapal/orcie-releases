@@ -545,6 +545,9 @@ export const RULES = {
         },
         "browser": {
             "kind": "bool"
+        },
+        "vault": {
+            "kind": "bool"
         }
     },
     "orcie.v1.TooManyAttempts": {

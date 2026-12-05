@@ -7,6 +7,9 @@ export declare const allowedOpenAIModel: (hired: string, requested: unknown) => 
 export declare const OPENAI_BODY_KEYS: readonly string[];
 /** Plain client tools only: no hosted web_search, file_search, code_interpreter, mcp, image_generation or computer_use. */
 export declare const OPENAI_TOOL_TYPES: readonly string[];
+/** Top-level tools: the plain ones, plus Codex's own tool_search, which must run in the client (execution "client"), the
+ *  same rule as its tool_search_call/tool_search_output items. Codex declares it when an agent has deferred MCP tools. */
+export declare const OPENAI_TOP_TOOL_TYPES: readonly string[];
 /** What a tool_search_output may list: client tools, and namespaces of them (how Codex delivers MCP tools). */
 export declare const OPENAI_SEARCH_TOOL_TYPES: readonly string[];
 /** Input items: the measured ones, plus `reasoning`, which the CLI echoes back from a real model (encrypted). */
