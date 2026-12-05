@@ -180,6 +180,16 @@ export function upstreamHeaders(client, credential) {
         out["x-api-key"] = credential;
     return out;
 }
+/** Anthropic (Claude agents). `base` is only for tests (a fake API). */
+export function anthropicRules(base = ANTHROPIC_API) {
+    return {
+        provider: "anthropic",
+        allowed: allowedAnthropic,
+        headerRefusal: (h) => betaRefusal(h?.["anthropic-beta"]),
+        bodyRefusal: (hired, raw, web) => bodyRefusal(hired, raw, web),
+        upstream: (path, client, credential) => ({ url: `${base}${path}`, headers: upstreamHeaders(client, credential) }),
+    };
+}
 /** Per agent: at most MODEL_CONCURRENT_PER_AGENT calls at once and MODEL_CALLS_PER_MINUTE in any minute. */
 export function createModelLimiter(now = Date.now, perMinute = MODEL_CALLS_PER_MINUTE, concurrent = MODEL_CONCURRENT_PER_AGENT) {
     const recent = new Map(), open = new Map();
@@ -214,18 +224,21 @@ export async function proxyModelCall(d, l, signal) {
         d.audit?.(d.agentId, "refused: a model_request with a malformed id");
         return;
     }
-    if (l.provider !== "anthropic")
-        return refuse(403, "this agent's provider is Anthropic");
-    if (!allowedAnthropic(l.method, l.path))
+    if (l.provider !== d.rules.provider)
+        return refuse(403, `this agent's provider is ${d.rules.provider === "anthropic" ? "Anthropic" : "OpenAI"}`);
+    if (!d.rules.allowed(l.method, l.path))
         return refuse(403, `${l.method} ${l.path.split("?")[0]?.slice(0, 80)} is not allowed through the platform`);
     if (typeof l.length === "number" && l.length > MODEL_BODY_MAX)
         return refuse(413, "request too large");
-    const beta = betaRefusal(l.headers?.["anthropic-beta"]);
-    if (beta)
-        return refuse(403, beta);
+    const hdr = d.rules.headerRefusal(typeof l.headers === "object" && l.headers !== null ? l.headers : undefined);
+    if (hdr)
+        return refuse(403, hdr);
     const credential = d.credential();
     if (!credential)
         return refuse(503, "the provider is not signed in");
+    const target = d.rules.upstream(l.path, l.headers, credential);
+    if ("refused" in target)
+        return refuse(503, target.refused);
     if (!d.limiter.take(d.agentId))
         return refuse(429, "too many model calls from this agent; slow down");
     try {
@@ -239,13 +252,15 @@ export async function proxyModelCall(d, l, signal) {
             body = await readCapped(b, MODEL_BODY_MAX);
             if (!body)
                 return refuse(413, "request too large");
-            const why = bodyRefusal(d.hiredModel, body, d.webAllowed());
+            const why = d.rules.bodyRefusal(d.hiredModel, body, d.webAllowed());
             if (why)
                 return refuse(403, why);
+            if (d.rules.rewrite)
+                body = d.rules.rewrite(body);
         }
         let up;
         try {
-            up = await d.fetch(`${d.upstream ?? ANTHROPIC_API}${l.path}`, { method: l.method, headers: upstreamHeaders(l.headers, credential), ...(body ? { body } : {}), redirect: "manual", signal });
+            up = await d.fetch(target.url, { method: l.method, headers: target.headers, ...(body ? { body } : {}), redirect: "manual", signal });
         }
         catch (e) {
             if (signal.aborted)

@@ -38,6 +38,29 @@ export declare function betaRefusal(header: unknown): string | undefined;
 export declare function bodyRefusal(hired: string, raw: ArrayBuffer, web?: boolean): string | undefined;
 /** The headers sent upstream: the forwardable ones from the CLI (no credential among them, CR/LF refused), then the real one. */
 export declare function upstreamHeaders(client: unknown, credential: string): Record<string, string>;
+/**
+ * One provider's side of the proxy (D46): which calls may pass, the checks on their headers and body, and where they go with
+ * which credential headers. Each provider brings its own; proxyModelCall has no default, so a call is only ever checked by the
+ * rules of the provider the agent was hired with.
+ */
+export interface ModelRules {
+    /** The provider segment of /model/<provider>/… this agent may use. */
+    provider: "anthropic" | "openai";
+    allowed(method: string, path: string): boolean;
+    headerRefusal(clientHeaders: Record<string, unknown> | undefined): string | undefined;
+    bodyRefusal(hired: string, raw: ArrayBuffer, webAllowed: boolean): string | undefined;
+    /** After the checks pass: the body as sent upstream, if the provider's rules change it (none for Anthropic). */
+    rewrite?(raw: ArrayBuffer): ArrayBuffer;
+    /** The upstream URL and headers for this stored credential, or a reason it can't be used. */
+    upstream(path: string, clientHeaders: unknown, credential: string): {
+        url: string;
+        headers: Record<string, string>;
+    } | {
+        refused: string;
+    };
+}
+/** Anthropic (Claude agents). `base` is only for tests (a fake API). */
+export declare function anthropicRules(base?: string): ModelRules;
 export interface ModelCallLine {
     id: string;
     provider: string;
@@ -57,7 +80,8 @@ export interface ModelProxyDeps {
     /** Whether web search may run: the agent's web setting, read as each call arrives (lead and QA, 5165349). */
     webAllowed(): boolean;
     credential(): string | undefined;
-    upstream?: string;
+    /** The hired provider's rules (anthropicRules, openaiRules). Required: there is no default. */
+    rules: ModelRules;
     /** Per-agent limits, shared across turns (see createModelLimiter). */
     limiter: ModelLimiter;
     audit?: (agentId: string, detail: string) => void;

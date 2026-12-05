@@ -24,3 +24,5 @@ export const PROVIDERS = {
     claude: { name: "Claude", models: ["sonnet", "opus", "haiku"] },
 };
 export const defaultModel = (providerId) => PROVIDERS[providerId]?.models[0];
+/** An OpenAI API key as the owner pastes it: sk-, then key characters (sk-proj-…, sk-svcacct-… included). */
+export const OPENAI_API_KEY_PATTERN = /^sk-[A-Za-z0-9_-]{20,400}$/;
