@@ -66,9 +66,14 @@ export function activitySummary(name, args) {
  * 'Read "src/app.ts"'. The detail is untrusted text from the container: control characters go, it is cut, and the caller
  * has already passed it through the vault redactor. No detail gives the name alone.
  */
+const PATH_TOOLS = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit"]);
+/** A path's last three parts, so a long workspace path still shows the file. */
+const lastParts = (v) => { const parts = v.split("/").filter(Boolean); return (parts.length > 3 ? "…/" : "") + parts.slice(-3).join("/"); };
 export function builtinSummary(name, detail) {
     const label = toolLabel(name);
-    const shown = clean(detail.slice(0, 1000));
+    // `detail` arrives whole (up to 1000) and already redacted, so shortening it here never splits a secret the redactor missed.
+    const cleaned = clean(detail.slice(0, 1000));
+    const shown = cleaned && PATH_TOOLS.has(name) ? lastParts(cleaned) : cleaned;
     if (!shown)
         return cut(label, ACTIVITY_SUMMARY_MAX);
     const room = ACTIVITY_SUMMARY_MAX - [...label].length - 3;

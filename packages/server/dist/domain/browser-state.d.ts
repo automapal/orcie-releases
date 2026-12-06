@@ -9,6 +9,13 @@ export declare function browserStateOf(raw: unknown): (BrowserState & {
 }) | undefined;
 /** A screenshot from the sidecar: base64 PNG, at most 20 MB, checked by its signature. */
 export declare function screenshotOf(raw: unknown): Buffer | undefined;
+/** Widths a browser thumbnail may have (bundle ruling): anything else is refused, so a caller can't ask for any size. */
+export declare const THUMB_WIDTHS: readonly [320, 480, 960];
+export type ThumbWidth = (typeof THUMB_WIDTHS)[number];
+/** `?w=` exactly "320", "480" or "960", given once; no w at all is the full PNG. The raw strings are compared, never parsed. */
+export declare const thumbWidthOf: (vs: readonly string[]) => ThumbWidth | undefined | "bad";
+/** The sidecar's JPEG thumbnail, checked like the PNG: base64, bounded, and a JPEG start. */
+export declare function thumbnailOf(raw: unknown): Buffer | undefined;
 /**
  * B4: request_browser_help. Refused in a tainted turn (GATED, before this runs) and for an agent without its browser. The first
  * call marks help pending in the sidecar and tells the owner in the turn's conversation; every call then waits up to

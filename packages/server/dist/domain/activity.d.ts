@@ -19,9 +19,4 @@ export declare const safeHost: (h: unknown) => string | undefined;
 export declare function webSummary(name: string, host?: string): string;
 /** "tool" or "tool "argument"", at most ACTIVITY_SUMMARY_MAX characters. */
 export declare function activitySummary(name: string, args?: unknown): string;
-/**
- * A provider's own tool (Read, Bash, …) with the one detail its runner picked (a path, Bash's description, a pattern):
- * 'Read "src/app.ts"'. The detail is untrusted text from the container: control characters go, it is cut, and the caller
- * has already passed it through the vault redactor. No detail gives the name alone.
- */
 export declare function builtinSummary(name: string, detail: string): string;

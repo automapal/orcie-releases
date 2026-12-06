@@ -478,6 +478,9 @@ export declare const RULES: {
             readonly kind: "message";
             readonly message: "orcie.v1.SessionFeatures";
         };
+        readonly publicAddress: {
+            readonly kind: "bool";
+        };
     };
     readonly "orcie.v1.SessionFeatures": {
         readonly requests: {

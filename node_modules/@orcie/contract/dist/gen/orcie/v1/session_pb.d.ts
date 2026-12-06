@@ -62,6 +62,14 @@ export type SessionBody = Message<"orcie.v1.SessionBody"> & {
      * @generated from field: orcie.v1.SessionFeatures features = 9;
      */
     features?: SessionFeatures | undefined;
+    /**
+     * True when this request came through the public address (relay), set by the server from how the
+     * request arrived, never from a client header. Absent means false. The page uses it for display only
+     * (a lighter live browser stream); cookies, 2FA and session host binding are decided on the server.
+     *
+     * @generated from field: bool public_address = 10;
+     */
+    publicAddress: boolean;
 };
 /**
  * GET /api/session: who am I. Callable before the second factor. A revoked, expired or unknown
@@ -121,6 +129,14 @@ export type SessionBodyJson = {
      * @generated from field: orcie.v1.SessionFeatures features = 9;
      */
     features?: SessionFeaturesJson;
+    /**
+     * True when this request came through the public address (relay), set by the server from how the
+     * request arrived, never from a client header. Absent means false. The page uses it for display only
+     * (a lighter live browser stream); cookies, 2FA and session host binding are decided on the server.
+     *
+     * @generated from field: bool public_address = 10;
+     */
+    publicAddress?: boolean;
 };
 /**
  * Describes the message orcie.v1.SessionBody.

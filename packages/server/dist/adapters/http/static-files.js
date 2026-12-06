@@ -1,0 +1,55 @@
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { sep } from "node:path";
+const SUFFIX = { br: ".br", gzip: ".gz" };
+/**
+ * The best encoding the client accepts, from its Accept-Encoding header, honouring q-values: "br;q=0" refuses br, "*" covers what
+ * is not named, and among equal q-values br wins over gzip. undefined means send the file as it is.
+ */
+export function pickEncoding(header) {
+    const raw = Array.isArray(header) ? header.join(",") : header ?? "";
+    const q = new Map();
+    for (const part of raw.split(",")) {
+        const [rawName, ...params] = part.toLowerCase().split(";");
+        const name = rawName?.trim();
+        if (!name)
+            continue;
+        let value = 1;
+        for (const p of params) {
+            const m = /^\s*q\s*=(.*)$/.exec(p);
+            // RFC 9110 qvalue: 0 to 1 with up to three decimals. A malformed one counts as a refusal, never as q=1.
+            if (m)
+                value = /^\s*(0(\.\d{0,3})?|1(\.0{0,3})?)\s*$/.test(m[1]) ? Number(m[1]) : 0;
+        }
+        if (!q.has(name))
+            q.set(name, value);
+    }
+    const qOf = (e) => q.get(e) ?? (e === "gzip" ? q.get("x-gzip") : undefined) ?? q.get("*") ?? 0;
+    let best;
+    for (const e of ["br", "gzip"])
+        if (qOf(e) > 0 && (best === undefined || qOf(e) > qOf(best)))
+            best = e;
+    return best;
+}
+/** A content-hashed build file (vite writes them all under /assets/), which never changes under the same name. */
+export const isHashedAsset = (path) => path.startsWith("/assets/");
+/**
+ * Cache-Control for a static file: hashed assets are kept a year and never revalidated; everything else (index.html, the icons,
+ * the manifest) is checked every time, so a new build shows on the next load. The API and downloads keep no-store (elsewhere).
+ */
+export const staticCacheControl = (path) => (isHashedAsset(path) ? "public, max-age=31536000, immutable" : "no-cache");
+/**
+ * The precompressed file beside `file` for `enc`, when the build wrote one and it really lies under `webRoot` (a symlink out of
+ * the folder is refused, like the plain file). `file` must already be a realpath under `webRoot`.
+ */
+export function precompressed(webRoot, file, enc) {
+    const candidate = file + SUFFIX[enc];
+    try {
+        if (!existsSync(candidate) || !statSync(candidate).isFile())
+            return undefined;
+        const real = realpathSync(candidate);
+        return real.startsWith(webRoot + sep) ? real : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}

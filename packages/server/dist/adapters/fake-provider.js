@@ -68,6 +68,8 @@ export class FakeProvider {
                 const { fail, calls, events } = plan(gate ? self.scripted.shift() : early);
                 if (fail === "model_not_found")
                     throw new ProviderTurnError("the provider reports that this model doesn't exist", "model_not_found");
+                if (fail === "stopped_vault")
+                    throw new ProviderTurnError("stopped: another turn signed in with a password", "stopped_vault");
                 if (fail === "transient")
                     throw new Error("the provider is overloaded (scripted transient failure)");
                 // Scripted tool calls go through the same handler a real provider would use, so the platform's checks apply.
