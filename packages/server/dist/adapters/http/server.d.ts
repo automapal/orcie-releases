@@ -157,6 +157,9 @@ export interface RunningServer {
     /** Test seam: the peer link (C2). */
     readonly peers: PeerLink;
 }
+/** 0.0.102: for this long after a name is approved, a tunnel refused with name_unknown is retried every C1_FRESH_RETRY_MS. */
+export declare const C1_FRESH_CLAIM_MS = 60000;
+export declare const C1_FRESH_RETRY_MS = 10000;
 /** The cloud wiring an install gets (C0/C1, D76), kept apart so a test can check what production resolves to whatever main.ts
  *  passes: the cloud client checks key lists against the root pinned in this release (the test cloud's own root only with test
  *  login; a test may inject a whole client), signs with the instance's peer key from its data folder, and the tunnel goes to

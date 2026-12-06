@@ -6,4 +6,4 @@ export type CloudDisconnectResult = {
     readonly cloud: "deleted" | "pending";
     readonly reason?: CloudDisconnectReason;
 };
-export type CloudDisconnectError = "twofa_required" | "not_registered" | "public_fixed";
+export type CloudDisconnectError = "2fa_required" | "not_registered" | "public_fixed";

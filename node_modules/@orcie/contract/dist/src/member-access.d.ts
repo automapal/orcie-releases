@@ -1,0 +1,61 @@
+/** What the waiting page branches on. `approved` = signed in, two-step passed, grants apply. */
+export type MemberStatus = "pending" | "denied" | "needs_enrol" | "approved";
+/**
+ * GET /api/session for a member answers 200 with `status` (never a 403, so the page reads one body).
+ * `retryAfter`: seconds until a denied person may ask again (status `denied`).
+ * `approvedUntil`: ISO time by which an approved member must have set up two-step; after it they go back to `pending`
+ * (status `needs_enrol`).
+ */
+export interface MemberSessionState {
+    readonly status: MemberStatus;
+    readonly retryAfter?: number;
+    readonly approvedUntil?: string;
+}
+/** Every other route, for a member who is not `approved` yet: 403 `{ error, code }`. Enrolment routes stay open for `needs_enrol`. */
+export type MemberGateCode = "pending" | "denied" | "needs_enrol";
+/** The landing code (`/?signin=requests_full`) when 20 requests are already waiting; that stranger gets no row and no session. */
+export type MemberSigninCode = "requests_full";
+/** GET /api/people/requests (owner, two-step). The same items also appear in the Needs-you feed. Sorted oldest first. */
+export interface AccessRequest {
+    readonly id: string;
+    readonly displayName: string;
+    readonly email: string;
+    readonly requestedAt: string;
+    readonly expiresAt: string;
+}
+export interface AccessRequestsBody {
+    readonly requests: readonly AccessRequest[];
+    readonly full: boolean;
+}
+/** POST /api/people/:id/approve (owner, two-step, CSRF). Defaults are the safest: read-only, no rooms, no agents. */
+export interface ApproveBody {
+    readonly role?: "member" | "viewer";
+    readonly canSend?: boolean;
+    readonly rooms?: readonly string[];
+    readonly agents?: readonly string[];
+}
+/** POST /api/people/:id/2fa/reset (owner, two-step, CSRF): deletes that person's secret and recovery codes and ends their sessions. */
+export type MemberResetResult = {
+    readonly reset: true;
+};
+/** One more field on each person in GET /api/people. */
+export interface PersonTwoFactor {
+    readonly twoFactor: boolean;
+}
+/** Invites: POST /api/invites {email, role?, canSend?, rooms?, agents?}, GET /api/invites, DELETE /api/invites/:id (owner, two-step). */
+export type InviteStatus = "open" | "used" | "expired";
+export interface Invite {
+    readonly id: string;
+    readonly email: string;
+    readonly status: InviteStatus;
+    readonly createdAt: string;
+    readonly expiresAt: string;
+}
+export interface InvitesBody {
+    readonly invites: readonly Invite[];
+}
+export interface InviteCreate extends ApproveBody {
+    readonly email: string;
+}
+/** Errors on the owner routes above. */
+export type MemberAccessError = "not_found" | "not_pending" | "bad_email" | "invite_exists" | "bad_grants" | "2fa_required";
