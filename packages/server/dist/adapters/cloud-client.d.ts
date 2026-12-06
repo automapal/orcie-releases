@@ -2,6 +2,10 @@ import { type KeyObject } from "node:crypto";
 import { type CloudClaims, type Checked, type Purpose } from "../domain/cloud-signin.js";
 import type { CloudStore } from "./sqlite-cloud.js";
 export declare const CLOUD_URL = "https://orcie.automapal.com";
+/** The cloud's root public key (raw Ed25519, base64url), pinned in each release and never fetched (D70). Changing the root
+ *  means a new release; there is no override. The cloud gets the same value through ORCIE_CLOUD_ROOT_PUBLIC. */
+export declare const CLOUD_ROOT_PUBLIC = "EZK7a6Alm5uyYTnx7QaXgef-U-WwC_27TSKfWjqaEbk";
+export declare function pinnedCloudRoot(): KeyObject;
 export interface CloudSignIn {
     /** This instance's id at the cloud, if registered. */
     instanceId(): string | undefined;
