@@ -138,6 +138,8 @@ export interface Router {
  * gives undefined and the generic notice: provider text can quote the agent's own text or a secret.
  */
 export declare function failureReason(e: unknown): string | undefined;
+/** The reply to post: the turn's last block that has anything in it, so a turn never posts empty because its last block was blank. */
+export declare function lastBlock(blocks: readonly string[]): string;
 export declare function createRouter(d: RouterDeps): Router;
 /**
  * The server's line at the top of a retried turn (02.7: the agent is told it is a retry). What earlier attempts called is listed

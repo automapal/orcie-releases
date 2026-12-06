@@ -26,6 +26,13 @@ export function failureReason(e) {
         return `the '${m[1]}' model is not supported when using Codex with a ChatGPT account. Choose another model in its Resources, then send the message again.`;
     return undefined;
 }
+/** The reply to post: the turn's last block that has anything in it, so a turn never posts empty because its last block was blank. */
+export function lastBlock(blocks) {
+    for (let i = blocks.length - 1; i >= 0; i--)
+        if (blocks[i].trim() !== "")
+            return blocks[i];
+    return "";
+}
 export function createRouter(d) {
     // Tainted turns in flight per agent (D30): while any is running, that agent's gated tools are refused in every turn.
     const taintedInFlight = new Map();
@@ -262,11 +269,16 @@ export function createRouter(d) {
                     notice(agent.dmId, `Orcie hid a vault password that is not granted to ${agent.name} in its output. If you did not expect that, check what it is doing.`);
                 }
             });
-            const replyStream = redactor.stream();
             const turnGate = gate.begin(ctx);
             const inner = d.toolsFor?.(ctx);
             const handler = inner ? turnGate.wrap(inner) : undefined;
             let text = "";
+            // Each text event is one whole block of the turn (the providers send blocks, never deltas), redacted on its own. Only the last
+            // non-empty block is posted: the earlier ones are the agent narrating its work ("Let me check...") and are dropped.
+            const blocks = [];
+            // One redaction stream for the whole turn, as before: a secret split across events is still caught. Text a secret's prefix held
+            // back comes out with the next event, so a block can carry a few characters from the one before; nothing unredacted is kept.
+            const replyStream = redactor.stream();
             // Usage (spec 06.2): tokens as the runtime reports them, else estimated; one action per tool call, checked as it happens.
             const day = utcDay(d.clock.now());
             let sawUsage = false;
@@ -416,8 +428,11 @@ export function createRouter(d) {
                         endItem(streamItem, true);
                         streamItem = undefined;
                     }
-                    if (ev.type === "text")
-                        text += replyStream.push(ev.text);
+                    if (ev.type === "text") {
+                        const piece = replyStream.push(ev.text);
+                        blocks.push(piece);
+                        text += piece;
+                    }
                     else if (ev.type === "usage") {
                         sawUsage = true;
                         charge((ev.inputTokens || 0) + (ev.outputTokens || 0), 0);
@@ -455,7 +470,14 @@ export function createRouter(d) {
                 throw e;
             }
             finally {
-                text += replyStream.flush(); // every way out: done, stopped, failed or timed out
+                const tail = replyStream.flush(); // every way out: done, stopped, failed or timed out
+                if (tail) {
+                    text += tail;
+                    if (blocks.length)
+                        blocks[blocks.length - 1] += tail;
+                    else
+                        blocks.push(tail);
+                }
                 const hits = redactor.counts();
                 if (hits.ungranted > 0)
                     d.audit.record({ kind: "vault.redacted_ungranted", agentId, conversationId, detail: `${hits.ungranted}` }, d.clock.now());
@@ -480,7 +502,7 @@ export function createRouter(d) {
                 return; // cancelled: post nothing, keep the messages unseen
             d.delivery.advance(agentId, conversationId, unseen[unseen.length - 1].seq); // only after a successful turn: nothing is lost
             d.memory.touch(agentId, conversationId, d.clock.now()); // "last looked at" moves only with the position, so a failed turn loses no 'meanwhile' lines
-            const out = replyToPost(text, { asked, usedTools });
+            const out = replyToPost(lastBlock(blocks), { asked, usedTools });
             // The turn's tool calls are tied to the reply it posted, so a client can show them under that message (L3).
             if (out)
                 post(agentId, conversationId, out, ctx.tainted, agent, (seq) => { if (itemN > 0)

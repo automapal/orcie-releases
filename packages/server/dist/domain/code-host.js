@@ -8,14 +8,17 @@
 // The token goes only to git's credential helper in that agent's own container, over the running turn's stream; never into a
 // tool result, the turn's text or a file. Every ask is audited codehost.use with the entry id and host, never the token.
 import { isCodeHost } from "@orcie/contract";
-/** Whether this agent may ever be given a code-host credential; the reason when not. */
+/**
+ * Whether this agent may ever be given a code-host credential; the reason when not. Sudo is not a refusal (owner, request #59):
+ * an agent with sudo gets both, as legacy Orcie agents do. The owner accepted that root in the container can read the token
+ * from the helper, so the Passwords page asks for a token limited to the repositories wanted, and each use is audited "(sudo)".
+ * Passwords (vault_get) stay refused to an agent with sudo (vault_sudo, D71).
+ */
 export function codeHostEligibility(agent, o) {
     if (agent.role === "hr")
         return { ok: false, reason: "hr" };
     if (!o.containerProviders.has(agent.providerId))
         return { ok: false, reason: "not_container" };
-    if (o.sudo?.(agent))
-        return { ok: false, reason: "sudo" };
     return { ok: true };
 }
 const startsWithAny = (name, prefixes) => {
@@ -45,7 +48,7 @@ export function pickCodeHostEntry(entries, agent) {
     return undefined;
 }
 export function createCodeHost(o) {
-    const eligible = (a) => codeHostEligibility(a, { containerProviders: o.containerProviders, ...(o.sudo ? { sudo: o.sudo } : {}) });
+    const eligible = (a) => codeHostEligibility(a, { containerProviders: o.containerProviders });
     return {
         eligible,
         credential(ctx, rawHost) {
@@ -82,7 +85,7 @@ export function createCodeHost(o) {
             catch {
                 return refuse("unreadable");
             }
-            record(`${e.id} ${host} given ${e.access ?? "read"}`); // never the token
+            record(`${e.id} ${host} given ${e.access ?? "read"}${o.sudo?.(agent) ? " (sudo)" : ""}`); // never the token
             return { username: e.account, password };
         },
     };

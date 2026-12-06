@@ -7,6 +7,8 @@ export declare function lastMessageText(prompt: string): string;
  * until POST /api/test/release, then ends ok. It does not reach the platform's tool handler.
  */
 export type ScriptedReply = string | {
+    blocks: readonly string[];
+} | {
     text?: string;
     tools: Array<{
         name: string;

@@ -53,8 +53,10 @@ export class FakeProvider {
             const fail = typeof next === "object" && "fail" in next ? next.fail : undefined;
             const reply = typeof next === "string" ? next : (next && "text" in next ? next.text : undefined) ?? `echo: ${lastMessageText(input.prompt)}`;
             const calls = typeof next === "object" && "tools" in next ? next.tools : [];
+            // `blocks`: one text event per block, like a provider that narrates between its steps.
+            const blocks = typeof next === "object" && "blocks" in next ? next.blocks : [reply];
             const events = [
-                { type: "text", text: reply },
+                ...blocks.map((text) => ({ type: "text", text })),
                 { type: "usage", inputTokens: input.prompt.length, outputTokens: input.prompt.length + 6 },
             ];
             return { fail, calls, events };
