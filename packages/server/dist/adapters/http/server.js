@@ -5,7 +5,7 @@ import { browserStateOf, createBrowserHelp, screenshotOf } from "../../domain/br
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { keepAlive } from "./keep-alive.js";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createPrivateKey, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import { AUTONOMY_LEVELS, TASK_LIMITS, M1_ROUTES, isValidId, isValidSeq } from "@orcie/contract";
@@ -38,6 +38,9 @@ import { checkResourceChange, hostView } from "../../domain/resources.js";
 import { openSqliteExternal } from "../sqlite-external.js";
 import { openSqlitePeers } from "../sqlite-peers.js";
 import { loadPeerIdentity } from "../peer-identity.js";
+import { createCloudSignIn } from "../cloud-client.js";
+import { openSqliteCloud } from "../sqlite-cloud.js";
+import { createInProcessCloud } from "../test-cloud.js";
 import { createPeerLink } from "../peer-link.js";
 import { allowedExternalHost, startExternalApi } from "./external-api.js";
 import { checkLimitsBody, effectiveLimits, nextReset, overLimit, utcDay } from "../../domain/budget.js";
@@ -128,6 +131,8 @@ const TEST_LOGIN = { method: "POST", pattern: "/api/test/login", access: "local"
 /** Test-only control surface for the fake provider (QA's L1 done test). Same guard as test login: local plus the service token. */
 const TEST_CONTROLS = [
     { method: "GET", pattern: "/api/test/google/authorize", access: "local" },
+    { method: "GET", pattern: "/api/test/cloud/authorize", access: "local" },
+    { method: "POST", pattern: "/api/test/cloud/register", access: "local" },
     { method: "GET", pattern: "/api/test/turns", access: "local" },
     { method: "POST", pattern: "/api/test/script", access: "local" },
     { method: "POST", pattern: "/api/test/block", access: "local" },
@@ -402,7 +407,24 @@ export async function startServer(opts) {
             return { clientId, clientSecret };
         return fakeIdp ? { clientId: "test-client", clientSecret: "test-secret" } : undefined;
     };
-    const googleConfigured = () => !!(credentials.get("signin", "google-client-id") && credentials.get("signin", "google-client-secret"));
+    // C0 (D40): with the cloud available (registered, holding a live root-checked key), Google goes through the cloud and the
+    // assertion comes back server to server; otherwise the owner's own client as before. Test login: the cloud in process.
+    const cloudStore = openSqliteCloud(opts.dataDir);
+    const testCloud = opts.testLogin && !opts.cloudSignIn ? createInProcessCloud(() => Math.floor(clock.now().getTime() / 1000)) : undefined;
+    const cloud = opts.cloudSignIn ?? (testCloud ? createCloudSignIn({
+        store: cloudStore, root: testCloud.cloud.rootPublic, instanceKey: createPrivateKey(loadPeerIdentity(opts.dataDir).keyPem), instancePublic: loadPeerIdentity(opts.dataDir).publicKey,
+        nowS: () => Math.floor(clock.now().getTime() / 1000), nowMs: () => clock.now().getTime(), fetch: testCloud.fetch, base: testCloud.base,
+        onKeyListRefused: (why) => audit.record({ kind: "cloud.keys_refused", detail: why }, clock.now()),
+    }) : undefined);
+    const viaCloud = () => cloud?.available() === true;
+    // C0 registration in progress: the approval page the owner opens, and a poll of the completion until approved (10 minutes).
+    let cloudPending;
+    const cloudRefresh = setInterval(() => { if (cloud?.instanceId())
+        void cloud.refreshKeys().catch(() => undefined); }, 5 * 60_000);
+    cloudRefresh.unref();
+    if (cloud?.instanceId())
+        void cloud.refreshKeys().catch(() => undefined);
+    const googleConfigured = () => viaCloud() || !!(credentials.get("signin", "google-client-id") && credentials.get("signin", "google-client-secret"));
     const FLOW_MS = 10 * 60_000;
     const flows = new Map(); // keyed by the state value
     const newFlow = (f) => {
@@ -1415,21 +1437,30 @@ export async function startServer(opts) {
                     const client0 = clientAddress(req);
                     if (!linking && limited(`start:${client0}`, 10, 5 * 60_000, true))
                         return redirect("/?signin=rate_limited");
-                    if (!client)
+                    const cloudFlow = viaCloud();
+                    if (!client && !cloudFlow)
                         return redirect(linking ? "/settings?link=failed" : "/?signin=failed");
-                    // Google sends the browser back to the address it started from: the public name over https, or this machine.
-                    const redirectUri = isPub(req) ? `https://${publicHost}/api/auth/google/callback` : `http://${linkHost()}/api/auth/google/callback`;
+                    // Google sends the browser back to the address it started from: the public name over https, or this machine. The cloud
+                    // accepts only its registered kinds: https on the public name, or loopback 127.0.0.1 on any port (RFC 8252).
+                    const redirectUri = cloudFlow
+                        ? (isPub(req) ? `https://${publicHost}/api/auth/cloud/callback` : `http://127.0.0.1:${uiPort}/api/auth/cloud/callback`)
+                        : isPub(req) ? `https://${publicHost}/api/auth/google/callback` : `http://${linkHost()}/api/auth/google/callback`;
                     if (linking) {
                         // Tied to this owner session, which must complete the link itself after the callback (QA, lead).
-                        const { state, flow } = newFlow({ kind: "link", sessionKey: session.key, redirectUri });
-                        audit.record({ kind: "google.link_started", detail: "" }, clock.now());
+                        const { state, flow } = newFlow({ kind: "link", sessionKey: session.key, redirectUri, ...(cloudFlow ? { via: "cloud" } : {}) });
+                        audit.record({ kind: "google.link_started", detail: cloudFlow ? "through the cloud" : "" }, clock.now());
+                        if (cloudFlow)
+                            return redirect(cloud.authorizeUrl({ purpose: "link", state, nonce: flow.nonce, redirectUri }));
                         return redirect(idp.authorizeUrl({ clientId: client.clientId, redirectUri, state, nonce: flow.nonce, codeChallenge: pkceChallenge(flow.verifier) }));
                     }
                     const pre = randomBytes(24).toString("base64url");
-                    const { state, flow } = newFlow({ kind: "signin", preHash: hash(pre), redirectUri });
+                    const { state, flow } = newFlow({ kind: "signin", preHash: hash(pre), redirectUri, ...(cloudFlow ? { via: "cloud" } : {}) });
                     res.setHeader("Set-Cookie", preSigninCookie({ publicMode: isPub(req), value: pre, maxAgeSec: FLOW_MS / 1000 }));
+                    if (cloudFlow)
+                        return redirect(cloud.authorizeUrl({ purpose: "signin", state, nonce: flow.nonce, redirectUri }));
                     return redirect(idp.authorizeUrl({ clientId: client.clientId, redirectUri, state, nonce: flow.nonce, codeChallenge: pkceChallenge(flow.verifier) }));
                 }
+                case "GET /api/auth/cloud/callback":
                 case "GET /api/auth/google/callback": {
                     req.resume();
                     const client0 = clientAddress(req);
@@ -1455,22 +1486,38 @@ export async function startServer(opts) {
                     if (!flow || flow.used || clock.now().getTime() - flow.created > FLOW_MS || !code)
                         return fail("unknown, used or expired state");
                     flow.used = true;
+                    // Each flow comes back only on its own callback: a cloud code on the Google route, or the reverse, is refused.
+                    if ((flow.via === "cloud") !== (key === "GET /api/auth/cloud/callback"))
+                        return fail("the callback does not match the flow");
                     if (flow.kind === "signin") {
                         const pre = readCookie(req.headers.cookie, preSigninCookieName(isPub(req)));
                         if (!pre || !flow.preHash || !sameToken(hash(pre), flow.preHash))
                             return fail("the sign-in was started in another browser");
                     }
                     owned = true;
-                    const client = googleClient();
-                    if (!client)
-                        return fail("sign-in is not configured");
                     let claims;
-                    try {
-                        const token = await idp.exchange({ code, codeVerifier: flow.verifier, clientId: client.clientId, clientSecret: client.clientSecret, redirectUri: flow.redirectUri });
-                        claims = await verifyIdToken(idp, token, { clientId: client.clientId, nonce: flow.nonce, now: clock.now() });
+                    if (flow.via === "cloud") {
+                        // C0: the code is traded with the cloud server to server and the assertion checked here; never a weaker fallback.
+                        const r = cloud ? await cloud.exchange({ code, purpose: flow.kind, nonce: flow.nonce }) : { ok: false, reason: "not_registered" };
+                        if (!r.ok && r.reason === "cloud_unreachable") {
+                            audit.record({ kind: "google.signin_failed", detail: "cloud_unreachable" }, clock.now());
+                            return land("/?signin=cloud_unreachable");
+                        }
+                        if (!r.ok)
+                            return fail(`cloud: ${r.reason}`);
+                        claims = r.value;
                     }
-                    catch {
-                        claims = undefined;
+                    else {
+                        const client = googleClient();
+                        if (!client)
+                            return fail("sign-in is not configured");
+                        try {
+                            const token = await idp.exchange({ code, codeVerifier: flow.verifier, clientId: client.clientId, clientSecret: client.clientSecret, redirectUri: flow.redirectUri });
+                            claims = await verifyIdToken(idp, token, { clientId: client.clientId, nonce: flow.nonce, now: clock.now() });
+                        }
+                        catch {
+                            claims = undefined;
+                        }
                     }
                     if (!claims)
                         return fail("the code or the ID token did not check out");
@@ -1641,6 +1688,73 @@ export async function startServer(opts) {
                         return send(res, 400, { error: "bad_request" });
                     const code = fakeIdp.issue({ clientId: googleClient().clientId, redirectUri: flow.redirectUri, challenge: pkceChallenge(flow.verifier), nonce: flow.nonce, sub, email, verified: url.searchParams.get("verified") !== "false", ...(url.searchParams.get("name") ? { name: url.searchParams.get("name") } : {}) });
                     return send(res, 200, { callback: `/api/auth/google/callback?${new URLSearchParams({ code, state })}` });
+                }
+                case "GET /api/cloud": return send(res, 200, {
+                    offered: cloud !== undefined, registered: cloud?.instanceId() !== undefined, signInReady: viaCloud(),
+                    ...(cloud?.instanceId() ? { instanceId: cloud.instanceId() } : {}),
+                    ...(cloudPending && cloudPending.until > clock.now().getTime() ? { approveUrl: cloudPending.approveUrl } : {}),
+                });
+                case "POST /api/cloud/register": {
+                    req.resume();
+                    // Binds this instance to a cloud account: the owner, with two-step sign-in set up and passed (as provider sign-in).
+                    if (!browserTwoFactorOk(session))
+                        return send(res, 403, { error: "turn on two-step sign-in in Settings before connecting to the cloud", code: "2fa_required" });
+                    if (!cloud)
+                        return send(res, 409, { error: "this Orcie can't connect to the Automapal cloud yet", code: "cloud_unavailable" });
+                    if (cloud.instanceId())
+                        return send(res, 409, { error: "already connected to the cloud", code: "already_registered" });
+                    const r = await cloud.register();
+                    if (!r.ok) {
+                        audit.record({ kind: "cloud.register_failed", detail: r.reason }, clock.now());
+                        return send(res, r.reason === "cloud_unreachable" ? 502 : 409, { error: r.reason === "cloud_unreachable" ? "the cloud can't be reached; try again" : "the cloud refused the request", code: r.reason });
+                    }
+                    const until = clock.now().getTime() + 10 * 60_000;
+                    cloudPending = { approveUrl: r.approveUrl, until };
+                    audit.record({ kind: "cloud.register_started", detail: "" }, clock.now());
+                    const poll = async () => {
+                        if (cloudPending?.approveUrl !== r.approveUrl || clock.now().getTime() > until)
+                            return;
+                        const out = await r.finish().catch(() => "cloud_unreachable");
+                        if (out === "registered") {
+                            cloudPending = undefined;
+                            audit.record({ kind: "cloud.registered", detail: cloud.instanceId() ?? "" }, clock.now());
+                            return;
+                        }
+                        if (out === "refused") {
+                            cloudPending = undefined;
+                            audit.record({ kind: "cloud.register_failed", detail: "refused" }, clock.now());
+                            return;
+                        }
+                        setTimeout(() => { void poll(); }, 3000).unref();
+                    };
+                    void poll();
+                    return send(res, 200, { approveUrl: r.approveUrl });
+                }
+                case "POST /api/test/cloud/register":
+                case "GET /api/test/cloud/authorize": {
+                    // C0 test stand-ins (ORCIE_TEST_LOGIN=1 only, local, service token): the owner's approval at the cloud, and the user at
+                    // Google. Everything after them is the real client and the real checks.
+                    req.resume();
+                    const auth = req.headers.authorization ?? "";
+                    const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+                    if (!testCloud || !cloud || !local || !given || !sameToken(given, serviceToken))
+                        return send(res, 401);
+                    if (key === "POST /api/test/cloud/register") {
+                        // The real registration against the in-process cloud (which approves at once).
+                        const r = await cloud.register();
+                        const out = r.ok ? await r.finish() : r.reason;
+                        return send(res, 200, { instanceId: cloud.instanceId(), available: cloud.available(), result: out });
+                    }
+                    const state = url.searchParams.get("state") ?? "", sub = url.searchParams.get("sub") ?? "", email = (url.searchParams.get("email") ?? "").toLowerCase();
+                    const flow = flows.get(state);
+                    if (!flow || flow.via !== "cloud" || !/^[A-Za-z0-9_-]{1,255}$/.test(sub) || !email.includes("@"))
+                        return send(res, 400, { error: "bad_request" });
+                    const over = {};
+                    for (const [k, v] of url.searchParams)
+                        if (k.startsWith("over."))
+                            over[k.slice(5)] = /^-?[0-9]+$/.test(v) ? Number(v) : v === "true" ? true : v === "false" ? false : v;
+                    const code = testCloud.authorize({ instanceId: cloud.instanceId(), purpose: flow.kind, nonce: flow.nonce, sub, email, ...(url.searchParams.get("name") ? { name: url.searchParams.get("name") } : {}), over });
+                    return send(res, 200, { callback: `/api/auth/cloud/callback?${new URLSearchParams({ code, state })}` });
                 }
                 case "GET /api/session": {
                     const me = session.person;
@@ -3088,6 +3202,8 @@ export async function startServer(opts) {
             clearInterval(browserPoll);
             clearInterval(sidecarSweep);
             clearInterval(providerPoll);
+            clearInterval(cloudRefresh);
+            cloudStore.close();
             for (const v of liveViews.values()) {
                 v.ws.close(1001);
                 v.stop();

@@ -1,0 +1,79 @@
+import { type KeyObject } from "node:crypto";
+import { type Purpose } from "../domain/cloud-signin.js";
+export declare function jws(typ: string, payload: unknown, key: KeyObject, kid?: string, extraHeader?: Record<string, unknown>): string;
+export declare function createTestCloud(nowS: () => number): {
+    rootPublic: KeyObject;
+    rootX: string;
+    addKey: (kid?: string) => string;
+    dropKey: (kid: string) => boolean;
+    firstKid: string;
+    /** A root-signed list of the current keys, each valid `lifeS` (default 7 days); a new version each call unless given. */
+    keyList(o?: {
+        lifeS?: number;
+        version?: number;
+        keys?: Array<{
+            kid: string;
+            x: string;
+            exp?: number;
+        }>;
+    }): {
+        version: number;
+        token: string;
+    };
+    /** An assertion for this instance, as the cloud's code exchange returns it. `over` replaces any claim. */
+    assertion(p: {
+        instanceId: string;
+        purpose: Purpose;
+        nonce: string;
+        sub: string;
+        email: string;
+        name?: string;
+        kid?: string;
+        over?: Record<string, unknown>;
+        header?: Record<string, unknown>;
+    }): string;
+};
+export type TestCloud = ReturnType<typeof createTestCloud>;
+/**
+ * ORCIE_TEST_LOGIN=1 only: the whole cloud in process, behind the real client (cloud-client.ts) through a fetch stand-in, so
+ * the routes run every check with no cloud. Registering is the test route's (it writes the registration the owner's approval at
+ * the cloud would give); `authorize` stands in for the user at Google: it makes the one-time code the callback trades for the
+ * assertion.
+ */
+export declare function createInProcessCloud(nowS: () => number): {
+    cloud: {
+        rootPublic: KeyObject;
+        rootX: string;
+        addKey: (kid?: string) => string;
+        dropKey: (kid: string) => boolean;
+        firstKid: string;
+        /** A root-signed list of the current keys, each valid `lifeS` (default 7 days); a new version each call unless given. */
+        keyList(o?: {
+            lifeS?: number;
+            version?: number;
+            keys?: Array<{
+                kid: string;
+                x: string;
+                exp?: number;
+            }>;
+        }): {
+            version: number;
+            token: string;
+        };
+        /** An assertion for this instance, as the cloud's code exchange returns it. `over` replaces any claim. */
+        assertion(p: {
+            instanceId: string;
+            purpose: Purpose;
+            nonce: string;
+            sub: string;
+            email: string;
+            name?: string;
+            kid?: string;
+            over?: Record<string, unknown>;
+            header?: Record<string, unknown>;
+        }): string;
+    };
+    base: string;
+    fetch: typeof fetch;
+    authorize(p: Parameters<TestCloud["assertion"]>[0]): string;
+};

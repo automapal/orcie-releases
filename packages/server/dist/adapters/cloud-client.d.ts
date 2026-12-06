@@ -1,0 +1,52 @@
+import { type KeyObject } from "node:crypto";
+import { type CloudClaims, type Checked, type Purpose } from "../domain/cloud-signin.js";
+import type { CloudStore } from "./sqlite-cloud.js";
+export declare const CLOUD_URL = "https://orcie.automapal.com";
+export interface CloudSignIn {
+    /** This instance's id at the cloud, if registered. */
+    instanceId(): string | undefined;
+    /** Google is offered only while registered and holding a root-verified list with a live key. Never calls the cloud. */
+    available(): boolean;
+    /** Where to send the browser to sign in or link. */
+    authorizeUrl(p: {
+        purpose: Purpose;
+        state: string;
+        nonce: string;
+        redirectUri: string;
+    }): string;
+    /** Trades the one-time code for the assertion and checks it. `cloud_unreachable` if the cloud can't be reached. */
+    exchange(p: {
+        code: string;
+        purpose: Purpose;
+        nonce: string;
+    }): Promise<Checked<CloudClaims>>;
+    /** Fetches the key list: at most once in 5 minutes (the background job and an unknown kid share that window). */
+    refreshKeys(): Promise<void>;
+    /**
+     * Registration, step 1: sends the instance's public key; returns where the owner approves (on the cloud, after Google) and a
+     * `finish` that proves the key by signing the challenge and stores the instance id once the owner has approved.
+     */
+    register(): Promise<{
+        ok: true;
+        approveUrl: string;
+        finish(): Promise<"registered" | "waiting" | "refused" | "cloud_unreachable">;
+    } | {
+        ok: false;
+        reason: "cloud_unreachable" | "refused";
+    }>;
+}
+export declare function createCloudSignIn(o: {
+    store: CloudStore;
+    /** The cloud's root key, pinned in the release (never fetched). */
+    root: KeyObject;
+    /** The instance's own Ed25519 private key (the C2 peer identity key). */
+    instanceKey: KeyObject;
+    /** Its public key, raw 32 bytes. */
+    instancePublic: Buffer;
+    nowS(): number;
+    nowMs(): number;
+    fetch?: typeof fetch;
+    /** Only for tests: a fake cloud. */
+    base?: string;
+    onKeyListRefused?(reason: string): void;
+}): CloudSignIn;

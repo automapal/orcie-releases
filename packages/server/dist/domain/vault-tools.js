@@ -97,8 +97,15 @@ export function createVaultTools(o) {
                 record(ctx, "vault.get", "refused");
                 throw new Error(VAULT_NOT_GRANTED);
             } // the asked name is the agent's text: not logged
+            // No https sign-in site: after a get the turn may reach only the entry's host, so with none it could reach nothing and the
+            // secret would be of no use. Refused before the secret is read, and the turn isn't held (owner's Gmail report, 0.0.78).
+            const host = httpsHost(e.url);
+            if (!host) {
+                record(ctx, "vault.get", `${e.id} ${e.service} no_site`);
+                throw new Error("no_site: this entry has no sign-in site; ask the owner to set its Site in Passwords");
+            }
             const out = { service: e.service, account: e.account, secret: v.secretFor(e.id), ...(e.url ? { url: e.url } : {}) };
-            o.onGet?.(ctx, { service: e.service, secret: out.secret, host: e.url ? httpsHost(e.url) : undefined }); // before the secret leaves
+            o.onGet?.(ctx, { service: e.service, secret: out.secret, host }); // before the secret leaves
             record(ctx, "vault.get", `${e.id} ${e.service}`); // never the value
             return JSON.stringify(out);
         }),

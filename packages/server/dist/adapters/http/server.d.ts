@@ -2,6 +2,7 @@ import type { DeviceSignIns } from "../chatgpt-login.js";
 import { type ScriptedReply } from "../fake-provider.js";
 import { type IdentityProvider } from "../google-idp.js";
 import { type HostResources } from "../../domain/resources.js";
+import { type CloudSignIn } from "../cloud-client.js";
 import { type PeerLink } from "../peer-link.js";
 import { type HireCaps } from "../../domain/hiring.js";
 import type { AgentContainers } from "../../domain/agent-containers.js";
@@ -77,6 +78,8 @@ export interface ServerOptions {
     readonly credentials?: CredentialStore;
     /** Google's endpoints; tests inject one. With testLogin the fake issuer is used instead, and only then. */
     readonly googleIdp?: IdentityProvider;
+    /** C0 (D40): sign-in through the Automapal cloud. Off until the release pins the cloud's root key; test login runs it in process. */
+    readonly cloudSignIn?: CloudSignIn;
     /** Providers by id. Defaults to the fake provider only. */
     readonly providers?: ProviderRegistry;
     /** Tests only (with testLogin): replies the built-in fake provider gives first, set before start-up's retries run (G4). */
