@@ -5,7 +5,7 @@ export const VAULT_NOT_GRANTED = "no vault entry with that name is granted to yo
 export const VAULT_OFF = "the vault is not available on this Orcie yet";
 export const VAULT_TAINTED = "not available while handling untrusted input";
 /** vault_fill's refusal codes (D67), the only thing the agent learns besides "filled". */
-export const FILL_CODES = ["origin_mismatch", "form_mismatch", "no_field", "owner_holds", "no_site", "no_browser", "failed"];
+export const FILL_CODES = ["origin_mismatch", "form_mismatch", "no_field", "owner_holds", "no_site", "no_browser", "page_scripted", "failed"];
 export function createVaultTools(o) {
     const record = (ctx, kind, detail) => o.audit.record({ kind, agentId: ctx.agentId, conversationId: ctx.conversationId, detail }, o.clock.now());
     const args0 = (v, keys) => {
@@ -61,6 +61,10 @@ export function createVaultTools(o) {
                 record(ctx, "vault.off", name);
                 throw new Error(VAULT_OFF);
             }
+            if (name !== "vault_list" && o.sudo?.(ctx.agentId)) {
+                record(ctx, "vault.refused", `${name}: vault_sudo`);
+                throw new Error("vault_sudo: passwords are not available to an agent with sudo in its container; the owner can turn sudo off in Settings → Agents");
+            }
             if (name === "vault_fill") {
                 if (o.fillEnabled === false) {
                     record(ctx, "vault.fill", "disabled");
@@ -105,9 +109,19 @@ export function createVaultTools(o) {
                 throw new Error("no_site: this entry has no sign-in site; ask the owner to set its Site in Passwords");
             }
             const out = { service: e.service, account: e.account, secret: v.secretFor(e.id), ...(e.url ? { url: e.url } : {}) };
-            o.onGet?.(ctx, { service: e.service, secret: out.secret, host }); // before the secret leaves
-            record(ctx, "vault.get", `${e.id} ${e.service}`); // never the value
-            return JSON.stringify(out);
+            const refused = (err) => {
+                record(ctx, "vault.get", `${e.id} ${e.service} hold_failed`);
+                throw new Error(err instanceof Error && /^refused: /.test(err.message) ? err.message.slice(0, 200) : "refused: the password could not be held to its site; try again");
+            };
+            const give = () => { record(ctx, "vault.get", `${e.id} ${e.service}`); return JSON.stringify(out); }; // never the value
+            let pending;
+            try {
+                pending = o.onGet?.(ctx, { service: e.service, secret: out.secret, host });
+            }
+            catch (err) {
+                return refused(err);
+            } // before the secret leaves
+            return pending instanceof Promise ? pending.then(give, refused) : give();
         }),
     };
 }

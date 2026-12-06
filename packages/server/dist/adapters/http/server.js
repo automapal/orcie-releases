@@ -81,7 +81,7 @@ const MIME = {
 const BODY_LIMIT = 64 * 1024;
 const REPLAY_WINDOW = 1000;
 // `browser` shows what the agent really has: false while the browser is held (browser-flag.ts), whatever is stored.
-const agentViewOf = (a, browserOn, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: a.providerId === EXTERNAL_PROVIDER ? "external" : "container", providerId: a.providerId, model: a.model, status, workingIn, ...(lastReplyAt ? { lastReplyAt } : {}), role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web, browser: a.browser && browserOn, org: a.org });
+const agentViewOf = (a, browserOn, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: a.providerId === EXTERNAL_PROVIDER ? "external" : "container", providerId: a.providerId, model: a.model, status, workingIn, ...(lastReplyAt ? { lastReplyAt } : {}), role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web, browser: a.browser && browserOn, ...(a.sudo ? { sudo: true } : {}), org: a.org });
 /** Packs a folder into a .tar.gz with tar (argument list, no shell) and checks it lists back. */
 function packArchive(dir, out) {
     return new Promise((resolve) => {
@@ -141,6 +141,8 @@ const TEST_CONTROLS = [
     { method: "POST", pattern: "/api/test/clock", access: "local" },
     { method: "POST", pattern: "/api/test/provider-login", access: "local" },
     { method: "POST", pattern: "/api/test/seed-agent", access: "local" },
+    // D69: an entry as one saved before the sign-in site was required (no url), for the tests of how such an entry is handled.
+    { method: "POST", pattern: "/api/test/vault/legacy-entry", access: "local" },
     { method: "POST", pattern: "/api/test/peers/reconnect", access: "local" },
 ];
 export async function startServer(opts) {
@@ -254,6 +256,7 @@ export async function startServer(opts) {
     // While the browser is held (browser-flag.ts) no sidecar starts, whatever an agent's stored switch says.
     opts.containers?.useProvider((id) => store.agent(id)?.providerId);
     opts.containers?.useBrowser((id) => browserAvailable && store.agent(id)?.browser === true);
+    opts.containers?.useSudo?.((id) => store.agent(id)?.sudo === true);
     // D58(d), lead's decision on #96: an agent whose browser can't start safely still runs, with the browser off. The owner is told
     // once in the agent's DM (again only after a clean start), and every refusal is audited with fixed words, never sidecar output.
     if (opts.hrProviderId !== undefined) {
@@ -494,11 +497,38 @@ export async function startServer(opts) {
     });
     // The agent's vault tools. `enabled` is the literal VAULT_ENABLED and nothing else (vault-wiring test): off, both are refused.
     // D37: one decision point for every tool call; after a vault get the egress rules apply agent-wide while that turn runs.
-    const egress = createVaultEgress();
+    const egress = createVaultEgress({ onClear: (agentId) => { if (sidecars.running().includes(agentId))
+            void syncBrowserHold(agentId); } });
+    // D69 (the part that ships alone): the browser sidecar's own MCP bridge enforces the hold too, so a call sent straight to the
+    // socket from the agent's container is held. The sidecar starts closed (every browser tool refused) until told; it is told the
+    // hold as it is now when a vault_get sets it (before the secret leaves, or the get is refused), when the last holding turn ends,
+    // and on every turn's lease (so a sidecar started or restarted meanwhile gets it). One call at a time per agent, each sending
+    // the state at the moment it runs, so a late lift never overtakes a newer hold.
+    const holdChain = new Map();
+    const syncBrowserHold = (agentId) => {
+        const next = (holdChain.get(agentId) ?? Promise.resolve(true)).catch(() => false).then(async () => {
+            const hosts = egress.hosts(agentId);
+            // D69: the egress proxy first (QA's rule 1: it cuts the sidecar's open connections when set), then the MCP bridge.
+            if (opts.containers && !(await opts.containers.egressHold(agentId, hosts.length > 0 ? hosts : null).catch(() => false)))
+                return false;
+            const r = await (opts.containers?.browserControl?.(agentId, hosts.length > 0 ? { cmd: "hold", hosts } : { cmd: "unhold" }, 10_000) ?? Promise.resolve(undefined)).catch(() => undefined);
+            return r?.["held"] === (hosts.length > 0);
+        });
+        holdChain.set(agentId, next);
+        void next.finally(() => { if (holdChain.get(agentId) === next)
+            holdChain.delete(agentId); });
+        return next;
+    };
     const vaultTools = createVaultTools({ enabled: VAULT_ENABLED, fillEnabled: VAULT_FILL_ENABLED, vault: () => vault, audit, clock,
         serverDecides: (agentId) => { const p = store.agent(agentId)?.providerId; return p === "claude" || p === "fake"; },
-        onGet: (ctx, held) => { if (ctx.turnKey)
-            egress.hold(ctx.agentId, ctx.turnKey, held); },
+        sudo: (agentId) => store.agent(agentId)?.sudo === true,
+        onGet: async (ctx, held) => {
+            if (ctx.turnKey)
+                egress.hold(ctx.agentId, ctx.turnKey, held);
+            // A sidecar not running now gets the hold at its next lease (a start in progress too: its lease syncs after the start).
+            if (sidecars.running().includes(ctx.agentId) && !(await syncBrowserHold(ctx.agentId)))
+                throw new Error("refused: your browser could not be held to the login's site; try again");
+        },
         // D67: only to the agent's own running sidecar, over docker exec stdin; nothing of it is logged.
         ...(opts.containers ? { fill: (agentId, cmd) => opts.containers.browserControl(agentId, cmd, 15_000) } : {}),
     });
@@ -679,7 +709,15 @@ export async function startServer(opts) {
             parts.push(c);
         return Buffer.concat(parts).toString("base64");
     };
-    const router = createRouter({ roster: (cid) => rosterOf(cid), memberCharge: (pid, t) => people.addUsage(pid, utcDay(clock.now()), 0, t), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? (agentId) => (opts.containers.hasBrowser?.(agentId) === false ? Promise.resolve({ ok: false, release: () => undefined }) : sidecars.lease(agentId)) : undefined, reminders, control, activity, turns, providerSignedOut,
+    const router = createRouter({ roster: (cid) => rosterOf(cid), memberCharge: (pid, t) => people.addUsage(pid, utcDay(clock.now()), 0, t), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? async (agentId) => {
+            if (opts.containers.hasBrowser?.(agentId) === false)
+                return { ok: false, release: () => undefined };
+            const l = await sidecars.lease(agentId);
+            if (!l.ok || await syncBrowserHold(agentId))
+                return l;
+            l.release();
+            return { ok: false, release: () => undefined }; // D69: a sidecar that can't be told the hold stays closed; no browser
+        } : undefined, reminders, control, activity, turns, providerSignedOut,
         // V 1b (07.3): every grantable secret, opened as each turn starts; a vault error fails the turn rather than skip redaction.
         redactionFor: (id) => vault?.redactionSecrets(id) ?? [],
         containsLiveToken: (t) => external.containsLiveToken(t), onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
@@ -1311,6 +1349,7 @@ export async function startServer(opts) {
                 case "POST /api/test/reset":
                 case "POST /api/test/clock":
                 case "POST /api/test/provider-login":
+                case "POST /api/test/vault/legacy-entry":
                 case "POST /api/test/seed-agent": {
                     const auth = req.headers.authorization ?? "";
                     const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
@@ -1357,6 +1396,23 @@ export async function startServer(opts) {
                     }
                     // Test-only: an agent on a shipped provider that isn't signed in on this test server (lead: seed a Claude agent rather
                     // than fake a Claude sign-in). Its turns are refused as provider_signed_out; e2e uses it for screens that only store.
+                    if (key === "POST /api/test/vault/legacy-entry") {
+                        const body = await readJson(req);
+                        if (!body.ok)
+                            return send(res, body.status, { error: "bad_body" });
+                        const b = body.value;
+                        if (!b || Object.keys(b).sort().join() !== "account,secret,service" || typeof b["service"] !== "string" || typeof b["account"] !== "string" || typeof b["secret"] !== "string") {
+                            return send(res, 400, { error: "send {service, account, secret}" });
+                        }
+                        if (!vault)
+                            return send(res, 503, { error: "vault_unavailable" });
+                        try {
+                            return send(res, 201, vault.create({ service: b["service"], account: b["account"], secret: b["secret"] }));
+                        }
+                        catch (e) {
+                            return e instanceof VaultRefused ? send(res, 400, { error: e.code }) : send(res, 500, { error: "failed" });
+                        }
+                    }
                     if (key === "POST /api/test/seed-agent") {
                         const body = await readJson(req);
                         if (!body.ok)
@@ -2258,6 +2314,41 @@ export async function startServer(opts) {
                     }
                     return send(res, 200, limitsView(a));
                 }
+                // D71: the owner's sudo switch. Turning it on for an agent holding vault grants is refused with the list of grants that
+                // would stop working, until sent again with confirm. Either way the container is recreated with or without sudo.
+                case "PUT /api/agents/:id/sudo": {
+                    const body = await readJson(req);
+                    if (!body.ok)
+                        return send(res, body.status, { error: "bad_body", code: "bad_body" });
+                    const b = body.value;
+                    if (!b || typeof b !== "object" || Array.isArray(b) || typeof b["on"] !== "boolean" || Object.keys(b).some((k) => k !== "on" && k !== "confirm") || (b["confirm"] !== undefined && typeof b["confirm"] !== "boolean")) {
+                        return send(res, 400, { error: "send {on: true|false} (and confirm: true to go ahead despite grants)", code: "bad_body" });
+                    }
+                    const a = store.agent(id ?? "");
+                    if (!a)
+                        return notFound(res);
+                    if (a.providerId === EXTERNAL_PROVIDER)
+                        return send(res, 409, { error: "an external agent has no container", code: "no_container" });
+                    const on = b["on"] === true;
+                    if (on && !a.sudo && b["confirm"] !== true) {
+                        const grants = vault?.grantedTo(a.id).map((e) => e.service) ?? [];
+                        if (grants.length > 0)
+                            return send(res, 409, { error: `With sudo, ${a.name} can no longer use its passwords. These grants will stop working: ${grants.join(", ")}.`, code: "sudo_has_grants", grants });
+                    }
+                    if (on !== a.sudo) {
+                        const updated = store.setSudo(a.id, on);
+                        if (!updated)
+                            return notFound(res);
+                        audit.record({ kind: "agent.sudo", agentId: a.id, detail: `${a.sudo} -> ${on}` }, clock.now());
+                        if (opts.containers) {
+                            router.stop(a.id);
+                            const p = opts.containers.ensure(a.id).then(() => undefined, (e) => { console.error("agent container failed:", e instanceof Error ? e.message : "unknown error"); }).finally(() => pending.delete(p));
+                            pending.add(p);
+                        }
+                        return send(res, 200, agentView(updated));
+                    }
+                    return send(res, 200, agentView(a));
+                }
                 case "POST /api/agents/:id/pause":
                 case "POST /api/agents/:id/resume": {
                     const body = await readJson(req);
@@ -2894,7 +2985,7 @@ export async function startServer(opts) {
                         }
                         throw e;
                     };
-                    const bad = () => send(res, 400, { error: "bad_request" });
+                    const bad = (code) => send(res, 400, { error: code ?? "bad_request" });
                     try {
                         switch (key) {
                             case "GET /api/vault": return send(res, 200, { entries: v.list() });
@@ -2904,7 +2995,7 @@ export async function startServer(opts) {
                                     return send(res, body.status, { error: "bad_request" });
                                 const p = parseVaultCreate(body.value);
                                 if (!p.ok)
-                                    return bad();
+                                    return bad(p.code);
                                 const e = v.create(p.value);
                                 audit.record({ kind: "vault.created", detail: `${e.id} ${e.service}${e.short ? " (short: owner's own use)" : ""}` }, clock.now());
                                 return send(res, 201, e);
@@ -2915,7 +3006,7 @@ export async function startServer(opts) {
                                     return send(res, body.status, { error: "bad_request" });
                                 const p = parseVaultUpdate(body.value);
                                 if (!p.ok)
-                                    return bad();
+                                    return bad(p.code);
                                 const e = v.update(vid, p.value);
                                 audit.record({ kind: "vault.updated", detail: `${e.id} ${Object.keys(p.value).sort().join(",")}` }, clock.now()); // field names only
                                 return send(res, 200, e);
@@ -2941,6 +3032,12 @@ export async function startServer(opts) {
                                 // An external agent runs off this machine, outside every egress rule (D37): it never gets a vault entry.
                                 if (p.value.some((a) => active.get(a).providerId === EXTERNAL_PROVIDER))
                                     return send(res, 400, { error: "bad_request", code: "grant_not_container" });
+                                // D71: an agent with sudo could read a password out of any process in its container. A grant it already has may stay
+                                // (it stops working: vault_get is refused); a new one is refused.
+                                const had = new Set(v.get(vid)?.grantedTo ?? []);
+                                const sudoNew = p.value.filter((a) => active.get(a).sudo && !had.has(a));
+                                if (sudoNew.length > 0)
+                                    return send(res, 400, { error: `Not available to agents with sudo: ${sudoNew.map((a) => active.get(a).name).join(", ")} can run anything as root in its container, so it could read the password. Turn its sudo off in Settings → Agents first.`, code: "grant_sudo" });
                                 const e = v.setGrants(vid, p.value);
                                 audit.record({ kind: "vault.grants", detail: `${e.id} -> ${e.grantedTo.join(",") || "none"}` }, clock.now());
                                 return send(res, 200, e);

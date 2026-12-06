@@ -29,6 +29,7 @@ export function createAgentContainers(opts) {
     const token = (agentId) => opts.credentials.get("agent", agentId);
     let limitsFor = () => undefined;
     let browserFor = () => false;
+    let sudoFor = () => false;
     let browserOffFor;
     let providerFor = () => undefined;
     const imageFor = (providerId) => {
@@ -42,6 +43,7 @@ export function createAgentContainers(opts) {
     const api = {
         token,
         useLimits(fn) { limitsFor = fn; },
+        useSudo(fn) { sudoFor = fn; },
         useKnown(fn) { opts.knownAgents?.(fn); },
         useDiskSize(fn) { diskSizeFor = fn; },
         diskInfo(agentId) {
@@ -126,6 +128,7 @@ export function createAgentContainers(opts) {
         } },
         async browserLive(agentId) { return opts.runtime.browserLive?.(agentId); },
         async browserControl(agentId, command, timeoutMs) { return opts.runtime.browserControl?.(agentId, command, timeoutMs); },
+        async egressHold(agentId, hosts) { return opts.runtime.egressHold ? opts.runtime.egressHold(agentId, hosts).catch(() => false) : true; },
         storageDir: (agentId) => join(opts.dataDir, "agents", agentId),
         async archive(agentId, outDir, name) {
             if (!opts.disks || !opts.runtime.archiveDisk)
@@ -209,6 +212,7 @@ export function createAgentContainers(opts) {
                 ...(limitsFor(agentId) ?? { cpus: opts.cpus ?? 1, memoryMb: opts.memoryMb ?? 2048 }), servicePort: 7000,
                 ...(opts.user ? { user: opts.user } : {}),
                 ...diskOf(dataGbOf(agentId)),
+                ...(sudoFor(agentId) ? { sudo: true } : {}),
             });
             // D62: the sidecar starts per turn (browser-sidecars.ts), so a start here no longer says anything about the browser.
             if (browser && info.browserOff)

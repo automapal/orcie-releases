@@ -24,6 +24,16 @@ export declare const WORKSPACE_LABEL = "com.automapal.orcie.workspace";
 export declare const containerName: (workspaceId: string, agentId: string) => string;
 /** Set on an agent container that has its browser socket mounted, so turning the browser on or off recreates it. */
 export declare const BROWSER_LABEL = "com.automapal.orcie.browser";
+/** D71: "1" on an agent container made with sudo, "0" without; a change (or no label) recreates it. */
+export declare const SUDO_LABEL = "com.automapal.orcie.sudo";
+/**
+ * D71: the security flags of an agent container. Without sudo: no capabilities, no-new-privileges, a read-only root. With sudo
+ * (the owner's switch): only the capabilities passwordless sudo and package installs need, without no-new-privileges (sudo is
+ * setuid) and with a writable root. NET_ADMIN and NET_RAW stay dropped; the default seccomp profile, the limits, the network and
+ * the mounts are the same either way; never --privileged and never the Docker socket.
+ */
+export declare const SUDO_CAPS: readonly ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"];
+export declare function agentSecurityFlags(sudo: boolean): string[];
 /** The disk limit a container was made with ("none", or its size in GB): a change recreates it. */
 export declare const DISK_LABEL = "com.automapal.orcie.disk";
 /**
@@ -38,6 +48,22 @@ export declare const ENV_LABEL = "com.automapal.orcie.env-hmac";
  */
 export declare function loadEnvLabelKey(dataDir: string): Buffer;
 export declare function envLabel(key: Buffer, imageId: string, env: Readonly<Record<string, string>>): string;
+/**
+ * D69 (QA's rule 3): each sidecar network gets its own /28 from this pool, so the sidecar can sit at a fixed address (--ip needs
+ * a user subnet) that the egress proxy knows it by. The first try is picked by a hash of the network's name; one that overlaps
+ * another network is skipped.
+ */
+export declare const SIDECAR_POOL: {
+    readonly a: 10;
+    readonly b: 213;
+};
+/** The n-th /28 of the pool, and the sidecar's fixed address in it (.10; the gateway is .1, the proxy takes a free one). */
+export declare function sidecarSubnet(n: number): {
+    subnet: string;
+    addr: string;
+};
+/** The sidecar address for a pool subnet as Docker reports it, or undefined for any other subnet (a network from before D69). */
+export declare function addrOfSubnet(subnet: string): string | undefined;
 /** D58: the AppArmor profile the browser sidecar runs under (`packages/browser/apparmor/orcie-browser`, loaded once by the owner). */
 export declare const BROWSER_APPARMOR = "orcie-browser";
 /**
@@ -71,6 +97,12 @@ export declare const AGENT_READY_MS = 30000;
  * `waitReady` (main.ts sets it): after starting an agent container, ensure returns only once the service answers `/health` with
  * 200 and the run id given to this start, so the first turn doesn't fail with "fetch failed" (commander's step-2 run, item B).
  */
+/**
+ * D71: the container's user (the server's uid, any number) as an account sudo accepts. /etc/passwd alone isn't enough: pam_unix's
+ * account check fails without a shadow line ("account validation failure, is your account locked?") before sudoers is read.
+ * `*` is no password, not locked (`!` would be locked). An existing passwd entry for the uid keeps its name. Run as root.
+ */
+export declare function sudoUserScript(uid: string, gid: string): string;
 export declare function createDockerRuntime(opts: {
     workspaceId: string;
     exec?: Exec;

@@ -39,6 +39,8 @@ export declare function contentRefusal(v: unknown, depth?: number, toolNames?: R
  * limit error. Any other unknown beta is still refused.
  */
 export declare const DROPPED_BETAS: readonly RegExp[];
+/** The dropped betas a client header carried, for the audit line (QA: shows whether the CLI starts depending on one). */
+export declare function droppedBetas(headers: unknown): string[];
 /** Every beta must be on CLIENT_BETAS or dropped (DROPPED_BETAS). Returns why not, or undefined. */
 export declare function betaRefusal(header: unknown): string | undefined;
 /**

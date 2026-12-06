@@ -20,6 +20,8 @@ export interface AgentContainers {
     useProvider(providerFor: (agentId: string) => string | undefined): void;
     /** Whether the agent has its browser on (agent-browser B2), asked at every start. */
     useBrowser(browserFor: (agentId: string) => boolean): void;
+    /** D71: whether the agent's container gets sudo (the owner's switch). */
+    useSudo?(sudoFor: (agentId: string) => boolean): void;
     /** Told at each start whether the agent's browser had to stay off (D58(d)), so the server can audit it and say so once. */
     useBrowserOff?(fn: (agentId: string, off: BrowserOff | undefined) => void): void;
     /** Stops the agent's browser only (pause): no live Chromium with logged-in sites while paused. The next turn's ensure starts it. */
@@ -36,6 +38,8 @@ export interface AgentContainers {
     browserLive(agentId: string): Promise<import("../ports.js").BrowserLiveStream | undefined>;
     /** One control command to the agent's browser sidecar; undefined when it has none. */
     browserControl(agentId: string, command: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown> | undefined>;
+    /** D69: the egress proxy's hold for the agent's sidecar; true once confirmed. A runtime without it: true (no proxy to hold). */
+    egressHold(agentId: string, hosts: readonly string[] | null): Promise<boolean>;
     /** Applies new limits to the agent's container now if it exists; a container not yet made gets them at its start (useLimits). */
     setLimits(agentId: string, limits: {
         cpus: number;

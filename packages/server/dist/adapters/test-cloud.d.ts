@@ -7,7 +7,7 @@ export declare function createTestCloud(nowS: () => number): {
     addKey: (kid?: string) => string;
     dropKey: (kid: string) => boolean;
     firstKid: string;
-    /** A root-signed list of the current keys, each valid `lifeS` (default 7 days); a new version each call unless given. */
+    /** A root-signed list of the current keys, each valid `lifeS` (default 7 days); a new version each call unless given (`version` is added to KEY_LIST_MIN_VERSION, so 1 is the first acceptable one). */
     keyList(o?: {
         lifeS?: number;
         version?: number;
@@ -47,7 +47,7 @@ export declare function createInProcessCloud(nowS: () => number): {
         addKey: (kid?: string) => string;
         dropKey: (kid: string) => boolean;
         firstKid: string;
-        /** A root-signed list of the current keys, each valid `lifeS` (default 7 days); a new version each call unless given. */
+        /** A root-signed list of the current keys, each valid `lifeS` (default 7 days); a new version each call unless given (`version` is added to KEY_LIST_MIN_VERSION, so 1 is the first acceptable one). */
         keyList(o?: {
             lifeS?: number;
             version?: number;

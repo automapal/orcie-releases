@@ -133,7 +133,7 @@ export declare const VaultListSchema: GenMessage<VaultList, {
     jsonType: VaultListJson;
 }>;
 /**
- * POST /api/vault. Closed body.
+ * POST /api/vault. Closed body. D69: the sign-in site is required (an https URL); without one, site_required.
  *
  * @generated from message orcie.v1.VaultEntryCreate
  */
@@ -151,12 +151,12 @@ export type VaultEntryCreate = Message<"orcie.v1.VaultEntryCreate"> & {
      */
     secret: string;
     /**
-     * @generated from field: optional string url = 4;
+     * @generated from field: string url = 4;
      */
-    url?: string | undefined;
+    url: string;
 };
 /**
- * POST /api/vault. Closed body.
+ * POST /api/vault. Closed body. D69: the sign-in site is required (an https URL); without one, site_required.
  *
  * @generated from message orcie.v1.VaultEntryCreate
  */
@@ -174,7 +174,7 @@ export type VaultEntryCreateJson = {
      */
     secret?: string;
     /**
-     * @generated from field: optional string url = 4;
+     * @generated from field: string url = 4;
      */
     url?: string;
 };
@@ -187,7 +187,8 @@ export declare const VaultEntryCreateSchema: GenMessage<VaultEntryCreate, {
 }>;
 /**
  * PATCH /api/vault/:id. Any of the fields; a field left out is unchanged. Making a granted secret
- * shorter than 8 characters is refused with secret_too_short: remove the grants first.
+ * shorter than 8 characters is refused with secret_too_short: remove the grants first. D69: the site can be
+ * changed but not cleared ("" is refused with site_required).
  *
  * @generated from message orcie.v1.VaultEntryUpdate
  */
@@ -207,7 +208,8 @@ export type VaultEntryUpdate = Message<"orcie.v1.VaultEntryUpdate"> & {
 };
 /**
  * PATCH /api/vault/:id. Any of the fields; a field left out is unchanged. Making a granted secret
- * shorter than 8 characters is refused with secret_too_short: remove the grants first.
+ * shorter than 8 characters is refused with secret_too_short: remove the grants first. D69: the site can be
+ * changed but not cleared ("" is refused with site_required).
  *
  * @generated from message orcie.v1.VaultEntryUpdate
  */
@@ -267,6 +269,7 @@ export declare const VaultGrantsSchema: GenMessage<VaultGrants, {
  * Refusals on the vault routes, as {error}.
  * - secret_too_short (400): granting a secret under 8 characters, or shortening a granted one.
  * - duplicate_service (409): another entry has this service name.
+ * - site_required (400, D69): a new entry without a sign-in site, or a change that clears it.
  * - not_found (404), bad_request (400).
  * - vault_unavailable (503): the vault cannot be opened (the server key was replaced, or the vault id or key
  *   fingerprint is missing under existing entries). Every vault route answers this, never an empty list; the
@@ -291,6 +294,7 @@ export type VaultRefusal = Message<"orcie.v1.VaultRefusal"> & {
  * Refusals on the vault routes, as {error}.
  * - secret_too_short (400): granting a secret under 8 characters, or shortening a granted one.
  * - duplicate_service (409): another entry has this service name.
+ * - site_required (400, D69): a new entry without a sign-in site, or a change that clears it.
  * - not_found (404), bad_request (400).
  * - vault_unavailable (503): the vault cannot be opened (the server key was replaced, or the vault id or key
  *   fingerprint is missing under existing entries). Every vault route answers this, never an empty list; the

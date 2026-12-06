@@ -12,7 +12,7 @@ export interface VaultTools {
     call(ctx: ToolContext, name: "vault_list" | "vault_get" | "vault_fill", args: unknown): string | Promise<string>;
 }
 /** vault_fill's refusal codes (D67), the only thing the agent learns besides "filled". */
-export declare const FILL_CODES: readonly ["origin_mismatch", "form_mismatch", "no_field", "owner_holds", "no_site", "no_browser", "failed"];
+export declare const FILL_CODES: readonly ["origin_mismatch", "form_mismatch", "no_field", "owner_holds", "no_site", "no_browser", "page_scripted", "failed"];
 export declare function createVaultTools(o: {
     enabled: boolean;
     vault: () => VaultStore | undefined;
@@ -26,8 +26,13 @@ export declare function createVaultTools(o: {
      * Absent: every provider counts as asking (tests).
      */
     serverDecides?: (agentId: string) => boolean;
-    /** Called after a successful get, before the secret is returned: the D37 egress rules start here. */
-    onGet?: (ctx: ToolContext, held: Held) => void;
+    /** D71: whether the agent has sudo in its container; such an agent gets no secret (vault_get and vault_fill: `vault_sudo`). */
+    sudo?: (agentId: string) => boolean;
+    /**
+     * Called after a successful get, before the secret is returned: the D37 egress rules start here, and (D69) the agent's browser
+     * sidecar is held. A throw or a rejection refuses the get: the secret is not returned.
+     */
+    onGet?: (ctx: ToolContext, held: Held) => void | Promise<void>;
     /** D67: the agent's browser sidecar puts a login into its open page (`fill` control command); undefined: no browser. */
     fill?: (agentId: string, cmd: {
         cmd: "fill";

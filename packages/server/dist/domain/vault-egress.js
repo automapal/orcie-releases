@@ -21,9 +21,10 @@ const NATIVE_SAFE = new Set(["Read", "Glob", "Grep", "LS", "TodoWrite", "ToolSea
  * (request bodies), browser_console_messages (a page can log it), browser_file_upload, browser_drag, browser_drop, and
  * browser_tabs (the agent service passes no arguments for a step without a URL, so a new tab can't be told from a list), and
  * browser_navigate_back until D69's proxy hold is in (QA: going back can reload a page on another host from earlier). A step
- * that names a URL is held to the entry's host. The page's own loads are the proxy hold's (D69).
+ * that names a URL is held to the entry's host. The page's own loads are the proxy hold's (D69). The browser sidecar's MCP bridge
+ * enforces the same list itself while held (packages/browser/src/hold.mjs SAFE_AFTER_GET; a test keeps the two equal).
  */
-const BROWSER_SAFE_AFTER_GET = new Set(["click", "type", "fill_form", "press_key", "select_option", "hover", "wait_for",
+export const BROWSER_SAFE_AFTER_GET = new Set(["click", "type", "fill_form", "press_key", "select_option", "hover", "wait_for",
     "handle_dialog", "snapshot", "take_screenshot"]);
 /** Platform tools refused after a get. Every other platform tool is allowed (they never write outside the platform). */
 // share_file (D63): a file is not redacted the way a message is, so after vault_get it is refused outright (its secret check also applies).
@@ -48,7 +49,8 @@ function callUrl(input) {
     const o = input;
     return o["url"] ?? o["uri"] ?? o["href"];
 }
-export function createVaultEgress() {
+/** `onClear`: the agent's last holding turn ended (its browser sidecar's hold is lifted then, D69). */
+export function createVaultEgress(o = {}) {
     const byAgent = new Map();
     const turnsHolding = new Set();
     const all = (agentId) => [...(byAgent.get(agentId)?.values() ?? [])].flat();
@@ -63,12 +65,16 @@ export function createVaultEgress() {
         end(agentId, turnKey) {
             const m = byAgent.get(agentId);
             m?.delete(turnKey);
-            if (m && m.size === 0)
+            const cleared = m !== undefined && m.size === 0;
+            if (cleared)
                 byAgent.delete(agentId);
             turnsHolding.delete(turnKey);
+            if (cleared)
+                o.onClear?.(agentId);
         },
         heldBy: (turnKey) => turnsHolding.has(turnKey),
         holding: (agentId) => all(agentId).length > 0,
+        hosts: (agentId) => [...new Set(all(agentId).map((h) => h.host).filter((h) => h !== undefined))],
         decide(agentId, tool, input) {
             const held = all(agentId);
             if (held.length === 0)

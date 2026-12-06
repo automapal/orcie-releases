@@ -686,7 +686,8 @@ export const RULES = {
         },
         "url": {
             "kind": "string",
-            "pattern": "^https://[^\\s/]{1,253}(/.*)?$"
+            "pattern": "^https://[^\\s/]{1,253}(/.*)?$",
+            "required": true
         }
     },
     "orcie.v1.VaultEntryUpdate": {
@@ -698,7 +699,7 @@ export const RULES = {
         },
         "url": {
             "kind": "string",
-            "pattern": "^(https://[^\\s/]{1,253}(/.*)?)?$"
+            "pattern": "^https://[^\\s/]{1,253}(/.*)?$"
         }
     },
     "orcie.v1.VaultGrants": {
@@ -713,6 +714,7 @@ export const RULES = {
             "allowed": [
                 "secret_too_short",
                 "duplicate_service",
+                "site_required",
                 "not_found",
                 "bad_request",
                 "vault_unavailable"
