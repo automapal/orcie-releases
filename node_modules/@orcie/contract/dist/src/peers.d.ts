@@ -75,7 +75,7 @@ export interface PairingCodeBody {
     readonly n: string;
     /** Its Ed25519 public key, raw 32 bytes, base64url. */
     readonly k: string;
-    /** The address to dial: an IP literal and port, "100.64.0.7:7792" or "[fd7a::1]:7792". */
+    /** The address to dial: an IP literal and port, "100.64.0.7:7792" or "[fd7a::1]:7792"; or "relay:<cloud name>" (D80). */
     readonly a: string;
     /** One-time secret, 32 random bytes, base64url. */
     readonly s: string;
@@ -95,6 +95,34 @@ export declare function parsePeerAddress(a: string): {
     host: string;
     port: number;
 } | undefined;
+export declare const PEER_RELAY_PATH = "/.orcie/peer";
+export declare const PEER_RELAY_UPGRADE = "orcie-peer";
+export declare const PEER_RELAY_AUTH_HEADER = "orcie-peer-auth";
+/** How far a header's time may be from ours, and how long a nonce is remembered (longer than the window, as Disconnect's). */
+export declare const PEER_RELAY_SKEW_MS: number;
+export declare const PEER_RELAY_NONCE_KEEP_MS = 660000;
+/** Wrong first-contact HMACs for one code, from any address, before the code is dead (D80, the lead's point 2). */
+export declare const PEER_RELAY_PAIR_FAILS = 5;
+/** "relay:<name>" with a valid cloud name, or undefined. */
+export declare function parseRelayAddress(a: string): string | undefined;
+export declare const isPeerAddress: (a: string) => boolean;
+export declare const peerPairText: (codeId: string, ts: number, nonce: string, target: string) => string;
+export declare const peerDialText: (ts: number, nonce: string, target: string) => string;
+export type PeerRelayAuth = {
+    readonly kind: "pair";
+    readonly codeId: string;
+    readonly ts: number;
+    readonly nonce: string;
+    readonly mac: Uint8Array;
+} | {
+    readonly kind: "key";
+    readonly instanceId: string;
+    readonly ts: number;
+    readonly nonce: string;
+    readonly sig: Uint8Array;
+};
+/** Parses the header's shape only (the caller checks time, nonce reuse and the MAC or signature). */
+export declare function parsePeerRelayAuth(h: unknown): PeerRelayAuth | undefined;
 export declare function encodePairingCode(body: PairingCodeBody): string;
 /** Parses and checks a pasted or scanned code. Undefined for anything malformed; expiry is the caller's check. */
 export declare function decodePairingCode(raw: string): PairingCodeBody | undefined;

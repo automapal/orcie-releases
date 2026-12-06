@@ -131,6 +131,12 @@ export interface RunningServer {
     /** The public listener's loopback address (L2.5), when public mode is on: where the tunnel points. */
     readonly publicListenUrl?: string | undefined;
     /** Test login only: the in-process cloud's C1 names (hold claims, look a name up as the relay does, revoke). */
+    /** Test login only: drive the peer link directly. */
+    readonly peersForTest?: {
+        reconnectNow(): Promise<void>;
+        dropSessions(): Promise<void>;
+        openGate(): Promise<void>;
+    };
     readonly testCloudNames?: {
         hold(on: boolean): void;
         failDelete(on: boolean): void;

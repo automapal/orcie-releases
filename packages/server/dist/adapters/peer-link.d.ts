@@ -1,3 +1,4 @@
+import type { Duplex } from "node:stream";
 import { type PairingCodeCreated, type PeerView } from "@orcie/contract";
 import type { AuditLog, Clock } from "../ports.js";
 import { type PeerIdentity } from "./peer-identity.js";
@@ -16,6 +17,14 @@ export interface PeerLinkDeps {
     uiPort: number;
     /** Background dialing and pings; off in tests that drive `reconnectNow`. */
     timers?: boolean;
+    /**
+     * D80, C2 over the relay: this instance's cloud name while its tunnel is up (a code then can carry "relay:<name>"), and how to
+     * open an upgraded stream to another name through the relay with the given `orcie-peer-auth` value (undefined: refused).
+     */
+    relay?: {
+        name(): string | undefined;
+        open(name: string, auth: string): Promise<Duplex | undefined>;
+    };
 }
 export type PeerResult<T> = {
     ok: true;
@@ -45,8 +54,17 @@ export interface PeerLink {
     cut(id: string): Promise<boolean>;
     view(p: PeerRow): Promise<PeerView>;
     connected(id: string): boolean;
+    /**
+     * D80: an upgrade on the public listener's PEER_RELAY_PATH, with its `orcie-peer-auth` value. Checked before any 101: false
+     * means the caller answers exactly as for any unknown upgrade path, and nothing reached the peer code.
+     */
+    relayUpgrade(upgrade: unknown, auth: unknown, sock: Duplex, head: Buffer): boolean;
     /** Dials every paired instance that has an address and no open session (the timer does this every 30 s). */
     reconnectNow(): Promise<void>;
+    /** Ends every open session (tests: a redial then has to go through again). */
+    dropSessions(): void;
+    /** Tests only (test login): the relay gate lets every well-formed header through, to drive the inner key pin. */
+    openGateForTest(): void;
     stop(): Promise<void>;
 }
 export declare function createPeerLink(d: PeerLinkDeps): PeerLink;

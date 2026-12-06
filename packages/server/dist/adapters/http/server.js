@@ -4,6 +4,7 @@ import { BROWSER_AVAILABLE } from "../../browser-flag.js";
 import { browserStateOf, createBrowserHelp, screenshotOf, thumbnailOf, thumbWidthOf } from "../../domain/browser-state.js";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
+import { openPeerRelay } from "../peer-relay-open.js";
 import { keepAlive } from "./keep-alive.js";
 import { isHashedAsset, pickEncoding, precompressed, staticCacheControl } from "./static-files.js";
 import { createHash, createPrivateKey, randomBytes, timingSafeEqual } from "node:crypto";
@@ -47,7 +48,7 @@ import { createPeerLink } from "../peer-link.js";
 import { allowedExternalHost, startExternalApi } from "./external-api.js";
 import { checkLimitsBody, effectiveLimits, nextReset, overLimit, utcDay } from "../../domain/budget.js";
 import { codeHostSudoScopeOk } from "@orcie/contract";
-import { CLAUDE_TOKEN_BODY_MAX, CLAUDE_TOKEN_HINT, PROVIDERS, defaultModel, checkName, NAME_DOMAIN } from "@orcie/contract";
+import { CLAUDE_TOKEN_BODY_MAX, CLAUDE_TOKEN_HINT, PROVIDERS, defaultModel, checkName, NAME_DOMAIN, PEER_RELAY_AUTH_HEADER, PEER_RELAY_PATH } from "@orcie/contract";
 /** C1: the owner's words for the cloud's name refusals. */
 const NAME_TEXT = {
     name_taken: "that name is taken", name_held: "that name was released recently and is held for its owner for 30 days",
@@ -3431,6 +3432,10 @@ export async function startServer(opts) {
                 return refuseUpgrade(sock, 421);
             if (pub && !relayClient(req))
                 return refuseUpgrade(sock, 400);
+            // D80: a paired (or pairing) Orcie through the relay. Not a browser: no Origin check, no cookie read or set. A bad or
+            // missing orcie-peer-auth gets exactly what any unknown upgrade path gets, below.
+            if (pub && target === PEER_RELAY_PATH && peers?.relayUpgrade(req.headers.upgrade, req.headers[PEER_RELAY_AUTH_HEADER], sock, head))
+                return;
             const m = /^\/api\/agents\/([^/?#]+)\/browser\/live$/.exec(target);
             if (!m || !isValidId(m[1]))
                 return refuseUpgrade(sock, 404);
@@ -3700,7 +3705,8 @@ export async function startServer(opts) {
     c1DeregisterLater(); // a delete the cloud never confirmed (before a restart) goes on
     c1Stop = () => { c1Stopped = true; clearTimeout(c1Timer); clearTimeout(c1DelTimer); c1Reset(); };
     peers = createPeerLink({ identity: loadPeerIdentity(opts.dataDir), name: (opts.instanceName ?? "Orcie").slice(0, PEER_LIMITS.nameMax), store: peerStore, audit, clock,
-        ...(opts.peer ? { listen: opts.peer } : {}), uiPort, ...(opts.peerTimers === false ? { timers: false } : {}) });
+        ...(opts.peer ? { listen: opts.peer } : {}), uiPort, ...(opts.peerTimers === false ? { timers: false } : {}),
+        ...(opts.relay ? { relay: { name: () => (c1Tunnel_state === "ready" ? cloudStore.nameState().active : undefined), open: (name, auth) => openPeerRelay(opts.relay, name, auth) } } : {}) });
     try {
         await syncExternal();
     }
@@ -3714,6 +3720,7 @@ export async function startServer(opts) {
         get externalUrl() { return externalUrlOf(); },
         get publicListenUrl() { return publicPortBound !== undefined ? `http://${publicServer === undefined || staticPublic ? urlHost : "127.0.0.1"}:${publicPortBound}` : undefined; },
         ...(testCloud ? { testCloudNames: testCloud.names } : {}),
+        ...(opts.testLogin ? { peersForTest: { reconnectNow: () => peers.reconnectNow(), dropSessions: async () => peers.dropSessions(), openGate: async () => peers.openGateForTest() } } : {}),
         get peers() { return peers; },
         store,
         newSignInLink: () => mintSignInLink(),
