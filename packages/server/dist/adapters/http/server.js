@@ -4,6 +4,7 @@ import { BROWSER_AVAILABLE } from "../../browser-flag.js";
 import { browserStateOf, createBrowserHelp, screenshotOf } from "../../domain/browser-state.js";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
+import { keepAlive } from "./keep-alive.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
@@ -24,6 +25,7 @@ import { preSigninCookie, preSigninCookieName, readCookie, sessionCookieAttrs, s
 import { eventForViewer, messageForViewer, OWNER_VIEWER } from "../../domain/stream-filter.js";
 import { createProviderRegistry } from "../../domain/provider-registry.js";
 import { parsePostBody } from "../../domain/messages.js";
+import { sanitizeDisplayName } from "../../domain/display-name.js";
 import { cleanFileName, contentDisposition, detectType, isInlineImage, UNATTACHED_TTL_MS, UPLOAD_DRAIN_BYTES, UPLOAD_DRAIN_MS, uploadBudget } from "../../domain/files.js";
 import { openFileDisk } from "../file-disk.js";
 import { SEARCH_LIMITS, FILE_LIMITS, FILE_NAME_HEADER, fileUrl } from "@orcie/contract";
@@ -49,6 +51,7 @@ import { openSqliteAudit } from "../sqlite-audit.js";
 import { openSqliteVault, VaultRefused, VaultUnavailable } from "../sqlite-vault.js";
 import { parseVaultCreate, parseVaultGrants, parseVaultUpdate } from "../../domain/vault-routes.js";
 import { createVaultTools } from "../../domain/vault-tools.js";
+import { createVaultEgress } from "../../domain/vault-egress.js";
 import { VAULT_ENABLED } from "../../vault-flag.js";
 import { openSqliteReminders } from "../sqlite-reminders.js";
 import { openSqliteRequests } from "../sqlite-requests.js";
@@ -365,6 +368,12 @@ export async function startServer(opts) {
         return { state, flow };
     };
     // Rate limits for sign-in (spec 04 section 1), in memory as the spec allows.
+    /** L2.4: the name a member's message carries: cleaned, and never equal to the owner, an agent, a room or another person. */
+    const memberLabel = (me) => sanitizeDisplayName(me.displayName, [
+        ...store.agents().map((a) => a.name), ...store.conversations().map((c) => c.title),
+        ...people.list().filter((p) => p.id !== me.id).map((p) => p.displayName),
+    ], me.email);
+    const MEMBER_POST_LIMITS = [{ max: 20, windowMs: 60_000 }, { max: 200, windowMs: 3_600_000 }];
     const hits = new Map();
     /** With `count`, records one more and says whether that one is over `max`; without, says whether `max` is already used up. */
     const limited = (key, max, windowMs, count) => {
@@ -409,7 +418,13 @@ export async function startServer(opts) {
         noteState: (agentId, st) => noteBrowserState(agentId, st),
     });
     // The agent's vault tools. `enabled` is the literal VAULT_ENABLED and nothing else (vault-wiring test): off, both are refused.
-    const vaultTools = createVaultTools({ enabled: VAULT_ENABLED, vault: () => vault, audit, clock });
+    // D37: one decision point for every tool call; after a vault get the egress rules apply agent-wide while that turn runs.
+    const egress = createVaultEgress();
+    const vaultTools = createVaultTools({ enabled: VAULT_ENABLED, vault: () => vault, audit, clock,
+        serverDecides: (agentId) => { const p = store.agent(agentId)?.providerId; return p === "claude" || p === "fake"; },
+        onGet: (ctx, held) => { if (ctx.turnKey)
+            egress.hold(ctx.agentId, ctx.turnKey, held); },
+    });
     // Requests for input and approvals (spec 05, G1). Every change is an owner-only `request` event with the open count; audit rows
     // carry ids, kind and agent, never title or body (05.6). Expiry and snooze wake-up run on the 5 s tick and before every read
     // or change, so a late timer never lets an expired approval be answered (05.7).
@@ -559,7 +574,7 @@ export async function startServer(opts) {
     })().catch((e) => { console.error("provider sign-in check failed:", e instanceof Error ? e.message : "unknown error"); }).finally(() => { checking = undefined; }));
     const providerPoll = setInterval(() => { void checkProviders(); }, 3000);
     providerPoll.unref();
-    const router = createRouter({ store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? (agentId) => (opts.containers.hasBrowser?.(agentId) === false ? Promise.resolve({ ok: false, release: () => undefined }) : sidecars.lease(agentId)) : undefined, reminders, control, activity, turns, providerSignedOut,
+    const router = createRouter({ egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? (agentId) => (opts.containers.hasBrowser?.(agentId) === false ? Promise.resolve({ ok: false, release: () => undefined }) : sidecars.lease(agentId)) : undefined, reminders, control, activity, turns, providerSignedOut,
         // V 1b (07.3): every grantable secret, opened as each turn starts; a vault error fails the turn rather than skip redaction.
         redactionFor: (id) => vault?.redactionSecrets(id) ?? [],
         containsLiveToken: (t) => external.containsLiveToken(t), onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
@@ -1562,11 +1577,21 @@ export async function startServer(opts) {
                     // A member's post is text only: no thread parent, no attachments.
                     if (!isOwner && (parsed.value.parentSeq !== undefined || parsed.value.attachmentIds))
                         return send(res, 400, { error: "members post text only" });
+                    // L2.4 (spec 04 section 5): 20 posts a minute and 200 an hour per member, counted in the database so a restart does not reset them.
+                    // Checked after the body is valid, so a malformed post costs nothing, and only a post that goes on is counted.
+                    if (!isOwner) {
+                        const wait = people.takePost(me.id, clock.now(), MEMBER_POST_LIMITS);
+                        if (wait !== undefined) {
+                            audit.record({ kind: "member.rate_limited", detail: me.id }, clock.now());
+                            res.setHeader("retry-after", String(wait));
+                            return send(res, 429, { error: "too many messages; try again later", code: "rate_limited" });
+                        }
+                    }
                     if (store.conversation(id)?.archived)
                         return send(res, 409, { error: "this room is archived", code: "archived" });
                     const r = store.append({
                         // The sender comes from the session, never from the body; a member's message is stored tainted (the store forces it).
-                        conversationId: id, senderId: isOwner ? "owner" : me.id, senderName: isOwner ? "Owner" : me.displayName, senderRole: isOwner ? "owner" : "member",
+                        conversationId: id, senderId: isOwner ? "owner" : me.id, senderName: isOwner ? "Owner" : memberLabel(me), senderRole: isOwner ? "owner" : "member",
                         text: parsed.value.text, clientMessageId: parsed.value.clientMessageId,
                         ...(parsed.value.parentSeq !== undefined ? { parentSeq: parsed.value.parentSeq } : {}),
                         ...(parsed.value.attachmentIds ? { attachmentIds: parsed.value.attachmentIds } : {}),
@@ -2733,6 +2758,7 @@ export async function startServer(opts) {
         })().catch(() => refuseUpgrade(sock, 500));
     });
     await checkProviders(); // the first agent view already shows provider_signed_out
+    keepAlive(server);
     await new Promise((ok, bad) => { server.once("error", bad); server.listen(opts.port, host, ok); });
     const addr = server.address();
     const urlHost = host === "::1" ? "[::1]" : host;

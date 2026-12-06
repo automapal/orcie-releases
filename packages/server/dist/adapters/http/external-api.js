@@ -3,6 +3,7 @@
 // its inbox, says when it is working, replies, reads rooms and sends messages. Adapted under D38 from the earlier Orcie private
 // API (inbox, ack, reply, working, per-address lockout) and its host tools (read_room, send_message).
 import { createServer } from "node:http";
+import { keepAlive } from "./keep-alive.js";
 import { isIP } from "node:net";
 import { EXTERNAL_BASE, EXTERNAL_LIMITS, isValidId } from "@orcie/contract";
 import { EXTERNAL_PROVIDER } from "../../domain/conversation-router.js";
@@ -255,6 +256,7 @@ export async function startExternalApi(d) {
             catch { /* closed */ }
         });
     });
+    keepAlive(server);
     await new Promise((ok, bad) => { server.once("error", bad); server.listen(d.port, d.host, ok); });
     const addr = server.address();
     const port = typeof addr === "object" && addr ? addr.port : d.port;

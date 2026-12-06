@@ -19,6 +19,8 @@ export function openSqlitePeople(dataDir, workspaceId, now) {
     CREATE TABLE IF NOT EXISTS people_grants (
       workspace_id TEXT NOT NULL, person_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('room','agent')), target_id TEXT NOT NULL,
       PRIMARY KEY (workspace_id, person_id, kind, target_id));
+    CREATE TABLE IF NOT EXISTS member_posts (workspace_id TEXT NOT NULL, person_id TEXT NOT NULL, at_ms INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS member_posts_by_person ON member_posts (workspace_id, person_id, at_ms);
   `);
     try {
         db.exec("ALTER TABLE people ADD COLUMN can_send INTEGER NOT NULL DEFAULT 0");
@@ -43,6 +45,27 @@ export function openSqlitePeople(dataDir, workspaceId, now) {
             q("UPDATE people SET google_sub=? WHERE workspace_id=? AND id=?").run(sub, workspaceId, id);
             if (email !== undefined)
                 q("UPDATE people SET email=? WHERE workspace_id=? AND id=?").run(email, workspaceId, id);
+        },
+        takePost(id, at, limits) {
+            const now = at.getTime(), longest = Math.max(...limits.map((l) => l.windowMs));
+            db.exec("BEGIN IMMEDIATE");
+            try {
+                q("DELETE FROM member_posts WHERE workspace_id=? AND person_id=? AND at_ms<=?").run(workspaceId, id, now - longest);
+                for (const l of limits) {
+                    const rows = q("SELECT at_ms FROM member_posts WHERE workspace_id=? AND person_id=? AND at_ms>? ORDER BY at_ms").all(workspaceId, id, now - l.windowMs);
+                    if (rows.length >= l.max) {
+                        db.exec("ROLLBACK");
+                        return Math.max(1, Math.ceil((rows[rows.length - l.max].at_ms + l.windowMs - now) / 1000));
+                    }
+                }
+                q("INSERT INTO member_posts (workspace_id, person_id, at_ms) VALUES (?,?,?)").run(workspaceId, id, now);
+                db.exec("COMMIT");
+                return undefined;
+            }
+            catch (e) {
+                db.exec("ROLLBACK");
+                throw e;
+            }
         },
         seen(id, at) { q("UPDATE people SET last_seen_at=? WHERE workspace_id=? AND id=?").run(at.toISOString(), workspaceId, id); },
         grants(id) {

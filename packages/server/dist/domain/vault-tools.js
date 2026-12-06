@@ -1,3 +1,4 @@
+import { httpsHost } from "./vault-egress.js";
 export const VAULT_TOOLS = new Set(["vault_list", "vault_get"]);
 /** The one refusal for a service that is not granted, does not exist, or is short: it never says which (vault.proto). */
 export const VAULT_NOT_GRANTED = "no vault entry with that name is granted to you";
@@ -22,6 +23,10 @@ export function createVaultTools(o) {
                 record(ctx, "tool.refused", `${name}: tainted`);
                 throw new Error(VAULT_TAINTED);
             }
+            if (o.serverDecides && !o.serverDecides(ctx.agentId)) {
+                record(ctx, "vault.off", `${name}: provider`);
+                throw new Error("the vault is not available to agents on this AI provider yet");
+            }
             const v = o.vault();
             if (!v) {
                 record(ctx, "vault.off", `${name}: vault closed`);
@@ -43,6 +48,7 @@ export function createVaultTools(o) {
                 throw new Error(VAULT_NOT_GRANTED);
             } // the asked name is the agent's text: not logged
             const out = { service: e.service, account: e.account, secret: v.secretFor(e.id), ...(e.url ? { url: e.url } : {}) };
+            o.onGet?.(ctx, { service: e.service, secret: out.secret, host: e.url ? httpsHost(e.url) : undefined }); // before the secret leaves
             record(ctx, "vault.get", `${e.id} ${e.service}`); // never the value
             return JSON.stringify(out);
         },

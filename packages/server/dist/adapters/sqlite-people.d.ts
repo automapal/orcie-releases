@@ -38,6 +38,14 @@ export interface PeopleStore {
         rooms: readonly string[];
         agents: readonly string[];
     }): boolean;
+    /**
+     * L2.4: counts one member post against the person's durable limits (rows survive a restart). Returns undefined when the post is
+     * allowed and recorded, or the seconds to wait when a limit is used up; a refused post is not recorded.
+     */
+    takePost(id: string, at: Date, limits: ReadonlyArray<{
+        max: number;
+        windowMs: number;
+    }>): number | undefined;
     close(): void;
 }
 export declare const OWNER_ID = "owner";

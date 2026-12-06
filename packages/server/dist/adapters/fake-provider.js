@@ -80,6 +80,12 @@ export class FakeProvider {
                             toolResults.push({ name: c.name, ok: false, out: "the browser is off for this agent" });
                             continue;
                         }
+                        // Asked like the CLI's PreToolUse hook asks (D37): the server may refuse a web call after a vault get.
+                        const dec = input.decide?.(c.name, c.args);
+                        if (dec && !dec.allow) {
+                            toolResults.push({ name: c.name, ok: false, out: dec.reason ?? "refused by the platform" });
+                            continue;
+                        }
                         let host;
                         try {
                             const u = new URL(String(c.args["url"] ?? ""));
@@ -98,6 +104,14 @@ export class FakeProvider {
                         yield { type: "tool_end", id, ok: c.end === "ok", ...(c.end === "ok" ? {} : { reason: c.end }) };
                         toolResults.push({ name: c.name, ok: c.end === "ok", out: c.end });
                         continue;
+                    }
+                    // The provider's own tools (capitalised, like the CLI's Bash or Write) are decided by the server first, as the hook would.
+                    if (/^[A-Z]/.test(c.name)) {
+                        const dec = input.decide?.(c.name, c.args);
+                        if (dec && !dec.allow) {
+                            toolResults.push({ name: c.name, ok: false, out: dec.reason ?? "refused by the platform" });
+                            continue;
+                        }
                     }
                     if (c.hold) {
                         yield { type: "tool", name: c.name, summary: "" };

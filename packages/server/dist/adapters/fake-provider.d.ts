@@ -1,4 +1,4 @@
-import { type AiProvider, type LoginState, type SessionRef, type ToolHandler, type TurnEvent } from "../ports.js";
+import { type AiProvider, type DecideTool, type LoginState, type SessionRef, type ToolHandler, type TurnEvent } from "../ports.js";
 /** The text of the last "#<seq> <author>: <text>" line of a turn prompt (indented continuation lines belong to it), else the prompt. */
 export declare function lastMessageText(prompt: string): string;
 /** A scripted reply: plain text, or text plus tool calls made during the turn (test control surface only). */
@@ -62,6 +62,7 @@ export declare class FakeProvider implements AiProvider {
         system?: string;
         web?: boolean;
         browser?: boolean;
+        decide?: DecideTool;
     }): {
         session: Promise<SessionRef>;
         [Symbol.asyncIterator](): AsyncGenerator<TurnEvent, void, unknown>;

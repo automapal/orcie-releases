@@ -88,6 +88,8 @@ export { IMAGE_BUILD_LABEL } from "../domain/agent-containers.js";
 /** The build label of a local image, or undefined (no such image, no label, Docker unreachable). */
 export declare function imageBuild(d: Deps, image: string): Promise<string | undefined>;
 export declare const logFile: (d: Deps) => string;
+/** Written by `down`, removed by `up`: the watchdog (`orcie watch`) does not start a server the owner stopped. */
+export declare const stoppedMark: (d: Deps) => string;
 export declare function readSettings(d: Deps): Settings | undefined;
 export declare const validPort: (n: number) => boolean;
 export interface Check {

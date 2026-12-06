@@ -1,4 +1,5 @@
 import type { ReminderView } from "@orcie/contract";
+import type { VaultEgress } from "./vault-egress.js";
 import type { ActivityLog, AuditLog, Clock, ControlStore, DeliveryStore, MemoryStore, ProviderRegistry, ReminderStore, SessionStore, Store, ToolContext, ToolHandler, TurnLog } from "../ports.js";
 import type { AgentContainers } from "./agent-containers.js";
 import { type ToolLimits } from "./tool-gate.js";
@@ -12,6 +13,8 @@ export declare const LOOP_LIMITS: {
     readonly "owner-dm": 25;
 };
 export interface RouterDeps {
+    /** D37: the egress rules after a vault get, asked before every tool call. Absent: no vault, nothing to decide. */
+    egress?: VaultEgress | undefined;
     store: Store;
     delivery: DeliveryStore;
     memory: MemoryStore;

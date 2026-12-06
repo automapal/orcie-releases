@@ -12,6 +12,8 @@ const TOOL_TIMEOUTS = { request_browser_help: (BROWSER_HELP_WAIT_S + 10) * 1000 
  * all its turns. Each call times out after 10 s. A call beyond a limit, or arriving after its turn ended, gets an error and an
  * audit record; a refused call does not count against the budget twice.
  */
+/** Why use_approval is refused (lead): so the agent neither retries blindly nor tells the owner the tool is broken. */
+export const APPROVAL_TAINTED = "not available while handling untrusted input: an approval can't be used in a turn that handled untrusted content, and one requested from such a turn stays tainted; ask the owner again from a clean turn";
 export function createToolGate(deps) {
     const L = { ...TOOL_LIMITS, ...deps.limits };
     const windows = new Map(); // agent -> call times (ms) within the last minute
@@ -30,7 +32,7 @@ export function createToolGate(deps) {
                     // Agent-wide (D30): one container is shared by an agent's turns and its shell can read another turn's token, so a gated
                     // tool is refused while ANY turn of this agent is tainted, not only this one.
                     if (GATED.has(name) && (ctx.tainted || deps.agentTainted?.(ctx.agentId) === true))
-                        return refuse(name, "not available while handling untrusted input");
+                        return refuse(name, name === "use_approval" ? APPROVAL_TAINTED : "not available while handling untrusted input");
                     let size = 0;
                     try {
                         size = Buffer.byteLength(JSON.stringify(args ?? null));

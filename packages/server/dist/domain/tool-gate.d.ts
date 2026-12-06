@@ -27,6 +27,8 @@ export interface TurnGate {
  * all its turns. Each call times out after 10 s. A call beyond a limit, or arriving after its turn ended, gets an error and an
  * audit record; a refused call does not count against the budget twice.
  */
+/** Why use_approval is refused (lead): so the agent neither retries blindly nor tells the owner the tool is broken. */
+export declare const APPROVAL_TAINTED = "not available while handling untrusted input: an approval can't be used in a turn that handled untrusted content, and one requested from such a turn stays tainted; ask the owner again from a clean turn";
 export declare function createToolGate(deps: {
     clock: Clock;
     audit: AuditLog;
