@@ -36,6 +36,10 @@ export interface AgentContainers {
     freeMemoryMb(): Promise<number | undefined>;
     /** A raw RFB stream to the agent's browser (live view); undefined when it has none running. */
     browserLive(agentId: string): Promise<import("../ports.js").BrowserLiveStream | undefined>;
+    /** The sidecar container's own state (running, exited or missing); undefined when the runtime can't tell. */
+    inspectBrowser(agentId: string): Promise<{
+        state: "running" | "exited" | "missing";
+    } | undefined>;
     /** One control command to the agent's browser sidecar; undefined when it has none. */
     browserControl(agentId: string, command: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown> | undefined>;
     /** D69: the egress proxy's hold for the agent's sidecar; true once confirmed. A runtime without it: true (no proxy to hold). */

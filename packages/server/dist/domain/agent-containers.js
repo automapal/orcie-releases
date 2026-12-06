@@ -127,6 +127,12 @@ export function createAgentContainers(opts) {
             console.error("browser stop failed:", e instanceof Error ? e.message : "unknown error");
         } },
         async browserLive(agentId) { return opts.runtime.browserLive?.(agentId); },
+        async inspectBrowser(agentId) { try {
+            return await opts.runtime.inspectBrowser?.(agentId);
+        }
+        catch {
+            return undefined;
+        } },
         async browserControl(agentId, command, timeoutMs) { return opts.runtime.browserControl?.(agentId, command, timeoutMs); },
         async egressHold(agentId, hosts) { return opts.runtime.egressHold ? opts.runtime.egressHold(agentId, hosts).catch(() => false) : true; },
         storageDir: (agentId) => join(opts.dataDir, "agents", agentId),

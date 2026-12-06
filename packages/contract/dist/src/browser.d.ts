@@ -38,7 +38,8 @@ export declare const BROWSER_LIMITS: {
 };
 /** WebSocket close code when a newer live view of the same agent replaces this one. */
 export declare const BROWSER_LIVE_REPLACED = 4001;
-export type BrowserRefusal = "browser_off" | "browser_down" | "not_holding" | "bad_body";
+/** browser_busy: the sidecar is running but not answering; Restart and Take leave it alone (never replaced from there). */
+export type BrowserRefusal = "browser_off" | "browser_down" | "browser_busy" | "not_holding" | "bad_body";
 /**
  * The live view's RFB allow-lists (lead's ruling on #71, QA's list): the server's RfbClientFilter and the page's RfbInputGate
  * both import these, so the two never drift apart.
