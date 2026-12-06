@@ -3,6 +3,7 @@ import type { VaultEgress } from "./vault-egress.js";
 import type { ActivityLog, AuditLog, Clock, ControlStore, DeliveryStore, MemoryStore, ProviderRegistry, ReminderStore, SessionStore, Store, ToolContext, ToolHandler, TurnLog } from "../ports.js";
 import type { AgentContainers } from "./agent-containers.js";
 import { type ToolLimits } from "./tool-gate.js";
+import { type RosterEntry } from "./turns.js";
 import { type RedactSecret } from "./redact.js";
 /** The provider id of external agents (spec 07.5): no container and no provider; a remote client drives them. */
 export declare const EXTERNAL_PROVIDER = "external";
@@ -13,6 +14,8 @@ export declare const LOOP_LIMITS: {
     readonly "owner-dm": 25;
 };
 export interface RouterDeps {
+    /** L2.4: the people who can read a conversation (the owner and every approved member or viewer granted its room), for the roster block. */
+    readonly roster?: (conversationId: string) => readonly RosterEntry[];
     /** D37: the egress rules after a vault get, asked before every tool call. Absent: no vault, nothing to decide. */
     egress?: VaultEgress | undefined;
     store: Store;

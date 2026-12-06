@@ -39,10 +39,23 @@ export declare function turnImages(messages: readonly Delivered[]): Array<{
     id: string;
     contentType: string;
 }>;
+/** One person who can read a conversation (spec 04 section 6). The name is already the cleaned display name. */
+export interface RosterEntry {
+    readonly id: string;
+    readonly name: string;
+    readonly role: "owner" | "member" | "viewer";
+}
+/**
+ * The roster block: who is in the conversation, written by the platform outside any message text. Names are text a person chose, so
+ * they are flattened and neutralised like any member text; the id is checked by pattern. Said only when someone other than the owner
+ * can read the conversation: an owner-only conversation has nothing to add.
+ */
+export declare function rosterBlock(entries: readonly RosterEntry[]): string;
 export declare function buildTurnPrompt(parts: {
     note: string;
     memoryBlock: string;
     messages: readonly Delivered[];
+    roster?: string;
 }): string;
 /**
  * What to post. Nothing for the reserved word, an empty reply, or an acknowledgement: the agent was not asked, did no tool
