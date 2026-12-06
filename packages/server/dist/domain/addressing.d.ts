@@ -28,3 +28,5 @@ export declare function wakeTargets(msg: {
     woken: string[];
     asked: ReadonlySet<string>;
 };
+/** Members named with `@name` in a text. Broadcast forms (@all, everyone) and bare names do not count. */
+export declare function namedWithAt(text: string, members: readonly Member[]): string[];

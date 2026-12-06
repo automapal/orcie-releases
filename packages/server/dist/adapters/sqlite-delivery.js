@@ -48,6 +48,8 @@ export function openSqliteDelivery(dataDir, workspaceId) {
             return q("SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id IN ('reminder','wake')) ORDER BY seq LIMIT ?")
                 .all(workspaceId, c, pos, a, Math.max(1, limit)).map(view);
         },
+        threadSenders: (c, root) => q("SELECT sender_id, sender_role, text FROM messages WHERE workspace_id=? AND conversation_id=? AND (seq=? OR parent_seq=?) ORDER BY seq").all(workspaceId, c, root, root)
+            .filter((r) => r.sender_role !== "system").map((r) => ({ senderId: r.sender_id, senderRole: r.sender_role, text: r.text })),
         trailingAgentRun(c) {
             const rows = q("SELECT sender_role FROM messages WHERE workspace_id=? AND conversation_id=? AND sender_role != 'system' ORDER BY seq DESC LIMIT 100").all(workspaceId, c);
             let n = 0;

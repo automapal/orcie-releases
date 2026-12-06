@@ -83,6 +83,7 @@ export interface Router {
         senderRole: "owner" | "member" | "agent" | "system";
         text: string;
         addressable?: readonly string[];
+        parentSeq?: number;
     }): void;
     /** An agent posts into a conversation it takes part in (the send tool). */
     /** D63: `attachmentIds` are files the agent shared (share_file), stored for this conversation and not yet attached. */

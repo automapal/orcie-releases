@@ -56,7 +56,7 @@ export interface ServerOptions {
     readonly publicHost?: string;
     readonly publicPort?: number;
     /**
-     * C1: the relay this instance's tunnel goes to once the cloud confirms its name (`{name}.orcie.automapal.com`). Without it,
+     * C1: the relay this instance's tunnel goes to once the cloud confirms its name (`{name}.user.orcie.automapal.com`). Without it,
      * a name can be claimed but no tunnel opens. Off with a fixed ORCIE_PUBLIC_HOST (L2.5).
      */
     readonly relay?: {
@@ -117,7 +117,7 @@ export interface ServerOptions {
         readonly host: string;
         readonly port: number;
     };
-    /** Whether agents may have a browser (B2). Defaults to BROWSER_AVAILABLE in browser-flag.ts; only tests pass true. */
+    /** Whether agents may have a browser (B2). Defaults to BROWSER_AVAILABLE in browser-flag.ts (on); tests pass it to turn it off or on. */
     readonly browserAvailable?: boolean;
     /** D62: at most this many browser sidecars at once (default 10; free memory may allow fewer). */
     readonly browserMax?: number;
@@ -155,4 +155,13 @@ export interface RunningServer {
     /** Test seam: the peer link (C2). */
     readonly peers: PeerLink;
 }
+/** The cloud wiring an install gets (C0/C1, D76), kept apart so a test can check what production resolves to whatever main.ts
+ *  passes: the cloud client checks key lists against the root pinned in this release (the test cloud's own root only with test
+ *  login; a test may inject a whole client), signs with the instance's peer key from its data folder, and the tunnel goes to
+ *  RELAY_URL (none with test login unless a test passes its own relay). */
+export declare function cloudWiring(o: Pick<ServerOptions, "testLogin" | "relay" | "cloudSignIn">): {
+    root: "pinned" | "test" | "injected";
+    relay?: NonNullable<ServerOptions["relay"]>;
+    peerKey: "data_dir";
+};
 export declare function startServer(opts: ServerOptions): Promise<RunningServer>;
