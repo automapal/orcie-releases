@@ -6,7 +6,8 @@ export const TOOL_LIMITS = { perTurn: 30, inFlight: 4, rememberPerTurn: 10, perA
  * the agent service's own 120 s limit for a tool call. Every other tool keeps TOOL_LIMITS.timeoutMs.
  */
 export const BROWSER_HELP_WAIT_S = 100;
-const TOOL_TIMEOUTS = { request_browser_help: (BROWSER_HELP_WAIT_S + 10) * 1000 };
+// D63: a file of up to 25 MB crosses to or from the container within the call.
+const TOOL_TIMEOUTS = { request_browser_help: (BROWSER_HELP_WAIT_S + 10) * 1000, fetch_file: 60_000, share_file: 60_000 };
 /**
  * Budget for tool calls (D32). Per turn: at most 30 calls, 4 in flight, 10 remember calls. Per agent: 60 calls a minute across
  * all its turns. Each call times out after 10 s. A call beyond a limit, or arriving after its turn ended, gets an error and an
@@ -26,7 +27,7 @@ export function createToolGate(deps) {
             };
             return {
                 end: () => { ended = true; },
-                wrap: (inner) => async (name, args) => {
+                wrap: (inner) => async (name, args, io) => {
                     if (ended)
                         return refuse(name, "the turn has ended");
                     // Agent-wide (D30): one container is shared by an agent's turns and its shell can read another turn's token, so a gated
@@ -63,7 +64,7 @@ export function createToolGate(deps) {
                     let timer;
                     try {
                         return await Promise.race([
-                            inner(name, args),
+                            inner(name, args, io),
                             new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("tool timed out")), TOOL_TIMEOUTS[name] ?? L.timeoutMs); }),
                         ]);
                     }

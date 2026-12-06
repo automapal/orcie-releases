@@ -8,6 +8,15 @@ export type ModelRefusal = {
  * list and is not checked here; an external agent has no model of its own.
  */
 export declare function checkModelFor(providerId: string, model: string, lists?: Readonly<Record<string, ProviderInfo>>): ModelRefusal | undefined;
+/**
+ * The models offered for a provider now: its built-in list, narrowed to the ones the signed-in account offers when that list
+ * is known. Never a model outside the built-in list (only models that passed the entry tests are offered, row P). An unknown
+ * account list (signed out, a failed fetch) or one sharing nothing with the built-in list leaves the built-in list as it is.
+ * Nothing here resets an agent: an agent on a model its account dropped keeps it (P0b handles the provider's own refusal).
+ */
+export declare function offeredModels(builtIn: readonly string[], account: readonly string[] | undefined): readonly string[];
+/** PROVIDERS with one provider's models replaced by what is offered now (for checkModelFor). */
+export declare function listsWith(providerId: string, models: readonly string[]): Readonly<Record<string, ProviderInfo>>;
 export declare const PROVIDER_FIXED: ModelRefusal;
 export declare const providerNotSignedIn: (providerId: string) => ModelRefusal;
 /** A body that names `providerId` at all, after the hire: refused, never ignored. */

@@ -12,11 +12,7 @@ import { createRedactor, redactDeep } from "./redact.js";
 export const EXTERNAL_PROVIDER = "external";
 /** Consecutive agent messages without a person before automatic fan-out pauses (spec 01.5). */
 /** Idle wake (QA rules): at most this many wakes in a row without an owner message, and this many a day per agent. */
-export const WAKE_LIMITS = { inARow: 3, perDay: 48, stillRunningDelayMs: 10 * 60_000, quietMs: 30 * 60_000 };
-/** An agent's reply says its work is still going on, as the platform's own follow-up checks for. */
-export function saysStillRunning(text) {
-    return /\b(still (running|in progress|working|going|processing)|is (still )?running in the background|will (report|get back|follow up) (when|once|after)|check back (later|in))\b/i.test(text);
-}
+export const WAKE_LIMITS = { inARow: 3, perDay: 48, quietMs: 30 * 60_000 };
 export const LOOP_LIMITS = { room: 12, "agent-pair": 10, "owner-dm": 25 };
 const BATCH = 50;
 /**
@@ -66,8 +62,9 @@ export function createRouter(d) {
     };
     // Per-agent pause and daily limits (spec 06.2, D42): every agent, whatever its autonomy.
     const externalOn = new Map(); // external agents: conversations their client says it works in
-    const stillRunning = new Map(); // agentId -> when to wake (clean owner-DM reply said work is still running)
+    const stillRunning = new Map(); // fallback when the delivery store keeps no wakes (tests); normally stored in the database
     const lastWakeScan = { at: 0 };
+    const capNoticed = new Set();
     /** Idle wake (QA rules 1-5): returns false and does nothing unless every condition holds. A wake is a system line in the agent's own DM. */
     function tryWake(agentId, trigger) {
         const agent = d.store.agent(agentId);
@@ -78,8 +75,14 @@ export function createRouter(d) {
             return false;
         if (!d.delivery.members(agent.dmId).some((m) => m.id === agentId) || running.has(agentId))
             return false;
-        if (stats.sinceOwner >= WAKE_LIMITS.inARow || stats.today >= WAKE_LIMITS.perDay)
+        if (stats.sinceOwner >= WAKE_LIMITS.inARow || stats.today >= WAKE_LIMITS.perDay) {
+            // Said once, not on every later check; an owner message clears it.
+            if (!capNoticed.has(agentId)) {
+                capNoticed.add(agentId);
+                notice(agent.dmId, `${agent.name} was woken ${stats.sinceOwner >= WAKE_LIMITS.inARow ? `${WAKE_LIMITS.inARow} times` : "the most it can today"} without a reply from you, so automatic wake-ups have stopped. Write to it to continue.`);
+            }
             return false;
+        }
         if (d.delivery.trailingAgentRun(agent.dmId) >= LOOP_LIMITS["owner-dm"] - 1)
             return false;
         if (stats.lastAgentTainted)
@@ -332,6 +335,7 @@ export function createRouter(d) {
                 taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 0) + 1);
                 d.turns?.update(turnKey, { tainted: true }); // stored before the next tool call runs, so a kill now keeps it
             };
+            ctx.taint = taintNow; // D63: fetch_file of a file the owner didn't upload
             const endItem = (id, ok, reason) => {
                 if (id === undefined || !openItems.delete(id))
                     return;
@@ -359,7 +363,7 @@ export function createRouter(d) {
                     webNow: () => d.store.agent(agentId)?.web === true,
                     decide,
                     ...(handler ? {
-                        onToolCall: async (n, raw) => {
+                        onToolCall: async (n, raw, io) => {
                             const a = redactDeep(redactor, raw);
                             usedTools = true;
                             const dec = decide(n, a);
@@ -375,7 +379,7 @@ export function createRouter(d) {
                                 throw new Error("the daily action limit was reached; this turn is cancelled");
                             const id = startItem(n, a, undefined, argsHash);
                             try {
-                                const r = await handler(n, a);
+                                const r = await handler(n, a, io);
                                 endItem(id, true);
                                 return r;
                             }
@@ -477,9 +481,6 @@ export function createRouter(d) {
             d.memory.touch(agentId, conversationId, d.clock.now()); // "last looked at" moves only with the position, so a failed turn loses no 'meanwhile' lines
             const out = replyToPost(text, { asked, usedTools });
             // The turn's tool calls are tied to the reply it posted, so a client can show them under that message (L3).
-            // Idle wake rule 2: only a clean owner-DM reply can ask to be woken; a tainted turn's "still running" starts nothing.
-            if (out && kind === "owner-dm" && !ctx.tainted && !lateTaint && saysStillRunning(out))
-                stillRunning.set(agentId, d.clock.now().getTime() + WAKE_LIMITS.stillRunningDelayMs);
             if (out)
                 post(agentId, conversationId, out, ctx.tainted, agent, (seq) => { if (itemN > 0)
                     d.activity?.attachReply(turnKey, seq); }, false, threadSeq);
@@ -528,7 +529,7 @@ export function createRouter(d) {
         const why = failureReason(e);
         notice(conversationId, why ? `${agent.name} could not answer: ${why}` : `${agent.name} could not answer. Send the message again or try later.`, undefined, true);
     });
-    function post(agentId, conversationId, text, tainted, agent = d.store.agent(agentId), onSeq, direct = false, parentSeq) {
+    function post(agentId, conversationId, text, tainted, agent = d.store.agent(agentId), onSeq, direct = false, parentSeq, attachmentIds) {
         if (!agent || d.control?.paused() || held.has(agentId) || blocked(agentId) === "paused")
             return false;
         if (!d.delivery.members(conversationId).some((a) => a.id === agentId))
@@ -538,7 +539,7 @@ export function createRouter(d) {
             return false;
         }
         // A message written while handling tainted input is itself tainted, in this turn or any other turn of the agent (spec 04.5).
-        const r = d.store.append({ conversationId, senderId: agent.id, senderName: agent.name, senderRole: "agent", text, tainted: tainted || agentTainted(agentId), ...(parentSeq !== undefined ? { parentSeq } : {}) });
+        const r = d.store.append({ conversationId, senderId: agent.id, senderName: agent.name, senderRole: "agent", text, tainted: tainted || agentTainted(agentId), ...(parentSeq !== undefined ? { parentSeq } : {}), ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}) });
         if (r.status !== "created")
             return false;
         onSeq?.(r.message.seq);
@@ -562,8 +563,11 @@ export function createRouter(d) {
             }
         }
         if (m.senderRole === "owner" && kind === "owner-dm")
-            for (const x of d.delivery.members(conversationId))
+            for (const x of d.delivery.members(conversationId)) {
                 stillRunning.delete(x.id);
+                d.delivery.clearWake?.(x.id);
+                capNoticed.delete(x.id);
+            }
         const members = d.delivery.members(conversationId);
         // An agent-pair chat is a DM between two agents: the other one is always woken, @name or not. A message sent on purpose with
         // send_message asks it, and the first answer to that asks the sender back (so it can pass the answer on). Any other answer
@@ -627,10 +631,10 @@ export function createRouter(d) {
         workingIn,
         agentTainted,
         onMessage,
-        post(agentId, conversationId, text, tainted = false) {
+        post(agentId, conversationId, text, tainted = false, attachmentIds) {
             if (!d.delivery.members(conversationId).some((a) => a.id === agentId))
                 return false;
-            return post(agentId, conversationId, text, tainted, undefined, undefined, true);
+            return post(agentId, conversationId, text, tainted, undefined, undefined, true, undefined, attachmentIds);
         },
         idle: () => scheduler.idle(),
         pauseAll() {
@@ -735,6 +739,10 @@ export function createRouter(d) {
                     scheduler.wake(agentId, c.id, c.kind === "owner-dm");
             }
         },
+        stillWorking(agentId, minutes) { const at = d.clock.now().getTime() + minutes * 60_000; if (d.delivery.setWake)
+            d.delivery.setWake(agentId, at);
+        else
+            stillRunning.set(agentId, at); },
         tick() {
             const nowMs = d.clock.now().getTime();
             for (const [id, at] of [...stillRunning])
@@ -742,6 +750,17 @@ export function createRouter(d) {
                     stillRunning.delete(id);
                     tryWake(id, "still_running");
                 }
+            // Stored wakes survive a restart. One that came due more than a day late is dropped, and the DM says so.
+            for (const w of d.delivery.wakesDue?.(nowMs) ?? []) {
+                d.delivery.clearWake?.(w.agentId);
+                if (nowMs - w.dueAtMs > 24 * 3600_000) {
+                    const ag = d.store.agent(w.agentId);
+                    if (ag)
+                        notice(ag.dmId, `${ag.name} asked to be woken to check on its work, but the server was away for more than a day, so it was not woken. Write to it to continue.`);
+                    continue;
+                }
+                tryWake(w.agentId, "still_running");
+            }
             if (nowMs - lastWakeScan.at >= 60_000 && d.reminders) {
                 lastWakeScan.at = nowMs;
                 for (const a of d.store.agents()) {

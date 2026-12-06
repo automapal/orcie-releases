@@ -134,6 +134,10 @@ export interface AgentProfile {
     readonly role: string;
     readonly description: string;
     readonly instructions: string;
+    /** What the agent is good at, as the owner or HR wrote it (for example "TypeScript, code review"); "" for none. */
+    readonly skills?: string;
+    /** Background the agent starts with (people, projects, preferences), given to it as reference notes on every turn; "" for none. */
+    readonly startingMemory?: string;
 }
 /** Where the agent sits in the organisation, for the org chart (U3). Separate from the profile text the agent is given. */
 export interface AgentOrg {
@@ -155,6 +159,8 @@ export declare const PROFILE_LIMITS: {
     readonly role: 60;
     readonly description: 200;
     readonly instructions: 4000;
+    readonly skills: 300;
+    readonly startingMemory: 4000;
 };
 /** PATCH /api/agents/:id, owner only, CSRF. Closed body: only `profile`, with any of its three fields; a field left out is unchanged. */
 export interface UpdateAgentBody {
@@ -263,3 +269,47 @@ export type ProfileRefusal = {
  *                  next successful start, then back to stopped (QA): it is not a lasting state.
  */
 export type AgentBrowserStatus = "off" | "stopped" | "running" | "wrong_profile" | "start_failed" | "no_capacity";
+/**
+ * HR's proposed plan for a hire (the onboarding window, legacy parity). HR fills it with the propose_plan tool while it talks
+ * with the owner; the page puts it in the editable plan beside HR's chat. It hires nothing: the owner edits it and sends it to
+ * HR as today. Every field is optional plain text within HIRE_PLAN_LIMITS; `size` is one of the three presets.
+ */
+export interface HirePlan {
+    readonly name?: string;
+    readonly role?: string;
+    readonly purpose?: string;
+    readonly team?: string;
+    /** The name of the agent it reports to; "" or left out for the owner. */
+    readonly reportsTo?: string;
+    readonly size?: "small" | "standard" | "large";
+    readonly providerId?: string;
+    readonly model?: string;
+    readonly skills?: string;
+    readonly startingMemory?: string;
+    readonly notes?: string;
+}
+export declare const HIRE_PLAN_LIMITS: {
+    readonly name: 40;
+    readonly role: 60;
+    readonly purpose: 1000;
+    readonly team: 60;
+    readonly reportsTo: 40;
+    readonly providerId: 40;
+    readonly model: 80;
+    readonly skills: 300;
+    readonly startingMemory: 4000;
+    readonly notes: 1000;
+};
+export declare const HIRE_PLAN_SIZES: readonly ["small", "standard", "large"];
+/**
+ * GET /api/conversations/:id/hire-plan (owner): the latest plan HR proposed in its DM `:id`, or 404 when there is none (or the
+ * conversation isn't HR's DM). Also sent live as the owner-only `hire_plan` event. `tainted`: HR wrote it while handling
+ * untrusted input, so the page can say so. Kept in memory: a restart clears it.
+ */
+export interface HirePlanView {
+    readonly conversationId: string;
+    readonly agentId: string;
+    readonly plan: HirePlan;
+    readonly at: string;
+    readonly tainted: boolean;
+}

@@ -47,6 +47,13 @@ export interface ServerOptions {
     readonly sessionIdleMs?: number;
     readonly sessionMaxMs?: number;
     readonly publicMode?: boolean;
+    /**
+     * L2.5 public mode: the one DNS name the public listener answers to (for example app.automapal.com). With it, a second listener
+     * opens on `publicPort` (loopback only; a tunnel such as cloudflared points there and nowhere else). Which listener a request came
+     * in on decides how it is treated, never its peer address or headers: everything that arrives through a tunnel is from loopback.
+     */
+    readonly publicHost?: string;
+    readonly publicPort?: number;
     /** Owner 2FA is required even before enrolling (ORCIE_REQUIRE_2FA=1); public mode always requires it (spec 04 section 2). */
     readonly require2fa?: boolean;
     /** Where the server key file is (default: the platform's config folder); `serverKey` (base64) replaces the file. */
@@ -55,6 +62,7 @@ export interface ServerOptions {
     /** The repository folder, which the key file must stay out of. */
     readonly repoDir?: string;
     /** A header set by a trusted tunnel that carries the client address; read only when given (spec 04 section 2). */
+    /** The relay's client-address header, read only on the public listener (default CF-Connecting-IP); ignored on the local one. */
     readonly clientAddressHeader?: string;
     /** Optional pre-seed (ORCIE_OWNER_EMAIL): the first Google sign-in with this verified email binds to the owner (L2.2). */
     readonly ownerEmail?: string;
@@ -108,6 +116,8 @@ export interface ServerOptions {
 }
 export interface RunningServer {
     readonly url: string;
+    /** The public listener's loopback address (L2.5), when public mode is on: where the tunnel points. */
+    readonly publicListenUrl?: string;
     readonly store: Store;
     /** Test seam: link tokens that are still pending. */
     pendingSignInLinks(): number;

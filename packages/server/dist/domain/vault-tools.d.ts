@@ -8,12 +8,18 @@ export declare const VAULT_OFF = "the vault is not available on this Orcie yet";
 export declare const VAULT_TAINTED = "not available while handling untrusted input";
 export interface VaultTools {
     call(ctx: ToolContext, name: "vault_list" | "vault_get", args: unknown): string;
+    call(ctx: ToolContext, name: "vault_fill", args: unknown): Promise<string>;
+    call(ctx: ToolContext, name: "vault_list" | "vault_get" | "vault_fill", args: unknown): string | Promise<string>;
 }
+/** vault_fill's refusal codes (D67), the only thing the agent learns besides "filled". */
+export declare const FILL_CODES: readonly ["origin_mismatch", "form_mismatch", "no_field", "owner_holds", "no_site", "no_browser", "failed"];
 export declare function createVaultTools(o: {
     enabled: boolean;
     vault: () => VaultStore | undefined;
     audit: AuditLog;
     clock: Clock;
+    /** D67's own switch (VAULT_FILL_ENABLED). Absent: on (tests). Off: vault_fill is refused with "disabled" before anything is read. */
+    fillEnabled?: boolean;
     /**
      * Whether the agent's provider asks the server before every call it runs itself (Claude's PreToolUse hook, the fake provider).
      * A provider that does not (Codex decides its exec in the container) could not be held to the egress rules: no vault for it.
@@ -22,4 +28,11 @@ export declare function createVaultTools(o: {
     serverDecides?: (agentId: string) => boolean;
     /** Called after a successful get, before the secret is returned: the D37 egress rules start here. */
     onGet?: (ctx: ToolContext, held: Held) => void;
+    /** D67: the agent's browser sidecar puts a login into its open page (`fill` control command); undefined: no browser. */
+    fill?: (agentId: string, cmd: {
+        cmd: "fill";
+        origin: string;
+        account: string;
+        secret: string;
+    }) => Promise<Record<string, unknown> | undefined>;
 }): VaultTools;

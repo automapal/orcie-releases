@@ -7,6 +7,11 @@ export const AGENT_MODELS = ["sonnet", "opus", "haiku"];
 /** Web access wants this much memory; below it a change gets a warning. */
 export const WEB_MEMORY_MB = 4096;
 export const ORG_LIMITS = { team: 60, responsibilities: 1000 };
-export const PROFILE_LIMITS = { role: 60, description: 200, instructions: 4000 };
+export const PROFILE_LIMITS = { role: 60, description: 200, instructions: 4000, skills: 300, startingMemory: 4000 };
 export const AGENT_NAME_PATTERN = /^[A-Za-z0-9 _-]{1,40}$/;
 export const ROOM_TITLE_MAX = 60;
+export const HIRE_PLAN_LIMITS = {
+    name: 40, role: PROFILE_LIMITS.role, purpose: ORG_LIMITS.responsibilities, team: ORG_LIMITS.team, reportsTo: 40,
+    providerId: 40, model: 80, skills: PROFILE_LIMITS.skills, startingMemory: PROFILE_LIMITS.startingMemory, notes: 1000,
+};
+export const HIRE_PLAN_SIZES = ["small", "standard", "large"];

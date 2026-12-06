@@ -13,7 +13,8 @@ import { isBrowserTool } from "./activity.js";
 /** Provider-native tools allowed after a get (anything else native is refused: default deny). */
 const NATIVE_SAFE = new Set(["Read", "Glob", "Grep", "LS", "TodoWrite"]);
 /** Platform tools refused after a get. Every other platform tool is allowed (they never write outside the platform). */
-const PLATFORM_REFUSED = new Set(["remember", "exec"]);
+// share_file (D63): a file is not redacted the way a message is, so after vault_get it is refused outright (its secret check also applies).
+const PLATFORM_REFUSED = new Set(["remember", "exec", "share_file"]);
 const PLATFORM_PREFIX = "mcp__orcie__";
 /** The host of an https URL, lower case, or undefined. Anything else (http, user-info, garbage) has none. */
 export function httpsHost(v) {

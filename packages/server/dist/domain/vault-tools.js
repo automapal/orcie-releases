@@ -4,6 +4,8 @@ export const VAULT_TOOLS = new Set(["vault_list", "vault_get"]);
 export const VAULT_NOT_GRANTED = "no vault entry with that name is granted to you";
 export const VAULT_OFF = "the vault is not available on this Orcie yet";
 export const VAULT_TAINTED = "not available while handling untrusted input";
+/** vault_fill's refusal codes (D67), the only thing the agent learns besides "filled". */
+export const FILL_CODES = ["origin_mismatch", "form_mismatch", "no_field", "owner_holds", "no_site", "no_browser", "failed"];
 export function createVaultTools(o) {
     const record = (ctx, kind, detail) => o.audit.record({ kind, agentId: ctx.agentId, conversationId: ctx.conversationId, detail }, o.clock.now());
     const args0 = (v, keys) => {
@@ -11,12 +13,60 @@ export function createVaultTools(o) {
             throw new Error("bad arguments");
         return v;
     };
+    /**
+     * D67: the secret goes from here to the agent's browser sidecar and never into the turn, so this works in a tainted turn and
+     * for any provider. The sidecar fills only a page whose origin is the entry's own, into a form that submits there too.
+     */
+    const fillCall = async (ctx, args) => {
+        const v = o.vault();
+        if (!v) {
+            record(ctx, "vault.off", "vault_fill: vault closed");
+            throw new Error(VAULT_OFF);
+        }
+        const a = args0(args, ["service"]);
+        const e = typeof a["service"] === "string" ? v.grantedEntry(ctx.agentId, a["service"]) : undefined;
+        if (!e || e.short) {
+            record(ctx, "vault.fill", "refused not_granted");
+            throw new Error(VAULT_NOT_GRANTED);
+        }
+        let origin = "";
+        try {
+            const u = new URL(e.url ?? "");
+            if (u.protocol === "https:" || u.protocol === "http:")
+                origin = u.origin;
+        }
+        catch { /* none */ }
+        const done = (result) => record(ctx, "vault.fill", `${e.id} ${e.service} ${origin || "-"} ${result}`); // never the value
+        if (!origin) {
+            done("no_site");
+            throw new Error("no_site: this entry has no sign-in site saved; ask the owner to add it");
+        }
+        if (!o.fill) {
+            done("no_browser");
+            throw new Error("no_browser: you have no browser");
+        }
+        const r = await o.fill(ctx.agentId, { cmd: "fill", origin, account: e.account, secret: v.secretFor(e.id) }).catch(() => undefined);
+        if (r && r["filled"] === true) {
+            done("filled");
+            return JSON.stringify({ filled: true, password: r["password"] === true, account: r["account"] === true });
+        }
+        const code = typeof r?.["error"] === "string" && FILL_CODES.includes(r["error"]) ? r["error"] : r ? "failed" : "no_browser";
+        done(code);
+        throw new Error(code);
+    };
     return {
-        call(ctx, name, args) {
+        call: ((ctx, name, args) => {
             // The flag first: while it is off, nothing below runs, so grants and entries are never even looked at.
             if (!o.enabled) {
                 record(ctx, "vault.off", name);
                 throw new Error(VAULT_OFF);
+            }
+            if (name === "vault_fill") {
+                if (o.fillEnabled === false) {
+                    record(ctx, "vault.fill", "disabled");
+                    return Promise.reject(new Error("disabled"));
+                }
+                return fillCall(ctx, args);
             }
             // The gate (GATED) refuses a tainted call first and audits it tool.refused; this is the same refusal if the gate is ever bypassed.
             if (ctx.tainted) {
@@ -51,6 +101,6 @@ export function createVaultTools(o) {
             o.onGet?.(ctx, { service: e.service, secret: out.secret, host: e.url ? httpsHost(e.url) : undefined }); // before the secret leaves
             record(ctx, "vault.get", `${e.id} ${e.service}`); // never the value
             return JSON.stringify(out);
-        },
+        }),
     };
 }

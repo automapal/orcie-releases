@@ -13,6 +13,9 @@ export interface Settings {
     readonly dockerNamespace?: string;
     /** P1: the Codex agent image, once setup has built it. Only then does the server offer OpenAI (ORCIE_CODEX_IMAGE). */
     readonly codexImage?: string;
+    /** L2.5: the public name (`orcie public on`) and the loopback port its tunnel points at. Both or neither. */
+    readonly publicHost?: string;
+    readonly publicPort?: number;
 }
 export interface Deps {
     /** The checkout this stack runs from; the server always starts from here, whatever the shell's folder is. */
@@ -148,3 +151,10 @@ export declare function uninstall(d: Deps, o?: {
     keyPath?: string;
 }): Promise<number>;
 export declare function providerCommand(d: Deps, args: readonly string[]): Promise<number>;
+/** The same rule as the server's: one lower-case DNS name with a dot; never an IP literal or a loopback name. */
+export declare const PUBLIC_HOST_PATTERN: RegExp;
+/**
+ * `orcie public on <host> [--port=N] | off | status | link`. On: the server opens a second, loopback-only listener for a tunnel
+ * (cloudflared) to point at, answering only to <host>, with two-step sign-in required. Takes effect at the next `orcie restart`.
+ */
+export declare function publicCommand(d: Deps, args: readonly string[]): Promise<number>;

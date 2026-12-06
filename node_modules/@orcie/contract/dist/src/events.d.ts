@@ -1,7 +1,7 @@
 import type { ThreadSummary } from "./conversations.js";
 import type { RequestView } from "./requests.js";
 import type { BrowserState } from "./browser.js";
-import type { AgentBrowserStatus } from "./agents.js";
+import type { AgentBrowserStatus, HirePlanView } from "./agents.js";
 import type { UploadResponse } from "./index.js";
 export interface MessageView {
     readonly conversationId: string;
@@ -143,6 +143,11 @@ export type StreamEvent =
     readonly type: "browser";
     readonly agentId: string;
     readonly state: BrowserState;
+})
+/** HR proposed a plan in its DM (propose_plan); the onboarding window fills its fields from it. Owner only. */
+ | (Base & {
+    readonly type: "hire_plan";
+    readonly plan: HirePlanView;
 })
 /** The session was revoked or the person disabled; the server closes the stream next. */
  | (Base & {

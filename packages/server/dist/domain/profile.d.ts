@@ -1,7 +1,7 @@
 import { type AgentOrg, type AgentProfile } from "@orcie/contract";
 import type { Parsed } from "./messages.js";
 export declare const EMPTY_PROFILE: AgentProfile;
-/** A closed object with any of the three fields, each a string within PROFILE_LIMITS (counted in characters). */
+/** A closed object with any of the profile fields, each a string within PROFILE_LIMITS (counted in characters). */
 export declare function parseProfile(raw: unknown): Parsed<Partial<AgentProfile>>;
 /**
  * One field made safe to quote: control, line and paragraph separators, and format characters (zero-width, bidi) go; line
@@ -20,6 +20,8 @@ export declare function profileFrame(agentName: string, p: AgentProfile, org?: P
  * Platform guidance for an agent with its own browser (agent-browser B2), appended to its system instructions. Adapted from
  * the legacy harness's browser note (harness/entrypoint.sh), under D38.
  */
+/** How an agent signs in with a vault login: vault_fill first while D67 is on, otherwise vault_get before any browser step (cea4ef5). */
+export declare const VAULT_SIGNIN_LINES: (fill: boolean) => string[];
 export declare const BROWSER_NOTE: string;
 /** Short stable hash of the framed text; a provider session made under another hash is not resumed. */
 export declare const frameHash: (frame: string) => string;

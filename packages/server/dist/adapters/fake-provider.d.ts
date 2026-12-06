@@ -49,6 +49,9 @@ export declare class FakeProvider implements AiProvider {
     reset(): void;
     /** What a scripted "model not found" moves an agent to (P0b). */
     readonly defaultModel = "fake-default";
+    /** The models the "account" offers (per-account model list); undefined: unknown. */
+    account: readonly string[] | undefined;
+    accountModels(): Promise<readonly string[] | undefined>;
     constructor(id?: string);
     signIn(): Promise<void>;
     checkLogin(): Promise<LoginState>;

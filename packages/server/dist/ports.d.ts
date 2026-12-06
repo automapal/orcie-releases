@@ -155,6 +155,13 @@ export interface Store {
     deleteFile(id: string): void;
     /** Bytes of every stored file (the instance quota). */
     fileBytes(): number;
+    /** D63: who posted the message a file is attached to, and whether it was tainted; undefined while unattached (an owner upload). */
+    fileOrigin?(id: string): {
+        senderRole: "owner" | "member" | "agent" | "system";
+        tainted: boolean;
+    } | undefined;
+    /** D63: bytes of all files agents shared (FILE_LIMITS.agentTotalBytes). */
+    agentFileBytes?(): number;
     markRead(conversationId: string): void;
     /** Events with an id above `after`, oldest first. */
     eventsAfter(after: number, limit: number): Array<{
@@ -167,7 +174,7 @@ export interface Store {
     /** Puts a platform event (typing, agent status, activity) on the stream, with the next event id. */
     /** Sends a live-only event: it gets the next event id but is not stored, so it is never replayed after Last-Event-ID. */
     publishEvent(event: {
-        type: "typing" | "agent" | "conversation" | "activity" | "pause" | "browser" | "request";
+        type: "typing" | "agent" | "conversation" | "activity" | "pause" | "browser" | "request" | "hire_plan";
         [k: string]: unknown;
     }): void;
     close(): void;
@@ -295,7 +302,19 @@ export type TurnEvent = {
     outputTokens: number;
 };
 /** Runs one tool call an agent made during a turn, in the context of that turn. Throws to refuse; the message reaches the agent. */
-export type ToolHandler = (name: string, args: unknown) => Promise<string>;
+/**
+ * D63: moves file bytes between the server and the agent's container, host to container only (the container has no route to
+ * the server). `push` writes a fetched file into the agent's /data/files and returns its path there; `pull` opens a file of the
+ * agent's own storage for share_file, at most `maxBytes` (the agent service refuses anything that isn't a regular file under /data).
+ */
+export interface FileIO {
+    push(id: string, name: string, bytes: Buffer): Promise<string>;
+    pull(path: string, maxBytes: number): Promise<{
+        name: string;
+        body: import("node:stream").Readable;
+    }>;
+}
+export type ToolHandler = (name: string, args: unknown, io?: FileIO) => Promise<string>;
 /** What a tool call runs in: who and where are fixed by the turn; taint is decided by the server from what the turn was given (D30). */
 export interface ToolContext {
     readonly agentId: string;
@@ -309,6 +328,8 @@ export interface ToolContext {
     ownerOnly?: boolean;
     /** The running turn's own key (set by the router): a vault get holds its secret against this turn (D37). */
     turnKey?: string;
+    /** D63: taints the rest of the turn (set by the router), as a web call does: fetch_file of a file the owner didn't upload. */
+    taint?: () => void;
 }
 /** The server's decision on one tool call (contract ToolDecision; D37 rule 1). */
 export interface ToolDecisionResult {
@@ -326,6 +347,8 @@ export interface AiProvider {
     /** Interactive sign-in, run by setup and the provider commands. */
     signIn(): Promise<void>;
     checkLogin(): Promise<LoginState>;
+    /** The models the signed-in account offers, if the provider can tell (OpenAI: the ChatGPT account's Codex list); undefined if unknown. */
+    accountModels?(): Promise<readonly string[] | undefined>;
     /** `system` is the framed profile, appended to the agent's system instructions on every call, resumed ones included. `signal` is Stop: when it fires, the provider ends the turn at once (closes its request, so the CLI is killed). */
     runTurn(input: {
         agentId: string;
@@ -364,6 +387,8 @@ export interface ProviderRegistry {
     remove(providerId: string): void;
     /** The provider's default model: PROVIDERS' first, else the registered provider's own; undefined when it has none. */
     defaultModel(providerId: string): string | undefined;
+    /** The models offered for the provider now: PROVIDERS' list narrowed to the account's (offeredModels); [] for one without a list. */
+    models(providerId: string): Promise<readonly string[]>;
 }
 /** Session table keyed by (workspace, agent, conversation); never shared across conversations (D22). */
 export interface SessionStore {
@@ -609,6 +634,13 @@ export interface DeliveryStore {
     /** System notices posted after the last message that isn't one (newest first), at most 50. */
     noticesSinceLastPost?(conversationId: string): string[];
     /** Idle wake: wake lines (sender "wake") since the last owner message and since `dayStart`, the time of the last message, and whether the last agent message was tainted. */
+    /** Pending still_working wakes, kept in the database so a restart does not lose them. */
+    setWake?(agentId: string, dueAtMs: number): void;
+    clearWake?(agentId: string): void;
+    wakesDue?(nowMs: number): Array<{
+        agentId: string;
+        dueAtMs: number;
+    }>;
     wakeStats?(conversationId: string, agentId: string, dayStart: string): {
         sinceOwner: number;
         today: number;

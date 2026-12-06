@@ -54,6 +54,8 @@ export const M1_ROUTES = [
     { method: "POST", pattern: "/api/conversations/:id/messages", access: "member" },
     /** Parent and its replies. No grant on the conversation means 404, same as the conversation. */
     { method: "GET", pattern: "/api/conversations/:id/threads/:seq", access: "viewer" },
+    /** The latest plan HR proposed in its DM (agents.ts HirePlanView), 404 when none. */
+    { method: "GET", pattern: "/api/conversations/:id/hire-plan", access: "owner" },
     { method: "GET", pattern: "/api/search", access: "viewer" },
     { method: "GET", pattern: "/api/providers", access: "owner" },
     /** P1: save or delete a provider's API key (providers.ts). Never returns the key. */
@@ -80,6 +82,12 @@ export const M1_ROUTES = [
     { method: "GET", pattern: "/api/promises", access: "owner" },
     /** Autonomy and Pause all (U8, spec 06). */
     { method: "PUT", pattern: "/api/agents/:id/autonomy", access: "owner" },
+    /** The task queue (spec 06.3, tasks.ts): owner only, 2FA session; a member gets the same 404 as an unknown route. */
+    { method: "GET", pattern: "/api/tasks", access: "owner" },
+    { method: "POST", pattern: "/api/tasks", access: "owner" },
+    { method: "POST", pattern: "/api/tasks/:id/cancel", access: "owner" },
+    { method: "POST", pattern: "/api/tasks/:id/approve", access: "owner" },
+    { method: "POST", pattern: "/api/tasks/:id/retry", access: "owner" },
     /** Per-agent CPU and memory after hire (D33). */
     { method: "PUT", pattern: "/api/agents/:id/resources", access: "owner" },
     { method: "GET", pattern: "/api/resources", access: "owner" },

@@ -25,6 +25,7 @@ export function openFileDisk(dataDir) {
                 let headLen = 0;
                 let size = 0;
                 let settled = false;
+                let ended = false;
                 const fail = (code) => {
                     if (settled)
                         return;
@@ -57,13 +58,16 @@ export function openFileDisk(dataDir) {
                     }
                 });
                 body.on("end", () => {
+                    ended = true;
                     if (settled)
                         return;
                     out.end(() => { if (settled)
                         return; settled = true; done({ ok: true, tmp, size, head: Buffer.concat(head) }); });
                 });
                 body.on("error", () => fail("aborted"));
-                body.on("close", () => { if (!settled && !body.complete)
+                // Closed before its end: cut off. A request says so with `complete`; any other stream (D63: a file pulled from an agent's
+                // container) by never having ended.
+                body.on("close", () => { if (!settled && !ended && !body.complete)
                     fail("aborted"); });
                 out.on("error", () => fail("aborted"));
             });

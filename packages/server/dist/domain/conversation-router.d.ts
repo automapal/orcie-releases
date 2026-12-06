@@ -12,11 +12,8 @@ export declare const EXTERNAL_PROVIDER = "external";
 export declare const WAKE_LIMITS: {
     readonly inARow: 3;
     readonly perDay: 48;
-    readonly stillRunningDelayMs: number;
     readonly quietMs: number;
 };
-/** An agent's reply says its work is still going on, as the platform's own follow-up checks for. */
-export declare function saysStillRunning(text: string): boolean;
 export declare const LOOP_LIMITS: {
     readonly room: 12;
     readonly "agent-pair": 10;
@@ -83,7 +80,8 @@ export interface Router {
         addressable?: readonly string[];
     }): void;
     /** An agent posts into a conversation it takes part in (the send tool). */
-    post(agentId: string, conversationId: string, text: string, tainted?: boolean): boolean;
+    /** D63: `attachmentIds` are files the agent shared (share_file), stored for this conversation and not yet attached. */
+    post(agentId: string, conversationId: string, text: string, tainted?: boolean, attachmentIds?: readonly string[]): boolean;
     idle(): Promise<void>;
     /**
      * Stop (spec 01.9): cancels the agent's running turns and clears its queued ones. Nothing from a cancelled turn is posted, and its
@@ -123,6 +121,8 @@ export interface Router {
     wakeAgent(agentId: string): void;
     /** Wakes agents a limit stopped once the limit no longer applies (a new UTC day). Call on a timer. */
     tick(): void;
+    /** Idle wake: the agent asked (still_working) to be woken in `minutes`; the caller has checked the turn is clean and in the owner DM. */
+    stillWorking(agentId: string, minutes: number): void;
     /** External agents (spec 07.5): the remote client says it is working in a conversation, or stopped. */
     externalWorking(agentId: string, conversationId: string, on: boolean): void;
     /** What stops the agent now: its own pause, or a daily limit (every agent, D42). */

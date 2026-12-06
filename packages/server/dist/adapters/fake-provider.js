@@ -28,6 +28,9 @@ export class FakeProvider {
     reset() { this.turns.length = 0; this.scripted = []; this.release(); this.login = "ok"; }
     /** What a scripted "model not found" moves an agent to (P0b). */
     defaultModel = "fake-default";
+    /** The models the "account" offers (per-account model list); undefined: unknown. */
+    account;
+    async accountModels() { return this.account; }
     constructor(id = "fake") {
         this.id = id;
     }

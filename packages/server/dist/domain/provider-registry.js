@@ -1,4 +1,5 @@
-import { defaultModel } from "@orcie/contract";
+import { defaultModel, PROVIDERS } from "@orcie/contract";
+import { offeredModels } from "./provider-models.js";
 export function createProviderRegistry() {
     const providers = new Map();
     return {
@@ -10,6 +11,11 @@ export function createProviderRegistry() {
         ids: () => [...providers.keys()].sort(),
         remove: (id) => void providers.delete(id),
         defaultModel: (id) => defaultModel(id) ?? providers.get(id)?.defaultModel,
+        async models(id) {
+            const builtIn = PROVIDERS[id]?.models ?? [];
+            const account = await providers.get(id)?.accountModels?.().catch(() => undefined);
+            return offeredModels(builtIn, account);
+        },
         async resolve(id) {
             const provider = providers.get(id);
             if (!provider)
