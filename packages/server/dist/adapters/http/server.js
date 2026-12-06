@@ -1505,7 +1505,8 @@ export async function startServer(opts) {
                         }
                         if (!r.ok)
                             return fail(`cloud: ${r.reason}`);
-                        claims = r.value;
+                        // Kept apart from a direct Google sub in the same column (QA on C0): a cloud sub is pairwise per instance.
+                        claims = { ...r.value, sub: `cloud:${r.value.sub}` };
                     }
                     else {
                         const client = googleClient();

@@ -35,6 +35,9 @@ export interface CloudSignIn {
         reason: "cloud_unreachable" | "refused";
     }>;
 }
+/** What the instance key signs is labelled, so a signature for one purpose is never valid for another (QA on C0). */
+export declare const SIGN_REGISTER = "orcie-c0-register\n";
+export declare const SIGN_EXCHANGE = "orcie-c0-exchange\n";
 export declare function createCloudSignIn(o: {
     store: CloudStore;
     /** The cloud's root key, pinned in the release (never fetched). */

@@ -30,6 +30,9 @@ async function capped(r) {
     }
     return Buffer.concat(parts).toString("utf8");
 }
+/** What the instance key signs is labelled, so a signature for one purpose is never valid for another (QA on C0). */
+export const SIGN_REGISTER = "orcie-c0-register\n";
+export const SIGN_EXCHANGE = "orcie-c0-exchange\n";
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/; // 32 bytes, base64url
 export function createCloudSignIn(o) {
@@ -135,7 +138,7 @@ export function createCloudSignIn(o) {
             }
             if (typeof requestId !== "string" || !REQUEST_ID.test(requestId) || typeof challenge !== "string" || !CHALLENGE.test(challenge) || !approveUrl || approveUrl.origin !== new URL(base).origin)
                 return { ok: false, reason: "refused" };
-            const signature = sign(null, Buffer.from(challenge), o.instanceKey).toString("base64url");
+            const signature = sign(null, Buffer.from(SIGN_REGISTER + challenge), o.instanceKey).toString("base64url");
             return {
                 ok: true, approveUrl: approveUrl.toString(),
                 async finish() {
@@ -170,7 +173,7 @@ export function createCloudSignIn(o) {
             try {
                 const r = await doFetch(`${base}/api/v1/signin/exchange`, {
                     method: "POST", redirect: "manual", signal: AbortSignal.timeout(15_000),
-                    headers: { "content-type": "application/json", "orcie-instance-signature": sign(null, Buffer.from(body), o.instanceKey).toString("base64url") },
+                    headers: { "content-type": "application/json", "orcie-instance-signature": sign(null, Buffer.from(SIGN_EXCHANGE + body), o.instanceKey).toString("base64url") },
                     body,
                 });
                 if (r.status !== 200) {
