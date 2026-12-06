@@ -407,7 +407,18 @@ export interface ContainerSpec {
         readonly image: string;
         readonly storageDir: string;
         readonly seccompProfile: string;
+        readonly disk?: DiskLimit;
     };
+    /**
+     * The size limit on /data: a sparse ext4 image in `dir` (`<dataDir>/disks`), mounted instead of storageDir. storageDir's files
+     * are copied in once when the disk is made, and the folder is kept. Absent: storageDir is bind-mounted, with no limit.
+     */
+    readonly disk?: DiskLimit;
+}
+/** A size-limited disk: its image folder (`<dataDir>/disks`) and its size in GB. */
+export interface DiskLimit {
+    readonly dir: string;
+    readonly gb: number;
 }
 export type ContainerState = "running" | "stopped" | "missing";
 export interface ContainerInfo {
@@ -428,6 +439,7 @@ export interface BrowserStartSpec {
     readonly seccompProfile: string;
     readonly user?: string;
     readonly cpus: number;
+    readonly disk?: DiskLimit;
 }
 /** Why an agent's browser stayed off at its start, and what happened to the sidecar (fixed words; D58(d)). */
 export interface BrowserOff {
@@ -449,6 +461,13 @@ export interface ContainerRuntime {
     stop(agentId: string): Promise<void>;
     /** Removes the container only; storage stays. */
     remove(agentId: string): Promise<void>;
+    /** The disk limit: detaches the agent's disks (after its containers are gone); the image files stay. */
+    releaseDisks?(agentId: string, dir: string, images: {
+        data: string;
+        browser?: string;
+    }): Promise<void>;
+    /** Lay-off: packs the agent's data disk into outDir/name in an unprivileged container; false when it has no disk. */
+    archiveDisk?(agentId: string, dir: string, outDir: string, name: string, user: string, image: string): Promise<boolean>;
     /** Stops every container of this workspace (for `down`); returns how many were stopped. Storage stays. */
     stopAll(): Promise<number>;
     /**

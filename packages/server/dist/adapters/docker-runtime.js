@@ -1,10 +1,11 @@
 import { realpathSync } from "node:fs";
 import { execFile, spawn as nodeSpawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isValidId } from "@orcie/contract";
+import { createDisks } from "./agent-disks.js";
 // Every container we start gets a capped json-file log (QA, 2026-12-05): Docker keeps all output by default, so
 // an agent stuck in a noisy loop would fill the host disk. 3 files of 10 MB at most per container.
 export const LOG_LIMIT = ["--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"];
@@ -36,6 +37,8 @@ export const WORKSPACE_LABEL = "com.automapal.orcie.workspace";
 export const containerName = (workspaceId, agentId) => `automapal-orcie-${workspaceId}-${agentId}`.toLowerCase();
 /** Set on an agent container that has its browser socket mounted, so turning the browser on or off recreates it. */
 export const BROWSER_LABEL = "com.automapal.orcie.browser";
+/** The disk limit a container was made with ("none", or its size in GB): a change recreates it. */
+export const DISK_LABEL = "com.automapal.orcie.disk";
 /**
  * What the container was made from (lead, after D46): HMAC-SHA256 over the image id and the sorted name=value pairs of its
  * environment, keyed with a secret the server keeps in its data folder and never gives to a container. A container with no
@@ -119,6 +122,13 @@ export function createDockerRuntime(opts) {
         return containerName(opts.workspaceId, agentId);
     };
     const label = `${WORKSPACE_LABEL}=${opts.workspaceId}`;
+    const disks = createDisks({ exec, workspaceId: opts.workspaceId, containerName: nameOf, label, ...(opts.onDisk ? { onEvent: opts.onDisk } : {}), ...(opts.agentKnown ? { known: opts.agentKnown } : {}) });
+    /**
+     * A disk-backed container is never restarted by the engine on its own (`--restart no`, QA): after an engine restart its
+     * volume may name a loop device another disk now holds, so only ensure starts it, after the device check.
+     */
+    const restartFor = (disk) => ["--restart", disk ? "no" : "unless-stopped"];
+    const diskWant = (d) => (d ? String(d.gb) : "none");
     /** Readiness waits in progress, by agent: removing or stopping the agent ends its wait at once. */
     const waits = new Map();
     const endWait = (agentId) => { waits.get(agentId)?.abort(); waits.delete(agentId); };
@@ -313,7 +323,8 @@ export function createDockerRuntime(opts) {
             throw new Error("browser image not found; run setup again to build it");
         // A running sidecar is reused only if it is under its profile (D58(d)); one from before the profile, or one an engine
         // started unconfined, is recreated below and read again.
-        if (l.kind === "ours" && l.j.State?.Running === true && l.j.Image === want.stdout.trim() && await sidecarConfined(l.j))
+        const sameDisk = (l.kind === "ours" ? l.j.Config?.Labels?.[DISK_LABEL] ?? "none" : "") === diskWant(b.disk);
+        if (l.kind === "ours" && l.j.State?.Running === true && l.j.Image === want.stdout.trim() && sameDisk && await sidecarConfined(l.j))
             return;
         if (l.kind === "ours") {
             forget(l.j.Id);
@@ -333,15 +344,19 @@ export function createDockerRuntime(opts) {
         await ensureEgress(b.image, user, net);
         if ((await exec(["volume", "inspect", vol])).code !== 0)
             await must(["volume", "create", "--label", label, vol]);
+        // The disk limit: the profile lives on its own size-limited disk (web pages write to it), copied from its folder once.
+        const profileMount = b.disk
+            ? `type=volume,src=${await disks.ensure({ agentId: spec.agentId, kind: "browser", dir: b.disk.dir, gb: b.disk.gb, user, image: b.image, migrateFrom: b.storageDir })},dst=/browser`
+            : `type=bind,src=${b.storageDir},dst=/browser`;
         await must([
-            "run", "--detach", "--init", ...LOG_LIMIT, "--name", sc, "--label", label, "--label", `${BROWSER_LABEL}=sidecar`, "--network", net,
+            "run", "--detach", "--init", ...LOG_LIMIT, "--name", sc, "--label", label, "--label", `${BROWSER_LABEL}=sidecar`, "--label", `${DISK_LABEL}=${diskWant(b.disk)}`, "--network", net,
             "--env", `ORCIE_EGRESS=${EGRESS_ALIAS}:3128`,
             "--user", user, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--security-opt", `seccomp=${b.seccompProfile}`,
             "--security-opt", `apparmor=${BROWSER_APPARMOR}`,
             "--cpus", cpus, "--memory", "2048m", "--memory-swap", "2048m", "--pids-limit", String(BROWSER_PIDS_LIMIT),
             "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--shm-size", "1g",
-            "--mount", `type=volume,src=${vol},dst=/sock`, "--mount", `type=bind,src=${b.storageDir},dst=/browser`,
-            "--restart", "unless-stopped",
+            "--mount", `type=volume,src=${vol},dst=/sock`, "--mount", profileMount,
+            ...restartFor(b.disk),
             "--", b.image,
         ]);
         // D58(d): fail closed. The image's entrypoint refuses to start Chromium unless it reads its own profile (the first layer);
@@ -543,10 +558,16 @@ export function createDockerRuntime(opts) {
                 const withBrowser = spec.browser !== undefined;
                 const envHmac = envLabel(envKey, wantId, spec.env);
                 const sameEnv = l.kind === "ours" && l.j.Config?.Labels?.[ENV_LABEL] === envHmac;
-                if (current.state === "running" && current.imageId === wantId && hadBrowser === withBrowser && sameEnv)
+                const sameDisk = l.kind === "ours" && (l.j.Config?.Labels?.[DISK_LABEL] ?? "none") === diskWant(spec.disk);
+                if (current.state === "running" && current.imageId === wantId && hadBrowser === withBrowser && sameEnv && sameDisk)
                     return browserOff ? { ...current, browserOff } : current;
                 if (current.state !== "missing")
                     await must(["rm", "--force", name]);
+                // The disk limit: made, checked and attached (or grown) only once the old container is gone, so the agent can't write
+                // while its files are copied in. The copy is from storageDir, once, read-only; the folder is kept.
+                const dataMount = spec.disk
+                    ? `type=volume,src=${await disks.ensure({ agentId: spec.agentId, kind: "data", dir: spec.disk.dir, gb: spec.disk.gb, user, image: spec.image, migrateFrom: spec.storageDir })},dst=/data`
+                    : `type=bind,src=${spec.storageDir},dst=/data`;
                 const runId = randomBytes(16).toString("hex");
                 // Secrets go through a private env file, never argv (visible in process lists).
                 const dir = mkdtempSync(join(tmpdir(), "orcie-env-"));
@@ -558,16 +579,16 @@ export function createDockerRuntime(opts) {
                     await must([
                         // --init (D39 rule 3): the agent service is the main process under Docker's init; if it dies the container ends, and the
                         // service's end-of-turn sweep only runs under that init.
-                        "run", "--detach", "--init", ...LOG_LIMIT, "--name", name, "--label", label, "--label", `${ENV_LABEL}=${envHmac}`, "--env-file", envFile,
+                        "run", "--detach", "--init", ...LOG_LIMIT, "--name", name, "--label", label, "--label", `${ENV_LABEL}=${envHmac}`, "--label", `${DISK_LABEL}=${diskWant(spec.disk)}`, "--env-file", envFile,
                         "--user", user, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                         "--cpus", cpus, "--memory", `${mem}m`, "--memory-swap", `${mem}m`, "--pids-limit", String(PIDS_LIMIT),
                         // The root filesystem is read-only; scratch space is a size-limited tmpfs, and /data (the agent's storage) is the only other writable place.
                         "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m",
                         "--publish", `127.0.0.1::${port}`,
-                        "--mount", `type=bind,src=${spec.storageDir},dst=/data`,
+                        "--mount", dataMount,
                         // The browser sidecar's MCP socket, and nothing else of the browser's (never its profile or downloads).
                         ...(withBrowser ? ["--label", `${BROWSER_LABEL}=1`, "--mount", `type=volume,src=${nameOf(spec.agentId)}-browser-sock,dst=/browser-sock`] : []),
-                        "--restart", "unless-stopped",
+                        ...restartFor(spec.disk),
                         "--", spec.image,
                     ]);
                 }
@@ -641,6 +662,17 @@ export function createDockerRuntime(opts) {
             });
         },
         async stopBrowser(agentId) { await removeSidecarOnly(agentId); },
+        async releaseDisks(agentId, dir, images) {
+            await disks.release(agentId, "data", dir, images.data);
+            if (images.browser)
+                await disks.release(agentId, "browser", dir, images.browser);
+        },
+        async archiveDisk(agentId, dir, outDir, name, user, image) {
+            if (!existsSync(disks.file(agentId, "data", dir)))
+                return false;
+            await disks.archive(agentId, "data", outDir, name, user, image);
+            return true;
+        },
         async startBrowser(b) {
             const user = b.user ?? "1000:1000";
             if (!USER_SPEC.test(user))
@@ -648,7 +680,7 @@ export function createDockerRuntime(opts) {
             if (user.split(":").some((n) => Number(n) === 0))
                 throw new Error("containers must not run as root (uid or gid 0)");
             await ensureSocketVolume(b.agentId);
-            await ensureBrowser({ agentId: b.agentId, browser: { image: b.image, storageDir: b.storageDir, seccompProfile: b.seccompProfile } }, user, num(b.cpus, "cpus"));
+            await ensureBrowser({ agentId: b.agentId, browser: { image: b.image, storageDir: b.storageDir, seccompProfile: b.seccompProfile, ...(b.disk ? { disk: b.disk } : {}) } }, user, num(b.cpus, "cpus"));
         },
         async removeBrowser(agentId) { await removeSidecarOnly(agentId); },
         async inspectBrowser(agentId) {

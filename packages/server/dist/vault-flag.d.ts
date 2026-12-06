@@ -1,1 +1,1 @@
-export declare const VAULT_ENABLED = false;
+export declare const VAULT_ENABLED = true;

@@ -8,6 +8,8 @@ import { join } from "node:path";
  * No provider credential enters any container (D46): the env is the agent's own token and the service port, nothing else.
  */
 export function createAgentContainers(opts) {
+    const disksDir = join(opts.dataDir, "disks");
+    const diskOf = (gb) => (opts.disks ? { disk: { dir: disksDir, gb } } : {});
     const current = new Set(); // images already found to match this build; a rebuild means a server restart (up)
     const requireBuild = async (image) => {
         if (!opts.build || current.has(image) || !opts.runtime.imageLabel)
@@ -33,6 +35,7 @@ export function createAgentContainers(opts) {
     const api = {
         token,
         useLimits(fn) { limitsFor = fn; },
+        useKnown(fn) { opts.knownAgents?.(fn); },
         useBrowser(fn) { browserFor = fn; },
         useBrowserOff(fn) { browserOffFor = fn; },
         useProvider(fn) { providerFor = fn; },
@@ -46,7 +49,7 @@ export function createAgentContainers(opts) {
             await requireBuild(opts.browser.image);
             const storageDir = join(opts.dataDir, "browser", agentId);
             mkdirSync(storageDir, { recursive: true, mode: 0o700 });
-            await opts.runtime.startBrowser({ agentId, image: opts.browser.image, seccompProfile: opts.browser.seccompProfile, storageDir, cpus: limitsFor(agentId)?.cpus ?? opts.cpus ?? 1, ...(opts.user ? { user: opts.user } : {}) });
+            await opts.runtime.startBrowser({ agentId, image: opts.browser.image, seccompProfile: opts.browser.seccompProfile, storageDir, cpus: limitsFor(agentId)?.cpus ?? opts.cpus ?? 1, ...(opts.user ? { user: opts.user } : {}), ...diskOf(opts.disks?.browserGb ?? 0) });
         },
         async removeBrowser(agentId) { await opts.runtime.removeBrowser?.(agentId); },
         hasBrowser: (agentId) => !!opts.browser && (providerFor(agentId) ?? "claude") === "claude",
@@ -65,6 +68,11 @@ export function createAgentContainers(opts) {
         async browserLive(agentId) { return opts.runtime.browserLive?.(agentId); },
         async browserControl(agentId, command, timeoutMs) { return opts.runtime.browserControl?.(agentId, command, timeoutMs); },
         storageDir: (agentId) => join(opts.dataDir, "agents", agentId),
+        async archive(agentId, outDir, name) {
+            if (!opts.disks || !opts.runtime.archiveDisk)
+                return false;
+            return opts.runtime.archiveDisk(agentId, disksDir, outDir, name, opts.user ?? "1000:1000", imageFor(providerFor(agentId) ?? "claude"));
+        },
         async recreate(agentId) {
             await opts.runtime.remove(agentId);
             return api.ensure(agentId);
@@ -95,6 +103,15 @@ export function createAgentContainers(opts) {
         async retire(agentId) {
             await opts.runtime.remove(agentId);
             opts.credentials.remove("agent", agentId);
+            // Its disks are detached (the image files stay, as its folder always did).
+            if (opts.disks && opts.runtime.releaseDisks) {
+                try {
+                    await opts.runtime.releaseDisks(agentId, disksDir, { data: imageFor(providerFor(agentId) ?? "claude"), ...(opts.browser ? { browser: opts.browser.image } : {}) });
+                }
+                catch (e) {
+                    console.error("disk release failed:", e instanceof Error ? e.message : "unknown error");
+                }
+            }
         },
         async ensure(agentId) {
             const providerId = providerFor(agentId) ?? "claude";
@@ -113,7 +130,7 @@ export function createAgentContainers(opts) {
             // The browser's storage is its own folder, outside the agent's: the agent's container never has the path (B2).
             const browserDir = join(opts.dataDir, "browser", agentId);
             // The browser sidecar is a Claude agent's only (a Codex agent has no browser tools in P1).
-            let browser = opts.browser && providerId === "claude" && browserFor(agentId) ? (mkdirSync(browserDir, { recursive: true, mode: 0o700 }), { ...opts.browser, storageDir: browserDir }) : undefined;
+            let browser = opts.browser && providerId === "claude" && browserFor(agentId) ? (mkdirSync(browserDir, { recursive: true, mode: 0o700 }), { ...opts.browser, storageDir: browserDir, ...diskOf(opts.disks?.browserGb ?? 0) }) : undefined;
             // A browser image from another build is refused, but only the browser: the agent starts and answers without it (its
             // own start refuses the image too, so the owner sees the browser as off) until `orcie setup` rebuilds it. On the owner's
             // 0.0.69 an old browser image stopped every agent from answering.
@@ -131,6 +148,7 @@ export function createAgentContainers(opts) {
                 agentId, image, storageDir, env: { AGENT_TOKEN: t, AGENT_PORT: "7000" },
                 ...(limitsFor(agentId) ?? { cpus: opts.cpus ?? 1, memoryMb: opts.memoryMb ?? 2048 }), servicePort: 7000,
                 ...(opts.user ? { user: opts.user } : {}),
+                ...diskOf(opts.disks?.dataGb ?? 0),
             });
             // D62: the sidecar starts per turn (browser-sidecars.ts), so a start here no longer says anything about the browser.
             if (browser && info.browserOff)

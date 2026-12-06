@@ -1,4 +1,5 @@
 import type { ContainerRuntime } from "../ports.js";
+import { type DiskEvent } from "./agent-disks.js";
 export declare const LOG_LIMIT: readonly ["--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"];
 /** Starts a long-running docker command with stdin and stdout as streams (the live view); injectable for tests. */
 export type Spawn = (argv: readonly string[]) => {
@@ -23,6 +24,8 @@ export declare const WORKSPACE_LABEL = "com.automapal.orcie.workspace";
 export declare const containerName: (workspaceId: string, agentId: string) => string;
 /** Set on an agent container that has its browser socket mounted, so turning the browser on or off recreates it. */
 export declare const BROWSER_LABEL = "com.automapal.orcie.browser";
+/** The disk limit a container was made with ("none", or its size in GB): a change recreates it. */
+export declare const DISK_LABEL = "com.automapal.orcie.disk";
 /**
  * What the container was made from (lead, after D46): HMAC-SHA256 over the image id and the sorted name=value pairs of its
  * environment, keyed with a secret the server keeps in its data folder and never gives to a container. A container with no
@@ -78,4 +81,6 @@ export declare function createDockerRuntime(opts: {
         timeoutMs?: number;
         everyMs?: number;
     };
+    onDisk?: (e: DiskEvent) => void;
+    agentKnown?: (agentId: string) => boolean;
 }): ContainerRuntime;

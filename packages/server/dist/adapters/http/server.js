@@ -85,6 +85,10 @@ function packArchive(dir, out) {
         });
     });
 }
+/** The archive lists back (tar -tzf): a broken one stops the lay-off. */
+function listsBack(out) {
+    return new Promise((resolve) => execFile("tar", ["-tzf", out], { timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }, (e) => resolve(!e)));
+}
 /** A 400 body: the text, plus a stable code and field when the parser gave them. */
 const refusal = (p) => ({ error: p.error, ...(p.code ? { code: p.code } : {}), ...(p.field ? { field: p.field } : {}) });
 const LOCAL_SIGNIN = { method: "GET", pattern: "/api/local-signin", access: "local" };
@@ -195,6 +199,7 @@ export async function startServer(opts) {
         return engineCache ?? hostSize;
     };
     const hostSize = opts.hostResources ?? { cpus: cpus().length, memoryMb: Math.floor(totalmem() / (1024 * 1024)) };
+    opts.containers?.useKnown?.((id) => store.agent(id) !== undefined || store.retiredAgents().some((a) => a.id === id));
     opts.containers?.useLimits((id) => { const a = store.agent(id); return a ? { cpus: a.cpus, memoryMb: a.memoryMb } : undefined; });
     const browserAvailable = opts.browserAvailable ?? BROWSER_AVAILABLE;
     // While the browser is held (browser-flag.ts) no sidecar starts, whatever an agent's stored switch says.
@@ -1142,7 +1147,7 @@ export async function startServer(opts) {
                         const r = b && typeof b === "object" ? b["replies"] : undefined;
                         const okText = (x) => typeof x === "string" && x.length >= 1 && x.length <= 8000;
                         const okCall = (c) => typeof c === "object" && c !== null && !Array.isArray(c) && ["args,name", "args,hold,name"].includes(Object.keys(c).sort().join()) && (c.hold ?? true) === true
-                            && typeof c.name === "string" && /^(?:[a-z_]{1,40}|WebSearch|WebFetch)$/.test(c.name)
+                            && typeof c.name === "string" && /^(?:[a-z_]{1,40}|WebSearch|WebFetch|Bash|Write|Edit|Read)$/.test(c.name)
                             && typeof c.args === "object" && c.args !== null && !Array.isArray(c.args);
                         const okFail = (x) => typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).join() === "fail" && ["model_not_found", "transient"].includes(x.fail);
                         const okReply = (x) => okText(x) || okFail(x) || (typeof x === "object" && x !== null && !Array.isArray(x)
@@ -2368,7 +2373,16 @@ export async function startServer(opts) {
                                     return send(res, 503, { error: "the agent's container could not be stopped; nothing was changed", code: "halt_failed" });
                                 }
                             }
-                            const ok = await packArchive(dir, join(outDir, name));
+                            // With the disk limit on, the agent's files are on its disk: packed by an unprivileged container with the disk
+                            // read-only, and listed back here. The server never reads a host path the agent controls.
+                            let ok;
+                            try {
+                                const packed = (await opts.containers?.archive?.(a.id, outDir, name)) ?? false;
+                                ok = packed ? await listsBack(join(outDir, name)) : await packArchive(dir, join(outDir, name));
+                            }
+                            catch {
+                                ok = false;
+                            }
                             if (!ok) {
                                 rmSync(join(outDir, name), { force: true });
                                 if (opts.containers && a.providerId !== EXTERNAL_PROVIDER) {

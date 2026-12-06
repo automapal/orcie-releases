@@ -49,8 +49,12 @@ export interface AgentContainers {
     halt(agentId: string): Promise<void>;
     /** Lay-off: removes the container for good and drops the agent's platform token. Storage stays on disk. */
     retire(agentId: string): Promise<void>;
-    /** The agent's storage folder on the host. */
+    /** Says which ids are agents in the database (laid off included); the disk limit runs nothing privileged for any other. */
+    useKnown?(known: (agentId: string) => boolean): void;
+    /** The agent's storage folder on the host (with the disk limit on: its files from before the limit, kept as they were). */
     storageDir(agentId: string): string;
+    /** Lay-off with the disk limit on: packs the agent's disk into outDir/name; false when it has none (pack storageDir). */
+    archive?(agentId: string, outDir: string, name: string): Promise<boolean>;
 }
 /**
  * Per-agent container lifecycle: its storage folder, its own token (issued once, spec 02.5), and the image of its provider (P1).
@@ -77,4 +81,14 @@ export declare function createAgentContainers(opts: {
      * an upgrade without setup must not run agents on images that lack the fixes since (lead on 0.0.37).
      */
     build?: string;
+    /**
+     * The disk limit (GAPS): each agent's /data and its browser profile on their own size-limited disks in `<dataDir>/disks`.
+     * Absent: bind-mounted folders with no limit (as before).
+     */
+    disks?: {
+        dataGb: number;
+        browserGb: number;
+    };
+    /** Hands useKnown's answer to the runtime (main.ts): the runtime is made before the store exists. */
+    knownAgents?: (known: (agentId: string) => boolean) => void;
 }): AgentContainers;
