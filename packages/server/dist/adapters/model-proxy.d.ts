@@ -32,7 +32,14 @@ export declare const SOURCE_TYPES: readonly string[];
  * request's tool names, for tool_reference; `inToolResult`: whether `v` is a tool_result's content.
  */
 export declare function contentRefusal(v: unknown, depth?: number, toolNames?: ReadonlySet<string>, inToolResult?: boolean): string | undefined;
-/** Every beta must be on CLIENT_BETAS. Returns why not, or undefined. */
+/**
+ * Betas dropped, never forwarded and never refused (2026-12-05): the CLI turned on `fallback-credit-2026-06-01` remotely, and
+ * every turn was refused. Its name says it lets a call fall back to paid credit at the subscription limit; the owner said no
+ * spending, so the proxy doesn't opt in on the owner's behalf. Without it, a call at the limit fails with Anthropic's own
+ * limit error. Any other unknown beta is still refused.
+ */
+export declare const DROPPED_BETAS: readonly RegExp[];
+/** Every beta must be on CLIENT_BETAS or dropped (DROPPED_BETAS). Returns why not, or undefined. */
 export declare function betaRefusal(header: unknown): string | undefined;
 /**
  * Checks a messages or count_tokens body: JSON, only known keys, plain tools (web search only in a turn with web on, as
