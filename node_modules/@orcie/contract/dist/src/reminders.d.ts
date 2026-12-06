@@ -88,6 +88,11 @@ export interface ActivityEntry {
     readonly reason?: import("./events.js").ActivityEndReason;
     /** The `seq` of the reply the call's turn posted in `conversationId`; absent if the turn posted nothing (yet). */
     readonly replySeq?: number;
+    /** D77: true when GET /api/activity/:id/detail has something for this call (worked out when read; false once pruned, and for
+     *  provider-run calls, which record none). */
+    readonly hasDetail?: boolean;
+    /** D77: true for the call that tainted its turn and every later call of that turn (and every call of a turn tainted from the start). */
+    readonly tainted?: boolean;
 }
 /**
  * GET /api/activity, owner only (U11). Query: `limit` 1 to 500 (default 100), `before` (an entry id, for the next page),
@@ -98,4 +103,35 @@ export interface ActivityListBody {
     readonly entries: readonly ActivityEntry[];
 }
 export declare const ACTIVITY_RETENTION_DAYS = 30;
+/**
+ * GET /api/activity/:id/detail, owner only (D77). `:id` is a feed entry's `id` or a live `activity` item's id. One tool call's input
+ * and output, fetched on demand and never sent on the stream. Both are redacted before they are stored (vault values and known
+ * token patterns), cut at ACTIVITY_DETAIL_MAX_BYTES of UTF-8 each, and kept as long as the feed (30 days). Plain text: the page
+ * shows it as text only, never markdown, links or HTML. Vault tools (VAULT_DETAIL_WITHHELD) store no output, only its size:
+ * `withheld` is true and `output` is ACTIVITY_DETAIL_WITHHELD. A tool the provider runs itself (files, shell, browser) records no
+ * detail. Such a call, an expired or unknown id, and anyone but the owner all get the same 404 {error: "not_found"}.
+ * Taint is not repeated here: the page reads `tainted` from the call's ActivityEntry or live ActivityItem.
+ */
+export interface ActivityDetailBody {
+    readonly id: number;
+    readonly agentId: string;
+    readonly conversationId: string;
+    readonly tool: string;
+    readonly startedAt: string;
+    readonly endedAt?: string;
+    readonly ok?: boolean;
+    /** The call's arguments as JSON text, redacted; null when not recorded. */
+    readonly input: string | null;
+    readonly inputBytes: number;
+    readonly inputTruncated: boolean;
+    /** What the tool returned (or the refusal or error text), redacted; null while running or when not recorded. */
+    readonly output: string | null;
+    readonly outputBytes: number;
+    readonly outputTruncated: boolean;
+    readonly withheld: boolean;
+}
+export declare const ACTIVITY_DETAIL_MAX_BYTES: number;
+export declare const ACTIVITY_DETAIL_WITHHELD = "[withheld: vault output is never stored]";
+/** D77: platform tools (names without the mcp__orcie__ prefix) whose output is never stored, only its byte count. Every vault tool. */
+export declare const VAULT_DETAIL_WITHHELD: readonly string[];
 export declare const ACTIVITY_MAX_ROWS = 20000;

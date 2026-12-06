@@ -1,4 +1,4 @@
-import type { ReminderView } from "@orcie/contract";
+import { type ReminderView } from "@orcie/contract";
 import type { VaultEgress } from "./vault-egress.js";
 import type { ActivityLog, AuditLog, Clock, ControlStore, DeliveryStore, MemoryStore, ProviderRegistry, ReminderStore, SessionStore, Store, ToolContext, ToolHandler, TurnLog } from "../ports.js";
 import type { AgentContainers } from "./agent-containers.js";

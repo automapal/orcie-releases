@@ -1,5 +1,5 @@
 import type { Ask } from "./domain/requests.js";
-import type { NoticeCode, ActivityEndReason, ActivityEntry, AuditEntry, AutonomyLevel, PauseState, PromiseView, ReminderView, RequestAnswer, RequestView, AgentOrg, AgentProfile, ConversationView, ReplyMode, MessageView, ThreadSummary, StreamEvent, SearchHit } from "@orcie/contract";
+import type { NoticeCode, ActivityEndReason, ActivityEntry, ActivityDetailBody, AuditEntry, AutonomyLevel, PauseState, PromiseView, ReminderView, RequestAnswer, RequestView, AgentOrg, AgentProfile, ConversationView, ReplyMode, MessageView, ThreadSummary, StreamEvent, SearchHit } from "@orcie/contract";
 export interface NewMessage {
     readonly conversationId: string;
     readonly senderId: string;
@@ -705,6 +705,7 @@ export interface ActivityLog {
         tool: string;
         summary: string;
         argsHash?: string;
+        tainted?: boolean;
     }, at: Date): void;
     /** Every call logged under a turn, oldest first: what a retried turn's earlier attempts did (G4). */
     calls(turnId: string, agentId: string, conversationId: string): Array<{
@@ -714,7 +715,7 @@ export interface ActivityLog {
         ok: boolean | null;
     }>;
     /** `reason`: the code for a failed call whose cause is known, never the tool's own text. */
-    end(callId: string, ok: boolean, at: Date, reason?: ActivityEndReason): void;
+    end(callId: string, ok: boolean, at: Date, reason?: ActivityEndReason, tainted?: boolean): void;
     /** Ties every call of a turn to the reply that turn posted (its seq in the conversation). */
     attachReply(turnId: string, replySeq: number): void;
     page(q: {
@@ -724,6 +725,21 @@ export interface ActivityLog {
         conversationId?: string;
         replySeq?: number;
     }): ActivityEntry[];
+    /**
+     * D77: stores one part of a call's detail. The text must already be redacted (vault values, token patterns); it is cut to
+     * ACTIVITY_DETAIL_MAX_BYTES here. `withheld` stores the fixed marker instead of any output (vault tools).
+     */
+    detail?(callId: string, part: {
+        input: string;
+    } | {
+        output: string;
+    } | {
+        withheld: true;
+    } | {
+        outputBytes: number;
+    }): void;
+    /** D77: a call's detail by feed entry id or live call id; undefined if unknown, pruned or never recorded (provider-run calls). */
+    getDetail?(id: string): ActivityDetailBody | undefined;
 }
 /**
  * A turn in flight (G4, spec 02.7 and 09.4). Written before the provider is called and deleted on every way the turn ends in

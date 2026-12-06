@@ -1222,6 +1222,8 @@ export async function startServer(opts) {
                     req.resume();
                     return send(res, 400, { error: "no client address from the relay", code: "no_client_address" });
                 }
+                // Writes here are cookie writes (the listener has no key routes), so each needs an Origin, and below it must be exactly
+                // https://<this name>: never a sibling under user.orcie.automapal.com, never the cloud's own origin (0.0.98).
                 if (req.method !== "GET" && req.method !== "HEAD" && req.headers.origin === undefined)
                     return send(res, 403, { error: "bad_origin" });
             }
@@ -2756,6 +2758,12 @@ export async function startServer(opts) {
                     if (kind !== undefined && !/^[a-z0-9_]+(\.[a-z0-9_]+)*\.?$/.test(kind))
                         return send(res, 400, { error: "kind is not a valid kind" });
                     return send(res, 200, { entries: audit.page({ limit: limit ?? 100, ...(before !== undefined ? { before } : {}), ...(kind !== undefined ? { kind } : {}) }) });
+                }
+                case "GET /api/activity/:id/detail": {
+                    // D77: owner only (members never reach an owner route: they get this same 404 above), on demand, never on the stream.
+                    // An unknown, pruned or malformed id is the same 404 as a member's.
+                    const d = id ? activity.getDetail?.(id) : undefined;
+                    return d ? send(res, 200, d) : notFound(res);
                 }
                 case "GET /api/activity": {
                     const p = url.searchParams;
