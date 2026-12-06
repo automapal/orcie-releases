@@ -5,7 +5,10 @@ export type StaticEncoding = "br" | "gzip";
  * is not named, and among equal q-values br wins over gzip. undefined means send the file as it is.
  */
 export declare function pickEncoding(header: string | string[] | undefined): StaticEncoding | undefined;
-/** A content-hashed build file (vite writes them all under /assets/), which never changes under the same name. */
+/**
+ * A content-hashed build file, which never changes under the same name: the same rule the relay uses (Vite's `name-HASH.ext`
+ * under /assets/). A file put in /assets/ by hand without a hash is not cached for a year (QA on #126).
+ */
 export declare const isHashedAsset: (path: string) => boolean;
 /**
  * Cache-Control for a static file: hashed assets are kept a year and never revalidated; everything else (index.html, the icons,
