@@ -51,6 +51,17 @@ export interface CloudSignIn {
         code: NameClaimRefusal;
     }>;
     /** C1: how the claim went. `changed`: the instance had another name, so every session ends. */
+    /**
+     * Disconnect: tells the cloud to delete this instance (signed with its key, a fresh time and nonce). `deleted`, or `unknown` when
+     * the cloud has no such instance (nothing left to delete); anything else is `retry`. Takes the id because the registration is
+     * already cleared locally by then.
+     */
+    deregister(instanceId: string): Promise<{
+        result: "deleted" | "unknown";
+    } | {
+        result: "retry";
+        reason: DisconnectReason;
+    }>;
     completeName(requestId: string): Promise<{
         kind: "waiting";
     } | {
@@ -64,11 +75,13 @@ export interface CloudSignIn {
         kind: "cloud_unreachable";
     }>;
 }
+export type DisconnectReason = "cloud_unreachable" | "request_expired" | "cloud_not_updated" | "cloud_refused";
 export type NameClaimRefusal = "name_invalid" | "name_reserved" | "name_taken" | "name_held" | "not_registered" | "cloud_unreachable" | "refused";
 /** What the instance key signs is labelled, so a signature for one purpose is never valid for another (QA on C0). */
 export declare const SIGN_REGISTER = "orcie-c0-register\n";
 export declare const SIGN_EXCHANGE = "orcie-c0-exchange\n";
 export declare const SIGN_CLAIM = "orcie-c1-claim\n";
+export declare const SIGN_DELETE = "orcie-c1-delete\n";
 export declare function createCloudSignIn(o: {
     store: CloudStore;
     /** The cloud's root key, pinned in the release (never fetched). */

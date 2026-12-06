@@ -66,6 +66,11 @@ export function openSqliteCloud(dataDir) {
             }
         },
         setNameState(n) { put("c1_name", JSON.stringify(n)); },
+        pendingDelete() { const v = get("pending_delete"); return v !== undefined && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : undefined; },
+        setPendingDelete(id) { if (id === undefined)
+            del("pending_delete");
+        else
+            put("pending_delete", id); },
         close: () => db.close(),
     };
 }

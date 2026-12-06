@@ -133,6 +133,8 @@ export interface RunningServer {
     /** Test login only: the in-process cloud's C1 names (hold claims, look a name up as the relay does, revoke). */
     readonly testCloudNames?: {
         hold(on: boolean): void;
+        failDelete(on: boolean): void;
+        oldCloud(on: boolean): void;
         lookup(name: string): {
             instanceId: string;
             publicKey: string;

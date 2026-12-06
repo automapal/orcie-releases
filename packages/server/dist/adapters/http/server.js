@@ -1836,8 +1836,35 @@ export async function startServer(opts) {
                     keyPrefix: peerKeyPrefix,
                     ...(cloud?.instanceId() ? { instanceId: cloud.instanceId() } : {}),
                     ...(cloudPending && cloudPending.until > clock.now().getTime() ? { approveUrl: cloudPending.approveUrl } : {}),
+                    ...(cloudStore.pendingDelete() ? { disconnectPending: true, ...(c1DelReason ? { disconnectReason: c1DelReason } : {}) } : {}),
                     ...c1View(),
                 });
+                case "DELETE /api/cloud": {
+                    req.resume();
+                    // Disconnect (C1). Steps 1 to 3 cut off outside access here and now; step 4 tells the cloud and never undoes them.
+                    if (!browserTwoFactorOk(session))
+                        return send(res, 403, { error: "turn on two-step sign-in in Settings first", code: "2fa_required" });
+                    if (staticPublic)
+                        return send(res, 409, { error: "this Orcie has a fixed public address", code: "public_fixed" });
+                    const id = cloud?.instanceId();
+                    if (!id && !cloudStore.pendingDelete())
+                        return send(res, 409, { error: "this Orcie is not connected to the cloud", code: "not_registered" });
+                    if (id) {
+                        c1Reset(); // 1. the tunnel closes, and nothing reconnects it
+                        cloudStore.setPendingDelete(id); // kept first, so a crash after step 2 still tells the cloud
+                        cloudStore.setRegistration(undefined); // 2. no instance id: every cloud sign-in token is refused, issued ones too
+                        cloudStore.setNameState({});
+                        cloudPending = undefined;
+                        publicHost = undefined; // the public listener answers nobody, and no public session matches
+                        const ended = sessions.deletePublic(); // 3. public sign-ins end, local ones stay
+                        cutStreams(ended);
+                        audit.record({ kind: "cloud.disconnect", detail: `${ended.length} public sign-ins ended` }, clock.now());
+                    }
+                    const result = await c1Deregister(); // 4. the signed delete; "pending" is retried in the background
+                    if (result === "pending")
+                        c1DeregisterLater();
+                    return send(res, 200, { disconnected: true, cloud: result, ...(result === "pending" && c1DelReason ? { reason: c1DelReason } : {}) });
+                }
                 case "POST /api/cloud/name": {
                     // C1: claim (or change) this instance's name. The owner, past two-step sign-in, as for registering.
                     const body = await readJson(req);
@@ -1876,6 +1903,9 @@ export async function startServer(opts) {
                         return send(res, 409, { error: "this Orcie can't connect to the Automapal cloud yet", code: "cloud_unavailable" });
                     if (cloud.instanceId())
                         return send(res, 409, { error: "already connected to the cloud", code: "already_registered" });
+                    // A disconnect the cloud hasn't confirmed yet: a late retry could delete the new registration, so finish it first.
+                    if (cloudStore.pendingDelete() && await c1Deregister() === "pending")
+                        return send(res, 409, { error: "still telling the cloud about the last disconnect; try again in a minute", code: "disconnect_pending" });
                     const r = await cloud.register();
                     if (!r.ok) {
                         audit.record({ kind: "cloud.register_failed", detail: r.reason }, clock.now());
@@ -3556,6 +3586,39 @@ export async function startServer(opts) {
         c1Again(end.kind === "refused" || c1Why === "cap_reached" ? 5 * 60_000 : c1Backoff);
         c1Backoff = Math.min(c1Backoff * 2, 60_000);
     };
+    /** Disconnect step 4: the signed delete for the instance id kept in `pendingDelete`. Cleared once the cloud says deleted or unknown. */
+    let c1DelReason;
+    const c1Deregister = async () => {
+        const id = cloudStore.pendingDelete();
+        if (!id)
+            return "deleted";
+        if (!cloud)
+            return "pending";
+        const r = await cloud.deregister(id).catch(() => ({ result: "retry", reason: "cloud_unreachable" }));
+        if (r.result === "retry") {
+            c1DelReason = r.reason;
+            return "pending";
+        }
+        c1DelReason = undefined;
+        if (cloudStore.pendingDelete() === id)
+            cloudStore.setPendingDelete(undefined);
+        audit.record({ kind: "cloud.disconnect_confirmed", detail: r.result }, clock.now());
+        return "deleted";
+    };
+    let c1DelTimer;
+    let c1DelBackoff = 30_000;
+    const c1DeregisterLater = () => {
+        if (c1Stopped || !cloudStore.pendingDelete())
+            return;
+        clearTimeout(c1DelTimer);
+        c1DelTimer = setTimeout(() => { void c1Deregister().then((r) => { if (r === "pending") {
+            c1DelBackoff = Math.min(c1DelBackoff * 2, 10 * 60_000);
+            c1DeregisterLater();
+        }
+        else
+            c1DelBackoff = 30_000; }); }, c1DelBackoff);
+        c1DelTimer.unref();
+    };
     const c1Reset = () => { const t = c1Tunnel; c1Tunnel = undefined; t?.close(); c1Tunnel_state = "off"; c1Why = ""; c1Traffic = undefined; c1Backoff = 1000; };
     /** Polls the cloud for a waiting claim (every 3 s, for 15 minutes). Approved: the new name, a new tunnel, and on a rename every session ends. */
     const c1Poll = async () => {
@@ -3617,7 +3680,8 @@ export async function startServer(opts) {
     if (cloudStore.nameState().pending)
         void c1Poll();
     void c1Connect();
-    c1Stop = () => { c1Stopped = true; clearTimeout(c1Timer); c1Reset(); };
+    c1DeregisterLater(); // a delete the cloud never confirmed (before a restart) goes on
+    c1Stop = () => { c1Stopped = true; clearTimeout(c1Timer); clearTimeout(c1DelTimer); c1Reset(); };
     peers = createPeerLink({ identity: loadPeerIdentity(opts.dataDir), name: (opts.instanceName ?? "Orcie").slice(0, PEER_LIMITS.nameMax), store: peerStore, audit, clock,
         ...(opts.peer ? { listen: opts.peer } : {}), uiPort, ...(opts.peerTimers === false ? { timers: false } : {}) });
     try {

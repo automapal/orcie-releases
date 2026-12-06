@@ -78,6 +78,10 @@ export declare function createInProcessCloud(nowS: () => number): {
     names: {
         /** Claims wait (202) while set, as if the owner hadn't approved yet. */
         hold(on: boolean): void;
+        /** The cloud answers 503 to a signed delete (the instance and name stay), until turned off. */
+        failDelete(on: boolean): void;
+        /** The cloud has no delete route yet: a plain 404, as the VM answers before the cloud part is deployed. */
+        oldCloud(on: boolean): void;
         /** What the relay's lookup gets. */
         lookup(name: string): {
             instanceId: string;

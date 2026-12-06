@@ -25,6 +25,8 @@ export interface WebSessionStore {
     deletePerson(personId: string): string[];
     /** Ends every sign-in (C1: the instance's name changed); returns their key hashes, so live streams can be cut. */
     deleteAll(): string[];
+    /** Disconnect: ends every sign-in made through a public address (a non-empty Host); local ones stay. Returns their key hashes. */
+    deletePublic(): string[];
     /** Removes every sign-in past the idle or absolute limit. */
     purge(now: number, idleMs: number, maxMs: number): void;
     close(): void;

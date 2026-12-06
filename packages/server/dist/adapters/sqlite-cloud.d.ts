@@ -22,6 +22,9 @@ export interface CloudStore {
     /** C1: this instance's name at the cloud, and a claim still waiting for the owner's approval. */
     nameState(): CloudName;
     setNameState(n: CloudName): void;
+    /** Disconnect: the instance id whose registration the cloud has not yet confirmed deleted. Survives a restart. */
+    pendingDelete(): string | undefined;
+    setPendingDelete(instanceId: string | undefined): void;
 }
 /** C1. `active`: the name is this instance's. `pending`: a claim waits for the owner on /approve. `refused`: the last claim
  * failed, with its code. A pending claim never replaces the active name until the cloud confirms it. */

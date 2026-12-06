@@ -62,6 +62,11 @@ export function openSqliteWebSessions(dataDir, workspaceId) {
             q("DELETE FROM web_sessions WHERE workspace_id=?").run(workspaceId);
             return keys;
         },
+        deletePublic() {
+            const keys = q("SELECT key_hash FROM web_sessions WHERE workspace_id=? AND host<>''").all(workspaceId).map((r) => r.key_hash);
+            q("DELETE FROM web_sessions WHERE workspace_id=? AND host<>''").run(workspaceId);
+            return keys;
+        },
         purge(now, idleMs, maxMs) { q("DELETE FROM web_sessions WHERE workspace_id=? AND (? - last > ? OR ? - created > ?)").run(workspaceId, now, idleMs, now, maxMs); },
         close() { db.close(); },
     };
