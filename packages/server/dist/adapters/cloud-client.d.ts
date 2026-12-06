@@ -34,10 +34,34 @@ export interface CloudSignIn {
         ok: false;
         reason: "cloud_unreachable" | "refused";
     }>;
+    /** C1: claims a name; the owner approves it on the cloud's /approve. */
+    claimName(name: string): Promise<{
+        ok: true;
+        requestId: string;
+        approveUrl: string;
+    } | {
+        ok: false;
+        code: NameClaimRefusal;
+    }>;
+    /** C1: how the claim went. `changed`: the instance had another name, so every session ends. */
+    completeName(requestId: string): Promise<{
+        kind: "waiting";
+    } | {
+        kind: "approved";
+        name: string;
+        changed: boolean;
+    } | {
+        kind: "refused";
+        code: string;
+    } | {
+        kind: "cloud_unreachable";
+    }>;
 }
+export type NameClaimRefusal = "name_invalid" | "name_reserved" | "name_taken" | "name_held" | "not_registered" | "cloud_unreachable" | "refused";
 /** What the instance key signs is labelled, so a signature for one purpose is never valid for another (QA on C0). */
 export declare const SIGN_REGISTER = "orcie-c0-register\n";
 export declare const SIGN_EXCHANGE = "orcie-c0-exchange\n";
+export declare const SIGN_CLAIM = "orcie-c1-claim\n";
 export declare function createCloudSignIn(o: {
     store: CloudStore;
     /** The cloud's root key, pinned in the release (never fetched). */

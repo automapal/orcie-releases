@@ -75,5 +75,16 @@ export declare function createInProcessCloud(nowS: () => number): {
     };
     base: string;
     fetch: typeof fetch;
+    names: {
+        /** Claims wait (202) while set, as if the owner hadn't approved yet. */
+        hold(on: boolean): void;
+        /** What the relay's lookup gets. */
+        lookup(name: string): {
+            instanceId: string;
+            publicKey: string;
+            revoked: boolean;
+        } | undefined;
+        revoke(name: string): void;
+    };
     authorize(p: Parameters<TestCloud["assertion"]>[0]): string;
 };

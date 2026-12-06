@@ -6,6 +6,7 @@ export interface WebSession {
     /** Passed the second factor (spec 04 section 2). */ passed: boolean;
     /** Whose sign-in it is ("owner" for the owner). */ personId: string;
     /** A random id the owner sees in the sessions list; never the cookie or its hash. */ publicId: string;
+    /** C1 (QA): the public Host it was made on, or "" for the local address. It works only there. */ host?: string;
 }
 export interface WebSessionRow extends WebSession {
     keyHash: string;
@@ -22,6 +23,8 @@ export interface WebSessionStore {
     byPublicId(publicId: string): WebSessionRow | undefined;
     /** Ends every sign-in of a person; returns their key hashes, so live streams can be cut. */
     deletePerson(personId: string): string[];
+    /** Ends every sign-in (C1: the instance's name changed); returns their key hashes, so live streams can be cut. */
+    deleteAll(): string[];
     /** Removes every sign-in past the idle or absolute limit. */
     purge(now: number, idleMs: number, maxMs: number): void;
     close(): void;

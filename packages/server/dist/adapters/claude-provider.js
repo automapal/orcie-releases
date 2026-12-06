@@ -173,6 +173,18 @@ export function runContainerTurn(t, input) {
                 }
                 void t.fetch(`${base}/decideresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id, allow: d.allow === true, ...(d.reason ? { reason: d.reason.slice(0, 300) } : {}) }) }).catch(() => undefined);
             };
+            // D66: git's credential helper in the container asks for a code-host credential. Answered only for this turn's agent, on
+            // its own container's port with the agent token; a refusal (no codeHost, not granted, excluded) is an empty answer.
+            const answerCredential = (id, host) => {
+                let c;
+                try {
+                    c = input.codeHost?.(host);
+                }
+                catch {
+                    c = undefined;
+                }
+                void t.fetch(`${base}/credentialresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(c ? { id, username: c.username, password: c.password } : { id }) }).catch(() => undefined);
+            };
             const decoder = new TextDecoder();
             let buf = "";
             const handle = function* (raw) {
@@ -209,6 +221,8 @@ export function runContainerTurn(t, input) {
                     modelCalls.get(l["id"])?.abort();
                 else if (l.type === "decide" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["tool"] === "string" && l["tool"].length <= 200)
                     answerDecision(l["id"], l["tool"], l["input"]);
+                else if (l.type === "credential" && typeof l["id"] === "string" && /^[a-f0-9]{24}$/.test(l["id"]) && typeof l["host"] === "string" && l["host"].length <= 253)
+                    answerCredential(l["id"], l["host"]);
                 else if (l.type === "toolcall" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["name"] === "string" && l["name"].length <= 40)
                     runCall(l["id"], l["name"], l["args"]);
                 else if (l.type === "error") {

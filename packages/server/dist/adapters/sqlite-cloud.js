@@ -56,6 +56,16 @@ export function openSqliteCloud(dataDir) {
             db.prepare("DELETE FROM cloud_jti WHERE exp <= ?").run(nowS);
             return Number(db.prepare("INSERT OR IGNORE INTO cloud_jti (jti, exp) VALUES (?, ?)").run(jti, expS).changes) === 1;
         },
+        nameState() {
+            try {
+                const v = JSON.parse(get("c1_name") ?? "{}");
+                return typeof v === "object" && v !== null ? v : {};
+            }
+            catch {
+                return {};
+            }
+        },
+        setNameState(n) { put("c1_name", JSON.stringify(n)); },
         close: () => db.close(),
     };
 }

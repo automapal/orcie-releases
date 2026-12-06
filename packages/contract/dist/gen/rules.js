@@ -661,6 +661,32 @@ export const RULES = {
         "updatedAt": {
             "kind": "string",
             "required": true
+        },
+        "kind": {
+            "kind": "string",
+            "allowed": [
+                "login",
+                "code_host"
+            ],
+            "required": true
+        },
+        "host": {
+            "kind": "string"
+        },
+        "access": {
+            "kind": "string",
+            "allowed": [
+                "read",
+                "write"
+            ]
+        },
+        "grantPrefixes": {
+            "kind": "string",
+            "repeated": true
+        },
+        "excludePrefixes": {
+            "kind": "string",
+            "repeated": true
         }
     },
     "orcie.v1.VaultList": {
@@ -686,8 +712,25 @@ export const RULES = {
         },
         "url": {
             "kind": "string",
-            "pattern": "^https://[^\\s/]{1,253}(/.*)?$",
-            "required": true
+            "pattern": "^https://[^\\s/]{1,253}(/.*)?$"
+        },
+        "kind": {
+            "kind": "string",
+            "allowed": [
+                "login",
+                "code_host"
+            ]
+        },
+        "host": {
+            "kind": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+$"
+        },
+        "access": {
+            "kind": "string",
+            "allowed": [
+                "read",
+                "write"
+            ]
         }
     },
     "orcie.v1.VaultEntryUpdate": {
@@ -700,10 +743,25 @@ export const RULES = {
         "url": {
             "kind": "string",
             "pattern": "^https://[^\\s/]{1,253}(/.*)?$"
+        },
+        "access": {
+            "kind": "string",
+            "allowed": [
+                "read",
+                "write"
+            ]
         }
     },
     "orcie.v1.VaultGrants": {
         "agentIds": {
+            "kind": "string",
+            "repeated": true
+        },
+        "grantPrefixes": {
+            "kind": "string",
+            "repeated": true
+        },
+        "excludePrefixes": {
             "kind": "string",
             "repeated": true
         }
@@ -717,7 +775,8 @@ export const RULES = {
                 "site_required",
                 "not_found",
                 "bad_request",
-                "vault_unavailable"
+                "vault_unavailable",
+                "not_a_token"
             ],
             "required": true
         },

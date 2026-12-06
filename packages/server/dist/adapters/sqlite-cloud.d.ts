@@ -19,6 +19,21 @@ export interface CloudStore {
     }): void;
     /** Records a used assertion id until `expS` (seconds); false if it was already there. Expired ids are dropped first. */
     useJti(jti: string, expS: number, nowS: number): boolean;
+    /** C1: this instance's name at the cloud, and a claim still waiting for the owner's approval. */
+    nameState(): CloudName;
+    setNameState(n: CloudName): void;
+}
+/** C1. `active`: the name is this instance's. `pending`: a claim waits for the owner on /approve. `refused`: the last claim
+ * failed, with its code. A pending claim never replaces the active name until the cloud confirms it. */
+export interface CloudName {
+    readonly active?: string;
+    readonly pending?: {
+        readonly name: string;
+        readonly requestId: string;
+        readonly approveUrl: string;
+        readonly until: number;
+    };
+    readonly error?: string;
 }
 export declare function openSqliteCloud(dataDir: string): CloudStore & {
     close(): void;

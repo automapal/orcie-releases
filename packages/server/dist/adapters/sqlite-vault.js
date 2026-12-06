@@ -12,7 +12,7 @@ import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { derive, keyFingerprint } from "./server-key.js";
-import { VAULT_MIN_GRANTABLE, VAULT_SECRET_MAX } from "@orcie/contract";
+import { codeHostSecretOk, CODE_HOST_DEFAULT_ACCOUNT, VAULT_MIN_GRANTABLE, VAULT_SECRET_MAX, isAgentPrefix, isCodeHost } from "@orcie/contract";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 /** A refusal the routes map to the contract's {error}. The message is the code; it never holds a value. */
 export class VaultRefused extends Error {
@@ -80,6 +80,20 @@ function lockDown(dataDir) {
             chmodSync(f, 0o600);
     }
 }
+const prefixList = (raw) => { try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter(isAgentPrefix) : [];
+}
+catch {
+    return [];
+} };
+const cleanPrefixes = (v) => {
+    if (v === undefined)
+        return [];
+    if (!Array.isArray(v) || v.length > 100 || !v.every(isAgentPrefix))
+        return undefined;
+    return [...new Set(v.map((p) => p.trim()))];
+};
 export function openSqliteVault(opts) {
     const { dataDir, workspaceId } = opts;
     const now = () => (opts.now ? opts.now() : new Date()).toISOString();
@@ -102,6 +116,18 @@ export function openSqliteVault(opts) {
         entry_id TEXT NOT NULL REFERENCES vault_entries(id) ON DELETE CASCADE, agent_id TEXT NOT NULL, PRIMARY KEY (entry_id, agent_id));
       PRAGMA foreign_keys = ON;
     `);
+        // D66: code-host entries. Added in place to an older vault; an existing row is a login entry.
+        const cols = new Set(db.prepare("PRAGMA table_info(vault_entries)").all().map((c) => c.name));
+        if (!cols.has("kind"))
+            db.exec("ALTER TABLE vault_entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'login'");
+        if (!cols.has("host"))
+            db.exec("ALTER TABLE vault_entries ADD COLUMN host TEXT");
+        if (!cols.has("access"))
+            db.exec("ALTER TABLE vault_entries ADD COLUMN access TEXT");
+        if (!cols.has("grant_prefixes"))
+            db.exec("ALTER TABLE vault_entries ADD COLUMN grant_prefixes TEXT NOT NULL DEFAULT '[]'");
+        if (!cols.has("exclude_prefixes"))
+            db.exec("ALTER TABLE vault_entries ADD COLUMN exclude_prefixes TEXT NOT NULL DEFAULT '[]'");
     }
     finally {
         process.umask(oldUmask);
@@ -163,11 +189,17 @@ export function openSqliteVault(opts) {
     }
     lockDown(dataDir);
     const grantsOf = (id) => q("SELECT agent_id FROM vault_grants WHERE entry_id=? ORDER BY agent_id").all(id).map((r) => r.agent_id);
-    const view = (r) => ({
-        id: r.id, service: r.service, account: r.account, ...(r.url ? { url: r.url } : {}),
-        grantedTo: grantsOf(r.id), short: Number(r.short) === 1, createdAt: r.created_at, updatedAt: r.updated_at,
-    });
-    const COLS = "id, service, account, url, short, created_at, updated_at";
+    const view = (r) => {
+        const code = r.kind === "code_host";
+        return {
+            id: r.id, service: r.service, account: r.account, ...(r.url ? { url: r.url } : {}),
+            grantedTo: grantsOf(r.id), short: Number(r.short) === 1, createdAt: r.created_at, updatedAt: r.updated_at,
+            kind: code ? "code_host" : "login",
+            ...(code && r.host ? { host: r.host } : {}), ...(code ? { access: r.access === "write" ? "write" : "read" } : {}),
+            grantPrefixes: code ? prefixList(r.grant_prefixes) : [], excludePrefixes: code ? prefixList(r.exclude_prefixes) : [],
+        };
+    };
+    const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes";
     const row = (id) => q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND id=?`).get(workspaceId, id);
     const must = (id) => { const r = row(id); if (!r)
         throw new VaultRefused("not_found"); return r; };
@@ -176,6 +208,18 @@ export function openSqliteVault(opts) {
         list() { return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? ORDER BY service_lc`).all(workspaceId).map(view); },
         get(id) { const r = row(id); return r ? view(r) : undefined; },
         create(e) {
+            const code = e?.kind === "code_host";
+            if (e && e.kind !== undefined && e.kind !== "login" && !code)
+                throw new VaultRefused("bad_request");
+            // D66: a code-host entry names its host and has no sign-in page; a login entry has no host or access label.
+            if (e && code && (!isCodeHost(e.host) || e.url !== undefined || (e.access !== undefined && e.access !== "read" && e.access !== "write")))
+                throw new VaultRefused("bad_request");
+            if (e && !code && (e.host !== undefined || e.access !== undefined))
+                throw new VaultRefused("bad_request");
+            if (e && code && (e.account === undefined || e.account === ""))
+                e = { ...e, account: CODE_HOST_DEFAULT_ACCOUNT };
+            if (e && code && typeof e.secret === "string" && e.secret.length > 0 && !codeHostSecretOk(e.host, e.secret))
+                throw new VaultRefused("not_a_token");
             if (!e || !SERVICE.test(e.service ?? "") || !text(e.account) || typeof e.secret !== "string" || e.secret.length === 0 || e.secret.length > VAULT_SECRET_MAX
                 || (e.url !== undefined && !URL_RE.test(e.url)))
                 throw new VaultRefused("bad_request");
@@ -184,8 +228,8 @@ export function openSqliteVault(opts) {
                 if (q("SELECT 1 FROM vault_entries WHERE workspace_id=? AND service_lc=?").get(workspaceId, serviceKey(e.service)))
                     throw new VaultRefused("duplicate_service");
                 const id = newEntryId(), at = now();
-                q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
-                    .run(id, workspaceId, e.service, serviceKey(e.service), e.account, e.url ?? null, sealSecret(k, vaultId, id, e.secret), e.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0, at, at);
+                q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+                    .run(id, workspaceId, e.service, serviceKey(e.service), e.account, e.url ?? null, sealSecret(k, vaultId, id, e.secret), e.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0, at, at, code ? "code_host" : "login", code ? e.host : null, code ? (e.access ?? "read") : null);
                 lockDown(dataDir);
                 return view(must(id));
             });
@@ -194,16 +238,27 @@ export function openSqliteVault(opts) {
             if (!p || (p.account !== undefined && !text(p.account)) || (p.secret !== undefined && (typeof p.secret !== "string" || p.secret.length === 0 || p.secret.length > VAULT_SECRET_MAX))
                 || (p.url !== undefined && p.url !== "" && !URL_RE.test(p.url)))
                 throw new VaultRefused("bad_request");
+            if (p.access !== undefined && p.access !== "read" && p.access !== "write")
+                throw new VaultRefused("bad_request");
             const k = p.secret !== undefined ? key() : undefined;
             return tx(() => {
                 const r = must(id);
-                if (p.secret !== undefined && p.secret.length < VAULT_MIN_GRANTABLE && grantsOf(id).length > 0)
+                // D66: the access label is a code-host field; a code-host entry has no sign-in page.
+                if (p.access !== undefined && r.kind !== "code_host")
+                    throw new VaultRefused("bad_request");
+                if (p.url !== undefined && p.url !== "" && r.kind === "code_host")
+                    throw new VaultRefused("bad_request");
+                if (p.secret !== undefined && r.kind === "code_host" && !codeHostSecretOk(r.host ?? "", p.secret))
+                    throw new VaultRefused("not_a_token");
+                if (p.secret !== undefined && p.secret.length < VAULT_MIN_GRANTABLE && (grantsOf(id).length > 0 || prefixList(r.grant_prefixes).length > 0))
                     throw new VaultRefused("secret_too_short");
                 const at = now();
                 if (p.account !== undefined)
                     q("UPDATE vault_entries SET account=? WHERE id=?").run(p.account, id);
                 if (p.url !== undefined)
                     q("UPDATE vault_entries SET url=? WHERE id=?").run(p.url === "" ? null : p.url, id);
+                if (p.access !== undefined)
+                    q("UPDATE vault_entries SET access=? WHERE id=?").run(p.access, id);
                 if (p.secret !== undefined)
                     q("UPDATE vault_entries SET secret_enc=?, short=? WHERE id=?").run(sealSecret(k, vaultId, id, p.secret), p.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0, id);
                 q("UPDATE vault_entries SET updated_at=? WHERE id=?").run(at, r.id);
@@ -211,17 +266,24 @@ export function openSqliteVault(opts) {
             });
         },
         remove(id) { tx(() => { must(id); q("DELETE FROM vault_grants WHERE entry_id=?").run(id); q("DELETE FROM vault_entries WHERE id=?").run(id); }); },
-        setGrants(id, agentIds) {
+        setGrants(id, agentIds, prefixes) {
             if (!Array.isArray(agentIds) || agentIds.some((a) => !text(a, 128)))
+                throw new VaultRefused("bad_request");
+            const grantP = cleanPrefixes(prefixes?.grantPrefixes), excludeP = cleanPrefixes(prefixes?.excludePrefixes);
+            if (grantP === undefined || excludeP === undefined)
                 throw new VaultRefused("bad_request");
             return tx(() => {
                 const r = must(id);
                 const ids = [...new Set(agentIds)];
-                if (ids.length > 0 && Number(r.short) === 1)
+                if (r.kind !== "code_host" && (grantP.length > 0 || excludeP.length > 0))
+                    throw new VaultRefused("bad_request");
+                if ((ids.length > 0 || grantP.length > 0) && Number(r.short) === 1)
                     throw new VaultRefused("secret_too_short");
                 q("DELETE FROM vault_grants WHERE entry_id=?").run(id);
                 for (const a of ids)
                     q("INSERT INTO vault_grants (entry_id, agent_id) VALUES (?, ?)").run(id, a);
+                if (r.kind === "code_host")
+                    q("UPDATE vault_entries SET grant_prefixes=?, exclude_prefixes=? WHERE id=?").run(JSON.stringify(grantP), JSON.stringify(excludeP), id);
                 return view(must(id));
             });
         },
@@ -229,14 +291,14 @@ export function openSqliteVault(opts) {
             return Number(q("DELETE FROM vault_grants WHERE agent_id=? AND entry_id IN (SELECT id FROM vault_entries WHERE workspace_id=?)").run(agentId, workspaceId).changes);
         },
         grantedTo(agentId) {
-            return q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? ORDER BY e.service_lc`)
+            return q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' ORDER BY e.service_lc`)
                 .all(workspaceId, agentId).map(view);
         },
         grantedEntry(agentId, service) {
             if (typeof service !== "string" || service.length === 0 || service.length > 256)
                 return undefined;
             // Only entries granted to this agent are ever searched, in both steps: the fallback can never reach an ungranted entry.
-            const find = (name) => q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.service_lc=?`)
+            const find = (name) => q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' AND e.service_lc=?`)
                 .all(workspaceId, agentId, serviceKey(name));
             let rows = find(service);
             if (rows.length === 0) {
@@ -246,6 +308,11 @@ export function openSqliteVault(opts) {
             }
             // More than one match is refused rather than picked from (service_lc is unique today; this fails closed if that changes).
             return rows.length === 1 ? view(rows[0]) : undefined;
+        },
+        codeHostEntries(host) {
+            if (!isCodeHost(host))
+                return [];
+            return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND kind='code_host' AND host=? ORDER BY service_lc`).all(workspaceId, host).map(view);
         },
         secretFor(id) {
             const r = q("SELECT secret_enc FROM vault_entries WHERE workspace_id=? AND id=?").get(workspaceId, id);

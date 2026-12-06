@@ -115,7 +115,7 @@ export class WsConn {
     }
 }
 /** Answers the upgrade (101) with the given subprotocol, or refuses it with a status. */
-export function acceptUpgrade(headers, sock, head, protocol) {
+export function acceptUpgrade(headers, sock, head, protocol, extra = "") {
     const key = headers["sec-websocket-key"];
     const offered = String(headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
     if (typeof key !== "string" || !/^[A-Za-z0-9+/]{22}==$/.test(key) || String(headers["upgrade"]).toLowerCase() !== "websocket" || headers["sec-websocket-version"] !== "13") {
@@ -127,7 +127,7 @@ export function acceptUpgrade(headers, sock, head, protocol) {
         return undefined;
     }
     const accept = createHash("sha1").update(key + GUID).digest("base64");
-    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: ${protocol}\r\n\r\n`);
+    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: ${protocol}\r\n${extra}\r\n`);
     return new WsConn(sock, head);
 }
 export function refuseUpgrade(sock, status) {

@@ -39,12 +39,19 @@ import { openSqliteExternal } from "../sqlite-external.js";
 import { openSqlitePeers } from "../sqlite-peers.js";
 import { loadPeerIdentity } from "../peer-identity.js";
 import { createCloudSignIn } from "../cloud-client.js";
+import { openTunnel } from "@orcie/relay";
 import { openSqliteCloud } from "../sqlite-cloud.js";
 import { createInProcessCloud } from "../test-cloud.js";
 import { createPeerLink } from "../peer-link.js";
 import { allowedExternalHost, startExternalApi } from "./external-api.js";
 import { checkLimitsBody, effectiveLimits, nextReset, overLimit, utcDay } from "../../domain/budget.js";
-import { CLAUDE_TOKEN_BODY_MAX, CLAUDE_TOKEN_HINT, PROVIDERS, defaultModel } from "@orcie/contract";
+import { CLAUDE_TOKEN_BODY_MAX, CLAUDE_TOKEN_HINT, PROVIDERS, defaultModel, checkName, NAME_DOMAIN } from "@orcie/contract";
+/** C1: the owner's words for the cloud's name refusals. */
+const NAME_TEXT = {
+    name_taken: "that name is taken", name_held: "that name was released recently and is held for its owner for 30 days",
+    name_invalid: "3 to 32 characters: a-z, 0-9 and inner -", name_reserved: "that name is reserved",
+    cloud_unreachable: "the cloud can't be reached; try again", not_registered: "connect to the cloud first",
+};
 import { PROVIDER_FIXED, checkModelFor, crossProviderModels, listsWith, providerNotSignedIn, touchesProvider } from "../../domain/provider-models.js";
 import { BROWSER_LIMITS, BROWSER_LIVE_REPLACED } from "@orcie/contract";
 import { acceptUpgrade, refuseUpgrade } from "./ws.js";
@@ -58,6 +65,7 @@ import { openSqliteAudit } from "../sqlite-audit.js";
 import { openSqliteVault, VaultRefused, VaultUnavailable } from "../sqlite-vault.js";
 import { parseVaultCreate, parseVaultGrants, parseVaultUpdate } from "../../domain/vault-routes.js";
 import { createVaultTools } from "../../domain/vault-tools.js";
+import { createCodeHost } from "../../domain/code-host.js";
 import { createVaultEgress } from "../../domain/vault-egress.js";
 import { VAULT_ENABLED, VAULT_FILL_ENABLED } from "../../vault-flag.js";
 import { openSqliteReminders } from "../sqlite-reminders.js";
@@ -149,7 +157,9 @@ export async function startServer(opts) {
     const host = opts.host ?? "127.0.0.1";
     if (!LOOPBACK_BIND.has(host))
         throw new Error(`refusing to bind ${host}: only a loopback address is allowed until auth lands (M3)`);
-    const publicHost = opts.publicHost?.toLowerCase();
+    /** The public name: fixed by ORCIE_PUBLIC_HOST (L2.5), or set at run time by C1 when the cloud confirms this instance's name. */
+    let publicHost = opts.publicHost?.toLowerCase();
+    const staticPublic = publicHost !== undefined;
     if (opts.publicMode || publicHost !== undefined) {
         if (opts.testLogin)
             throw new Error("refusing to start: test login must be off in public mode");
@@ -420,6 +430,9 @@ export async function startServer(opts) {
         onKeyListRefused: (why) => audit.record({ kind: "cloud.keys_refused", detail: why }, clock.now()),
     }) : undefined);
     const viaCloud = () => cloud?.available() === true;
+    /** C1's part of GET /api/cloud, and its shutdown; both set once the listeners are up. */
+    let c1View = () => ({ nameState: "none", tunnel: "off" });
+    let c1Stop = () => { };
     // C0 registration in progress: the approval page the owner opens, and a poll of the completion until approved (10 minutes).
     let cloudPending;
     const cloudRefresh = setInterval(() => { if (cloud?.instanceId())
@@ -709,7 +722,11 @@ export async function startServer(opts) {
             parts.push(c);
         return Buffer.concat(parts).toString("base64");
     };
-    const router = createRouter({ roster: (cid) => rosterOf(cid), memberCharge: (pid, t) => people.addUsage(pid, utcDay(clock.now()), 0, t), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? async (agentId) => {
+    // D66: the code-host credential for git in an agent's container. Only providers whose turns run in an agent container count
+    // (external and any host-session agent never do); the test provider only on a test server.
+    const codeHost = createCodeHost({ enabled: VAULT_ENABLED, vault: () => vault, agent: (id) => store.agent(id), audit, clock,
+        containerProviders: new Set(["claude", "openai", ...(defaultFake ? [defaultFake.id] : [])]), sudo: (a) => a.sudo === true });
+    const router = createRouter({ codeHost: (ctx, host) => codeHost.credential(ctx, host), roster: (cid) => rosterOf(cid), memberCharge: (pid, t) => people.addUsage(pid, utcDay(clock.now()), 0, t), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? async (agentId) => {
             if (opts.containers.hasBrowser?.(agentId) === false)
                 return { ok: false, release: () => undefined };
             const l = await sidecars.lease(agentId);
@@ -749,8 +766,8 @@ export async function startServer(opts) {
         registry.register(p);
     registry.register(LOCAL_SIGNIN);
     registry.register(MINT_LINK);
-    if (publicHost !== undefined)
-        registry.register(PUBLIC_SIGNIN);
+    if (staticPublic || cloud)
+        registry.register(PUBLIC_SIGNIN); // C1 can turn the public address on later
     registry.register(FLEET);
     registry.register(FLEET_RECREATE);
     if (opts.testLogin)
@@ -867,6 +884,10 @@ export async function startServer(opts) {
         const s = sessions.get(key);
         if (!s)
             return undefined;
+        // C1 (QA): only on the Host it was made on. A cookie from an old name fails at the new one even if the instance never heard
+        // of the rename; sign-ins from before C1 (no Host) work only on the local address.
+        if ((s.host ?? "") !== (isPub(req) ? publicHost ?? "\u0000" : ""))
+            return undefined;
         const now = clock.now().getTime();
         // Ends after the idle limit without use, or the absolute limit after sign-in, whichever comes first.
         if (now - s.last > sessionIdleMs || now - s.created > sessionMaxMs) {
@@ -888,7 +909,8 @@ export async function startServer(opts) {
     /** The client address for the 2FA lockout: the socket's, or the trusted tunnel's header when one is configured. */
     /** The relay's client address on a public request, when it sent a well-formed one. */
     const relayClient = (req) => {
-        const h = req.headers[(opts.clientAddressHeader ?? "CF-Connecting-IP").toLowerCase()];
+        // C1's tunnel client sets orcie-client-ip from what the relay saw; a fixed public host (L2.5) keeps its own tunnel's header.
+        const h = req.headers[(staticPublic ? opts.clientAddressHeader ?? "CF-Connecting-IP" : "orcie-client-ip").toLowerCase()];
         const v = typeof h === "string" ? h.split(",")[0].trim() : "";
         return /^[0-9A-Fa-f:.]{2,45}$/.test(v) ? v : undefined;
     };
@@ -905,7 +927,7 @@ export async function startServer(opts) {
     const rotate = (req, res, oldKey, passed) => {
         sessions.delete(oldKey);
         const sid = randomBytes(32).toString("base64url");
-        addSession(sid, randomBytes(24).toString("base64url"), passed);
+        addSession(req, sid, randomBytes(24).toString("base64url"), passed);
         res.setHeader("Set-Cookie", `${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`);
         const newKey = hash(sid);
         for (const f of flows.values())
@@ -1088,9 +1110,10 @@ export async function startServer(opts) {
         res.on("close", () => { off(); streams.delete(res); streamsByKey.get(sessionKey)?.delete(res); if (streamsByKey.get(sessionKey)?.size === 0)
             streamsByKey.delete(sessionKey); });
     }
-    const addSession = (sid, csrf, passed = false, personId = OWNER_ID) => {
+    /** C1 (QA): a sign-in is stamped with the Host it was made on (the public name, or "" for the local address) and works only there. */
+    const addSession = (req, sid, csrf, passed = false, personId = OWNER_ID) => {
         const now = clock.now().getTime();
-        sessions.add(hash(sid), { csrf, created: now, last: now, passed, personId, publicId: randomBytes(16).toString("base64url") }, MAX_SESSIONS);
+        sessions.add(hash(sid), { csrf, created: now, last: now, passed, personId, publicId: randomBytes(16).toString("base64url"), host: isPub(req) ? publicHost ?? "" : "" }, MAX_SESSIONS);
     };
     /** The owner's open live browser views (B3), by session key and agent id. */
     const liveViews = new Map();
@@ -1160,6 +1183,13 @@ export async function startServer(opts) {
             const path = q === -1 ? target : target.slice(0, q);
             const url = { searchParams: new URLSearchParams(q === -1 ? "" : target.slice(q + 1)) };
             const method = (req.method ?? "GET");
+            // C1: the relay limits every public response without this mark (30 a minute per address, 256 KB, 50 MB a month) and strips
+            // it. Only the owner can sign in on the public address, and only past two-step sign-in does the session count.
+            if (pub) {
+                const s0 = sessionOf(req);
+                if (s0 && s0.person.role === "owner" && s0.passed)
+                    res.setHeader("orcie-auth", "session");
+            }
             if (!path.startsWith("/api/") && path !== "/api")
                 return serveStatic(req, res, path);
             const origin = req.headers.origin;
@@ -1255,7 +1285,7 @@ export async function startServer(opts) {
                         return send(res, 401);
                     signInTokens.delete(key);
                     const sid = randomBytes(32).toString("base64url");
-                    addSession(sid, randomBytes(24).toString("base64url"));
+                    addSession(req, sid, randomBytes(24).toString("base64url"));
                     res.writeHead(303, { Location: "/", "Set-Cookie": `${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, "Content-Length": 0 });
                     return res.end();
                 }
@@ -1327,7 +1357,7 @@ export async function startServer(opts) {
                         return send(res, 401);
                     publicSignInTokens.delete(key);
                     const sid = randomBytes(32).toString("base64url");
-                    addSession(sid, randomBytes(24).toString("base64url"));
+                    addSession(req, sid, randomBytes(24).toString("base64url"));
                     audit.record({ kind: "signin.public", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
                     res.writeHead(303, { Location: "/", "Set-Cookie": `${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, "Content-Length": 0 });
                     return res.end();
@@ -1479,7 +1509,7 @@ export async function startServer(opts) {
                         personId = found.id;
                     }
                     const token = randomBytes(32).toString("base64url");
-                    addSession(token, randomBytes(24).toString("base64url"), false, personId);
+                    addSession(req, token, randomBytes(24).toString("base64url"), false, personId);
                     res.setHeader("Set-Cookie", `${sidOf(req)}=${token}; ${cookieAttrsOf(req)}`);
                     return send(res, 200, { ok: true });
                 }
@@ -1619,7 +1649,7 @@ export async function startServer(opts) {
                         return land("/?signin=owner_only");
                     }
                     const sid = randomBytes(32).toString("base64url");
-                    addSession(sid, randomBytes(24).toString("base64url"), false, person.id);
+                    addSession(req, sid, randomBytes(24).toString("base64url"), false, person.id);
                     audit.record({ kind: "person.signed_in", detail: `${person.id} with Google` }, clock.now());
                     return land("/", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`]);
                 }
@@ -1750,7 +1780,37 @@ export async function startServer(opts) {
                     offered: cloud !== undefined, registered: cloud?.instanceId() !== undefined, signInReady: viaCloud(),
                     ...(cloud?.instanceId() ? { instanceId: cloud.instanceId() } : {}),
                     ...(cloudPending && cloudPending.until > clock.now().getTime() ? { approveUrl: cloudPending.approveUrl } : {}),
+                    ...c1View(),
                 });
+                case "POST /api/cloud/name": {
+                    // C1: claim (or change) this instance's name. The owner, past two-step sign-in, as for registering.
+                    const body = await readJson(req);
+                    if (!browserTwoFactorOk(session))
+                        return send(res, 403, { error: "turn on two-step sign-in in Settings first", code: "2fa_required" });
+                    const b = body.ok ? body.value : undefined;
+                    if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "name" || typeof b["name"] !== "string")
+                        return send(res, 400, { error: "bad request", code: "bad_request" });
+                    const name = b["name"];
+                    const check = checkName(name);
+                    if (check !== "ok")
+                        return send(res, 400, { error: check === "name_reserved" ? "that name is reserved" : "3 to 32 characters: a-z, 0-9 and inner -", code: check });
+                    if (staticPublic)
+                        return send(res, 409, { error: "this Orcie has a fixed public address", code: "public_fixed" });
+                    if (!cloud?.instanceId())
+                        return send(res, 409, { error: "connect to the cloud first", code: "not_registered" });
+                    if (cloudStore.nameState().active === name)
+                        return send(res, 409, { error: "that is already this Orcie's name", code: "same_name" });
+                    const r = await cloud.claimName(name);
+                    if (!r.ok) {
+                        audit.record({ kind: "cloud.name_refused", detail: `${name}: ${r.code}` }, clock.now());
+                        return send(res, r.code === "cloud_unreachable" ? 502 : r.code === "name_taken" || r.code === "name_held" ? 409 : 400, { error: NAME_TEXT[r.code] ?? "the cloud refused the name", code: r.code });
+                    }
+                    const prev = cloudStore.nameState();
+                    cloudStore.setNameState({ ...(prev.active ? { active: prev.active } : {}), pending: { name, requestId: r.requestId, approveUrl: r.approveUrl, until: clock.now().getTime() + 15 * 60_000 } });
+                    audit.record({ kind: "cloud.name_claimed", detail: name }, clock.now());
+                    void c1Poll();
+                    return send(res, 200, { approveUrl: r.approveUrl });
+                }
                 case "POST /api/cloud/register": {
                     req.resume();
                     // Binds this instance to a cloud account: the owner, with two-step sign-in set up and passed (as provider sign-in).
@@ -2331,7 +2391,8 @@ export async function startServer(opts) {
                         return send(res, 409, { error: "an external agent has no container", code: "no_container" });
                     const on = b["on"] === true;
                     if (on && !a.sudo && b["confirm"] !== true) {
-                        const grants = vault?.grantedTo(a.id).map((e) => e.service) ?? [];
+                        // D66: code-host tokens granted to it by id stop working too (grantedTo lists logins only).
+                        const grants = [...(vault?.grantedTo(a.id).map((e) => e.service) ?? []), ...(vault?.list().filter((e) => e.kind === "code_host" && e.grantedTo.includes(a.id)).map((e) => e.service) ?? [])];
                         if (grants.length > 0)
                             return send(res, 409, { error: `With sudo, ${a.name} can no longer use its passwords. These grants will stop working: ${grants.join(", ")}.`, code: "sudo_has_grants", grants });
                     }
@@ -3025,21 +3086,25 @@ export async function startServer(opts) {
                                 const p = parseVaultGrants(body.value);
                                 if (!p.ok)
                                     return bad();
+                                const ids = p.value.agentIds;
                                 // Grants are by the id of an agent working here now: never a name, never a laid-off agent.
                                 const active = new Map(store.agents().map((a) => [a.id, a]));
-                                if (p.value.some((a) => !active.has(a)))
+                                if (ids.some((a) => !active.has(a)))
                                     return bad();
                                 // An external agent runs off this machine, outside every egress rule (D37): it never gets a vault entry.
-                                if (p.value.some((a) => active.get(a).providerId === EXTERNAL_PROVIDER))
+                                if (ids.some((a) => active.get(a).providerId === EXTERNAL_PROVIDER))
                                     return send(res, 400, { error: "bad_request", code: "grant_not_container" });
                                 // D71: an agent with sudo could read a password out of any process in its container. A grant it already has may stay
-                                // (it stops working: vault_get is refused); a new one is refused.
+                                // (it stops working: vault_get is refused, and a code-host token is refused at use); a new one is refused.
                                 const had = new Set(v.get(vid)?.grantedTo ?? []);
-                                const sudoNew = p.value.filter((a) => active.get(a).sudo && !had.has(a));
+                                const sudoNew = ids.filter((a) => active.get(a).sudo && !had.has(a));
                                 if (sudoNew.length > 0)
                                     return send(res, 400, { error: `Not available to agents with sudo: ${sudoNew.map((a) => active.get(a).name).join(", ")} can run anything as root in its container, so it could read the password. Turn its sudo off in Settings → Agents first.`, code: "grant_sudo" });
-                                const e = v.setGrants(vid, p.value);
-                                audit.record({ kind: "vault.grants", detail: `${e.id} -> ${e.grantedTo.join(",") || "none"}` }, clock.now());
+                                // D66: a code-host token never goes to the HR agent or an agent outside an agent container (checked again at every use).
+                                if (v.get(vid)?.kind === "code_host" && ids.some((a) => !had.has(a) && !codeHost.eligible(active.get(a)).ok))
+                                    return send(res, 400, { error: "bad_request", code: "grant_not_eligible" });
+                                const e = v.setGrants(vid, ids, { grantPrefixes: p.value.grantPrefixes, excludePrefixes: p.value.excludePrefixes });
+                                audit.record({ kind: "vault.grants", detail: `${e.id} -> ${e.grantedTo.join(",") || "none"}${e.kind === "code_host" ? ` prefixes ${e.grantPrefixes.length} excluded ${e.excludePrefixes.length}` : ""}` }, clock.now());
                                 return send(res, 200, e);
                             }
                         }
@@ -3203,7 +3268,8 @@ export async function startServer(opts) {
             const pipe = await opts.containers.browserLive(a.id).catch(() => undefined);
             if (!pipe)
                 return refuseUpgrade(sock, 503);
-            const ws = acceptUpgrade(req.headers, sock, head, "binary");
+            // C1: the relay lets a WebSocket through only when the instance marks it as a signed-in session's (the relay strips it).
+            const ws = acceptUpgrade(req.headers, sock, head, "binary", pub ? "orcie-auth: session\r\n" : "");
             if (!ws)
                 return pipe.close();
             const viewKey = `${session.key}\u0000${a.id}`;
@@ -3269,6 +3335,142 @@ export async function startServer(opts) {
         await new Promise((ok, bad) => { ps.once("error", bad); ps.listen(opts.publicPort, host, ok); });
         publicPortBound = ps.address().port;
     }
+    // C1: this instance's name and its tunnel to the relay.
+    const c1PublicHost = (name) => `${name}.${NAME_DOMAIN}`;
+    if (!staticPublic && cloudStore.nameState().active)
+        publicHost = c1PublicHost(cloudStore.nameState().active);
+    /** Starts the public listener (loopback, any free port) the tunnel forwards into, once. */
+    const ensurePublic = async () => {
+        if (publicServer && publicPortBound !== undefined)
+            return publicPortBound;
+        const ps = createServer((req, res) => { publicReqs.add(req); void handle(req, res); });
+        ps.on("upgrade", (req, sock, head) => { publicReqs.add(req); upgrade(req, sock, head); });
+        keepAlive(ps);
+        await new Promise((ok, bad) => { ps.once("error", bad); ps.listen(0, "127.0.0.1", ok); });
+        publicServer = ps;
+        publicPortBound = ps.address().port;
+        return publicPortBound;
+    };
+    let c1Tunnel;
+    let c1Tunnel_state = "off";
+    let c1Why = "";
+    let c1Traffic;
+    let c1Backoff = 1000;
+    let c1Timer;
+    let c1Stopped = false;
+    let c1Polling = false;
+    const c1Again = (ms) => { if (c1Stopped)
+        return; clearTimeout(c1Timer); c1Timer = setTimeout(() => { void c1Connect(); }, ms); c1Timer.unref(); };
+    const c1Connect = async () => {
+        const name = cloudStore.nameState().active;
+        if (c1Stopped || c1Tunnel || !opts.relay || staticPublic || !cloud?.instanceId() || !name)
+            return;
+        const port = await ensurePublic();
+        c1Tunnel_state = "connecting";
+        const t = openTunnel({
+            relay: opts.relay.url, ...(opts.relay.tunnelHost ? { tunnelHost: opts.relay.tunnelHost } : {}), ...(opts.relay.ca ? { ca: opts.relay.ca } : {}),
+            name, instanceId: cloud.instanceId(), key: createPrivateKey(loadPeerIdentity(opts.dataDir).keyPem),
+            target: { host: "127.0.0.1", port }, publicHost: c1PublicHost(name),
+            onState: (st) => {
+                if (st.kind === "ready") {
+                    c1Tunnel_state = "ready";
+                    c1Backoff = 1000;
+                    c1Why = "";
+                    audit.record({ kind: "cloud.tunnel_up", detail: name }, clock.now());
+                }
+                if (st.kind === "refused") {
+                    c1Tunnel_state = "refused";
+                    c1Why = st.why.slice(0, 40);
+                }
+            },
+            onNotice: (n) => {
+                if (n["kind"] === "traffic")
+                    c1Traffic = { month: n["month"], usedBytes: n["usedBytes"], shareBytes: n["shareBytes"], globalUsedBytes: n["globalUsedBytes"], globalCapBytes: n["globalCapBytes"] };
+                if (n["kind"] === "traffic_warning") {
+                    const pct = Number(n["pct"]);
+                    c1Traffic = { ...(c1Traffic ?? {}), warningPct: Number.isFinite(pct) ? pct : 80, warningScope: n["scope"] === "global" ? "global" : "name" };
+                    audit.record({ kind: "cloud.traffic_warning", detail: `${n["scope"] === "global" ? "all names" : name}: ${Number.isFinite(pct) ? pct : 80}% of this month's allowance` }, clock.now());
+                }
+                if (n["kind"] === "closed" && typeof n["why"] === "string")
+                    c1Why = n["why"].slice(0, 40);
+            },
+        });
+        c1Tunnel = t;
+        const end = await t.done;
+        if (c1Tunnel !== t)
+            return;
+        c1Tunnel = undefined;
+        if (end.kind === "closed") {
+            c1Tunnel_state = "offline";
+            if (!c1Why)
+                c1Why = end.why.slice(0, 40);
+        }
+        // Reconnect with a backoff: 1 s doubling to a minute; a refusal (cap reached, name not known) waits 5 minutes.
+        c1Again(end.kind === "refused" || c1Why === "cap_reached" ? 5 * 60_000 : c1Backoff);
+        c1Backoff = Math.min(c1Backoff * 2, 60_000);
+    };
+    const c1Reset = () => { const t = c1Tunnel; c1Tunnel = undefined; t?.close(); c1Tunnel_state = "off"; c1Why = ""; c1Traffic = undefined; c1Backoff = 1000; };
+    /** Polls the cloud for a waiting claim (every 3 s, for 15 minutes). Approved: the new name, a new tunnel, and on a rename every session ends. */
+    const c1Poll = async () => {
+        if (c1Polling)
+            return;
+        c1Polling = true;
+        try {
+            for (;;) {
+                const st = cloudStore.nameState();
+                if (c1Stopped || !st.pending || !cloud)
+                    return;
+                if (st.pending.until < clock.now().getTime()) {
+                    cloudStore.setNameState({ ...(st.active ? { active: st.active } : {}), error: "expired" });
+                    return;
+                }
+                const r = await cloud.completeName(st.pending.requestId).catch(() => ({ kind: "cloud_unreachable" }));
+                if (cloudStore.nameState().pending?.requestId !== st.pending.requestId)
+                    continue; // a newer claim took over
+                if (r.kind === "approved") {
+                    const changed = r.changed || (st.active !== undefined && st.active !== r.name);
+                    cloudStore.setNameState({ active: r.name });
+                    publicHost = c1PublicHost(r.name);
+                    audit.record({ kind: "cloud.name_active", detail: changed ? `${st.active ?? ""} -> ${r.name}` : r.name }, clock.now());
+                    // QA: renaming ends every session on this instance, the owner's own included.
+                    if (changed) {
+                        const keys = sessions.deleteAll();
+                        cutStreams(keys);
+                        audit.record({ kind: "cloud.name_changed", detail: `${keys.length} sign-ins ended` }, clock.now());
+                    }
+                    c1Reset();
+                    void c1Connect();
+                    return;
+                }
+                if (r.kind === "refused") {
+                    cloudStore.setNameState({ ...(st.active ? { active: st.active } : {}), error: r.code });
+                    audit.record({ kind: "cloud.name_refused", detail: `${st.pending.name}: ${r.code}` }, clock.now());
+                    return;
+                }
+                await new Promise((ok) => setTimeout(ok, 3000).unref());
+            }
+        }
+        finally {
+            c1Polling = false;
+        }
+    };
+    c1View = () => {
+        const st = cloudStore.nameState();
+        const state = st.pending && st.pending.until > clock.now().getTime() ? "pending" : st.active ? "active" : st.error ? "refused" : "none";
+        return {
+            ...(st.active ? { name: st.active, address: `https://${c1PublicHost(st.active)}` } : {}),
+            nameState: state,
+            ...(state === "pending" ? { pendingName: st.pending.name, nameApproveUrl: st.pending.approveUrl } : {}),
+            ...(st.error && state !== "pending" ? { nameError: st.error } : {}),
+            tunnel: opts.relay && st.active ? c1Tunnel_state : "off",
+            ...(c1Why ? { tunnelError: c1Why } : {}),
+            ...(c1Traffic ? { traffic: c1Traffic } : {}),
+        };
+    };
+    if (cloudStore.nameState().pending)
+        void c1Poll();
+    void c1Connect();
+    c1Stop = () => { c1Stopped = true; clearTimeout(c1Timer); c1Reset(); };
     peers = createPeerLink({ identity: loadPeerIdentity(opts.dataDir), name: (opts.instanceName ?? "Orcie").slice(0, PEER_LIMITS.nameMax), store: peerStore, audit, clock,
         ...(opts.peer ? { listen: opts.peer } : {}), uiPort, ...(opts.peerTimers === false ? { timers: false } : {}) });
     try {
@@ -3282,7 +3484,8 @@ export async function startServer(opts) {
     return {
         url: `http://${urlHost}:${addr.port}`,
         get externalUrl() { return externalUrlOf(); },
-        ...(publicPortBound !== undefined ? { publicListenUrl: `http://${urlHost}:${publicPortBound}` } : {}),
+        get publicListenUrl() { return publicPortBound !== undefined ? `http://${publicServer === undefined || staticPublic ? urlHost : "127.0.0.1"}:${publicPortBound}` : undefined; },
+        ...(testCloud ? { testCloudNames: testCloud.names } : {}),
         get peers() { return peers; },
         store,
         newSignInLink: () => mintSignInLink(),
@@ -3296,6 +3499,7 @@ export async function startServer(opts) {
         async stop() {
             for (const d of deviceSignIns.values())
                 d.close();
+            c1Stop();
             clearInterval(streamCheck);
             clearInterval(browserPoll);
             clearInterval(sidecarSweep);

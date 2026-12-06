@@ -4,7 +4,7 @@ import { wakeTargets } from "./addressing.js";
 import { buildMemoryBlock } from "./memory-block.js";
 import { createToolGate } from "./tool-gate.js";
 import { BROWSER_NOTE, frameHash, neutralise, profileFrame } from "./profile.js";
-import { activitySummary, isPlatformToolEvent, isWebTool, toolLabel, webSummary } from "./activity.js";
+import { activitySummary, builtinSummary, isPlatformToolEvent, isWebTool, toolLabel, webSummary } from "./activity.js";
 import { createScheduler } from "./scheduler.js";
 import { buildTurnPrompt, replyToPost, rosterBlock, TURN_IMAGE_BYTES, turnImages, wakeNote } from "./turns.js";
 import { createRedactor, redactDeep } from "./redact.js";
@@ -362,6 +362,7 @@ export function createRouter(d) {
                     // D46: the agent's web setting as it is now, read on each model call, so switching web off mid-turn applies at once.
                     webNow: () => d.store.agent(agentId)?.web === true,
                     decide,
+                    ...(d.codeHost ? { codeHost: (host) => d.codeHost(ctx, host) } : {}),
                     ...(handler ? {
                         onToolCall: async (n, raw, io) => {
                             const a = redactDeep(redactor, raw);
@@ -426,7 +427,7 @@ export function createRouter(d) {
                         if (!isPlatformToolEvent(ev.name) && !NO_ACTION_TOOLS.has(ev.name))
                             countRanAction();
                         const opened = isWebTool(ev.name) ? (taintNow(), startItem(ev.name, undefined, webSummary(ev.name, ev.host)))
-                            : !isPlatformToolEvent(ev.name) ? startItem(ev.name) : undefined;
+                            : !isPlatformToolEvent(ev.name) ? startItem(ev.name, undefined, builtinSummary(ev.name, redactor.quiet(typeof ev.summary === "string" ? ev.summary : ""))) : undefined;
                         if (opened !== undefined && ev.id !== undefined)
                             streamItems.set(ev.id, opened);
                         else

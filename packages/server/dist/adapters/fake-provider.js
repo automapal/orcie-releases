@@ -100,6 +100,13 @@ export class FakeProvider {
                         toolResults.push({ name: c.name, ok: true, out: "page read" });
                         continue;
                     }
+                    // D66: what git's credential helper does in a container: asks for the code-host credential for a host. The result
+                    // says only whether one came and its user name, never the token.
+                    if (c.name === "git_credential") {
+                        const got = input.codeHost?.(String(c.args["host"] ?? ""));
+                        toolResults.push({ name: c.name, ok: got !== undefined, out: got ? `credential for ${got.username}` : "no credential" });
+                        continue;
+                    }
                     // A provider-own call that says how it ended (the agent service's tool_end), e.g. a ToolSearch the CLI refused.
                     if (c.end) {
                         const id = `toolu_fake_${toolResults.length + 1}`;

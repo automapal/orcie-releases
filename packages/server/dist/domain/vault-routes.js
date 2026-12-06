@@ -1,3 +1,5 @@
+// Body checks for the owner's vault routes (spec 07.2, D37; contract proto/orcie/v1/vault.proto). Closed bodies; no I/O.
+import { isAgentPrefix, isCodeHost } from "@orcie/contract";
 const closed = (raw, allowed) => {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw))
         return undefined;
@@ -20,13 +22,26 @@ export function vaultUrlOk(v) {
     }
     return u.protocol === "https:" && u.hostname !== "" && u.username === "" && u.password === "";
 }
+const accessOk = (v) => v === "read" || v === "write";
 /**
- * POST /api/vault: {service, account, secret, url}. D69: the url (the sign-in site) is required: after a vault_get the agent may
- * reach only that host, so an entry without one could never be used. Missing or "": site_required; not an https URL: bad_request.
+ * POST /api/vault: {service, account, secret, url} for a login. D69: the url (the sign-in site) is required: after a vault_get the
+ * agent may reach only that host, so an entry without one could never be used. Missing or "": site_required; not an https URL:
+ * bad_request. {kind: "code_host", service, host, secret, account?, access?} for a code-host token (D66): no url, the account
+ * may be left out.
  */
 export function parseVaultCreate(raw) {
-    const b = closed(raw, ["service", "account", "secret", "url"]);
-    if (!b || typeof b["service"] !== "string" || typeof b["account"] !== "string" || typeof b["secret"] !== "string")
+    const b = closed(raw, ["service", "account", "secret", "url", "kind", "host", "access"]);
+    if (!b || typeof b["service"] !== "string" || typeof b["secret"] !== "string")
+        return { ok: false };
+    if (b["kind"] === "code_host") {
+        if (!isCodeHost(b["host"]) || b["url"] !== undefined || (b["access"] !== undefined && !accessOk(b["access"])) || (b["account"] !== undefined && typeof b["account"] !== "string"))
+            return { ok: false };
+        return { ok: true, value: { kind: "code_host", service: b["service"], secret: b["secret"], host: b["host"], account: b["account"] ?? "",
+                ...(b["access"] !== undefined ? { access: b["access"] } : {}) } };
+    }
+    if ((b["kind"] !== undefined && b["kind"] !== "login") || b["host"] !== undefined || b["access"] !== undefined)
+        return { ok: false };
+    if (typeof b["account"] !== "string")
         return { ok: false };
     if (b["url"] === undefined || b["url"] === "")
         return { ok: false, code: "site_required" };
@@ -34,9 +49,9 @@ export function parseVaultCreate(raw) {
         return { ok: false };
     return { ok: true, value: { service: b["service"], account: b["account"], secret: b["secret"], url: b["url"] } };
 }
-/** PATCH /api/vault/:id: any of {account, secret, url}. At least one field. D69: url "" (clearing the site) is site_required. */
+/** PATCH /api/vault/:id: any of {account, secret, url, access}; access is for code-host entries. At least one field. D69: url "" (clearing the site) is site_required. */
 export function parseVaultUpdate(raw) {
-    const b = closed(raw, ["account", "secret", "url"]);
+    const b = closed(raw, ["account", "secret", "url", "access"]);
     if (!b || Object.keys(b).length === 0)
         return { ok: false };
     for (const k of ["account", "secret", "url"])
@@ -46,7 +61,11 @@ export function parseVaultUpdate(raw) {
         return { ok: false, code: "site_required" };
     if (typeof b["url"] === "string" && !vaultUrlOk(b["url"]))
         return { ok: false };
+    if (b["access"] !== undefined && !accessOk(b["access"]))
+        return { ok: false };
     const value = {};
+    if (b["access"] !== undefined)
+        value.access = b["access"];
     if (b["account"] !== undefined)
         value.account = b["account"];
     if (b["secret"] !== undefined)
@@ -55,11 +74,15 @@ export function parseVaultUpdate(raw) {
         value.url = b["url"];
     return { ok: true, value };
 }
-/** PUT /api/vault/:id/grants: {agentIds}, the full list. */
+/** PUT /api/vault/:id/grants: {agentIds, grantPrefixes?, excludePrefixes?}, the full lists (D66: prefixes for code-host entries). */
 export function parseVaultGrants(raw) {
-    const b = closed(raw, ["agentIds"]);
+    const b = closed(raw, ["agentIds", "grantPrefixes", "excludePrefixes"]);
     const ids = b?.["agentIds"];
     if (!Array.isArray(ids) || ids.length > 500 || ids.some((x) => typeof x !== "string"))
         return { ok: false };
-    return { ok: true, value: [...new Set(ids)] };
+    const list = (v) => v === undefined ? [] : Array.isArray(v) && v.length <= 100 && v.every(isAgentPrefix) ? [...new Set(v.map((p) => p.trim()))] : undefined;
+    const grantPrefixes = list(b["grantPrefixes"]), excludePrefixes = list(b["excludePrefixes"]);
+    if (!grantPrefixes || !excludePrefixes)
+        return { ok: false };
+    return { ok: true, value: { agentIds: [...new Set(ids)], grantPrefixes, excludePrefixes } };
 }

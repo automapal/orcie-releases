@@ -1,17 +1,46 @@
 import type { ToolDecisionJson, VaultEntryCreateJson, VaultEntryUpdateJson, VaultEntryViewJson, VaultGrantsJson, VaultToolEntryJson, VaultToolGetJson } from "../gen/orcie/v1/vault_pb.js";
 import type { VaultRefusalError } from "../gen/rules.js";
 import type { Wire } from "./wire.js";
-export type VaultEntryView = Omit<Wire<VaultEntryViewJson>, "url"> & {
+export type VaultEntryView = Omit<Wire<VaultEntryViewJson>, "url" | "host" | "access" | "kind" | "grantPrefixes" | "excludePrefixes"> & {
     readonly url?: string;
+    /** D66: "code_host" is a code-host token for git (never given to the model); "login" a password for vault_get. */
+    readonly kind: VaultEntryKind;
+    /** code_host only: the host, lower case. */
+    readonly host?: string;
+    /** code_host only: the owner's label; the token's real reach is the code host's. */
+    readonly access?: CodeHostAccess;
+    readonly grantPrefixes: readonly string[];
+    readonly excludePrefixes: readonly string[];
 };
+export type VaultEntryKind = "login" | "code_host";
+export type CodeHostAccess = "read" | "write";
+/** The user name git sends with a code-host token when the owner gives none (GitHub accepts any; this is its documented one). */
+export declare const CODE_HOST_DEFAULT_ACCOUNT = "x-access-token";
+/** A code host's name: lower-case DNS labels, at least one dot (the proto's pattern). */
+export declare const CODE_HOST_PATTERN: RegExp;
+/**
+ * D66: GitHub refuses account passwords for git over https; a code_host entry for github.com must hold a token: a fine-grained
+ * one (github_pat_) as the Passwords page asks, or a classic one (ghp_). Other hosts are not checked.
+ */
+export declare const GITHUB_TOKEN_PATTERN: RegExp;
+export declare const codeHostSecretOk: (host: string, secret: string) => boolean;
+export declare const isCodeHost: (v: unknown) => v is string;
+/** An agent name prefix in a code-host grant or exclusion: 1 to 64 characters, no control characters. */
+export declare const isAgentPrefix: (v: unknown) => v is string;
 export interface VaultListBody {
     readonly entries: readonly VaultEntryView[];
 }
-export type VaultEntryCreate = Omit<Wire<VaultEntryCreateJson>, "url"> & {
+export type VaultEntryCreate = Omit<Wire<VaultEntryCreateJson>, "url" | "kind" | "host" | "access"> & {
     readonly url?: string;
+    readonly kind?: VaultEntryKind;
+    readonly host?: string;
+    readonly access?: CodeHostAccess;
 };
 export type VaultEntryUpdate = Readonly<VaultEntryUpdateJson>;
-export type VaultGrants = Wire<VaultGrantsJson>;
+export type VaultGrants = Omit<Wire<VaultGrantsJson>, "grantPrefixes" | "excludePrefixes"> & {
+    readonly grantPrefixes?: readonly string[];
+    readonly excludePrefixes?: readonly string[];
+};
 export type VaultRefusal = VaultRefusalError;
 /** Secrets shorter than this are kept for the owner but never granted (D37). */
 export declare const VAULT_MIN_GRANTABLE = 8;

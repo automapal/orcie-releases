@@ -55,6 +55,15 @@ export interface ServerOptions {
      */
     readonly publicHost?: string;
     readonly publicPort?: number;
+    /**
+     * C1: the relay this instance's tunnel goes to once the cloud confirms its name (`{name}.orcie.automapal.com`). Without it,
+     * a name can be claimed but no tunnel opens. Off with a fixed ORCIE_PUBLIC_HOST (L2.5).
+     */
+    readonly relay?: {
+        readonly url: string;
+        readonly tunnelHost?: string;
+        readonly ca?: string | Buffer;
+    };
     /** Owner 2FA is required even before enrolling (ORCIE_REQUIRE_2FA=1); public mode always requires it (spec 04 section 2). */
     readonly require2fa?: boolean;
     /** Where the server key file is (default: the platform's config folder); `serverKey` (base64) replaces the file. */
@@ -120,7 +129,17 @@ export interface ServerOptions {
 export interface RunningServer {
     readonly url: string;
     /** The public listener's loopback address (L2.5), when public mode is on: where the tunnel points. */
-    readonly publicListenUrl?: string;
+    readonly publicListenUrl?: string | undefined;
+    /** Test login only: the in-process cloud's C1 names (hold claims, look a name up as the relay does, revoke). */
+    readonly testCloudNames?: {
+        hold(on: boolean): void;
+        lookup(name: string): {
+            instanceId: string;
+            publicKey: string;
+            revoked: boolean;
+        } | undefined;
+        revoke(name: string): void;
+    };
     readonly store: Store;
     /** Test seam: link tokens that are still pending. */
     pendingSignInLinks(): number;

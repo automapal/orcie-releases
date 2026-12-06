@@ -66,6 +66,10 @@ export declare class FakeProvider implements AiProvider {
         web?: boolean;
         browser?: boolean;
         decide?: DecideTool;
+        codeHost?: (host: string) => {
+            readonly username: string;
+            readonly password: string;
+        } | undefined;
     }): {
         session: Promise<SessionRef>;
         [Symbol.asyncIterator](): AsyncGenerator<TurnEvent, void, unknown>;

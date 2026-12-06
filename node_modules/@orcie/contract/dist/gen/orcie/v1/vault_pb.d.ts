@@ -51,6 +51,38 @@ export type VaultEntryView = Message<"orcie.v1.VaultEntryView"> & {
      * @generated from field: string updated_at = 8;
      */
     updatedAt: string;
+    /**
+     * "login" (a password for a sign-in page, reached with vault_get) or "code_host" (D66: a code-host
+     * token for git over https, never given to the model; see "Code-host credential" below).
+     *
+     * @generated from field: string kind = 9;
+     */
+    kind: string;
+    /**
+     * code_host only: the host git reaches, lower case, for example "github.com".
+     *
+     * @generated from field: optional string host = 10;
+     */
+    host?: string | undefined;
+    /**
+     * code_host only: the owner's label for what the token may do. The token's real reach is the code
+     * host's own (a fine-grained token limited to the repositories and permission the owner picked).
+     *
+     * @generated from field: optional string access = 11;
+     */
+    access?: string | undefined;
+    /**
+     * code_host only: agents whose name starts with one of these (case-insensitive) get it too.
+     *
+     * @generated from field: repeated string grant_prefixes = 12;
+     */
+    grantPrefixes: string[];
+    /**
+     * code_host only: agents whose name starts with one of these never get it, whatever the grants say.
+     *
+     * @generated from field: repeated string exclude_prefixes = 13;
+     */
+    excludePrefixes: string[];
 };
 /**
  * One entry as the owner sees it. No secret, no secret length.
@@ -99,6 +131,38 @@ export type VaultEntryViewJson = {
      * @generated from field: string updated_at = 8;
      */
     updatedAt?: string;
+    /**
+     * "login" (a password for a sign-in page, reached with vault_get) or "code_host" (D66: a code-host
+     * token for git over https, never given to the model; see "Code-host credential" below).
+     *
+     * @generated from field: string kind = 9;
+     */
+    kind?: string;
+    /**
+     * code_host only: the host git reaches, lower case, for example "github.com".
+     *
+     * @generated from field: optional string host = 10;
+     */
+    host?: string;
+    /**
+     * code_host only: the owner's label for what the token may do. The token's real reach is the code
+     * host's own (a fine-grained token limited to the repositories and permission the owner picked).
+     *
+     * @generated from field: optional string access = 11;
+     */
+    access?: string;
+    /**
+     * code_host only: agents whose name starts with one of these (case-insensitive) get it too.
+     *
+     * @generated from field: repeated string grant_prefixes = 12;
+     */
+    grantPrefixes?: string[];
+    /**
+     * code_host only: agents whose name starts with one of these never get it, whatever the grants say.
+     *
+     * @generated from field: repeated string exclude_prefixes = 13;
+     */
+    excludePrefixes?: string[];
 };
 /**
  * Describes the message orcie.v1.VaultEntryView.
@@ -151,9 +215,26 @@ export type VaultEntryCreate = Message<"orcie.v1.VaultEntryCreate"> & {
      */
     secret: string;
     /**
-     * @generated from field: string url = 4;
+     * Required for a login entry (site_required, D69); a code_host entry has none.
+     *
+     * @generated from field: optional string url = 4;
      */
-    url: string;
+    url?: string | undefined;
+    /**
+     * "login" when left out. "code_host" needs host and no url; its account (the user name git sends) may
+     * be left out and is then "x-access-token".
+     *
+     * @generated from field: optional string kind = 5;
+     */
+    kind?: string | undefined;
+    /**
+     * @generated from field: optional string host = 6;
+     */
+    host?: string | undefined;
+    /**
+     * @generated from field: optional string access = 7;
+     */
+    access?: string | undefined;
 };
 /**
  * POST /api/vault. Closed body. D69: the sign-in site is required (an https URL); without one, site_required.
@@ -174,9 +255,26 @@ export type VaultEntryCreateJson = {
      */
     secret?: string;
     /**
-     * @generated from field: string url = 4;
+     * Required for a login entry (site_required, D69); a code_host entry has none.
+     *
+     * @generated from field: optional string url = 4;
      */
     url?: string;
+    /**
+     * "login" when left out. "code_host" needs host and no url; its account (the user name git sends) may
+     * be left out and is then "x-access-token".
+     *
+     * @generated from field: optional string kind = 5;
+     */
+    kind?: string;
+    /**
+     * @generated from field: optional string host = 6;
+     */
+    host?: string;
+    /**
+     * @generated from field: optional string access = 7;
+     */
+    access?: string;
 };
 /**
  * Describes the message orcie.v1.VaultEntryCreate.
@@ -205,6 +303,12 @@ export type VaultEntryUpdate = Message<"orcie.v1.VaultEntryUpdate"> & {
      * @generated from field: optional string url = 3;
      */
     url?: string | undefined;
+    /**
+     * code_host only.
+     *
+     * @generated from field: optional string access = 4;
+     */
+    access?: string | undefined;
 };
 /**
  * PATCH /api/vault/:id. Any of the fields; a field left out is unchanged. Making a granted secret
@@ -226,6 +330,12 @@ export type VaultEntryUpdateJson = {
      * @generated from field: optional string url = 3;
      */
     url?: string;
+    /**
+     * code_host only.
+     *
+     * @generated from field: optional string access = 4;
+     */
+    access?: string;
 };
 /**
  * Describes the message orcie.v1.VaultEntryUpdate.
@@ -236,7 +346,8 @@ export declare const VaultEntryUpdateSchema: GenMessage<VaultEntryUpdate, {
 }>;
 /**
  * PUT /api/vault/:id/grants: the full list of agents that may get this entry. Granting a short secret
- * is refused with secret_too_short.
+ * is refused with secret_too_short. The prefixes are for code_host entries only (bad_request on a
+ * login entry); left out, they are cleared.
  *
  * @generated from message orcie.v1.VaultGrants
  */
@@ -245,10 +356,19 @@ export type VaultGrants = Message<"orcie.v1.VaultGrants"> & {
      * @generated from field: repeated string agent_ids = 1;
      */
     agentIds: string[];
+    /**
+     * @generated from field: repeated string grant_prefixes = 2;
+     */
+    grantPrefixes: string[];
+    /**
+     * @generated from field: repeated string exclude_prefixes = 3;
+     */
+    excludePrefixes: string[];
 };
 /**
  * PUT /api/vault/:id/grants: the full list of agents that may get this entry. Granting a short secret
- * is refused with secret_too_short.
+ * is refused with secret_too_short. The prefixes are for code_host entries only (bad_request on a
+ * login entry); left out, they are cleared.
  *
  * @generated from message orcie.v1.VaultGrants
  */
@@ -257,6 +377,14 @@ export type VaultGrantsJson = {
      * @generated from field: repeated string agent_ids = 1;
      */
     agentIds?: string[];
+    /**
+     * @generated from field: repeated string grant_prefixes = 2;
+     */
+    grantPrefixes?: string[];
+    /**
+     * @generated from field: repeated string exclude_prefixes = 3;
+     */
+    excludePrefixes?: string[];
 };
 /**
  * Describes the message orcie.v1.VaultGrants.
@@ -271,6 +399,8 @@ export declare const VaultGrantsSchema: GenMessage<VaultGrants, {
  * - duplicate_service (409): another entry has this service name.
  * - site_required (400, D69): a new entry without a sign-in site, or a change that clears it.
  * - not_found (404), bad_request (400).
+ * - not_a_token (400): a code_host entry for github.com whose secret is not a GitHub token (github_pat_ or
+ *   ghp_). git over https needs a token there, never the account password (D66).
  * - vault_unavailable (503): the vault cannot be opened (the server key was replaced, or the vault id or key
  *   fingerprint is missing under existing entries). Every vault route answers this, never an empty list; the
  *   rest of the server keeps running.
@@ -296,6 +426,8 @@ export type VaultRefusal = Message<"orcie.v1.VaultRefusal"> & {
  * - duplicate_service (409): another entry has this service name.
  * - site_required (400, D69): a new entry without a sign-in site, or a change that clears it.
  * - not_found (404), bad_request (400).
+ * - not_a_token (400): a code_host entry for github.com whose secret is not a GitHub token (github_pat_ or
+ *   ghp_). git over https needs a token there, never the account password (D66).
  * - vault_unavailable (503): the vault cannot be opened (the server key was replaced, or the vault id or key
  *   fingerprint is missing under existing entries). Every vault route answers this, never an empty list; the
  *   rest of the server keeps running.

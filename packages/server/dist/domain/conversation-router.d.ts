@@ -20,6 +20,11 @@ export declare const LOOP_LIMITS: {
     readonly "owner-dm": 25;
 };
 export interface RouterDeps {
+    /** D66: the code-host credential for git in this turn's container (domain/code-host.ts); absent, none is ever given. */
+    readonly codeHost?: (ctx: ToolContext, host: string) => {
+        readonly username: string;
+        readonly password: string;
+    } | undefined;
     /** L2.4: the people who can read a conversation (the owner and every approved member or viewer granted its room), for the roster block. */
     readonly roster?: (conversationId: string) => readonly RosterEntry[];
     /** L2.4: tokens a turn used, charged to the member whose message started it (the newest member message in the batch). */

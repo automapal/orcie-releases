@@ -14,5 +14,5 @@ export declare class WsConn {
     close(code?: number): void;
 }
 /** Answers the upgrade (101) with the given subprotocol, or refuses it with a status. */
-export declare function acceptUpgrade(headers: Record<string, string | string[] | undefined>, sock: Duplex, head: Buffer, protocol: string): WsConn | undefined;
+export declare function acceptUpgrade(headers: Record<string, string | string[] | undefined>, sock: Duplex, head: Buffer, protocol: string, extra?: string): WsConn | undefined;
 export declare function refuseUpgrade(sock: Duplex, status: number): void;

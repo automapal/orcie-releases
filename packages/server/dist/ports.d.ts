@@ -371,6 +371,11 @@ export interface AiProvider {
         browser?: boolean;
         webNow?: () => boolean;
         decide?: DecideTool;
+        /** D66: git's credential helper in the agent's container asks for a code-host credential for this https host; undefined refuses. Never a tool, never in the turn's text. */
+        codeHost?: (host: string) => {
+            readonly username: string;
+            readonly password: string;
+        } | undefined;
     }): AsyncIterable<TurnEvent> & {
         /** Resolves after the stream ends with the session to resume next time. */
         readonly session: Promise<SessionRef>;

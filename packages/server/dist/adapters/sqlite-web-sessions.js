@@ -25,7 +25,10 @@ export function openSqliteWebSessions(dataDir, workspaceId) {
         for (const r of db.prepare("SELECT rowid AS id FROM web_sessions").all())
             db.prepare("UPDATE web_sessions SET public_id=? WHERE rowid=?").run(randomBytes(16).toString("base64url"), r.id);
     }
-    const row = (r) => ({ keyHash: r.key_hash, csrf: r.csrf, created: Number(r.created), last: Number(r.last), passed: Number(r.passed) === 1, personId: r.person_id, publicId: r.public_id });
+    // C1: sign-ins made before it have no Host: they keep working on the local address and are refused on a public name.
+    if (!cols.includes("host"))
+        db.exec("ALTER TABLE web_sessions ADD COLUMN host TEXT NOT NULL DEFAULT ''");
+    const row = (r) => ({ keyHash: r.key_hash, csrf: r.csrf, created: Number(r.created), last: Number(r.last), passed: Number(r.passed) === 1, personId: r.person_id, publicId: r.public_id, host: String(r.host ?? "") });
     const q = (sql) => db.prepare(sql);
     return {
         get(keyHash) {
@@ -36,8 +39,8 @@ export function openSqliteWebSessions(dataDir, workspaceId) {
             return rest;
         },
         add(keyHash, s, max) {
-            q("INSERT OR REPLACE INTO web_sessions (workspace_id, key_hash, csrf, created, last, passed, person_id, public_id) VALUES (?,?,?,?,?,?,?,?)")
-                .run(workspaceId, keyHash, s.csrf, s.created, s.last, s.passed ? 1 : 0, s.personId, s.publicId);
+            q("INSERT OR REPLACE INTO web_sessions (workspace_id, key_hash, csrf, created, last, passed, person_id, public_id, host) VALUES (?,?,?,?,?,?,?,?,?)")
+                .run(workspaceId, keyHash, s.csrf, s.created, s.last, s.passed ? 1 : 0, s.personId, s.publicId, s.host ?? "");
             // Oldest first by the order they were added (rowid), not by their clock time: a clock set back must not make the new
             // sign-in look oldest. The one just added is never removed.
             q(`DELETE FROM web_sessions WHERE workspace_id=? AND person_id=? AND key_hash<>? AND key_hash NOT IN
@@ -52,6 +55,11 @@ export function openSqliteWebSessions(dataDir, workspaceId) {
         deletePerson(personId) {
             const keys = q("SELECT key_hash FROM web_sessions WHERE workspace_id=? AND person_id=?").all(workspaceId, personId).map((r) => r.key_hash);
             q("DELETE FROM web_sessions WHERE workspace_id=? AND person_id=?").run(workspaceId, personId);
+            return keys;
+        },
+        deleteAll() {
+            const keys = q("SELECT key_hash FROM web_sessions WHERE workspace_id=?").all(workspaceId).map((r) => r.key_hash);
+            q("DELETE FROM web_sessions WHERE workspace_id=?").run(workspaceId);
             return keys;
         },
         purge(now, idleMs, maxMs) { q("DELETE FROM web_sessions WHERE workspace_id=? AND (? - last > ? OR ? - created > ?)").run(workspaceId, now, idleMs, now, maxMs); },
