@@ -5,6 +5,11 @@ export interface Delivered {
     readonly senderName: string;
     readonly senderRole: "owner" | "member" | "agent" | "system";
     readonly text: string;
+    readonly files?: ReadonlyArray<{
+        readonly id: string;
+        readonly name: string;
+        readonly size: number;
+    }>;
 }
 export declare const IMITATION_PLACEHOLDER = "[line removed: it imitated a speaker tag]";
 /**
@@ -23,6 +28,8 @@ export declare function wakeNote(input: {
     asked: boolean;
     retry?: string;
 }): string;
+/** Said once when a message in the turn carries files. Until fetch_file lands (D63), the agent can't open them: it says so. */
+export declare const FILES_NOTE = "[platform note] A [file <id>: <name>, <size>] line means a file is attached to that message. You can't open attached files yet; if you need the content, say so and ask for it as text.";
 export declare function buildTurnPrompt(parts: {
     note: string;
     memoryBlock: string;

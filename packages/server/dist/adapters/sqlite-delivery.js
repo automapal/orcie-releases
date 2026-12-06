@@ -11,7 +11,20 @@ export function openSqliteDelivery(dataDir, workspaceId) {
     CREATE TABLE IF NOT EXISTS delivery_positions (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, conversation_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (workspace_id, agent_id, conversation_id));
   `);
     const q = (sql) => db.prepare(sql);
-    const view = (r) => ({ seq: r.seq, senderId: r.sender_id, senderName: r.sender_name, senderRole: r.sender_role, text: r.text, createdAt: r.created_at, tainted: r.tainted === 1 });
+    // The files table belongs to the store; it may not exist yet in a delivery-only test database.
+    const filesOf = (c, seq) => {
+        try {
+            return q("SELECT id, name, size FROM files WHERE workspace_id=? AND conversation_id=? AND message_seq=? ORDER BY rowid").all(workspaceId, c, seq)
+                .map((f) => ({ id: f.id, name: f.name, size: Number(f.size) }));
+        }
+        catch {
+            return [];
+        }
+    };
+    const view = (r) => {
+        const files = r.conversation_id !== undefined ? filesOf(r.conversation_id, r.seq) : [];
+        return { seq: r.seq, senderId: r.sender_id, senderName: r.sender_name, senderRole: r.sender_role, text: r.text, createdAt: r.created_at, tainted: r.tainted === 1, ...(files.length > 0 ? { files } : {}) };
+    };
     return {
         kind: (c) => q("SELECT kind FROM conversations WHERE workspace_id=? AND id=?").get(workspaceId, c)?.kind,
         title: (c) => q("SELECT title FROM conversations WHERE workspace_id=? AND id=?").get(workspaceId, c)?.title,
@@ -31,7 +44,7 @@ export function openSqliteDelivery(dataDir, workspaceId) {
         },
         unseen(a, c, limit) {
             const pos = this.position(a, c);
-            return q("SELECT seq, sender_id, sender_name, sender_role, text, created_at, tainted FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id = 'reminder') ORDER BY seq LIMIT ?")
+            return q("SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id = 'reminder') ORDER BY seq LIMIT ?")
                 .all(workspaceId, c, pos, a, Math.max(1, limit)).map(view);
         },
         trailingAgentRun(c) {
@@ -56,7 +69,7 @@ export function openSqliteDelivery(dataDir, workspaceId) {
             return o === null || o === undefined || this.position(a, c) < o;
         },
         messagesAfter(c, after, limit) {
-            return q("SELECT seq, sender_id, sender_name, sender_role, text, created_at, tainted FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? ORDER BY seq LIMIT ?")
+            return q("SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? ORDER BY seq LIMIT ?")
                 .all(workspaceId, c, Math.max(0, after), Math.max(1, limit)).map(view);
         },
         close: () => db.close(),

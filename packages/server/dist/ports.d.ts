@@ -56,6 +56,8 @@ export interface AgentRow {
     readonly role: "hr" | "worker";
     readonly cpus: number;
     readonly memoryMb: number;
+    /** The disk limit: the owner's size for /data; absent means the install's default. */
+    readonly diskGb?: number;
     /** Plain text as entered (spec 02.3); framed and neutralised only when it goes into a prompt. */
     readonly profile: AgentProfile;
     /** Web search and page reading allowed (agent-browser B1). */
@@ -95,6 +97,8 @@ export interface Store {
         memoryMb: number;
         model: string;
     }): AgentRow | undefined;
+    /** The disk limit: the owner's size for /data. Undefined for an unknown or retired agent. */
+    setDiskGb(agentId: string, gb: number): AgentRow | undefined;
     /** Lay-off (spec 02.4): the agent is a member of nothing and is woken nowhere; its rows and history stay. False if unknown or already retired. */
     retire(agentId: string): boolean;
     /** Creates the HR agent (id "hr", DM "dm-hr") once; later calls return it unchanged. */
@@ -466,6 +470,11 @@ export interface ContainerRuntime {
         data: string;
         browser?: string;
     }): Promise<void>;
+    /**
+     * The owner changed the agent's /data size: grows it live (the volume may be mounted), or shrinks it offline (the caller
+     * removes the container first; DiskTooSmall when the files don't fit). Nothing to do when the disk isn't made yet.
+     */
+    resizeDisk?(agentId: string, dir: string, gb: number, user: string, image: string): Promise<void>;
     /** Lay-off: packs the agent's data disk into outDir/name in an unprivileged container; false when it has no disk. */
     archiveDisk?(agentId: string, dir: string, outDir: string, name: string, user: string, image: string): Promise<boolean>;
     /** Stops every container of this workspace (for `down`); returns how many were stopped. Storage stays. */
@@ -566,7 +575,12 @@ export interface DeliveredMessage {
     readonly senderRole: "owner" | "member" | "agent" | "system";
     readonly text: string;
     readonly createdAt: string;
-    readonly tainted: boolean;
+    readonly tainted: boolean; /** Files attached to it (D63): the agent sees id, name and size. */
+    readonly files?: ReadonlyArray<{
+        readonly id: string;
+        readonly name: string;
+        readonly size: number;
+    }>;
 }
 /** Who is in a conversation, what each agent has seen, and what the loop guard needs (spec 01 sections 3 and 5). */
 export interface DeliveryStore {

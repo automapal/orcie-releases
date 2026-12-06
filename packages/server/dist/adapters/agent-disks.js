@@ -21,6 +21,9 @@ const DIR = /^\/[^:,\0\r\n]*$/;
 const USER = /^\d{1,10}:\d{1,10}$/;
 const LOOP = /^\/dev\/loop[0-9]{1,4}$/;
 const IMAGE_ID = /^sha256:[a-f0-9]{64}$/;
+/** A shrink refused because the files in use don't fit in the new size. */
+export class DiskTooSmall extends Error {
+}
 export function createDisks(opts) {
     const { exec } = opts;
     const id = (agentId) => {
@@ -165,6 +168,52 @@ export function createDisks(opts) {
                 opts.onEvent?.({ kind: "disk.migrate", agentId: s.agentId });
             }
             return vol;
+        },
+        async shrink(s) {
+            id(s.agentId);
+            dirOk(s.dir);
+            if (!USER.test(s.user) || s.user.split(":").some((n) => Number(n) === 0))
+                throw new Error("invalid user");
+            if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB)
+                throw new Error("invalid disk size");
+            const name = fileName(s.agentId, s.kind), path = join(s.dir, name), bytes = s.gb * 1024 ** 3;
+            if (!existsSync(path))
+                throw new Error("the agent has no disk yet");
+            if (statSync(path).size <= bytes)
+                return;
+            const img = await imageId(s.image);
+            // Offline only: resize2fs must never shrink a mounted filesystem, and e2fsck must never run on one.
+            const using = await exec(["ps", "--quiet", "--filter", `volume=${volume(s.agentId, s.kind)}`, "--filter", "status=running"]);
+            if (using.code !== 0 || using.stdout.trim() !== "")
+                throw new Error("the agent's disk is in use; stop its container first");
+            let dev = await loopOf(img, s.dir, name);
+            if (!dev) {
+                const fsck = await helper(img, s.dir, ["e2fsck", "-p", `/disks/${name}`]);
+                if (fsck.code > 1)
+                    throw new Error("the agent's disk needs a manual check (e2fsck found problems it could not fix)");
+                const a = await helper(img, s.dir, ["losetup", "-f", "--show", `/disks/${name}`]);
+                dev = a.stdout.trim();
+                if (a.code !== 0 || !LOOP.test(dev))
+                    throw new Error("attaching the agent's disk failed");
+            }
+            const f = await helper(img, s.dir, ["e2fsck", "-f", "-p", dev]);
+            if (f.code > 1)
+                throw new Error("the agent's disk needs a manual check (e2fsck found problems it could not fix)");
+            const r = await helper(img, s.dir, ["resize2fs", dev, `${s.gb}G`]);
+            if (r.code !== 0) {
+                const why = r.stderr.trim().split("\n").slice(-2).join(" ").slice(0, 300);
+                if (/smaller than minimum|No space left/i.test(r.stderr))
+                    throw new DiskTooSmall(`the files on the disk don't fit in ${s.gb} GB`);
+                throw new Error(`shrinking the agent's disk failed: ${why}`);
+            }
+            // The filesystem now ends within `bytes`: detach, then shorten the file (in the engine, as its owner; see growth above).
+            const d = await helper(img, s.dir, ["losetup", "-d", dev]);
+            if (d.code !== 0)
+                throw new Error("detaching the agent's disk failed");
+            const t = await exec(plain(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name}`]), undefined, 120_000);
+            if (t.code !== 0)
+                throw new Error("shrinking the agent's disk failed: the file could not be resized");
+            opts.onEvent?.({ kind: "disk.resize", agentId: s.agentId });
         },
         async release(agentId, kind, dir, image) {
             id(agentId);

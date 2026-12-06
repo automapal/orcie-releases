@@ -3,6 +3,9 @@ export const IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+/** A disk-size change refused because another one for the same agent is still running. */
+export class DiskBusy extends Error {
+}
 /**
  * Per-agent container lifecycle: its storage folder, its own token (issued once, spec 02.5), and the image of its provider (P1).
  * No provider credential enters any container (D46): the env is the agent's own token and the service port, nothing else.
@@ -10,6 +13,10 @@ import { join } from "node:path";
 export function createAgentContainers(opts) {
     const disksDir = join(opts.dataDir, "disks");
     const diskOf = (gb) => (opts.disks ? { disk: { dir: disksDir, gb } } : {});
+    let diskSizeFor = () => undefined;
+    /** Agents whose disk is being resized: ensure waits on the promise, and a second resize is refused (DiskBusy). */
+    const shrinking = new Map();
+    const dataGbOf = (agentId) => diskSizeFor(agentId) ?? opts.disks?.dataGb ?? 0;
     const current = new Set(); // images already found to match this build; a rebuild means a server restart (up)
     const requireBuild = async (image) => {
         if (!opts.build || current.has(image) || !opts.runtime.imageLabel)
@@ -36,6 +43,58 @@ export function createAgentContainers(opts) {
         token,
         useLimits(fn) { limitsFor = fn; },
         useKnown(fn) { opts.knownAgents?.(fn); },
+        useDiskSize(fn) { diskSizeFor = fn; },
+        diskInfo(agentId) {
+            if (!opts.disks)
+                return undefined;
+            const browserOn = !!opts.browser && (providerFor(agentId) ?? "claude") === "claude" && browserFor(agentId);
+            return { diskGb: dataGbOf(agentId), ...(browserOn ? { browserDiskGb: opts.disks.browserGb } : {}) };
+        },
+        async diskUsedGb(agentId) {
+            if (!opts.disks)
+                return undefined;
+            try {
+                if ((await opts.runtime.inspect(agentId)).state !== "running")
+                    return undefined;
+                const r = await opts.runtime.exec(agentId, ["df", "-Pk", "/data"]);
+                const used = Number(r.stdout.trim().split("\n").pop()?.split(/\s+/)[2]);
+                return r.code === 0 && Number.isFinite(used) ? Math.round((used / 1024 / 1024) * 10) / 10 : undefined;
+            }
+            catch {
+                return undefined;
+            }
+        },
+        resizeDisk(agentId, gb, saved) {
+            // QA (1314592): one resize per agent at a time, and the lock is taken before the first await, so a turn whose start
+            // comes after the caller's idle check waits in ensure instead of slipping in before the container is removed.
+            if (!opts.disks || !opts.runtime.resizeDisk)
+                return Promise.reject(new Error("the disk limit is off"));
+            if (shrinking.has(agentId))
+                return Promise.reject(new DiskBusy("a disk change for this agent is already running"));
+            let open;
+            shrinking.set(agentId, new Promise((r) => { open = r; }));
+            const user = opts.user ?? "1000:1000", image = imageFor(providerFor(agentId) ?? "claude");
+            const unlock = () => { shrinking.delete(agentId); open(); };
+            return (async () => {
+                let had = false;
+                try {
+                    if (gb >= dataGbOf(agentId)) {
+                        await opts.runtime.resizeDisk(agentId, disksDir, gb, user, image);
+                        saved();
+                        return;
+                    }
+                    had = (await opts.runtime.inspect(agentId)).state !== "missing";
+                    await opts.runtime.remove(agentId); // storage stays; the disk can only shrink unmounted
+                    await opts.runtime.resizeDisk(agentId, disksDir, gb, user, image);
+                    saved();
+                }
+                finally {
+                    unlock();
+                    if (had)
+                        await api.ensure(agentId);
+                }
+            })();
+        },
         useBrowser(fn) { browserFor = fn; },
         useBrowserOff(fn) { browserOffFor = fn; },
         useProvider(fn) { providerFor = fn; },
@@ -114,6 +173,7 @@ export function createAgentContainers(opts) {
             }
         },
         async ensure(agentId) {
+            await shrinking.get(agentId);
             const providerId = providerFor(agentId) ?? "claude";
             // Refused before anything is made: the provider must be signed in, and have an image (fails closed, never another one's).
             if (!opts.credentials.get("provider", providerId))
@@ -148,7 +208,7 @@ export function createAgentContainers(opts) {
                 agentId, image, storageDir, env: { AGENT_TOKEN: t, AGENT_PORT: "7000" },
                 ...(limitsFor(agentId) ?? { cpus: opts.cpus ?? 1, memoryMb: opts.memoryMb ?? 2048 }), servicePort: 7000,
                 ...(opts.user ? { user: opts.user } : {}),
-                ...diskOf(opts.disks?.dataGb ?? 0),
+                ...diskOf(dataGbOf(agentId)),
             });
             // D62: the sidecar starts per turn (browser-sidecars.ts), so a start here no longer says anything about the browser.
             if (browser && info.browserOff)

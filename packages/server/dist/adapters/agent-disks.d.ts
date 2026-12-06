@@ -28,10 +28,19 @@ export interface Disks {
     release(agentId: string, kind: DiskKind, dir: string, image: string): Promise<void>;
     /** Packs the disk's files into `outFile` (a .tar.gz in `outDir`), in an unprivileged container with the volume read-only. */
     archive(agentId: string, kind: DiskKind, outDir: string, fileName: string, user: string, image: string): Promise<void>;
+    /**
+     * Shrinks the disk to `spec.gb` offline: nothing may have its volume mounted (the caller stops the container first). Checks
+     * the filesystem (`e2fsck -f`), shrinks it (`resize2fs`), detaches it and shortens the image file; the next `ensure`
+     * attaches it again. Throws DiskTooSmall when what is in use doesn't fit; on any failure the image keeps its size.
+     */
+    shrink(spec: DiskSpec): Promise<void>;
     /** The volume name for this agent's disk of this kind. */
     volume(agentId: string, kind: DiskKind): string;
     /** The image file's path. */
     file(agentId: string, kind: DiskKind, dir: string): string;
+}
+/** A shrink refused because the files in use don't fit in the new size. */
+export declare class DiskTooSmall extends Error {
 }
 export declare function createDisks(opts: {
     exec: Exec;

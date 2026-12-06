@@ -1,4 +1,4 @@
-import type { AgentResources, ResourceHostView } from "@orcie/contract";
+import { type AgentResources, type ResourceHostView } from "@orcie/contract";
 export declare const DEFAULT_RESOURCES: AgentResources;
 export declare const MIN_CPUS = 0.25;
 export declare const MIN_MEMORY_MB = 256;
@@ -23,6 +23,7 @@ export type CheckedChange = {
         cpus?: number;
         memoryMb?: number;
         model?: string;
+        diskGb?: number;
     };
 } | {
     ok: false;

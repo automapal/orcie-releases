@@ -1,3 +1,5 @@
+// Pure bounds for a container's CPU and memory (D33). No I/O: the host's size is passed in.
+import { DISK_SIZES_GB } from "@orcie/contract";
 export const DEFAULT_RESOURCES = { cpus: 1, memoryMb: 2048 };
 export const MIN_CPUS = 0.25;
 export const MIN_MEMORY_MB = 256;
@@ -20,10 +22,19 @@ export function checkResourceChange(raw, engine, models) {
     const o = raw;
     const keys = Object.keys(o);
     for (const k of keys)
-        if (k !== "cpus" && k !== "memoryMb" && k !== "model")
+        if (k !== "cpus" && k !== "memoryMb" && k !== "model" && k !== "diskGb")
             return { ok: false, error: `unknown field: ${k}` };
     if (keys.length === 0)
-        return { ok: false, error: "send at least one of cpus, memoryMb, model" };
+        return { ok: false, error: "send at least one of cpus, memoryMb, model, diskGb" };
+    // The disk size goes alone, so a refusal (too small, busy) never leaves the other fields half applied.
+    if ("diskGb" in o) {
+        if (keys.length > 1)
+            return { ok: false, error: "send diskGb on its own" };
+        const g = o["diskGb"];
+        if (typeof g !== "number" || !DISK_SIZES_GB.includes(g))
+            return { ok: false, error: `diskGb must be one of ${DISK_SIZES_GB.join(", ")}` };
+        return { ok: true, value: { diskGb: g } };
+    }
     const h = hostView(engine);
     const out = {};
     if ("cpus" in o) {

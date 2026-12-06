@@ -1,6 +1,9 @@
 /** The image label naming the build an image came from (setup and `up` set it; see cli/ops.ts). */
 export declare const IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
 import type { BrowserOff, ContainerRuntime, CredentialStore, ContainerInfo } from "../ports.js";
+/** A disk-size change refused because another one for the same agent is still running. */
+export declare class DiskBusy extends Error {
+}
 export interface AgentContainers {
     /** Starts the agent's container if it is not running on the current image; idempotent. Storage is kept. */
     ensure(agentId: string): Promise<ContainerInfo>;
@@ -49,6 +52,21 @@ export interface AgentContainers {
     halt(agentId: string): Promise<void>;
     /** Lay-off: removes the container for good and drops the agent's platform token. Storage stays on disk. */
     retire(agentId: string): Promise<void>;
+    /** The owner's /data size per agent (the store); undefined means the install's default. */
+    useDiskSize?(fn: (agentId: string) => number | undefined): void;
+    /** The disk limit's sizes for this agent; undefined when the limit is off. */
+    diskInfo?(agentId: string): {
+        diskGb: number;
+        browserDiskGb?: number;
+    } | undefined;
+    /** /data's space in use in GB (one decimal), read from the running container; undefined if it can't be read. */
+    diskUsedGb?(agentId: string): Promise<number | undefined>;
+    /**
+     * Resizes /data to `gb`. Growing is live. Shrinking takes the container out, shrinks the disk offline, calls `saved` (the
+     * caller stores the size) and starts the container again; on a failure `saved` is not called and the container is started
+     * again at the old size. DiskTooSmall when the files don't fit.
+     */
+    resizeDisk?(agentId: string, gb: number, saved: () => void): Promise<void>;
     /** Says which ids are agents in the database (laid off included); the disk limit runs nothing privileged for any other. */
     useKnown?(known: (agentId: string) => boolean): void;
     /** The agent's storage folder on the host (with the disk limit on: its files from before the limit, kept as they were). */

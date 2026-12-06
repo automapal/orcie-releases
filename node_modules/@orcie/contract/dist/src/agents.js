@@ -1,3 +1,7 @@
+/** Sizes the owner can pick for an agent's /data disk (PUT /api/agents/:id/resources `diskGb`). */
+export const DISK_SIZES_GB = [10, 20, 40];
+/** A shrink must leave this much free beyond what is in use. */
+export const DISK_HEADROOM_GB = 1;
 /** Claude's models (aliases the Claude CLI resolves to the current release). Per provider: PROVIDERS in providers.ts. */
 export const AGENT_MODELS = ["sonnet", "opus", "haiku"];
 /** Web access wants this much memory; below it a change gets a warning. */
