@@ -14,8 +14,8 @@ export function openSqliteDelivery(dataDir, workspaceId) {
     // The files table belongs to the store; it may not exist yet in a delivery-only test database.
     const filesOf = (c, seq) => {
         try {
-            return q("SELECT id, name, size FROM files WHERE workspace_id=? AND conversation_id=? AND message_seq=? ORDER BY rowid").all(workspaceId, c, seq)
-                .map((f) => ({ id: f.id, name: f.name, size: Number(f.size) }));
+            return q("SELECT id, name, size, content_type FROM files WHERE workspace_id=? AND conversation_id=? AND message_seq=? ORDER BY rowid").all(workspaceId, c, seq)
+                .map((f) => ({ id: f.id, name: f.name, size: Number(f.size), contentType: f.content_type }));
         }
         catch {
             return [];
@@ -56,6 +56,16 @@ export function openSqliteDelivery(dataDir, workspaceId) {
                 n++;
             }
             return n;
+        },
+        noticesSinceLastPost(c) {
+            const rows = q("SELECT sender_role, text FROM messages WHERE workspace_id=? AND conversation_id=? ORDER BY seq DESC LIMIT 50").all(workspaceId, c);
+            const out = [];
+            for (const r of rows) {
+                if (r.sender_role !== "system")
+                    break;
+                out.push(r.text);
+            }
+            return out;
         },
         recentNotices(c, window) {
             const rows = q("SELECT sender_role, text FROM messages WHERE workspace_id=? AND conversation_id=? ORDER BY seq DESC LIMIT ?").all(workspaceId, c, Math.max(1, window));

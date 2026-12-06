@@ -9,6 +9,7 @@ export interface Delivered {
         readonly id: string;
         readonly name: string;
         readonly size: number;
+        readonly contentType?: string;
     }>;
 }
 export declare const IMITATION_PLACEHOLDER = "[line removed: it imitated a speaker tag]";
@@ -29,7 +30,15 @@ export declare function wakeNote(input: {
     retry?: string;
 }): string;
 /** Said once when a message in the turn carries files. Until fetch_file lands (D63), the agent can't open them: it says so. */
-export declare const FILES_NOTE = "[platform note] A [file <id>: <name>, <size>] line means a file is attached to that message. You can't open attached files yet; if you need the content, say so and ask for it as text.";
+export declare const FILES_NOTE = "[platform note] A [file <id>: <name>, <size>] line means a file is attached to that message. Images (PNG, JPEG, GIF or WebP, up to 5 MB, at most 4 per turn) come with this turn so you can see them. Other files can't be opened yet; if you need one, say so and ask for its content as text.";
+/** D63: images that go into a turn. */
+export declare const TURN_IMAGES_MAX = 4;
+export declare const TURN_IMAGE_BYTES: number;
+/** The turn's images: the first four shown kinds of up to 5 MB, in message order. */
+export declare function turnImages(messages: readonly Delivered[]): Array<{
+    id: string;
+    contentType: string;
+}>;
 export declare function buildTurnPrompt(parts: {
     note: string;
     memoryBlock: string;

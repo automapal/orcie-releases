@@ -599,7 +599,21 @@ export async function startServer(opts) {
     })().catch((e) => { console.error("provider sign-in check failed:", e instanceof Error ? e.message : "unknown error"); }).finally(() => { checking = undefined; }));
     const providerPoll = setInterval(() => { void checkProviders(); }, 3000);
     providerPoll.unref();
-    const router = createRouter({ egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? (agentId) => (opts.containers.hasBrowser?.(agentId) === false ? Promise.resolve({ ok: false, release: () => undefined }) : sidecars.lease(agentId)) : undefined, reminders, control, activity, turns, providerSignedOut,
+    // D63: an image's bytes for a turn, read whole only when it is within `max`.
+    const imageData = async (fileId, max) => {
+        const f = fileDisk.open(fileId);
+        if (!f)
+            return undefined;
+        if (f.size > max) {
+            f.stream.destroy();
+            return undefined;
+        }
+        const parts = [];
+        for await (const c of f.stream)
+            parts.push(c);
+        return Buffer.concat(parts).toString("base64");
+    };
+    const router = createRouter({ imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? (agentId) => (opts.containers.hasBrowser?.(agentId) === false ? Promise.resolve({ ok: false, release: () => undefined }) : sidecars.lease(agentId)) : undefined, reminders, control, activity, turns, providerSignedOut,
         // V 1b (07.3): every grantable secret, opened as each turn starts; a vault error fails the turn rather than skip redaction.
         redactionFor: (id) => vault?.redactionSecrets(id) ?? [],
         containsLiveToken: (t) => external.containsLiveToken(t), onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
@@ -2734,8 +2748,8 @@ export async function startServer(opts) {
         if (!a)
             continue;
         store.setResources(a.id, { cpus: a.cpus, memoryMb: a.memoryMb, model: r.to });
-        audit.record({ kind: "agent.model_reset", agentId: a.id, detail: `${r.from} -> ${r.to}: not a ${PROVIDERS[a.providerId]?.name ?? a.providerId} model` }, clock.now());
-        store.append({ conversationId: a.dmId, senderId: "system", senderName: "System", senderRole: "system", text: `${a.name}'s model "${r.from}" belongs to another provider, so it now uses ${PROVIDERS[a.providerId]?.name ?? a.providerId}'s default model, ${r.to}. You can pick another of its models in Resources.` });
+        audit.record({ kind: "agent.model_reset", agentId: a.id, detail: `${r.from} -> ${r.to}: ${r.retired ? "retired" : `not a ${PROVIDERS[a.providerId]?.name ?? a.providerId} model`}` }, clock.now());
+        store.append({ conversationId: a.dmId, senderId: "system", senderName: "System", senderRole: "system", text: r.retired ? `${a.name}'s model "${r.from}" is no longer accepted by ${PROVIDERS[a.providerId]?.name ?? a.providerId}, so it now uses ${r.to}. You can pick another of its models in Resources.` : `${a.name}'s model "${r.from}" belongs to another provider, so it now uses ${PROVIDERS[a.providerId]?.name ?? a.providerId}'s default model, ${r.to}. You can pick another of its models in Resources.` });
     }
     // The owner's live view of an agent's browser (B3): a WebSocket relaying raw RFB to the sidecar's VNC socket over
     // `docker exec`. The server is the only access control (VNC has no password): same host and exact Origin, the owner's
@@ -2872,6 +2886,10 @@ export async function startServer(opts) {
                 s.end();
             server.closeAllConnections();
             await new Promise((ok) => server.close(() => ok()));
+            // Turns still running finish (or give up) before their stores close: up to 2 s, then the stores close anyway.
+            let waited;
+            await Promise.race([router.idle(), new Promise((ok) => { waited = setTimeout(ok, 2000); })]);
+            clearTimeout(waited);
             store.close();
             sessionStore.close();
             sessions.close();

@@ -24,4 +24,5 @@ export declare function crossProviderModels(agents: ReadonlyArray<{
     agentId: string;
     from: string;
     to: string;
+    retired?: boolean;
 }>;

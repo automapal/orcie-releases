@@ -29,6 +29,10 @@ export function crossProviderModels(agents, lists = PROVIDERS) {
         const own = lists[a.providerId];
         if (!own || own.models.includes(a.model))
             continue;
+        if (own.retired?.includes(a.model) && own.models[0]) {
+            out.push({ agentId: a.id, from: a.model, to: own.models[0], retired: true });
+            continue;
+        }
         const elsewhere = Object.entries(lists).some(([id, p]) => id !== a.providerId && p.models.includes(a.model));
         if (elsewhere && own.models[0])
             out.push({ agentId: a.id, from: a.model, to: own.models[0] });

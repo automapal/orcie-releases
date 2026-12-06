@@ -14,6 +14,14 @@ export declare const OPENAI_TOP_TOOL_TYPES: readonly string[];
 export declare const OPENAI_SEARCH_TOOL_TYPES: readonly string[];
 /** Input items: the measured ones, plus `reasoning`, which the CLI echoes back from a real model (encrypted). */
 export declare const OPENAI_ITEM_TYPES: readonly string[];
+/**
+ * D65: the code-mode models (gpt-6-luna, gpt-5.6-luna; tool_mode "code_mode_only" in the CLI's model metadata) get their
+ * direct tools in one `additional_tools` developer item instead of `tools`, measured from the pinned CLI (0.174). Exactly
+ * these namespaces and tools, each with its type; anything else in the item is refused. `exec` runs JavaScript in a V8
+ * isolate with no file system, network, Node or console; every tool it calls (apply_patch, MCP tools) goes through the
+ * PreToolUse hook like a direct call, and so do the collaboration tools, which the hook refuses (measured).
+ */
+export declare const OPENAI_CODE_MODE_TOOLS: Readonly<Record<string, Readonly<Record<string, string>>>>;
 export declare const OPENAI_ROLES: readonly string[];
 /** Message content parts. input_image only as a data: URL (never a URL Anthropic- or OpenAI-side would fetch, never a file id). No input_file. */
 export declare const OPENAI_PART_TYPES: readonly string[];

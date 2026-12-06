@@ -29,8 +29,8 @@ export const CODEX_EXEC_TOOL = "mcp__orcie__exec";
 // could not hold. The server refuses them for this provider as well.
 export const CODEX_ALLOWED_TOOLS: readonly string[] = [...ALLOWED_TOOLS.filter((t) => t.startsWith("mcp__orcie__") && !VAULT_TOOL_NAMES.includes(t)), CODEX_EXEC_TOOL];
 export const codexToolAllowed = (tool: string, _web = false, _browser = false) => CODEX_ALLOWED_TOOLS.includes(tool);
-/** P1 starts with this model only: every other current model is code-mode-only, which needs its own review. */
-export const CODEX_MODELS: readonly string[] = ["gpt-5.5"];
+/** The models a ChatGPT login offers (measured on the owner's account). Both are code-mode only; reviewed in D65 (openai-rules.ts). */
+export const CODEX_MODELS: readonly string[] = ["gpt-6-luna", "gpt-5.6-luna"];
 
 /**
  * A TOML basic string. JSON's escapes are TOML's, except that TOML also refuses a raw DEL and has no lone surrogates: DEL
@@ -66,6 +66,8 @@ export function codexArgs(input: RunInput, opts: { reaper?: string | undefined; 
     ...c(`mcp_servers.orcie={command="node",args=[${tomlString(opts.mcpPath ?? MCP_SERVER_PATH)}],env={${env}}}`),
     ...(input.system !== undefined ? c(`developer_instructions=${tomlString(input.system)}`) : []),
     "-m", input.model,
+    // D63: the turn's images, given to the model as image input (view_image stays off).
+    ...(input.images ?? []).flatMap((p) => ["-i", p]),
     ...(input.sessionId ? ["resume", input.sessionId] : []),
     "-"]; // the prompt, from stdin
 }

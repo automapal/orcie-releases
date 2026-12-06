@@ -331,7 +331,12 @@ export interface AiProvider {
         agentId: string;
         sessionRef: SessionRef | undefined;
         prompt: string;
-        model: string;
+        model: string; /** D63: up to 4 images of this turn's messages, base64. */
+        images?: ReadonlyArray<{
+            id: string;
+            contentType: string;
+            data: string;
+        }>;
         onToolCall?: ToolHandler;
         signal?: AbortSignal;
         system?: string;
@@ -580,6 +585,7 @@ export interface DeliveredMessage {
         readonly id: string;
         readonly name: string;
         readonly size: number;
+        readonly contentType?: string;
     }>;
 }
 /** Who is in a conversation, what each agent has seen, and what the loop guard needs (spec 01 sections 3 and 5). */
@@ -599,6 +605,8 @@ export interface DeliveryStore {
     advance(agentId: string, conversationId: string, seq: number): void;
     /** Messages after the agent's position from others (not its own, not system notices except a due reminder), oldest first. */
     unseen(agentId: string, conversationId: string, limit: number): DeliveredMessage[];
+    /** System notices posted after the last message that isn't one (newest first), at most 50. */
+    noticesSinceLastPost?(conversationId: string): string[];
     /** Consecutive agent messages at the end of the conversation with no person in between; system notices neither count nor reset. */
     trailingAgentRun(conversationId: string): number;
     /** Texts of the newest system notices among the last `window` messages, to avoid repeating a notice. */

@@ -21,6 +21,8 @@ export interface RouterDeps {
     sessions: SessionStore;
     providers: ProviderRegistry;
     clock: Clock;
+    /** D63: a stored image's bytes as base64 (at most `max` bytes), or undefined. */
+    imageData?: ((fileId: string, max: number) => Promise<string | undefined>) | undefined;
     containers?: AgentContainers | undefined;
     /** Builds the tool handler for one turn; its caller (agent and conversation) is fixed by the turn. */
     toolsFor?: ((ctx: ToolContext) => ToolHandler) | undefined;
@@ -112,6 +114,11 @@ export interface Router {
     /** What stops the agent now: its own pause, or a daily limit (every agent, D42). */
     blocked(agentId: string): "paused" | "tokens" | "actions" | undefined;
 }
+/**
+ * A provider failure the owner can act on, in fixed words with only a checked model name taken from the error. Anything else
+ * gives undefined and the generic notice: provider text can quote the agent's own text or a secret.
+ */
+export declare function failureReason(e: unknown): string | undefined;
 export declare function createRouter(d: RouterDeps): Router;
 /**
  * The server's line at the top of a retried turn (02.7: the agent is told it is a retry). What earlier attempts called is listed

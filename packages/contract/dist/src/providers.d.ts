@@ -3,6 +3,8 @@ export interface ProviderInfo {
     readonly name: string;
     /** Built into this release; the first is the default. */
     readonly models: readonly string[];
+    /** Models this provider used to offer and now refuses; agents still on one move to the default at start-up. */
+    readonly retired?: readonly string[];
 }
 /**
  * The providers this release ships, by id. P2 adds grok. OpenAI (P1) runs the Codex CLI and lists only models that passed the
