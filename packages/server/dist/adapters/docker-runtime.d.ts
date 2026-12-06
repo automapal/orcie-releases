@@ -84,3 +84,7 @@ export declare function createDockerRuntime(opts: {
     onDisk?: (e: DiskEvent) => void;
     agentKnown?: (agentId: string) => boolean;
 }): ContainerRuntime;
+/** Room left for a running agent's turn to grow, on top of what it uses now (browser capacity check). */
+export declare const AGENT_HEADROOM_MB = 512;
+/** `docker stats` lines "<id> 31.5MiB / 2GiB": each container's usage in bytes; undefined if any line doesn't parse. */
+export declare function memUsages(out: string): number[] | undefined;

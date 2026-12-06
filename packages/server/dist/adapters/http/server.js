@@ -394,6 +394,7 @@ export async function startServer(opts) {
         ...store.agents().map((a) => a.name), ...store.conversations().map((c) => c.title),
         ...people.list().filter((p) => p.id !== me.id).map((p) => p.displayName),
     ], me.email);
+    const MEMBER_BUDGET = opts.memberBudget ?? { turns: 100, tokens: 1_000_000 };
     const MEMBER_POST_LIMITS = [{ max: 20, windowMs: 60_000 }, { max: 200, windowMs: 3_600_000 }];
     const hits = new Map();
     /** With `count`, records one more and says whether that one is over `max`; without, says whether `max` is already used up. */
@@ -613,7 +614,7 @@ export async function startServer(opts) {
             parts.push(c);
         return Buffer.concat(parts).toString("base64");
     };
-    const router = createRouter({ roster: (cid) => rosterOf(cid), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? (agentId) => (opts.containers.hasBrowser?.(agentId) === false ? Promise.resolve({ ok: false, release: () => undefined }) : sidecars.lease(agentId)) : undefined, reminders, control, activity, turns, providerSignedOut,
+    const router = createRouter({ roster: (cid) => rosterOf(cid), memberCharge: (pid, t) => people.addUsage(pid, utcDay(clock.now()), 0, t), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? (agentId) => (opts.containers.hasBrowser?.(agentId) === false ? Promise.resolve({ ok: false, release: () => undefined }) : sidecars.lease(agentId)) : undefined, reminders, control, activity, turns, providerSignedOut,
         // V 1b (07.3): every grantable secret, opened as each turn starts; a vault error fails the turn rather than skip redaction.
         redactionFor: (id) => vault?.redactionSecrets(id) ?? [],
         containsLiveToken: (t) => external.containsLiveToken(t), onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
@@ -1624,6 +1625,11 @@ export async function startServer(opts) {
                     // L2.4 (spec 04 section 5): 20 posts a minute and 200 an hour per member, counted in the database so a restart does not reset them.
                     // Checked after the body is valid, so a malformed post costs nothing, and only a post that goes on is counted.
                     if (!isOwner) {
+                        const day = utcDay(clock.now()), used = people.dayUsage(me.id, day);
+                        if (used.turns >= MEMBER_BUDGET.turns || used.tokens >= MEMBER_BUDGET.tokens) {
+                            audit.record({ kind: "member.budget_exhausted", detail: me.id }, clock.now());
+                            return send(res, 429, { error: "daily limit reached; try again tomorrow", code: "member_budget" });
+                        }
                         const wait = people.takePost(me.id, clock.now(), MEMBER_POST_LIMITS);
                         if (wait !== undefined) {
                             audit.record({ kind: "member.rate_limited", detail: me.id }, clock.now());
@@ -1645,8 +1651,11 @@ export async function startServer(opts) {
                     // G5: an id that is unknown, of another conversation or already attached; nothing was posted.
                     if (r.status === "bad-attachment")
                         return send(res, 400, { error: "an attachment is not an unused upload of this conversation", code: "bad_attachment" });
-                    if (r.status === "created" && r.message.parentSeq === undefined)
+                    // A reply in a thread wakes the agents too (owner: "after I reply thread, its not working"); the answer goes in the thread.
+                    if (r.status === "created")
                         router.onMessage(id, { senderId: r.message.senderId, senderRole: isOwner ? "owner" : "member", text: parsed.value.text, ...(isOwner ? {} : { addressable: addressableFor(me, id) }) });
+                    if (r.status === "created" && !isOwner)
+                        people.addUsage(me.id, utcDay(clock.now()), 1, 0);
                     if (r.status === "created" && !isOwner)
                         audit.record({ kind: "member.posted", detail: `${me.id} in ${id}` }, clock.now());
                     return send(res, r.status === "created" ? 201 : 200, { message: messageForViewer(reqViewer(), r.message), ...(r.thread ? { thread: r.thread } : {}) });

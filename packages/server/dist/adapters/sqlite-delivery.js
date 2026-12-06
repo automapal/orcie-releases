@@ -23,7 +23,7 @@ export function openSqliteDelivery(dataDir, workspaceId) {
     };
     const view = (r) => {
         const files = r.conversation_id !== undefined ? filesOf(r.conversation_id, r.seq) : [];
-        return { seq: r.seq, senderId: r.sender_id, senderName: r.sender_name, senderRole: r.sender_role, text: r.text, createdAt: r.created_at, tainted: r.tainted === 1, ...(files.length > 0 ? { files } : {}) };
+        return { seq: r.seq, senderId: r.sender_id, senderName: r.sender_name, senderRole: r.sender_role, text: r.text, createdAt: r.created_at, tainted: r.tainted === 1, ...(r.parent_seq !== null && r.parent_seq !== undefined ? { parentSeq: r.parent_seq } : {}), ...(files.length > 0 ? { files } : {}) };
     };
     return {
         kind: (c) => q("SELECT kind FROM conversations WHERE workspace_id=? AND id=?").get(workspaceId, c)?.kind,
@@ -44,7 +44,7 @@ export function openSqliteDelivery(dataDir, workspaceId) {
         },
         unseen(a, c, limit) {
             const pos = this.position(a, c);
-            return q("SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id = 'reminder') ORDER BY seq LIMIT ?")
+            return q("SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id IN ('reminder','wake')) ORDER BY seq LIMIT ?")
                 .all(workspaceId, c, pos, a, Math.max(1, limit)).map(view);
         },
         trailingAgentRun(c) {
@@ -56,6 +56,25 @@ export function openSqliteDelivery(dataDir, workspaceId) {
                 n++;
             }
             return n;
+        },
+        wakeStats(c, agentId, dayStart) {
+            const rows = q("SELECT sender_id, sender_role, created_at, tainted FROM messages WHERE workspace_id=? AND conversation_id=? ORDER BY seq DESC LIMIT 200").all(workspaceId, c);
+            let sinceOwner = 0, today = 0, ownerSeen = false, lastAgentTainted = false, agentSeen = false;
+            for (const r of rows) {
+                if (r.sender_role === "owner")
+                    ownerSeen = true;
+                if (r.sender_id === "wake") {
+                    if (!ownerSeen)
+                        sinceOwner++;
+                    if (r.created_at >= dayStart)
+                        today++;
+                }
+                if (!agentSeen && r.sender_id === agentId) {
+                    agentSeen = true;
+                    lastAgentTainted = r.tainted === 1;
+                }
+            }
+            return { sinceOwner, today, lastAt: rows[0]?.created_at, lastAgentTainted };
         },
         noticesSinceLastPost(c) {
             const rows = q("SELECT sender_role, text FROM messages WHERE workspace_id=? AND conversation_id=? ORDER BY seq DESC LIMIT 50").all(workspaceId, c);
@@ -79,7 +98,7 @@ export function openSqliteDelivery(dataDir, workspaceId) {
             return o === null || o === undefined || this.position(a, c) < o;
         },
         messagesAfter(c, after, limit) {
-            return q("SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? ORDER BY seq LIMIT ?")
+            return q("SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? ORDER BY seq LIMIT ?")
                 .all(workspaceId, c, Math.max(0, after), Math.max(1, limit)).map(view);
         },
         close: () => db.close(),

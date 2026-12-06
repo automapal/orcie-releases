@@ -580,7 +580,8 @@ export interface DeliveredMessage {
     readonly senderRole: "owner" | "member" | "agent" | "system";
     readonly text: string;
     readonly createdAt: string;
-    readonly tainted: boolean; /** Files attached to it (D63): the agent sees id, name and size. */
+    readonly tainted: boolean; /** Set when it is a reply in a thread: the thread's first message. */
+    readonly parentSeq?: number; /** Files attached to it (D63): the agent sees id, name and size. */
     readonly files?: ReadonlyArray<{
         readonly id: string;
         readonly name: string;
@@ -607,6 +608,13 @@ export interface DeliveryStore {
     unseen(agentId: string, conversationId: string, limit: number): DeliveredMessage[];
     /** System notices posted after the last message that isn't one (newest first), at most 50. */
     noticesSinceLastPost?(conversationId: string): string[];
+    /** Idle wake: wake lines (sender "wake") since the last owner message and since `dayStart`, the time of the last message, and whether the last agent message was tainted. */
+    wakeStats?(conversationId: string, agentId: string, dayStart: string): {
+        sinceOwner: number;
+        today: number;
+        lastAt: string | undefined;
+        lastAgentTainted: boolean;
+    };
     /** Consecutive agent messages at the end of the conversation with no person in between; system notices neither count nor reset. */
     trailingAgentRun(conversationId: string): number;
     /** Texts of the newest system notices among the last `window` messages, to avoid repeating a notice. */

@@ -8,6 +8,15 @@ import { type RedactSecret } from "./redact.js";
 /** The provider id of external agents (spec 07.5): no container and no provider; a remote client drives them. */
 export declare const EXTERNAL_PROVIDER = "external";
 /** Consecutive agent messages without a person before automatic fan-out pauses (spec 01.5). */
+/** Idle wake (QA rules): at most this many wakes in a row without an owner message, and this many a day per agent. */
+export declare const WAKE_LIMITS: {
+    readonly inARow: 3;
+    readonly perDay: 48;
+    readonly stillRunningDelayMs: number;
+    readonly quietMs: number;
+};
+/** An agent's reply says its work is still going on, as the platform's own follow-up checks for. */
+export declare function saysStillRunning(text: string): boolean;
 export declare const LOOP_LIMITS: {
     readonly room: 12;
     readonly "agent-pair": 10;
@@ -16,6 +25,8 @@ export declare const LOOP_LIMITS: {
 export interface RouterDeps {
     /** L2.4: the people who can read a conversation (the owner and every approved member or viewer granted its room), for the roster block. */
     readonly roster?: (conversationId: string) => readonly RosterEntry[];
+    /** L2.4: tokens a turn used, charged to the member whose message started it (the newest member message in the batch). */
+    readonly memberCharge?: (personId: string, tokens: number) => void;
     /** D37: the egress rules after a vault get, asked before every tool call. Absent: no vault, nothing to decide. */
     egress?: VaultEgress | undefined;
     store: Store;

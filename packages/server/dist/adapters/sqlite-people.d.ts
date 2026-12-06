@@ -42,6 +42,12 @@ export interface PeopleStore {
      * L2.4: counts one member post against the person's durable limits (rows survive a restart). Returns undefined when the post is
      * allowed and recorded, or the seconds to wait when a limit is used up; a refused post is not recorded.
      */
+    /** L2.4 budget: turns and tokens a person has used on this UTC day. */
+    dayUsage(id: string, day: string): {
+        turns: number;
+        tokens: number;
+    };
+    addUsage(id: string, day: string, turns: number, tokens: number): void;
     takePost(id: string, at: Date, limits: ReadonlyArray<{
         max: number;
         windowMs: number;

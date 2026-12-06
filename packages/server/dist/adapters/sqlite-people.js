@@ -20,6 +20,7 @@ export function openSqlitePeople(dataDir, workspaceId, now) {
       workspace_id TEXT NOT NULL, person_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('room','agent')), target_id TEXT NOT NULL,
       PRIMARY KEY (workspace_id, person_id, kind, target_id));
     CREATE TABLE IF NOT EXISTS member_posts (workspace_id TEXT NOT NULL, person_id TEXT NOT NULL, at_ms INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS member_usage (workspace_id TEXT NOT NULL, person_id TEXT NOT NULL, day TEXT NOT NULL, turns INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (workspace_id, person_id, day));
     CREATE INDEX IF NOT EXISTS member_posts_by_person ON member_posts (workspace_id, person_id, at_ms);
   `);
     try {
@@ -45,6 +46,11 @@ export function openSqlitePeople(dataDir, workspaceId, now) {
             q("UPDATE people SET google_sub=? WHERE workspace_id=? AND id=?").run(sub, workspaceId, id);
             if (email !== undefined)
                 q("UPDATE people SET email=? WHERE workspace_id=? AND id=?").run(email, workspaceId, id);
+        },
+        dayUsage(id, day) { const r = q("SELECT turns, tokens FROM member_usage WHERE workspace_id=? AND person_id=? AND day=?").get(workspaceId, id, day); return { turns: r?.turns ?? 0, tokens: r?.tokens ?? 0 }; },
+        addUsage(id, day, turns, tokens) {
+            q("INSERT INTO member_usage (workspace_id, person_id, day, turns, tokens) VALUES (?,?,?,?,?) ON CONFLICT(workspace_id, person_id, day) DO UPDATE SET turns=turns+excluded.turns, tokens=tokens+excluded.tokens").run(workspaceId, id, day, turns, tokens);
+            q("DELETE FROM member_usage WHERE workspace_id=? AND person_id=? AND day<?").run(workspaceId, id, day);
         },
         takePost(id, at, limits) {
             const now = at.getTime(), longest = Math.max(...limits.map((l) => l.windowMs));

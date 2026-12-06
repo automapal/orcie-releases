@@ -5,6 +5,7 @@ export interface Delivered {
     readonly senderName: string;
     readonly senderRole: "owner" | "member" | "agent" | "system";
     readonly text: string;
+    readonly parentSeq?: number;
     readonly files?: ReadonlyArray<{
         readonly id: string;
         readonly name: string;
@@ -28,6 +29,7 @@ export declare function wakeNote(input: {
     kind: "owner-dm" | "room" | "agent-pair";
     asked: boolean;
     retry?: string;
+    thread?: number;
 }): string;
 /** Said once when a message in the turn carries files. Until fetch_file lands (D63), the agent can't open them: it says so. */
 export declare const FILES_NOTE = "[platform note] A [file <id>: <name>, <size>] line means a file is attached to that message. Images (PNG, JPEG, GIF or WebP, up to 5 MB, at most 4 per turn) come with this turn so you can see them. Other files can't be opened yet; if you need one, say so and ask for its content as text.";

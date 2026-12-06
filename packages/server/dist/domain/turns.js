@@ -25,7 +25,8 @@ export function messageLine(m) {
             continue;
         lines.push(`[file ${f.id}: ${neutralize(flatten(normalizeText(f.name))).slice(0, 120) || "file"}, ${sizeText(f.size)}]`);
     }
-    return `#${m.seq} ${who}: ${lines.join("\n    | ")}`;
+    const where = m.parentSeq !== undefined && Number.isSafeInteger(m.parentSeq) ? ` (in the thread on #${m.parentSeq})` : "";
+    return `#${m.seq} ${who}${where}: ${lines.join("\n    | ")}`;
 }
 const sizeText = (n) => (n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${Math.max(0, Math.round(n))} bytes`);
 /** The platform's note at the top of every turn: why the agent was woken and where its answer goes (spec 01.3). */
@@ -39,7 +40,9 @@ export function wakeNote(input) {
     const pair = input.kind === "agent-pair" ? " The owner does not read this chat as you work: to tell them something, use send_message with to \"owner\". Don't reply only to thank or say goodbye." : "";
     // Wake rule (Test Room bug): agents named another agent without @ and the chain stopped after one message each.
     const wake = input.kind === "owner-dm" ? "" : " To get another agent to answer, write @name (or begin with \"name,\"); a name without @ does not wake them. A reply to an agent that asked you wakes it.";
-    const note = `[platform note for ${neutralize(flatten(input.agentName)).slice(0, 60)}] ${why}${wake}${pair}`;
+    // Owner's thread report: the last message is a reply in a thread, so the answer goes into that thread, not the main chat.
+    const thread = input.thread !== undefined && Number.isSafeInteger(input.thread) ? ` The last message is a reply in the thread on #${input.thread}, so your reply is posted in that thread.` : "";
+    const note = `[platform note for ${neutralize(flatten(input.agentName)).slice(0, 60)}] ${why}${thread}${wake}${pair}`;
     return input.retry ? `${input.retry}\n\n${note}` : note;
 }
 /** Said once when a message in the turn carries files. Until fetch_file lands (D63), the agent can't open them: it says so. */
