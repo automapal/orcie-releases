@@ -525,7 +525,7 @@ export async function startServer(opts) {
     });
     // D78: two-step is per person. The owner's is `twofa`; each member has their own secret, recovery codes and attempt counters
     // (a separate row), so one person's wrong codes never lock out another and the owner's secret never accepts a member's code.
-    const memberTwofaStores = [];
+    const memberTwofaStores = new Map();
     const memberTwofa = new Map();
     const twofaOf = (p) => {
         if (p.role === "owner")
@@ -533,12 +533,27 @@ export async function startServer(opts) {
         let t = memberTwofa.get(p.id);
         if (!t) {
             const st = openSqliteTwoFactor(opts.dataDir, `${workspaceId}:member:${p.id}`);
-            memberTwofaStores.push(st);
+            memberTwofaStores.set(p.id, st);
             const memberAudit = { ...audit, record: (e, at) => audit.record({ ...e, detail: `${p.id}${e.detail ? ` ${e.detail}` : ""}` }, at) };
             t = createTwoFactor({ store: st, clock, audit: memberAudit, alwaysRequired: true, key: serverKey, label: "member" });
             memberTwofa.set(p.id, t);
         }
         return t;
+    };
+    // D78 part (b): who may ask, how many wait, how long a request or a denial lasts.
+    const REQUEST_CAP = 20, REQUEST_TTL_MS = 14 * 86_400_000, DENY_MS = 7 * 86_400_000, SIGNUPS_PER_HOUR = 5;
+    const publishAccess = () => store.publishEvent({ type: "access", waiting: people.pendingOpen(clock.now()).length });
+    /** Deletes requests nobody answered in 14 days and denials that ended; ends their sessions. */
+    const sweepAccessRequests = () => {
+        const gone = people.sweepRequests(clock.now(), REQUEST_TTL_MS);
+        for (const id of gone) {
+            cutStreams(sessions.deletePerson(id));
+            memberTwofa.delete(id);
+            memberTwofaStores.get(id)?.close();
+            memberTwofaStores.delete(id);
+        }
+        if (gone.length)
+            publishAccess();
     };
     /** P0: a provider the owner has signed in to on this server (fails closed: unknown or not signed in is false). */
     // A provider counts as signed in only if its agents can also start here: with containers, it needs its image (P1). Never a
@@ -1338,7 +1353,8 @@ export async function startServer(opts) {
                 if (!open) {
                     if (session.person.state === "pending") {
                         req.resume();
-                        return send(res, 403, { error: "pending", code: "pending" });
+                        const code = people.denial(session.person.id, clock.now()) ? "denied" : "pending";
+                        return send(res, 403, { error: code, code });
                     }
                     // D78: on the public address an approved member must have their own two-step first: until they have enrolled the only routes
                     // open are enrolment, and until they have passed it only verification.
@@ -1757,6 +1773,7 @@ export async function startServer(opts) {
                         res.writeHead(302, { Location: "/settings?link=pending", "Content-Length": 0 });
                         return res.end();
                     }
+                    sweepAccessRequests();
                     let person = people.bySub(claims.sub);
                     if (!person) {
                         const owner = people.get(OWNER_ID);
@@ -1770,14 +1787,24 @@ export async function startServer(opts) {
                             person = people.get(OWNER_ID);
                         }
                         else {
-                            // Public listener: a person the owner already knows (pending or approved) can sign in, with their own two-step (D78
-                            // part a). A stranger is still refused until the pending-request flow (part b) exists.
+                            // A stranger on the public address asks for access (D78 part b): a pending person with no grants, within the limits.
+                            // Locally the owner's own sign-in still creates the person as before.
                             if (pub) {
-                                audit.record({ kind: "google.signin_refused", detail: "not the owner, on the public address" }, clock.now());
-                                return land("/?signin=owner_only");
+                                if (!people.takeSignup(clientAddress(req), clock.now(), SIGNUPS_PER_HOUR, 3_600_000)) {
+                                    audit.record({ kind: "google.signin_refused", detail: "too many new sign-ins from this address" }, clock.now());
+                                    return land("/?signin=rate_limited");
+                                }
+                                if (people.pendingOpen(clock.now()).length >= REQUEST_CAP) {
+                                    audit.record({ kind: "access.requests_full", detail: "" }, clock.now());
+                                    return land("/?signin=requests_full");
+                                }
                             }
                             person = people.create({ displayName: claims.name, email: claims.email, googleSub: claims.sub }, clock.now());
-                            audit.record({ kind: "person.signed_up", detail: person.id }, clock.now());
+                            audit.record({ kind: pub ? "access.requested" : "person.signed_up", detail: person.id }, clock.now());
+                            if (pub) {
+                                people.markRequested(person.id, clock.now());
+                                publishAccess();
+                            }
                         }
                     }
                     if (person.state === "disabled") {
@@ -1840,6 +1867,47 @@ export async function startServer(opts) {
                         ...(p.role === "owner" ? {} : { canSend: p.canSend, grants: people.grants(p.id) }),
                     }));
                     return send(res, 200, { people: list });
+                }
+                case "GET /api/people/requests": {
+                    sweepAccessRequests();
+                    const open = people.pendingOpen(clock.now());
+                    return send(res, 200, { requests: open.map((p) => ({ id: p.id, displayName: p.displayName, email: p.email, requestedAt: p.createdAt, expiresAt: new Date(new Date(p.createdAt).getTime() + REQUEST_TTL_MS).toISOString() })), full: open.length >= REQUEST_CAP });
+                }
+                case "POST /api/people/:id/approve": {
+                    const body = await readJson(req);
+                    const b = body.ok ? body.value : undefined;
+                    if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["role", "canSend", "rooms", "agents"].includes(k)))
+                        return send(res, 400, { error: "bad_request", code: "bad_grants" });
+                    const strs = (v) => v === undefined ? [] : (Array.isArray(v) && v.length <= 500 && v.every((x) => typeof x === "string" && x.length > 0 && x.length <= 100) ? [...new Set(v)] : undefined);
+                    const role = b["role"] ?? "viewer", rooms = strs(b["rooms"]), agentIds = strs(b["agents"]);
+                    if ((role !== "member" && role !== "viewer") || (b["canSend"] !== undefined && typeof b["canSend"] !== "boolean") || !rooms || !agentIds)
+                        return send(res, 400, { error: "bad_request", code: "bad_grants" });
+                    const person = people.get(id);
+                    if (!person || person.role === "owner")
+                        return send(res, 404, { error: "not_found", code: "not_found" });
+                    if (person.state !== "pending")
+                        return send(res, 409, { error: "not_pending", code: "not_pending" });
+                    if (!rooms.every((r) => store.conversation(r)?.kind === "room") || !agentIds.every((a) => store.agents().some((x) => x.id === a)))
+                        return send(res, 400, { error: "bad_request", code: "bad_grants" });
+                    people.clearDenial(person.id);
+                    people.setState(person.id, "approved");
+                    people.setAccess(person.id, { role: role, canSend: b["canSend"] === true && role === "member", rooms, agents: agentIds });
+                    audit.record({ kind: "access.approved", detail: `${person.id}: role ${role}, ${rooms.length} room(s), ${agentIds.length} agent(s)` }, clock.now());
+                    publishAccess();
+                    const p = people.get(person.id);
+                    return send(res, 200, { id: p.id, role: p.role, canSend: p.canSend, grants: people.grants(p.id) });
+                }
+                case "POST /api/people/:id/deny": {
+                    req.resume();
+                    const person = people.get(id);
+                    if (!person || person.role === "owner")
+                        return send(res, 404, { error: "not_found", code: "not_found" });
+                    if (person.state !== "pending")
+                        return send(res, 409, { error: "not_pending", code: "not_pending" });
+                    people.deny(person.id, new Date(clock.now().getTime() + DENY_MS));
+                    audit.record({ kind: "access.denied", detail: person.id }, clock.now());
+                    publishAccess();
+                    return send(res, 200, { denied: true, retryAfter: Math.floor(DENY_MS / 1000) });
                 }
                 case "PUT /api/people/:id/access": {
                     const body = await readJson(req);
@@ -2145,12 +2213,14 @@ export async function startServer(opts) {
                     const mine = twofaOf(me);
                     const memberTwoStep = !isOwner && isPub(req) && me.state === "approved";
                     const required = isOwner ? twofa.required() : memberTwoStep;
-                    const status = isOwner ? undefined : me.state !== "approved" ? "pending" : memberTwoStep && !mine.enrolled() ? "needs_enrol" : "approved";
+                    const deniedUntil = !isOwner && me.state === "pending" ? people.denial(me.id, clock.now()) : undefined;
+                    const status = isOwner ? undefined : deniedUntil ? "denied" : me.state !== "approved" ? "pending" : memberTwoStep && !mine.enrolled() ? "needs_enrol" : "approved";
                     const body = {
                         personId: me.id, displayName: me.displayName, role: me.role, csrfToken: session.csrf,
                         secondFactorPassed: session.passed || !required, secondFactorRequired: required, secondFactorEnrolled: isOwner ? twofa.enrolled() : memberTwoStep && mine.enrolled(),
                         personState: me.state,
                         ...(status ? { status } : {}),
+                        ...(deniedUntil ? { retryAfter: Math.max(1, Math.ceil((deniedUntil - clock.now().getTime()) / 1000)) } : {}),
                         // Route groups served here. The page calls one only when its flag is on (no 501s at start-up).
                         features: { requests: true, files: true, browser: browserAvailable && !!opts.containers, vault: VAULT_ENABLED, vm: isOwner && await vmRuntime() === "colima" }, // the same pair the browser routes check
                         // The page asks for a lighter live browser stream here (bundle ruling, 2026-12-06).
@@ -3953,7 +4023,7 @@ export async function startServer(opts) {
             sessionStore.close();
             sessions.close();
             twofaStore.close();
-            for (const st of memberTwofaStores)
+            for (const st of memberTwofaStores.values())
                 st.close();
             vault?.close();
             external.close();

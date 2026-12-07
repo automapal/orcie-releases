@@ -149,6 +149,11 @@ export type StreamEvent =
     readonly type: "hire_plan";
     readonly plan: HirePlanView;
 })
+/** D78: someone asked for access, or a request was approved, denied or expired. `waiting` = requests the owner has not answered. Owner only. */
+ | (Base & {
+    readonly type: "access";
+    readonly waiting: number;
+})
 /** The session was revoked or the person disabled; the server closes the stream next. */
  | (Base & {
     readonly type: "session-revoked";

@@ -52,6 +52,21 @@ export interface PeopleStore {
         max: number;
         windowMs: number;
     }>): number | undefined;
+    /** D78 part (b): the pending requests. A denial blocks the same person until `until`; the row stays so the waiting page can say so. */
+    denial(id: string, now: Date): number | undefined;
+    deny(id: string, until: Date): void;
+    /** Marks a person as created by a public access request. Only such rows are ever swept. */
+    markRequested(id: string, at: Date): void;
+    clearDenial(id: string): void;
+    /** Pending people who are not denied: the ones holding one of the owner's request slots. */
+    pendingOpen(now: Date): Person[];
+    /**
+     * Deletes pending people older than `pendingMaxMs`, and denied ones whose denial ended, with their grants. Returns their ids so the
+     * caller can end their sessions and close their two-step store. Never touches approved people or the owner.
+     */
+    sweepRequests(now: Date, pendingMaxMs: number): string[];
+    /** Durable limit on first sign-ins that create a person, per client address: true when this one is allowed and recorded. */
+    takeSignup(client: string, at: Date, max: number, windowMs: number): boolean;
     close(): void;
 }
 export declare const OWNER_ID = "owner";
