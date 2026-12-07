@@ -19,6 +19,8 @@ export interface WebSessionStore {
     delete(keyHash: string): void;
     /** Ends every sign-in but `keep`; with `unpassedOnly`, only those that have not passed 2FA. */
     deleteOthers(keep: string, unpassedOnly: boolean): void;
+    /** The same for one member: passing or enrolling ends only that person's other sign-ins (D78). */
+    deleteOthersOf(personId: string, keep: string, unpassedOnly: boolean): void;
     list(): WebSessionRow[];
     byPublicId(publicId: string): WebSessionRow | undefined;
     /** Ends every sign-in of a person; returns their key hashes, so live streams can be cut. */

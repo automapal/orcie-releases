@@ -6,6 +6,8 @@ export type PersonView = Omit<Wire<PersonViewJson>, "state" | "role" | "lastSeen
     readonly state: PersonState;
     readonly role: PersonViewRole;
     readonly lastSeenAt?: string;
+    /** D78: this person has set up their own two-step sign-in. */
+    readonly twoFactor?: boolean;
 };
 export interface PeopleListBody {
     readonly people: readonly PersonView[];

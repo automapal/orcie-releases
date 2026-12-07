@@ -1,4 +1,5 @@
 import type { ContainerRuntime, CredentialStore } from "../ports.js";
+import { type EngineEnv, type EngineIo } from "./engine.js";
 export interface Settings {
     readonly version: 1;
     readonly port: number;
@@ -34,6 +35,7 @@ export interface Deps {
     readonly run: (cmd: string, args: readonly string[], opts?: {
         cwd?: string;
         inherit?: boolean;
+        timeoutMs?: number;
     }) => Promise<{
         code: number;
         stdout: string;
@@ -66,7 +68,13 @@ export interface Deps {
     /** P1: asks for an OpenAI API key (hidden), checks it with OpenAI and stores it. API keys only (request #7). */
     /** D49: the ChatGPT sign-in by device code; `browser` (the CLI's --browser) uses the callback flow on this machine instead. */
     readonly signInOpenAI?: (browser?: boolean) => Promise<void>;
+    /** D79: this machine, for starting Orcie's engine (Docker). Absent (tests): nothing is found on disk, and `docker` is run by name. */
+    readonly engineEnv?: EngineEnv;
+    /** Milliseconds, for the times setup prints. */
+    readonly now?: () => number;
 }
+/** The engine step's view of `Deps`. */
+export declare const engineIo: (d: Deps, yes: boolean) => EngineIo;
 export declare const DEFAULT_PORT = 8088;
 export declare const DEFAULT_IMAGE = "orcie-agent:1";
 /** The browser sidecar's image (agent-browser B2), built next to the agent's; used only for agents with their browser on. */

@@ -177,6 +177,13 @@ export type SessionFeatures = Message<"orcie.v1.SessionFeatures"> & {
      * @generated from field: bool vault = 4;
      */
     vault: boolean;
+    /**
+     * Settings -> Docker VM (D75/D79): on only when Orcie's engine is its own Colima profile "orcie", which GET/PUT /api/system/vm read
+     * and resize. Off with Docker Desktop, OrbStack, Linux or any other Docker: the page shows no VM screen and no Home warning.
+     *
+     * @generated from field: bool vm = 5;
+     */
+    vm: boolean;
 };
 /**
  * Route groups that land after the first release. Each flag turns true in the change that serves it.
@@ -210,6 +217,13 @@ export type SessionFeaturesJson = {
      * @generated from field: bool vault = 4;
      */
     vault?: boolean;
+    /**
+     * Settings -> Docker VM (D75/D79): on only when Orcie's engine is its own Colima profile "orcie", which GET/PUT /api/system/vm read
+     * and resize. Off with Docker Desktop, OrbStack, Linux or any other Docker: the page shows no VM screen and no Home warning.
+     *
+     * @generated from field: bool vm = 5;
+     */
+    vm?: boolean;
 };
 /**
  * Describes the message orcie.v1.SessionFeatures.

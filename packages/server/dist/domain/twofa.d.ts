@@ -47,4 +47,5 @@ export declare function createTwoFactor(d: {
     clock: Clock;
     audit: AuditLog;
     alwaysRequired: boolean;
+    label?: string;
 }): TwoFactor;

@@ -28,6 +28,9 @@ export const M1_ROUTES = [
     { method: "GET", pattern: "/api/auth/google/start", access: "public" },
     { method: "GET", pattern: "/api/auth/google/callback", access: "public" },
     { method: "GET", pattern: "/api/auth/cloud/callback", access: "public" },
+    /** D75/D79: Orcie's own Colima VM (system-vm.ts). Owner; PUT needs two-step sign-in. Never on the public address (PUBLIC_DENY). */
+    { method: "GET", pattern: "/api/system/vm", access: "owner" },
+    { method: "PUT", pattern: "/api/system/vm", access: "owner" },
     { method: "GET", pattern: "/api/cloud", access: "owner" },
     { method: "POST", pattern: "/api/cloud/register", access: "owner" },
     /** C1: claim or change this instance's name ({name}.user.orcie.automapal.com); the owner approves it at the cloud. Owner, 2FA. */
@@ -49,6 +52,8 @@ export const M1_ROUTES = [
     { method: "PATCH", pattern: "/api/people/:id", access: "owner" },
     /** L2.3: role (member or viewer), can-send, and the rooms and agents a member is granted. The owner's record is never changed. */
     { method: "PUT", pattern: "/api/people/:id/access", access: "owner" },
+    /** D78: a member lost their phone. Deletes their secret and recovery codes, ends their sessions. The owner's own is `orcie 2fa-reset`. */
+    { method: "POST", pattern: "/api/people/:id/2fa/reset", access: "owner" },
     { method: "GET", pattern: "/api/sessions", access: "owner" },
     { method: "POST", pattern: "/api/sessions/:id/revoke", access: "owner" },
     /** Lost phone: `orcie 2fa-reset` on the machine (local request and the service token). The only way to remove 2FA. */

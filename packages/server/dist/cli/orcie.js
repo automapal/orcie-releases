@@ -15,9 +15,17 @@ import { defaultKeyPath } from "../adapters/server-key.js";
 import { vaultLeaks } from "./vault-leaks.js";
 import { doctor, logs, recreate, restart } from "./fleet.js";
 import { autostart, launcherFrom, watch } from "./autostart.js";
-import { homedir, userInfo } from "node:os";
+import { cpus, homedir, release, totalmem, userInfo } from "node:os";
+import { delimiter } from "node:path";
+import { BREW_BIN_DIRS } from "./engine.js";
 // The server always starts from this checkout, whatever folder the shell is in (spec 09.1).
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+// D79: right after `brew install`, Homebrew's folder may not be on this shell's PATH yet. Orcie, the server it starts and the
+// login watchdog look there too, so `docker` and `colima` are found.
+if (process.platform === "darwin") {
+    const have = (process.env["PATH"] ?? "").split(delimiter);
+    process.env["PATH"] = [...have, ...BREW_BIN_DIRS.filter((d) => !have.includes(d))].filter(Boolean).join(delimiter);
+}
 const workspaceId = process.env["ORCIE_WORKSPACE"] ?? "default";
 const dataDir = resolve(process.env["ORCIE_DATA_DIR"] ?? join(root, ".data/local"));
 const prefix = process.env["ORCIE_PREFIX"]; // reserved for a second isolated stack (spec 09.1); the workspace id already separates containers
@@ -100,8 +108,10 @@ const deps = {
         let stdout = "", stderr = "";
         child.stdout?.on("data", (d) => { stdout = (stdout + d.toString()).slice(-20_000); });
         child.stderr?.on("data", (d) => { stderr = (stderr + d.toString()).slice(-20_000); });
-        child.on("error", () => res({ code: 127, stdout, stderr }));
-        child.on("close", (code) => res({ code: code ?? 1, stdout, stderr }));
+        // A time limit kills the command; it then reports a failure (124, as timeout(1) does).
+        const timer = opts.timeoutMs !== undefined ? setTimeout(() => { child.kill("SIGKILL"); res({ code: 124, stdout, stderr }); }, opts.timeoutMs) : undefined;
+        child.on("error", () => { clearTimeout(timer); res({ code: 127, stdout, stderr }); });
+        child.on("close", (code) => { clearTimeout(timer); res({ code: code ?? 1, stdout, stderr }); });
     }),
     portFree: (port) => new Promise((res) => { const s = createServer(); s.once("error", () => res(false)); s.listen(port, "127.0.0.1", () => s.close(() => res(true))); }),
     get: (url, headers) => http("GET", url, headers),
@@ -144,6 +154,19 @@ const deps = {
     catch { /* already gone */ } },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     nodeVersion: process.version,
+    now: () => Date.now(),
+    engineEnv: {
+        platform: process.platform,
+        ...(process.platform === "darwin" ? { darwinMajor: Number(release().split(".")[0]) } : {}),
+        host: { cpus: cpus().length, memGiB: totalmem() / 1024 ** 3 },
+        home: homedir(), path: process.env["PATH"] ?? "", exists: existsSync,
+        ...(process.platform === "linux" ? { osRelease: (() => { try {
+                return readFileSync("/etc/os-release", "utf8");
+            }
+            catch {
+                return "";
+            } })() } : {}),
+    },
     // Request #7, D49: the owner's ChatGPT account, by device code (any browser). The code goes only to this terminal.
     // --browser: the callback flow, in a browser on this machine (for when OpenAI has turned sign-in by code off).
     signInOpenAI: async (browser) => {

@@ -75,7 +75,7 @@ export function createTwoFactor(d) {
             const secret = newTotpSecret();
             d.store.setPending(seal(key, secret), keyFingerprint(key));
             audit("2fa.enroll_started");
-            return { ok: true, secret, otpauthUri: otpauthUri(secret, "owner") };
+            return { ok: true, secret, otpauthUri: otpauthUri(secret, d.label ?? "owner") };
         },
         confirm(code, scopes) {
             const row = d.store.get();

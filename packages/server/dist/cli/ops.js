@@ -5,6 +5,13 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, relative, isAbsolute, resolve } from "node:path";
+import { ensureEngine, findCommand, offer } from "./engine.js";
+const NO_ENGINE_ENV = { platform: "other", host: { cpus: 4, memGiB: 16 }, home: "/nonexistent", path: "", exists: () => false };
+/** The engine step's view of `Deps`. */
+export const engineIo = (d, yes) => ({
+    env: d.engineEnv ?? NO_ENGINE_ENV, cask: d.prebuilt === true, interactive: d.interactive === true, yes,
+    run: d.run, log: d.log, confirm: d.confirm, sleep: d.sleep, now: d.now ?? Date.now,
+});
 export const DEFAULT_PORT = 8088;
 export const DEFAULT_IMAGE = "orcie-agent:1"; // the default agent image as settings record it (D48: the tag is by build)
 /** The browser sidecar's image (agent-browser B2), built next to the agent's; used only for agents with their browser on. */
@@ -107,11 +114,37 @@ export async function checkPrerequisites(d, mode) {
     };
     await probe("git", "git", ["--version"], "Install git (macOS: `xcode-select --install`; Linux: your package manager).", false);
     if (mode === "docker") {
-        await probe("container runtime (Docker, running)", "docker", ["version", "--format", "{{.Server.Version}}"], "Install Docker (Docker Desktop, or Docker Engine on Linux) and start it, then run setup again. Setup does not install it for you.", true);
+        // Docker itself is not a check here: setup and up start Orcie's engine (engine.ts, D79).
         // D59: only the terminal sign-in uses it; the page takes a pasted token instead, so its absence never stops setup.
         await probe("Claude command-line tool", "claude", ["--version"], "Optional: install it with `npm install -g @anthropic-ai/claude-code` to sign in to Claude from this terminal, or sign in later on the page.", false);
     }
     return out;
+}
+/**
+ * D79, a git clone only: offers Node.js 22 (Homebrew), git (Apple's command line tools) and the Claude command-line tool (npm),
+ * one yes each; no terminal and no --yes means no. A new Node needs a new terminal, so setup stops after installing it.
+ * Returns an exit code to stop with, or undefined to go on.
+ */
+async function cloneOffers(d, checks, mode, yes) {
+    const io = engineIo(d, yes);
+    const mac = io.env.platform === "darwin";
+    const brew = mac ? findCommand(io.env, "brew") : undefined;
+    const missing = (name) => checks.some((c) => c.name === name && !c.ok);
+    if (missing("Node.js 22 or newer") && brew && await offer(io, "Install Node.js 22 with Homebrew now? (free, no admin password)")) {
+        const r = await d.run(brew, ["install", "node@22"], { inherit: true });
+        d.log(r.code === 0 ? "Node.js 22 is installed. Open a new Terminal window and run `./orcie setup` again." : "Homebrew couldn't install Node.js 22. Run `brew install node@22` to see why.");
+        return 1;
+    }
+    if (missing("git") && mac && await offer(io, "Install git (Apple's free command line tools) now? A window opens; follow it.")) {
+        await d.run("xcode-select", ["--install"]);
+        d.log("When that window has finished, git is ready. Setup carries on without it.");
+    }
+    if (mode === "docker" && missing("Claude command-line tool") && !missing("Node.js 22 or newer") && await offer(io, "Install the Claude command-line tool (free, with npm)? You can also sign in on the page instead.")) {
+        const r = await d.run("npm", ["install", "-g", "@anthropic-ai/claude-code"], { inherit: true });
+        if (r.code !== 0)
+            d.log("The Claude command-line tool didn't install. Setup carries on; sign in to Claude on the page instead.");
+    }
+    return undefined;
 }
 export async function status(d) {
     const s = readSettings(d);
@@ -184,6 +217,14 @@ export async function up(d) {
     // D59: Orcie starts without Claude; agents on it show "not signed in" and the owner's page asks for the sign-in.
     if (s0.mode === "docker" && (await d.credentials.get("provider", "claude")) === undefined)
         d.log("Claude is not signed in: agents on Claude wait until you sign in (on the page under Settings → AI providers, or `./orcie provider signin claude`).");
+    // D79: after a restart or a login (the watchdog runs this), Orcie's engine is started too. Never installs, never asks.
+    if (s0.mode === "docker") {
+        const e = await ensureEngine(engineIo(d, false), "up");
+        if (!e.ok) {
+            d.log(e.fix);
+            return 1;
+        }
+    }
     if (!(await d.portFree(s0.port))) {
         d.log(`Port ${s0.port} is in use by something else. Run \`./orcie setup\` to choose another port.`);
         return 1;
@@ -297,7 +338,14 @@ export async function setup(d, flags = {}) {
     const mode = flags.fake === true ? "fake" : flags.fake === false ? "docker" : (prior?.mode ?? "docker"); // a re-run keeps the earlier choice unless told otherwise
     d.log(mode === "fake" ? "Setup (fake mode: no Docker, no AI account; for trying things out and CI)." : "Setup: this checks your machine, signs you in to your AI provider, builds the agent image and starts Orcie.");
     d.log("Nothing is installed with sudo and nothing is deleted.\n");
-    const checks = await checkPrerequisites(d, mode);
+    let checks = await checkPrerequisites(d, mode);
+    // D79: a git clone offers to install what's missing, one yes each; a brew install brought everything with it.
+    if (!d.prebuilt) {
+        const r = await cloneOffers(d, checks, mode, flags.yes === true);
+        if (r !== undefined)
+            return r;
+        checks = await checkPrerequisites(d, mode);
+    }
     for (const c of checks)
         d.log(`${c.ok ? "ok     " : c.required ? "MISSING" : "missing"} ${c.name}${c.ok && c.detail ? ` (${c.detail})` : ""}`);
     const blocked = checks.filter((c) => !c.ok && c.required);
@@ -306,6 +354,15 @@ export async function setup(d, flags = {}) {
         for (const c of blocked)
             d.log(`${c.name}: ${c.fix}`);
         return 1;
+    }
+    // D79: Orcie's engine (Docker): used if running, else started (and on a clone, installed with a yes). No question on a brew install.
+    if (mode === "docker") {
+        const e = await ensureEngine(engineIo(d, flags.yes === true), "setup");
+        if (!e.ok) {
+            d.log("");
+            d.log(e.fix);
+            return 1;
+        }
     }
     // Port: a default is offered, a busy port is refused. Always loopback; there is no way to pick another address.
     const before = prior ? await status(d) : undefined;
@@ -317,7 +374,8 @@ export async function setup(d, flags = {}) {
             d.log("Run setup with --port=N to choose a free port.");
             return 1;
         }
-        if (!flags.yes && (!flags.port || tries > 0))
+        // D79: no question unless the port is taken (the AI sign-in is setup's one question).
+        if (!flags.yes && tries > 0)
             port = Number(await d.ask("Local web port (the interface is only reachable from this machine)", String(port)));
         if (!validPort(port)) {
             d.log("Choose a port from 1024 to 65535.");

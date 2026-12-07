@@ -8,8 +8,9 @@ import { openPeerRelay } from "../peer-relay-open.js";
 import { keepAlive } from "./keep-alive.js";
 import { isHashedAsset, pickEncoding, precompressed, staticCacheControl } from "./static-files.js";
 import { createHash, createPrivateKey, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
+import { maxVmSize, recommendedVmSize, VM_LOW_DISK_GIB } from "@orcie/contract";
 import { AUTONOMY_LEVELS, TASK_LIMITS, M1_ROUTES, isValidId, isValidSeq } from "@orcie/contract";
 import { createRouteRegistry, isLocalRequest } from "../../route-registry.js";
 import { openSqliteStore } from "../sqlite-store.js";
@@ -132,7 +133,7 @@ const hostCount = (raw) => { let n = 0; for (let i = 0; i < raw.length; i += 2)
  * external agents, which are set up from the owner's own computer.
  */
 const PUBLIC_ACCESS = new Set(["health", "public", "session", "viewer", "member", "owner"]);
-const PUBLIC_DENY = ["/api/peers", "/api/external", "/api/2fa/enroll", "/api/2fa/confirm", "/api/2fa/reset", "/api/local-signin", "/api/fleet", "/api/test", "/api/status"];
+const PUBLIC_DENY = ["/api/system/vm", "/api/peers", "/api/external", "/api/2fa/enroll", "/api/2fa/confirm", "/api/2fa/reset", "/api/local-signin", "/api/fleet", "/api/test", "/api/status"];
 const publicRouteAllowed = (p) => PUBLIC_ACCESS.has(p.access) && !PUBLIC_DENY.some((d) => p.pattern === d || p.pattern.startsWith(`${d}/`));
 const MAX_PENDING_LINKS = 20;
 /** 0.0.102: for this long after a name is approved, a tunnel refused with name_unknown is retried every C1_FRESH_RETRY_MS. */
@@ -522,6 +523,23 @@ export async function startServer(opts) {
         store: twofaStore, clock, audit, alwaysRequired: opts.require2fa === true, // public mode will also require it; it is refused at start until L2.5
         key: serverKey,
     });
+    // D78: two-step is per person. The owner's is `twofa`; each member has their own secret, recovery codes and attempt counters
+    // (a separate row), so one person's wrong codes never lock out another and the owner's secret never accepts a member's code.
+    const memberTwofaStores = [];
+    const memberTwofa = new Map();
+    const twofaOf = (p) => {
+        if (p.role === "owner")
+            return twofa;
+        let t = memberTwofa.get(p.id);
+        if (!t) {
+            const st = openSqliteTwoFactor(opts.dataDir, `${workspaceId}:member:${p.id}`);
+            memberTwofaStores.push(st);
+            const memberAudit = { ...audit, record: (e, at) => audit.record({ ...e, detail: `${p.id}${e.detail ? ` ${e.detail}` : ""}` }, at) };
+            t = createTwoFactor({ store: st, clock, audit: memberAudit, alwaysRequired: true, key: serverKey, label: "member" });
+            memberTwofa.set(p.id, t);
+        }
+        return t;
+    };
     /** P0: a provider the owner has signed in to on this server (fails closed: unknown or not signed in is false). */
     // A provider counts as signed in only if its agents can also start here: with containers, it needs its image (P1). Never a
     // fallback to another provider's image (lead, before OpenAI joined PROVIDERS).
@@ -864,6 +882,47 @@ export async function startServer(opts) {
                     v.releaseKeys();
     };
     const browserTwoFactorOk = (s) => !!s && s.passed === true && twofa.enrolled();
+    // D75/D79: the VM. Which engine Docker uses is asked at most every 30 s (it shows in every GET /api/session).
+    let vmRuntimeAt = 0, vmRuntimeLast = process.platform === "linux" ? "linux" : "docker-desktop";
+    const vmRuntime = async () => {
+        if (!opts.vm)
+            return process.platform === "linux" ? "linux" : "docker-desktop";
+        if (clock.now().getTime() - vmRuntimeAt > 30_000) {
+            vmRuntimeLast = await opts.vm.runtime().catch(() => vmRuntimeLast);
+            vmRuntimeAt = clock.now().getTime();
+        }
+        return vmRuntimeLast;
+    };
+    let vmState = { state: "ok" };
+    /** Claimed synchronously by a PUT before its first await, so two PUTs at once can't both start a restart (QA). */
+    let vmClaimed = false;
+    const vmHost = () => ({ cpus: hostSize.cpus, memGiB: Math.floor(hostSize.memoryMb / 1024) });
+    const vmAgentsCeiling = () => {
+        const mine = store.agents().filter((a) => a.providerId !== EXTERNAL_PROVIDER);
+        return { cpus: Math.round(mine.reduce((n, a) => n + a.cpus, 0) * 10) / 10, memGiB: Math.round(mine.reduce((n, a) => n + a.memoryMb, 0) / 1024 * 10) / 10 };
+    };
+    /** Besides this Orcie's own containers: other Orcie stacks (by workspace) and any other container, by name. */
+    const vmAlsoStops = async () => {
+        const own = `automapal-orcie-${workspaceId}-`.toLowerCase();
+        const stacks = new Map(), others = [];
+        for (const n of await opts.vm.containers().catch(() => [])) {
+            if (n.toLowerCase().startsWith(own))
+                continue;
+            const m = /^automapal-orcie-([a-z0-9_]+)-/i.exec(n);
+            if (m)
+                stacks.set(m[1], (stacks.get(m[1]) ?? 0) + 1);
+            else
+                others.push({ kind: "container", name: n });
+        }
+        return [...[...stacks].map(([name, count]) => ({ kind: "orcie-stack", name, count })), ...others];
+    };
+    const hostDiskFreeGiB = () => { try {
+        const f = statfsSync(opts.dataDir);
+        return Math.floor((f.bavail * f.bsize) / 1024 ** 3);
+    }
+    catch {
+        return 0;
+    } };
     const BROWSER_2FA = { error: "turn on two-step sign-in to control the browser", code: "2fa_required" };
     const VAULT_2FA = { error: "turn on two-step sign-in to add or share passwords", code: "2fa_required" };
     const noteBrowserState = (agentId, st) => {
@@ -969,10 +1028,10 @@ export async function startServer(opts) {
         return send(res, TWOFA_STATUS[r], r === "too_many_attempts" ? { error: r, retryAfter: 900 } : { error: r });
     };
     /** A new cookie and CSRF token for this browser; the old cookie stops working (spec 04 section 2). */
-    const rotate = (req, res, oldKey, passed) => {
+    const rotate = (req, res, oldKey, passed, personId = OWNER_ID) => {
         sessions.delete(oldKey);
         const sid = randomBytes(32).toString("base64url");
-        addSession(req, sid, randomBytes(24).toString("base64url"), passed);
+        addSession(req, sid, randomBytes(24).toString("base64url"), passed, personId);
         res.setHeader("Set-Cookie", `${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`);
         const newKey = hash(sid);
         for (const f of flows.values())
@@ -1256,12 +1315,14 @@ export async function startServer(opts) {
             if (origin !== undefined && origin !== (pub ? `https://${publicHost}` : `http://${hostHeader}`))
                 return send(res, 403, { error: "bad_origin" });
             const hit = registry.lookup(method, path);
+            const session = sessionOf(req);
             // The public listener serves a browser user only: an allow-list of routes; the rest looks like it does not exist.
-            if (pub && hit && !publicRouteAllowed(hit.policy)) {
+            // D78: a member's enrolment is the one exception; the owner still enrols only on this computer's own page.
+            const memberEnrol = !!session && session.person.role !== "owner" && method === "POST" && (hit?.policy.pattern === "/api/2fa/enroll" || hit?.policy.pattern === "/api/2fa/confirm");
+            if (pub && hit && !publicRouteAllowed(hit.policy) && !memberEnrol) {
                 req.resume();
                 return notFound(res);
             }
-            const session = sessionOf(req);
             // Who reads a response: `tainted` and other owner-only fields are dropped for anyone else (spec 04 section 5).
             const reqViewer = () => viewerFor(session?.person);
             // The 2FA gate (spec 04 section 2): a session that must pass the second factor and has not gets only the refusal, on
@@ -1271,27 +1332,45 @@ export async function startServer(opts) {
             // routes. Approved members: no grants exist before L2.3, so the event stream (filtered to nothing) and an empty
             // conversation list; every other route looks like it does not exist.
             if (session && session.person.role !== "owner") {
+                const pat = hit?.policy.pattern;
                 const open = !!hit && (hit.policy.access === "public" || hit.policy.access === "health" || (hit.policy.access === "session"
                     && !hit.policy.pattern.startsWith("/api/2fa")));
                 if (!open) {
                     if (session.person.state === "pending") {
                         req.resume();
-                        return send(res, 403, { error: "pending" });
+                        return send(res, 403, { error: "pending", code: "pending" });
                     }
+                    // D78: on the public address an approved member must have their own two-step first: until they have enrolled the only routes
+                    // open are enrolment, and until they have passed it only verification.
+                    if (pub) {
+                        const mine = twofaOf(session.person);
+                        if (!mine.enrolled()) {
+                            if (!(method === "POST" && (pat === "/api/2fa/enroll" || pat === "/api/2fa/confirm")) && !(method === "GET" && pat === "/api/2fa")) {
+                                req.resume();
+                                return send(res, 403, { error: "needs_enrol", code: "needs_enrol" });
+                            }
+                        }
+                        else if (!session.passed) {
+                            if (!(method === "POST" && pat === "/api/2fa/verify") && !(method === "GET" && pat === "/api/2fa")) {
+                                req.resume();
+                                return send(res, 403, { error: "2fa_required", code: "2fa_required" });
+                            }
+                        }
+                        else if (pat?.startsWith("/api/2fa") && !(pat === "/api/2fa" && method === "GET")) {
+                            req.resume();
+                            return send(res, 404, { error: "not_found" });
+                        }
+                    }
+                    const memberRoute = !!pat && !pat.startsWith("/api/2fa");
                     // L2.3: an approved member reaches only the event stream and the conversation routes; each of those filters by grant itself.
-                    const pat = hit?.policy.pattern;
                     const memberOk = !!hit && ((method === "GET" && (pat === "/api/events" || pat === "/api/conversations" || pat === "/api/conversations/:id" || pat === "/api/conversations/:id/messages"))
                         || (method === "POST" && pat === "/api/conversations/:id/messages"));
-                    if (!memberOk) {
+                    const twofaOpen = pub && !!pat && pat.startsWith("/api/2fa");
+                    if (!(twofaOpen || (memberRoute && memberOk))) {
                         req.resume();
                         return send(res, 404, { error: "not_found" });
                     }
                 }
-            }
-            // Public listener: only the owner, until members have two-step there (QA). A member's session gets nothing but sign-out.
-            if (pub && session && session.person.role !== "owner" && !(method === "POST" && hit?.policy.pattern === "/api/session/logout")) {
-                req.resume();
-                return notFound(res);
             }
             // Public listener: two-step sign-in is required, and enrolling happens only on this computer's own page.
             if (pub && session && session.person.role === "owner") {
@@ -1691,7 +1770,8 @@ export async function startServer(opts) {
                             person = people.get(OWNER_ID);
                         }
                         else {
-                            // Public listener: only the owner signs in there until members have two-step there too (QA on L2.5).
+                            // Public listener: a person the owner already knows (pending or approved) can sign in, with their own two-step (D78
+                            // part a). A stranger is still refused until the pending-request flow (part b) exists.
                             if (pub) {
                                 audit.record({ kind: "google.signin_refused", detail: "not the owner, on the public address" }, clock.now());
                                 return land("/?signin=owner_only");
@@ -1703,10 +1783,6 @@ export async function startServer(opts) {
                     if (person.state === "disabled") {
                         audit.record({ kind: "google.signin_refused", detail: `${person.id} is disabled` }, clock.now());
                         return land("/?signin=disabled");
-                    }
-                    if (pub && person.role !== "owner") {
-                        audit.record({ kind: "google.signin_refused", detail: `${person.id}: not the owner, on the public address` }, clock.now());
-                        return land("/?signin=owner_only");
                     }
                     const sid = randomBytes(32).toString("base64url");
                     addSession(req, sid, randomBytes(24).toString("base64url"), false, person.id);
@@ -1760,6 +1836,7 @@ export async function startServer(opts) {
                     const list = people.list().map((p) => ({
                         id: p.id, displayName: p.displayName, email: p.email, state: p.state, role: p.role, createdAt: p.createdAt,
                         ...(p.lastSeenAt ? { lastSeenAt: p.lastSeenAt } : {}), googleLinked: p.googleSub !== null,
+                        twoFactor: twofaOf(p).enrolled(),
                         ...(p.role === "owner" ? {} : { canSend: p.canSend, grants: people.grants(p.id) }),
                     }));
                     return send(res, 200, { people: list });
@@ -1788,6 +1865,20 @@ export async function startServer(opts) {
                     audit.record({ kind: "person.access", detail: `${person.id}: role ${role}, canSend ${can}, ${rooms.length} room(s), ${agentIds.length} agent(s)` }, clock.now());
                     const p = people.get(person.id);
                     return send(res, 200, { id: p.id, role: p.role, canSend: p.canSend, grants: people.grants(p.id) });
+                }
+                case "POST /api/people/:id/2fa/reset": {
+                    // D78: a member lost their phone. Deletes that person's secret and recovery codes and ends all their sessions; the owner's own
+                    // two-step is reset only on this computer (`orcie 2fa-reset`).
+                    req.resume();
+                    const person = people.get(id);
+                    if (!person)
+                        return send(res, 404, { error: "not_found" });
+                    if (person.role === "owner")
+                        return send(res, 409, { error: "owner_record" });
+                    twofaOf(person).reset();
+                    cutStreams(sessions.deletePerson(person.id));
+                    audit.record({ kind: "person.2fa_reset", detail: person.id }, clock.now());
+                    return send(res, 200, { reset: true });
                 }
                 case "PATCH /api/people/:id": {
                     const body = await readJson(req);
@@ -1965,27 +2056,114 @@ export async function startServer(opts) {
                     const code = testCloud.authorize({ instanceId: cloud.instanceId(), purpose: flow.kind, nonce: flow.nonce, sub, email, ...(url.searchParams.get("name") ? { name: url.searchParams.get("name") } : {}), over });
                     return send(res, 200, { callback: `/api/auth/cloud/callback?${new URLSearchParams({ code, state })}` });
                 }
+                case "GET /api/system/vm": {
+                    req.resume();
+                    const runtime = await vmRuntime();
+                    const r = runtime === "colima" ? await opts.vm.read().catch(() => undefined) : undefined;
+                    // Not Orcie's own profile: nothing to read or resize here; the free space is the machine's.
+                    if (!r)
+                        return send(res, 200, { runtime, state: vmState.state, ...(vmState.reason ? { reason: vmState.reason } : {}), warnings: [], diskFreeGiB: hostDiskFreeGiB() });
+                    const diskFreeGiB = r.diskUsedGiB !== undefined ? Math.max(0, Math.round((r.size.diskGiB - r.diskUsedGiB) * 10) / 10) : r.size.diskGiB;
+                    const ceiling = vmAgentsCeiling();
+                    const warnings = [];
+                    if (diskFreeGiB < VM_LOW_DISK_GIB)
+                        warnings.push("low_disk");
+                    if (r.memUsedGiB !== undefined && r.memUsedGiB >= 0.9 * r.size.memGiB)
+                        warnings.push("mem_near_vm");
+                    if (ceiling.memGiB > r.size.memGiB)
+                        warnings.push("overcommit");
+                    const body = {
+                        runtime, state: vmState.state, ...(vmState.reason ? { reason: vmState.reason } : {}), warnings, diskFreeGiB,
+                        // The sizes and the Mac's hardware only after two-step sign-in; the warnings and free disk go to any owner session.
+                        ...(browserTwoFactorOk(session) ? { detail: {
+                                host: vmHost(),
+                                vm: { ...r.size, memUsedGiB: r.memUsedGiB ?? 0, diskUsedGiB: r.diskUsedGiB ?? 0 },
+                                defaults: recommendedVmSize(vmHost()), recommendedMax: maxVmSize(vmHost()),
+                                agentsCeiling: ceiling, alsoStops: await vmAlsoStops(),
+                            } } : {}),
+                    };
+                    return send(res, 200, body);
+                }
+                case "PUT /api/system/vm": {
+                    // Restarts the VM every agent runs in: the owner with two-step sign-in set up and passed (CSRF is checked above).
+                    if (!browserTwoFactorOk(session)) {
+                        req.resume();
+                        return send(res, 403, { error: "turn on two-step sign-in in Settings before resizing the VM", code: "2fa_required" });
+                    }
+                    // One resize at a time: the slot is taken here, before any await, and given back on every refusal below.
+                    if (vmClaimed || vmState.state === "restarting") {
+                        req.resume();
+                        return send(res, 409, { error: "a resize is already running", code: "busy" });
+                    }
+                    vmClaimed = true;
+                    let started = false;
+                    try {
+                        const j = await readJson(req);
+                        if (!j.ok)
+                            return send(res, j.status, { error: "bad_request" });
+                        const b = (typeof j.value === "object" && j.value !== null ? j.value : {});
+                        if (b["confirm"] !== true)
+                            return send(res, 400, { error: "confirm the restart first", code: "confirm_needed" });
+                        const max = maxVmSize(vmHost());
+                        const whole = (v, hi) => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= hi;
+                        if (!whole(b["cpus"], max.cpus) || !whole(b["memGiB"], max.memGiB) || !whole(b["diskGiB"], max.diskGiB))
+                            return send(res, 400, { error: "that size isn't possible on this Mac", code: "bad_size" });
+                        const want = { cpus: b["cpus"], memGiB: b["memGiB"], diskGiB: b["diskGiB"] };
+                        if (await vmRuntime() !== "colima")
+                            return send(res, 409, { error: "only Orcie's own engine can be resized here", code: "not_resizable" });
+                        const now = await opts.vm.read().catch(() => undefined);
+                        if (!now)
+                            return send(res, 409, { error: "Orcie's engine can't be read right now", code: "not_resizable" });
+                        if (want.diskGiB < now.size.diskGiB)
+                            return send(res, 400, { error: "the disk can only grow", code: "disk_shrink" });
+                        if (want.cpus === now.size.cpus && want.memGiB === now.size.memGiB && want.diskGiB === now.size.diskGiB)
+                            return send(res, 400, { error: "the VM already has that size", code: "no_change" });
+                        const alsoStops = await vmAlsoStops();
+                        vmState = { state: "restarting" };
+                        const from = `${now.size.cpus} CPUs, ${now.size.memGiB} GB, ${now.size.diskGiB} GB disk`, to = `${want.cpus} CPUs, ${want.memGiB} GB, ${want.diskGiB} GB disk`;
+                        audit.record({ kind: "vm.resize_started", detail: `${from} -> ${to} (owner)` }, clock.now());
+                        started = true;
+                        const job = Promise.resolve().then(() => opts.vm.resize(want)).catch(() => ({ ok: false, reason: "the restart failed" })).then((out) => {
+                            vmClaimed = false;
+                            vmState = out.ok ? { state: "ok" } : { state: "failed", reason: out.reason };
+                            vmRuntimeAt = 0;
+                            audit.record({ kind: out.ok ? "vm.resized" : "vm.resize_failed", detail: out.ok ? `${from} -> ${to}` : `${from} -> ${to}: ${out.reason}` }, clock.now());
+                        });
+                        pending.add(job);
+                        void job.finally(() => pending.delete(job));
+                        return send(res, 202, { restartAt: clock.now().toISOString(), alsoStops });
+                    }
+                    finally {
+                        if (!started)
+                            vmClaimed = false;
+                    }
+                }
                 case "GET /api/session": {
                     const me = session.person;
                     const isOwner = me.role === "owner";
-                    const required = isOwner && twofa.required(); // 2FA is the owner's (spec 04 section 2)
+                    // 2FA: the owner's always once enrolled (spec 04 section 2); a member's on the public address (D78), with their own secret.
+                    const mine = twofaOf(me);
+                    const memberTwoStep = !isOwner && isPub(req) && me.state === "approved";
+                    const required = isOwner ? twofa.required() : memberTwoStep;
+                    const status = isOwner ? undefined : me.state !== "approved" ? "pending" : memberTwoStep && !mine.enrolled() ? "needs_enrol" : "approved";
                     const body = {
                         personId: me.id, displayName: me.displayName, role: me.role, csrfToken: session.csrf,
-                        secondFactorPassed: !isOwner || session.passed || !required, secondFactorRequired: required, secondFactorEnrolled: isOwner && twofa.enrolled(),
+                        secondFactorPassed: session.passed || !required, secondFactorRequired: required, secondFactorEnrolled: isOwner ? twofa.enrolled() : memberTwoStep && mine.enrolled(),
                         personState: me.state,
+                        ...(status ? { status } : {}),
                         // Route groups served here. The page calls one only when its flag is on (no 501s at start-up).
-                        features: { requests: true, files: true, browser: browserAvailable && !!opts.containers, vault: VAULT_ENABLED }, // the same pair the browser routes check
+                        features: { requests: true, files: true, browser: browserAvailable && !!opts.containers, vault: VAULT_ENABLED, vm: isOwner && await vmRuntime() === "colima" }, // the same pair the browser routes check
                         // The page asks for a lighter live browser stream here (bundle ruling, 2026-12-06).
                         publicAddress: isPub(req),
                     };
                     return send(res, 200, body);
                 }
-                case "GET /api/2fa": return send(res, 200, { recoveryCodesLeft: twofa.recoveryCodesLeft() });
+                case "GET /api/2fa": return send(res, 200, { recoveryCodesLeft: twofaOf(session.person).recoveryCodesLeft() });
                 case "POST /api/2fa/enroll": {
                     const body = await readJson(req);
                     if (!body.ok || typeof body.value !== "object" || body.value === null || Array.isArray(body.value) || Object.keys(body.value).length > 0)
                         return twofaRefuse(res, "bad_code");
-                    const r = twofa.enroll();
+                    const r = twofaOf(session.person).enroll();
                     return r.ok ? send(res, 200, { secret: r.secret, otpauthUri: r.otpauthUri }) : twofaRefuse(res, r.refusal);
                 }
                 case "POST /api/2fa/confirm":
@@ -1996,18 +2174,24 @@ export async function startServer(opts) {
                     if (key === "POST /api/2fa/confirm") {
                         const b = value;
                         const code = b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).join() === "code" ? b["code"] : undefined;
-                        const r = twofa.confirm(code, scopes);
+                        const r = twofaOf(session.person).confirm(code, scopes);
                         if (!r.ok)
                             return twofaRefuse(res, r.refusal);
-                        const kept = rotate(req, res, session.key, true);
-                        sessions.deleteOthers(kept, false); // enrolling signs out every other session
+                        const kept = rotate(req, res, session.key, true, session.person.id);
+                        if (session.person.role === "owner")
+                            sessions.deleteOthers(kept, false);
+                        else
+                            sessions.deleteOthersOf(session.person.id, kept, false); // enrolling signs out every other session of that person
                         return send(res, 200, { recoveryCodes: r.recoveryCodes });
                     }
-                    const r = twofa.verify(value, scopes);
+                    const r = twofaOf(session.person).verify(value, scopes);
                     if (!r.ok)
                         return twofaRefuse(res, r.refusal);
-                    const kept = rotate(req, res, session.key, true);
-                    sessions.deleteOthers(kept, true); // other devices that already passed stay signed in
+                    const kept = rotate(req, res, session.key, true, session.person.id);
+                    if (session.person.role === "owner")
+                        sessions.deleteOthers(kept, true);
+                    else
+                        sessions.deleteOthersOf(session.person.id, kept, true); // other devices that already passed stay signed in
                     return send(res, 204);
                 }
                 case "POST /api/2fa/reset": {
@@ -3769,6 +3953,8 @@ export async function startServer(opts) {
             sessionStore.close();
             sessions.close();
             twofaStore.close();
+            for (const st of memberTwofaStores)
+                st.close();
             vault?.close();
             external.close();
             people.close();

@@ -57,6 +57,24 @@ export interface VmAlsoStops {
     /** For an Orcie stack: how many of its containers are running. */
     readonly count?: number;
 }
-export type VmError = "bad_size" | "disk_shrink" | "confirm_needed" | "not_resizable" | "busy" | "twofa_required";
+export type VmError = "bad_size" | "disk_shrink" | "confirm_needed" | "not_resizable" | "busy" | "no_change" | "2fa_required";
 /** Free disk below this many GiB raises `low_disk`. */
 export declare const VM_LOW_DISK_GIB = 15;
+/** D75/D79: the disk setup gives a new VM, in GiB. It can only grow later. */
+export declare const VM_DEFAULT_DISK_GIB = 60;
+/**
+ * D75/D79: the most Orcie will set on a machine with `host`: a quarter of the memory (at least 2 GiB) and 2 CPUs stay with
+ * macOS. One function for setup, the server's resize check and the Settings screen, so all three give the same numbers.
+ */
+export declare function maxVmSize(host: {
+    readonly cpus: number;
+    readonly memGiB: number;
+}): VmSize;
+/**
+ * D75/D79: what setup gives a new VM, with no question asked: up to 4 CPUs and 8 GiB, never more than half the machine's
+ * memory or more than `maxVmSize`, and 60 GiB of disk. An 8 GiB Mac gets 4 GiB; a 4-core Mac gets 2 CPUs.
+ */
+export declare function recommendedVmSize(host: {
+    readonly cpus: number;
+    readonly memGiB: number;
+}): VmSize;
