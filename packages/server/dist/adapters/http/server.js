@@ -4079,7 +4079,7 @@ export async function startServer(opts) {
         get externalUrl() { return externalUrlOf(); },
         get publicListenUrl() { return publicPortBound !== undefined ? `http://${publicServer === undefined || staticPublic ? urlHost : "127.0.0.1"}:${publicPortBound}` : undefined; },
         ...(testCloud ? { testCloudNames: testCloud.names } : {}),
-        ...(opts.testLogin ? { peersForTest: { reconnectNow: () => peers.reconnectNow(), dropSessions: async () => peers.dropSessions(), openGate: async () => peers.openGateForTest() } } : {}),
+        ...(opts.testLogin ? { peersForTest: { reconnectNow: () => peers.reconnectNow(), dropSessions: async () => peers.dropSessions(), openGate: async () => peers.openGateForTest(), markCutInStore: (id) => { peerStore.update(id, { state: "cut" }); } } } : {}),
         get peers() { return peers; },
         store,
         newSignInLink: () => mintSignInLink(),

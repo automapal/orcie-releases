@@ -140,6 +140,7 @@ export interface RunningServer {
         reconnectNow(): Promise<void>;
         dropSessions(): Promise<void>;
         openGate(): Promise<void>;
+        markCutInStore(id: string): void;
     };
     readonly testCloudNames?: {
         hold(on: boolean): void;

@@ -15,7 +15,7 @@ export function openSqliteMemory(dataDir, workspaceId) {
     CREATE TABLE IF NOT EXISTS agent_cursors (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, conversation_id TEXT NOT NULL, looked_at TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id, conversation_id));
   `);
     const q = (sql) => db.prepare(sql);
-    const msg = (r) => ({ conversationId: r.conversation_id, conversationTitle: r.title, seq: r.seq, senderName: r.sender_name, text: r.text, createdAt: r.created_at });
+    const msg = (r) => ({ conversationId: r.conversation_id, conversationTitle: r.title, seq: r.seq, senderName: r.sender_name, text: r.text, createdAt: r.created_at, ...(r.mine === 1 ? { mine: true } : {}) });
     const agentExists = (id) => q("SELECT 1 AS x FROM agents WHERE workspace_id=? AND id=?").get(workspaceId, id) !== undefined;
     const conversationIds = (agentId) => {
         const dm = q("SELECT dm_id FROM agents WHERE workspace_id=? AND id=?").get(workspaceId, agentId);
@@ -64,7 +64,10 @@ export function openSqliteMemory(dataDir, workspaceId) {
             const ids = conversationIds(agentId).filter((c) => c !== exceptConversationId);
             if (ids.length === 0)
                 return [];
-            return q(`${SELECT} WHERE m.workspace_id=? AND m.sender_role != 'system' AND m.tainted=0 AND m.conversation_id IN (${inList(ids)}) ORDER BY m.created_at DESC LIMIT ?`).all(workspaceId, ...ids, limit).map(msg);
+            // `mine`: the agent's own messages, for the ranking (the legacy memory.ts boosted them).
+            return q(`SELECT m.conversation_id, c.title, m.seq, m.sender_name, m.text, m.created_at, (m.sender_id = ? AND m.sender_role = 'agent') AS mine FROM messages m
+        JOIN conversations c ON c.workspace_id=m.workspace_id AND c.id=m.conversation_id
+        WHERE m.workspace_id=? AND m.sender_role != 'system' AND m.tainted=0 AND m.conversation_id IN (${inList(ids)}) ORDER BY m.created_at DESC LIMIT ?`).all(agentId, workspaceId, ...ids, limit).map(msg);
         },
         lastLookedAt: (agentId, conversationId) => q("SELECT looked_at FROM agent_cursors WHERE workspace_id=? AND agent_id=? AND conversation_id=?").get(workspaceId, agentId, conversationId)?.looked_at,
         touch(agentId, conversationId, at) {

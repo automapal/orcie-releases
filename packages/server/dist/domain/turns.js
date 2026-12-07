@@ -77,7 +77,7 @@ export function rosterBlock(entries) {
 }
 export function buildTurnPrompt(parts) {
     const files = parts.messages.some((m) => (m.files?.length ?? 0) > 0) ? FILES_NOTE : "";
-    return [parts.note, parts.roster ?? "", parts.memoryBlock, files, "New messages:", parts.messages.map(messageLine).join("\n")].filter((s) => s !== "").join("\n\n");
+    return [parts.note, parts.roster ?? "", parts.memoryBlock, parts.history ?? "", files, "New messages:", parts.messages.map(messageLine).join("\n")].filter((s) => s !== "").join("\n\n");
 }
 const strip = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 /**

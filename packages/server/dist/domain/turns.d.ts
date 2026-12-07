@@ -58,6 +58,7 @@ export declare function buildTurnPrompt(parts: {
     memoryBlock: string;
     messages: readonly Delivered[];
     roster?: string;
+    history?: string;
 }): string;
 /**
  * What to post. Nothing for the reserved word, an empty reply, or an acknowledgement: the agent was not asked, did no tool
