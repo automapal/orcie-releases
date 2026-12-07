@@ -192,3 +192,5 @@ export declare const PUBLIC_HOST_PATTERN: RegExp;
  * (cloudflared) to point at, answering only to <host>, with two-step sign-in required. Takes effect at the next `orcie restart`.
  */
 export declare function publicCommand(d: Deps, args: readonly string[]): Promise<number>;
+/** `orcie browser-profile on | off | status`: the owner's yes for loading the browser's profile into a Colima VM Orcie didn't create. */
+export declare function browserProfileCommand(d: Deps, args: readonly string[]): Promise<number>;

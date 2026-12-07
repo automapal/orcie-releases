@@ -26,6 +26,12 @@ export interface PeerLinkDeps {
         open(name: string, auth: string): Promise<Duplex | undefined>;
     };
 }
+/** What a registered handler gets: the peer pairing the frame came through and the whole frame (untrusted: parse it). */
+export interface PeerFrameContext {
+    readonly peerId: string;
+    readonly frame: Readonly<Record<string, unknown>>;
+}
+export type PeerFrameHandler = (ctx: PeerFrameContext) => void | Promise<void>;
 export type PeerResult<T> = {
     ok: true;
     value: T;
@@ -76,6 +82,15 @@ export interface PeerLink {
      * resolves once the frames are written (at most 2 s), so the caller can then close the old tunnel.
      */
     announceAddress(address: string): Promise<void>;
+    /**
+     * The frame registry (C3, C4): one handler per frame type, for the application frames of an `active` pairing. A type must be
+     * namespaced (`room.msg`, `agent.share`: lower case, with a dot) so it can never shadow a built-in frame, and a second handler
+     * for a type throws. Frames of a type nobody registered are refused and audited, never passed through; a handler that throws
+     * (or rejects) costs the peer a bare `rejected` frame, and the cause goes only to the local audit.
+     */
+    register(type: string, handler: PeerFrameHandler): void;
+    /** Sends a registered-namespace frame to a connected, active pairing. False when it can't go (no session, not active, bad type). */
+    sendFrame(peerId: string, type: string, body: Record<string, unknown>): boolean;
     /** Ends every open session (tests: a redial then has to go through again). */
     dropSessions(): void;
     /** Tests only (test login): the relay gate lets every well-formed header through, to drive the inner key pin. */

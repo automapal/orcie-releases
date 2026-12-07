@@ -8,6 +8,13 @@ import tls from "node:tls";
 import { PEER_EXPORTER_LABEL, PEER_LIMITS, PEER_RELAY_NONCE_KEEP_MS, PEER_RELAY_PAIR_FAILS, PEER_RELAY_SKEW_MS, PEER_RELAY_UPGRADE, decodePairingCode, encodePairingCode, fromBase64Url, isLoopbackHost, pairingFingerprint, parsePeerAddress, parsePeerRelayAuth, parseRelayAddress, peerAddressText, peerDialText, peerPairText, toBase64Url, } from "@orcie/contract";
 import { allowedExternalHost } from "./http/external-api.js";
 import { instanceIdOf, rawEd25519 } from "./peer-identity.js";
+const FRAME_TYPE = /^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$/;
+/** What is shown of a peer's text in the audit: control characters out, at most `n` characters. */
+const shown = (raw, n) => String(raw).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g, " ").slice(0, n);
+/** Frames of a connection that were refused (unknown type) or made their handler fail: at this many it is closed. */
+const MAX_BAD_FRAMES = 10;
+/** Frames queued behind a slow handler on one connection; past it the connection is closed. */
+const MAX_QUEUED_FRAMES = 64;
 const fail = (status, code, error) => ({ ok: false, status, code, error });
 /**
  * The other owner's name for their instance is untrusted text: compatibility-normalised, control characters, bidi overrides and
@@ -73,6 +80,9 @@ export function createPeerLink(d) {
     const relayNext = new Map(); // D80: redial backoff for peers behind the relay
     let gateOpenForTest = false;
     const relaySockets = new WeakSet(); // D80: sessions that run through the relay (either direction)
+    const handlers = new Map(); // C3, C4: the frame registry
+    const badFrames = new WeakMap();
+    const queues = new WeakMap();
     const addressAcks = new Map(); // D80 point 4: sessions told a new address, waiting for their address_ok
     const fingerprint = async (p) => {
         let f = fps.get(p.id);
@@ -209,7 +219,60 @@ export function createPeerLink(d) {
             });
             return;
         }
-        c.socket.destroy(); // anything else is not allowed on an established session
+        if (f.t === "rejected") {
+            // Exactly {t, seq, ts, of, reason}: a refusal carries no text, so an extra field is itself refused and audited.
+            const extra = Object.keys(f).filter((k) => !["t", "seq", "ts", "of", "reason"].includes(k));
+            if (extra.length > 0 || !FRAME_TYPE.test(String(f.of)) && f.of !== "invalid") {
+                audit("peer.refused", `pairing ${p.id}: a malformed "rejected" frame`);
+                return;
+            }
+            audit("peer.rejected", `pairing ${p.id}: the other instance did not take a "${shown(f.of, 40)}" frame`);
+            return;
+        }
+        // The registry: only an active pairing carries application frames, and only a registered type reaches a handler.
+        const type = f.t;
+        const handler = FRAME_TYPE.test(type) && type.length <= 40 ? handlers.get(type) : undefined;
+        if (!handler || p.state !== "active") {
+            const n = (badFrames.get(c) ?? 0) + 1;
+            badFrames.set(c, n);
+            audit("peer.refused", `pairing ${p.id}: ${handler ? "an application frame before the pairing is active" : `a frame of an unknown type "${shown(type, 40)}"`}`);
+            send(c, { t: "rejected", of: FRAME_TYPE.test(type) && type.length <= 40 ? type : "invalid", reason: "unknown" });
+            if (n >= MAX_BAD_FRAMES)
+                c.socket.destroy();
+            return;
+        }
+        const failed = (e) => {
+            audit("peer.handler_error", `pairing ${p.id}: the handler for "${type}" failed: ${shown(e instanceof Error ? e.message : e, 200)}`);
+            send(c, { t: "rejected", of: type, reason: "failed" });
+            // A peer that keeps making handlers fail is cut off like one that sends unknown types, so it can't fill the audit log.
+            const n = (badFrames.get(c) ?? 0) + 1;
+            badFrames.set(c, n);
+            if (n >= MAX_BAD_FRAMES)
+                c.socket.destroy();
+        };
+        // One frame at a time per connection, in the order they arrived: the next handler starts when the previous one has settled.
+        let q = queues.get(c);
+        if (!q) {
+            q = { tail: Promise.resolve(), pending: 0 };
+            queues.set(c, q);
+        }
+        if (q.pending >= MAX_QUEUED_FRAMES) {
+            audit("peer.refused", `pairing ${p.id}: too many frames waiting behind a slow handler`);
+            c.socket.destroy();
+            return;
+        }
+        q.pending++;
+        const queue = q;
+        queue.tail = queue.tail.then(async () => {
+            if (c.socket.destroyed || stopped)
+                return;
+            try {
+                await handler({ peerId: p.id, frame: f });
+            }
+            catch (e) {
+                failed(e);
+            }
+        }).finally(() => { queue.pending--; });
     }
     function activate(id) {
         const p = d.store.peer(id);
@@ -740,6 +803,21 @@ export function createPeerLink(d) {
                 new Promise((ok) => setTimeout(ok, 2000).unref()),
             ]);
             audit("peer.address_announced", `${[...sessions.values()].filter((c) => relaySockets.has(c.socket)).length} paired instance(s) told the new address ${address}`);
+        },
+        register(type, handler) {
+            if (!FRAME_TYPE.test(type) || type.length > 40)
+                throw new Error(`a peer frame type is namespaced, like "room.msg": ${shown(type, 40)}`);
+            if (handlers.has(type))
+                throw new Error(`a handler for the peer frame "${type}" is already registered`);
+            handlers.set(type, handler);
+        },
+        sendFrame(peerId, type, body) {
+            const c = sessions.get(peerId);
+            if (!c || c.socket.destroyed || !FRAME_TYPE.test(type) || type.length > 40 || d.store.peer(peerId)?.state !== "active")
+                return false;
+            const { t: _t, seq: _s, ts: _ts, ...rest } = body;
+            send(c, { ...rest, t: type });
+            return true;
         },
         dropSessions() { for (const c of sessions.values())
             c.socket.destroy(); sessions.clear(); relayNext.clear(); },

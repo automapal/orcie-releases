@@ -348,8 +348,23 @@ export function createDockerRuntime(opts) {
         if (r.code !== 0)
             await must(["volume", "create", "--label", label, vol]);
     }
+    /**
+     * One retry on wrong_profile (owner's report, 2026-12-07): right after an engine or VM restart, AppArmor can come up after
+     * dockerd, so the first sidecar starts unconfined and is refused. Only a sidecar that was really removed is retried, once,
+     * after a short wait; the new one is checked exactly as strictly. Any other failure, or a second refusal, stands.
+     */
     function ensureBrowser(spec, user, cpus) {
-        return serial(`b:${spec.agentId}`, () => ensureBrowserNow(spec, user, cpus));
+        return serial(`b:${spec.agentId}`, async () => {
+            try {
+                await ensureBrowserNow(spec, user, cpus);
+            }
+            catch (e) {
+                if (!(e instanceof WrongProfileError) || e.removal !== "removed")
+                    throw e;
+                await new Promise((r) => setTimeout(r, opts.browserRetryMs ?? 2000));
+                await ensureBrowserNow(spec, user, cpus);
+            }
+        });
     }
     async function ensureBrowserNow(spec, user, cpus) {
         const b = spec.browser;
@@ -372,8 +387,12 @@ export function createDockerRuntime(opts) {
         // D69: reused only at its fixed address on a pool subnet; a sidecar from before is recreated (with its network) below.
         const fixed = await sidecarAddr(net);
         const atFixed = l.kind === "ours" && fixed !== undefined && l.j.NetworkSettings?.Networks?.[net]?.IPAddress === fixed;
-        if (l.kind === "ours" && l.j.State?.Running === true && l.j.Image === want.stdout.trim() && sameDisk && await sidecarConfined(l.j) && atFixed)
+        if (l.kind === "ours" && l.j.State?.Running === true && l.j.Image === want.stdout.trim() && sameDisk && await sidecarConfined(l.j) && atFixed) {
+            // A sidecar from before `--restart no` keeps running, but the engine must not start it again on its own after a restart.
+            if (l.j.HostConfig?.RestartPolicy?.Name !== "no")
+                await must(["update", "--restart=no", l.j.Id ?? sc]);
             return;
+        }
         if (l.kind === "ours") {
             forget(l.j.Id);
             await must(["rm", "--force", sc]);
@@ -409,7 +428,9 @@ export function createDockerRuntime(opts) {
             "--cpus", cpus, "--memory", "2048m", "--memory-swap", "2048m", "--pids-limit", String(BROWSER_PIDS_LIMIT),
             "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--shm-size", "1g",
             "--mount", `type=volume,src=${vol},dst=/sock`, "--mount", profileMount,
-            ...restartFor(b.disk),
+            // Never restarted by the engine on its own (owner's report, 2026-12-07): after a VM restart dockerd can start a sidecar
+            // before AppArmor is up, unconfined, which the next check then refuses. Only ensure starts it, and checks it.
+            "--restart", "no",
             "--", b.image,
         ]);
         // D58(d): fail closed. The image's entrypoint refuses to start Chromium unless it reads its own profile (the first layer);

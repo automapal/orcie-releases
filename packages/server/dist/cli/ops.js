@@ -6,6 +6,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, w
 import { homedir } from "node:os";
 import { basename, join, relative, isAbsolute, resolve } from "node:path";
 import { ensureEngine, findCommand, offer } from "./engine.js";
+import { consentQuestion, currentVm, hardenVm, readConsent, readVmHardening, unloadShared, writeConsent } from "./vm-harden.js";
 const NO_ENGINE_ENV = { platform: "other", host: { cpus: 4, memGiB: 16 }, home: "/nonexistent", path: "", exists: () => false };
 /** The engine step's view of `Deps`. */
 export const engineIo = (d, yes) => ({
@@ -182,6 +183,15 @@ export async function printStatus(d) {
     if (st.version)
         d.log(`Release:   ${st.version}${st.build ? ` (${st.build})` : ""}`);
     d.log(`Providers: ${st.providers.length ? st.providers.join(", ") : "none signed in"}`);
+    const vm = readVmHardening(d.dataDir);
+    if (vm?.own && vm.gateway !== "on")
+        d.log("Warning:   agents can reach this computer's localhost (Orcie's VM firewall rule isn't set). Run `orcie doctor`.");
+    if (vm?.own && vm.profile !== "loaded")
+        d.log("Warning:   the agents' browser is off (its security profile isn't loaded in Orcie's VM). Run `orcie doctor`.");
+    if (vm?.shared && vm.consent !== true)
+        d.log("Warning:   the agents' browser is off: Orcie may not load its security profile into your Colima VM. Run `orcie browser-profile on` to allow it.");
+    if (vm?.shared && vm.consent === true && vm.profile !== "loaded")
+        d.log("Warning:   the agents' browser is off (its security profile isn't loaded in your Colima VM). Run `orcie doctor`.");
     return st.running ? 0 : 1;
 }
 // ---------------------------------------------------------------- up and down
@@ -206,6 +216,9 @@ export async function up(d) {
         // f40d6cb): restart it, saying why, and go on to the image check and start below.
         // A missing build (a failed status call, or a server too old to report one) counts as another build: fails closed.
         if (!d.buildId || st.build === d.buildId) {
+            // vm-hardening.md: `orcie up` is what doctor and the browser-off notice tell the owner to run, so it (re)loads even here.
+            if (s0.mode === "docker")
+                await hardenVm(engineIo(d, false), d.root, d.dataDir, { ask: true });
             d.log(`Already running at ${url(s0.port)}`);
             return 0;
         }
@@ -224,6 +237,8 @@ export async function up(d) {
             d.log(e.fix);
             return 1;
         }
+        // docs/design/vm-hardening.md: in Orcie's own VM only, before any agent or sidecar starts. Warns, never stops `up`.
+        await hardenVm(engineIo(d, false), d.root, d.dataDir, { ask: true });
     }
     if (!(await d.portFree(s0.port))) {
         d.log(`Port ${s0.port} is in use by something else. Run \`./orcie setup\` to choose another port.`);
@@ -368,6 +383,7 @@ export async function setup(d, flags = {}) {
             d.log(e.fix);
             return 1;
         }
+        await hardenVm(engineIo(d, flags.yes === true), d.root, d.dataDir, { ask: true });
     }
     // Port: a default is offered, a busy port is refused. Always loopback; there is no way to pick another address.
     const before = prior ? await status(d) : undefined;
@@ -597,6 +613,9 @@ export async function uninstall(d, o = {}) {
         const legacy = await d.runtime.removeLegacy?.(d.workspaceId, d.dataDir).catch(() => undefined);
         for (const l of legacy?.left ?? [])
             d.log(`  left ${l.name} in place: ${l.reason}`);
+        // The lead: uninstall unloads the browser's profile from a shared Colima VM the owner allowed it in (only that profile).
+        if ((await unloadShared(engineIo(d, false), d.dataDir)) === "unloaded")
+            done.push("the browser's profile removed from your Colima VM");
         done.push(`${r ? `server stopped; ${r.containers} container(s), ${r.networks} network(s), ${r.volumes} volume(s) removed` : "server stopped"}${legacy?.removed.length ? `; ${legacy.removed.length} older container(s) removed` : ""}`);
     }
     else
@@ -731,6 +750,7 @@ export async function reset(d, r, o = {}) {
     else if (cloud !== "none")
         done.push(cloud === "deleted" ? "cloud name released" : "the cloud had no record of it");
     const ws = await d.runtime.removeWorkspace?.().catch(() => undefined);
+    await unloadShared(engineIo(d, false), d.dataDir).catch(() => "failed"); // before the data folder (and its consent record) goes
     await d.runtime.removeLegacy?.(d.workspaceId, d.dataDir).catch(() => undefined);
     done.unshift(ws ? `server stopped; ${ws.containers} container(s), ${ws.networks} network(s), ${ws.volumes} volume(s) removed` : "server stopped");
     const ls = await d.run("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]);
@@ -891,6 +911,43 @@ export async function publicCommand(d, args) {
         }
         default:
             d.log("Usage: orcie public on <name> [--port=N] | off | status | link");
+            return 1;
+    }
+}
+// ---------------------------------------------------------------- the browser's profile in a shared Colima VM (vm-hardening.md)
+/** `orcie browser-profile on | off | status`: the owner's yes for loading the browser's profile into a Colima VM Orcie didn't create. */
+export async function browserProfileCommand(d, args) {
+    const sub = args[0] ?? "status", io = engineIo(d, false);
+    const vm = await currentVm(io);
+    if (vm.kind === "own") {
+        d.log("Docker here is Orcie's own VM: the browser's profile is loaded at every `orcie up`, nothing to allow.");
+        return 0;
+    }
+    if (vm.kind === "other") {
+        d.log("The agents' browser needs Colima. Docker Desktop and OrbStack can't run it safely, so it stays off there.");
+        return sub === "status" ? 0 : 1;
+    }
+    const was = readConsent(d.dataDir)[vm.profile];
+    switch (sub) {
+        case "on": {
+            if (was !== true && !(await d.confirm(consentQuestion(vm.profile), true))) {
+                d.log("Nothing changed.");
+                return 1;
+            }
+            writeConsent(d.dataDir, vm.profile, true);
+            const r = await hardenVm(io, d.root, d.dataDir);
+            d.log(r.profile === "loaded" ? `Allowed for your Colima VM "${vm.profile}", and loaded. Agents get their browser at their next start.` : "Allowed, but the profile didn't load. Run `orcie doctor`.");
+            return r.profile === "loaded" ? 0 : 1;
+        }
+        case "off":
+            writeConsent(d.dataDir, vm.profile, false);
+            d.log(`Orcie won't load its browser's profile into your Colima VM "${vm.profile}" any more; agents' browsers stay off. A profile already loaded stays until the VM restarts.`);
+            return 0;
+        case "status":
+            d.log(was === true ? `Allowed for your Colima VM "${vm.profile}".` : was === false ? `Not allowed for your Colima VM "${vm.profile}" (agents' browsers are off). Run \`orcie browser-profile on\` to allow it.` : `Not asked yet for your Colima VM "${vm.profile}". Run \`orcie browser-profile on\`.`);
+            return 0;
+        default:
+            d.log("Usage: orcie browser-profile on | off | status");
             return 1;
     }
 }

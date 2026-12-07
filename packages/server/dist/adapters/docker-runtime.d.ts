@@ -115,6 +115,7 @@ export declare function createDockerRuntime(opts: {
     };
     onDisk?: (e: DiskEvent) => void;
     agentKnown?: (agentId: string) => boolean;
+    browserRetryMs?: number;
 }): ContainerRuntime;
 /** Room left for a running agent's turn to grow, on top of what it uses now (browser capacity check). */
 export declare const AGENT_HEADROOM_MB = 512;
