@@ -10,6 +10,8 @@ export interface Person {
     lastSeenAt: string | null;
     /** L2.3: the owner's per-person "can send" grant. Default off. Meaningless for the owner and for viewers. */
     canSend: boolean;
+    /** D78: when the owner last approved them (members only); a member without two-step 14 days later goes back to pending. */
+    approvedAt: string | null;
 }
 /** L2.3: what a member may see. Rooms give access; an agent grant only lets them address that agent in a room they can see. */
 export interface Grants {
@@ -26,7 +28,10 @@ export interface PeopleStore {
         email: string;
         googleSub: string | null;
     }, at: Date): Person;
-    setState(id: string, state: PersonState): void;
+    /** Approving also records `approvedAt` and clears `requested_at`, so a person approved through the public flow is never swept as a request. */
+    setState(id: string, state: PersonState, at: Date): void;
+    /** Restarts the 14 days of an approved member without touching their grants. */
+    restartApproval(id: string, at: Date): void;
     /** Binds (or with null, removes) the Google account of a person. */
     setSub(id: string, sub: string | null, email?: string): void;
     seen(id: string, at: Date): void;
