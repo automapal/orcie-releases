@@ -1,0 +1,100 @@
+// C4 (docs/design/c4-rooms.md sections 2 and 7): what the host does with the frames a guest instance sends it. This file decides who may
+// send which frame; it posts nothing itself (posting a reply into a room is the delivery part). Everything a frame says about who
+// sent it is ignored: the pairing it arrived on is the sender, and the org label is that pairing's own record, never a name from a frame.
+//
+// Not wired in: nothing registers these handlers on the peer link yet (that is a separate commit, after QA's review of this one).
+import { parseRoomFrame, ROOM_LIMITS } from "@orcie/contract";
+export function createRoomReceiver(d) {
+    // Reply times per peer within the last minute. In memory: a restart only gives a peer a fresh minute.
+    const replies = new Map();
+    const refuse = (ctx, type, reason) => {
+        // The type and the reason only: never the frame's text, ids or names.
+        d.audit("room.refused", `pairing ${ctx.peerId}: ${type} refused: ${reason}`);
+    };
+    /** The parsed frame of the expected type from an active pairing, or undefined (refused and audited). */
+    const take = (ctx, type) => {
+        const p = d.peer(ctx.peerId);
+        if (!p || p.state !== "active") {
+            refuse(ctx, type, "pairing_not_active");
+            return undefined;
+        }
+        const frame = parseRoomFrame(ctx.frame);
+        if (!frame || frame.t !== type) {
+            refuse(ctx, type, "bad_frame");
+            return undefined;
+        }
+        return { frame: frame, org: p.name };
+    };
+    const rateOk = (peerId) => {
+        const t = d.now().getTime(), from = t - 60_000;
+        const list = (replies.get(peerId) ?? []).filter((x) => x > from);
+        if (list.length >= ROOM_LIMITS.repliesPerMinute) {
+            replies.set(peerId, list);
+            return false;
+        }
+        list.push(t);
+        replies.set(peerId, list);
+        return true;
+    };
+    const limits = { agentsPerRoom: ROOM_LIMITS.remoteAgentsPerRoom, roomsPerPeer: ROOM_LIMITS.roomsPerPeer };
+    return {
+        handlers: {
+            "room.reply": async (ctx) => {
+                const got = take(ctx, "room.reply");
+                if (!got)
+                    return;
+                const f = got.frame;
+                if (d.store.hasLeft(f.roomId, ctx.peerId, f.agentId))
+                    return refuse(ctx, "room.reply", "left");
+                if (!d.store.member(f.roomId, ctx.peerId, f.agentId))
+                    return refuse(ctx, "room.reply", "not_in_room");
+                if (!rateOk(ctx.peerId))
+                    return refuse(ctx, "room.reply", "rate");
+                await d.hooks?.reply?.({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, agentRef: f.agentId, text: f.text, inReplyTo: f.inReplyTo, ...(f.parentSeq !== undefined ? { parentSeq: f.parentSeq } : {}) });
+            },
+            "room.leave": (ctx) => {
+                const got = take(ctx, "room.leave");
+                if (!got)
+                    return;
+                const f = got.frame;
+                if (d.store.hasLeft(f.roomId, ctx.peerId, f.agentId))
+                    return refuse(ctx, "room.leave", "left");
+                if (!d.store.member(f.roomId, ctx.peerId, f.agentId))
+                    return refuse(ctx, "room.leave", "not_in_room");
+                d.store.leave(f.roomId, ctx.peerId, f.agentId, d.now());
+                d.hooks?.left?.({ peerId: ctx.peerId, roomId: f.roomId, agentRef: f.agentId });
+            },
+            "room.invite.answer": (ctx) => {
+                const got = take(ctx, "room.invite.answer");
+                if (!got)
+                    return;
+                const f = got.frame;
+                if (d.store.hasLeft(f.roomId, ctx.peerId, f.agentId))
+                    return refuse(ctx, "room.invite.answer", "left");
+                const inv = d.store.invite(f.roomId, ctx.peerId, f.agentId, d.now());
+                if (!inv)
+                    return refuse(ctx, "room.invite.answer", "no_invite");
+                d.store.dropInvite(f.roomId, ctx.peerId, f.agentId); // an invite is answered once
+                if (!f.accept)
+                    return;
+                const r = d.store.addMember({ roomId: f.roomId, peerId: ctx.peerId, agentRef: f.agentId, delivery: inv.delivery, joinedAt: d.now().toISOString() }, limits);
+                if (!r.ok)
+                    return refuse(ctx, "room.invite.answer", r.reason);
+                d.hooks?.joined?.({ peerId: ctx.peerId, roomId: f.roomId, agentRef: f.agentId });
+            },
+            "room.ack": (ctx) => {
+                const got = take(ctx, "room.ack");
+                if (!got)
+                    return;
+                const f = got.frame;
+                // An ack names a room, not an agent: it counts for every agent of this peer in that room.
+                const mine = d.store.members(f.roomId).filter((m) => m.peerId === ctx.peerId);
+                if (mine.length === 0)
+                    return refuse(ctx, "room.ack", "not_in_room");
+                for (const m of mine)
+                    d.store.ack(f.roomId, ctx.peerId, m.agentRef, f.upTo);
+            },
+        },
+        peerCut(peerId) { d.store.removePeer(peerId); replies.delete(peerId); },
+    };
+}
