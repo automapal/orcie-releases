@@ -9,9 +9,13 @@ export declare const ROOM_LIMITS: {
     readonly labelMax: 60;
     readonly orgsMax: 20;
     readonly remoteAgentsPerRoom: 10;
+    /** Agent adds and removes per peer per hour. */
+    readonly agentChangesPerHour: 30;
+    /** Agents added or removed in one `room.agents` frame. */
+    readonly agentsPerFrame: 10;
     readonly roomsPerPeer: 50;
-    /** `room.reply` frames per peer per minute; the 61st is refused. */
-    readonly repliesPerMinute: 60;
+    /** `room.reply` frames per peer per minute; the 21st is refused. */
+    readonly repliesPerMinute: 20;
     /** What the host keeps for a peer that has not acked, and for how long. */
     readonly resendMaxBytes: number;
     readonly resendMaxMs: number;
@@ -22,7 +26,10 @@ type Base = {
     readonly seq: number;
     readonly ts: number;
 };
-export type RoomDelivery = "all" | "mentions";
+export type RoomAgent = {
+    readonly agentId: string;
+    readonly displayName: string;
+};
 export type RoomSender = {
     readonly org: string;
     readonly displayName: string;
@@ -32,14 +39,12 @@ export type RoomFrame = (Base & {
     readonly t: "room.invite";
     readonly roomId: string;
     readonly roomName: string;
-    readonly agentId: string;
-    readonly delivery: RoomDelivery;
     readonly orgs: readonly string[];
 }) | (Base & {
-    readonly t: "room.invite.answer";
+    readonly t: "room.agents";
     readonly roomId: string;
-    readonly agentId: string;
-    readonly accept: boolean;
+    readonly add?: readonly RoomAgent[];
+    readonly remove?: readonly string[];
 }) | (Base & {
     readonly t: "room.msg";
     readonly roomId: string;
@@ -47,7 +52,7 @@ export type RoomFrame = (Base & {
     readonly sender: RoomSender;
     readonly text: string;
     readonly parentSeq?: number;
-    readonly wake: boolean;
+    readonly wake: readonly string[];
 }) | (Base & {
     readonly t: "room.reply";
     readonly roomId: string;
@@ -66,7 +71,7 @@ export type RoomFrame = (Base & {
 }) | (Base & {
     readonly t: "room.leave";
     readonly roomId: string;
-    readonly agentId: string;
+    readonly agentId?: string;
 });
 export type RoomFrameType = RoomFrame["t"];
 export declare const ROOM_FRAME_TYPES: readonly RoomFrameType[];

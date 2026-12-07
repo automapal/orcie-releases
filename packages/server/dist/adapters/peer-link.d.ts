@@ -25,6 +25,8 @@ export interface PeerLinkDeps {
         name(): string | undefined;
         open(name: string, auth: string): Promise<Duplex | undefined>;
     };
+    /** C4: a pairing was cut, by this owner, by the other instance, or because its key changed. Whatever hangs off the pairing goes now. */
+    onCut?: (peerId: string) => void;
 }
 /** What a registered handler gets: the peer pairing the frame came through and the whole frame (untrusted: parse it). */
 export interface PeerFrameContext {

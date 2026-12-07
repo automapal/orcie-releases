@@ -4,6 +4,7 @@ import { type IdentityProvider } from "../google-idp.js";
 import { type HostResources } from "../../domain/resources.js";
 import { type CloudSignIn } from "../cloud-client.js";
 import { type PeerLink } from "../peer-link.js";
+import { type RoomLink } from "../../domain/room-link.js";
 import { type HireCaps } from "../../domain/hiring.js";
 import { createRouter } from "../../domain/conversation-router.js";
 import type { AgentContainers } from "../../domain/agent-containers.js";
@@ -136,6 +137,23 @@ export interface RunningServer {
     readonly publicListenUrl?: string | undefined;
     /** Test login only: the in-process cloud's C1 names (hold claims, look a name up as the relay does, revoke). */
     /** Test login only: drive the peer link directly. */
+    /** Tests only: share a room with a pairing as the owner's route will, read what a pairing has in a room, reach the room link and set the guest side. */
+    readonly roomsForTest?: {
+        share(roomId: string, peerId: string, ttlMs?: number): void;
+        shareExpiry(roomId: string, peerId: string): string | undefined;
+        members(roomId: string): Array<{
+            peerId: string;
+            agentRef: string;
+            name: string;
+        }>;
+        link(): RoomLink;
+        guest: {
+            isMirror(roomId: string, peerId: string): boolean;
+            invited(r: any): void | Promise<void>;
+            msg(r: any): void | Promise<void>;
+            ended(r: any): void | Promise<void>;
+        };
+    };
     readonly peersForTest?: {
         reconnectNow(): Promise<void>;
         dropSessions(): Promise<void>;

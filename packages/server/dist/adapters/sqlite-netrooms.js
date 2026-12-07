@@ -5,6 +5,8 @@ import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
+/** The share of a room with a peer is a row in net_invites with this agent ref; the whole Orcie leaving is a net_left row with it. */
+export const ORG_REF = "*";
 export function openSqliteNetRooms(dataDir, workspaceId) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const db = new DatabaseSync(join(dataDir, "orcie.db"));
@@ -12,14 +14,16 @@ export function openSqliteNetRooms(dataDir, workspaceId) {
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS net_members (workspace_id TEXT NOT NULL, room_id TEXT NOT NULL, peer_id TEXT NOT NULL, agent_ref TEXT NOT NULL,
-      delivery TEXT NOT NULL, joined_at TEXT NOT NULL, acked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (workspace_id, room_id, peer_id, agent_ref));
+      delivery TEXT NOT NULL, joined_at TEXT NOT NULL, acked INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL DEFAULT '', PRIMARY KEY (workspace_id, room_id, peer_id, agent_ref));
     CREATE TABLE IF NOT EXISTS net_invites (workspace_id TEXT NOT NULL, room_id TEXT NOT NULL, peer_id TEXT NOT NULL, agent_ref TEXT NOT NULL,
       delivery TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY (workspace_id, room_id, peer_id, agent_ref));
     CREATE TABLE IF NOT EXISTS net_left (workspace_id TEXT NOT NULL, room_id TEXT NOT NULL, peer_id TEXT NOT NULL, agent_ref TEXT NOT NULL,
       left_at TEXT NOT NULL, PRIMARY KEY (workspace_id, room_id, peer_id, agent_ref));
   `);
+    if (!db.prepare("PRAGMA table_info(net_members)").all().some((c) => c.name === "name"))
+        db.exec("ALTER TABLE net_members ADD COLUMN name TEXT NOT NULL DEFAULT ''");
     const q = (sql) => db.prepare(sql);
-    const view = (r) => ({ roomId: r.room_id, peerId: r.peer_id, agentRef: r.agent_ref, delivery: r.delivery, joinedAt: r.joined_at, ackedUpTo: r.acked });
+    const view = (r) => ({ roomId: r.room_id, peerId: r.peer_id, agentRef: r.agent_ref, name: r.name, delivery: r.delivery, joinedAt: r.joined_at, ackedUpTo: r.acked });
     const num = (v) => Number(v.n);
     return {
         addInvite(i) {
@@ -33,7 +37,7 @@ export function openSqliteNetRooms(dataDir, workspaceId) {
         },
         dropInvite(roomId, peerId, agentRef) { q("DELETE FROM net_invites WHERE workspace_id=? AND room_id=? AND peer_id=? AND agent_ref=?").run(workspaceId, roomId, peerId, agentRef); },
         addMember(m, limits) {
-            if (this.hasLeft(m.roomId, m.peerId, m.agentRef))
+            if (this.hasLeft(m.roomId, m.peerId, m.agentRef) || this.hasLeft(m.roomId, m.peerId, ORG_REF))
                 return { ok: false, reason: "left" };
             if (this.member(m.roomId, m.peerId, m.agentRef))
                 return { ok: false, reason: "already_in" };
@@ -42,21 +46,33 @@ export function openSqliteNetRooms(dataDir, workspaceId) {
             const inRoom = num(q("SELECT COUNT(*) AS n FROM net_members WHERE workspace_id=? AND room_id=? AND peer_id=?").get(workspaceId, m.roomId, m.peerId)) > 0;
             if (!inRoom && this.roomsOfPeer(m.peerId) >= limits.roomsPerPeer)
                 return { ok: false, reason: "peer_full" };
-            q("INSERT INTO net_members (workspace_id, room_id, peer_id, agent_ref, delivery, joined_at) VALUES (?,?,?,?,?,?)").run(workspaceId, m.roomId, m.peerId, m.agentRef, m.delivery, m.joinedAt);
+            q("INSERT INTO net_members (workspace_id, room_id, peer_id, agent_ref, name, delivery, joined_at) VALUES (?,?,?,?,?,?,?)").run(workspaceId, m.roomId, m.peerId, m.agentRef, m.name, m.delivery, m.joinedAt);
             return { ok: true };
         },
         member(roomId, peerId, agentRef) {
-            const r = q("SELECT room_id, peer_id, agent_ref, delivery, joined_at, acked FROM net_members WHERE workspace_id=? AND room_id=? AND peer_id=? AND agent_ref=?").get(workspaceId, roomId, peerId, agentRef);
+            const r = q("SELECT room_id, peer_id, agent_ref, name, delivery, joined_at, acked FROM net_members WHERE workspace_id=? AND room_id=? AND peer_id=? AND agent_ref=?").get(workspaceId, roomId, peerId, agentRef);
             return r ? view(r) : undefined;
         },
         members(roomId) {
-            return q("SELECT room_id, peer_id, agent_ref, delivery, joined_at, acked FROM net_members WHERE workspace_id=? AND room_id=? ORDER BY joined_at, peer_id, agent_ref").all(workspaceId, roomId).map(view);
+            return q("SELECT room_id, peer_id, agent_ref, name, delivery, joined_at, acked FROM net_members WHERE workspace_id=? AND room_id=? ORDER BY joined_at, peer_id, agent_ref").all(workspaceId, roomId).map(view);
+        },
+        drop(roomId, peerId, agentRef) {
+            return Number(q("DELETE FROM net_members WHERE workspace_id=? AND room_id=? AND peer_id=? AND agent_ref=?").run(workspaceId, roomId, peerId, agentRef).changes) > 0;
         },
         leave(roomId, peerId, agentRef, now) {
             const had = q("DELETE FROM net_members WHERE workspace_id=? AND room_id=? AND peer_id=? AND agent_ref=?").run(workspaceId, roomId, peerId, agentRef);
             q("DELETE FROM net_invites WHERE workspace_id=? AND room_id=? AND peer_id=? AND agent_ref=?").run(workspaceId, roomId, peerId, agentRef);
             q("INSERT OR IGNORE INTO net_left (workspace_id, room_id, peer_id, agent_ref, left_at) VALUES (?,?,?,?,?)").run(workspaceId, roomId, peerId, agentRef, now.toISOString());
             return Number(had.changes) > 0;
+        },
+        sharedWith(roomId, now) {
+            return q("SELECT peer_id FROM net_invites WHERE workspace_id=? AND room_id=? AND agent_ref=? AND expires_at>? ORDER BY peer_id").all(workspaceId, roomId, ORG_REF, now.toISOString()).map((r) => r.peer_id);
+        },
+        leaveOrg(roomId, peerId, now) {
+            const had = q("DELETE FROM net_members WHERE workspace_id=? AND room_id=? AND peer_id=?").run(workspaceId, roomId, peerId);
+            q("DELETE FROM net_invites WHERE workspace_id=? AND room_id=? AND peer_id=?").run(workspaceId, roomId, peerId);
+            q("INSERT OR IGNORE INTO net_left (workspace_id, room_id, peer_id, agent_ref, left_at) VALUES (?,?,?,?,?)").run(workspaceId, roomId, peerId, ORG_REF, now.toISOString());
+            return Number(had.changes);
         },
         hasLeft(roomId, peerId, agentRef) {
             return q("SELECT 1 AS n FROM net_left WHERE workspace_id=? AND room_id=? AND peer_id=? AND agent_ref=?").get(workspaceId, roomId, peerId, agentRef) !== undefined;

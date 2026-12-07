@@ -199,6 +199,7 @@ export function createPeerLink(d) {
             return;
         if (f.t === "cut") {
             d.store.update(p.id, { state: "cut" });
+            d.onCut?.(p.id);
             audit("peer.cut", `the other instance cut pairing ${p.id}`);
             c.socket.destroy();
             void syncListener();
@@ -607,6 +608,7 @@ export function createPeerLink(d) {
         if (f?.t === "refused") {
             if (f.reason === "cut") {
                 d.store.update(cur.id, { state: "cut" });
+                d.onCut?.(cur.id);
                 audit("peer.cut", `the other instance had cut pairing ${cur.id}`);
                 void syncListener();
             }
@@ -763,6 +765,7 @@ export function createPeerLink(d) {
                 return false;
             if (p.state !== "cut") {
                 d.store.update(id, { state: "cut" });
+                d.onCut?.(id);
                 const c = sessions.get(id);
                 if (c) {
                     send(c, { t: "cut" });

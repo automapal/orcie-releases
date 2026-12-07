@@ -47,6 +47,8 @@ import { openTunnel } from "@orcie/relay";
 import { openSqliteCloud } from "../sqlite-cloud.js";
 import { createInProcessCloud } from "../test-cloud.js";
 import { createPeerLink } from "../peer-link.js";
+import { openSqliteNetRooms, ORG_REF } from "../sqlite-netrooms.js";
+import { createRoomLink, roomLabel } from "../../domain/room-link.js";
 import { allowedExternalHost, startExternalApi } from "./external-api.js";
 import { checkLimitsBody, effectiveLimits, nextReset, overLimit, utcDay } from "../../domain/budget.js";
 import { codeHostSudoScopeOk } from "@orcie/contract";
@@ -82,6 +84,11 @@ import { openSqliteControl } from "../sqlite-control.js";
 import { openSqliteActivity } from "../sqlite-activity.js";
 import { openSqliteDelivery } from "../sqlite-delivery.js";
 import { openSqliteMemory } from "../sqlite-memory.js";
+import { openSqliteMirrors } from "../sqlite-mirrors.js";
+import { cleanPeerName } from "../peer-link.js";
+import { createRoomGuest } from "../../domain/room-guest.js";
+import { createRoomHost } from "../../domain/room-host.js";
+import { parseMirrorAddAgentBody, parseMirrorLeaveBody, parseSharePeerBody } from "@orcie/contract";
 const BROWSER_HELD = { error: "the browser isn't available in this version yet", code: "browser_unavailable" };
 const LOOPBACK_BIND = new Set(["127.0.0.1", "::1", "localhost"]);
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -406,6 +413,45 @@ export async function startServer(opts) {
         throw new Error("peer listener: its port must differ from the UI's and the external listener's");
     const peerStore = openSqlitePeers(opts.dataDir, workspaceId);
     let peers;
+    // C4 release 1: the rooms this Orcie shares (host) and the rooms shared with it (guest mirrors). Frames go through `peers`.
+    const netRooms = openSqliteNetRooms(opts.dataDir, workspaceId);
+    const mirrors = openSqliteMirrors(opts.dataDir, workspaceId);
+    const c4Peer = (id) => { const p = peerStore.peer(id); return p ? { state: p.state, name: p.name } : undefined; };
+    const c4Send = (peerId, type, body) => peers?.sendFrame(peerId, type, body) ?? false;
+    const c4Audit = (kind, detail) => audit.record({ kind, detail }, clock.now());
+    const roomHost = createRoomHost({
+        store: netRooms, peer: c4Peer, send: c4Send, audit: c4Audit, now: () => clock.now(),
+        room: (cid) => { const c = store.conversation(cid); return c && c.kind === "room" && !mirrors.byConversation(cid) ? { name: c.title, archived: c.archived === true } : undefined; },
+    });
+    const roomGuest = createRoomGuest({
+        store: mirrors, peer: c4Peer, send: c4Send, audit: c4Audit, now: () => clock.now(),
+        ownAgent: (aid) => { const a = store.agents().find((x) => x.id === aid); return a ? { name: a.name } : undefined; },
+        // A mirror is a room with no agents of ours in it: nothing here answers the host's text unless the owner adds an agent through C4.
+        createMirrorConversation: (title) => { const c = store.createRoom({ title, agentIds: [] }); if (c === "no-agent")
+            throw new Error("mirror room"); return c.id; },
+        notify: ({ conversationId, hostOrg }) => {
+            roomLine(conversationId, `Shared room from ${hostOrg}. You can read it here; agents you add are listed for ${hostOrg}.`);
+            const r = requests.ask("platform", conversationId, { kind: "fyi", title: `Shared room from ${hostOrg}`, urgency: "normal", conversationId }, true, clock.now());
+            if ("request" in r && r.request)
+                publishRequest(r.request);
+        },
+        show: ({ conversationId, sender, text }) => {
+            store.append({ conversationId, senderId: "remote", senderName: cleanPeerName(sender.displayName).slice(0, 60), senderRole: sender.kind === "agent" ? "agent" : "member",
+                senderOrg: cleanPeerName(sender.org).slice(0, 60), text, tainted: true });
+        },
+        notice: (conversationId, text) => roomLine(conversationId, text),
+    });
+    /** C4: the owner's view of a room gains its shares (host) or its mirror (guest); members never get either. */
+    const withC4 = (c) => {
+        if (c.kind !== "room")
+            return c;
+        const mirror = roomGuest.view(c.id);
+        if (mirror)
+            return { ...c, mirror };
+        const h = roomHost.view(c.id);
+        return h.sharedWith.length || h.remoteMembers.length ? { ...c, sharedWith: h.sharedWith, remoteMembers: h.remoteMembers } : c;
+    };
+    let roomLink; // C4: set right after the peer link is built; a cut can only come after that
     let externalApi;
     let uiPort = 0;
     let externalSync = Promise.resolve();
@@ -755,7 +801,7 @@ export async function startServer(opts) {
             usedTokens: used.tokens, usedActions: used.actions, resetsAt: nextReset(now), ...(over ? { overLimit: over } : {}) };
     };
     /** A system line in a room (member joined or left): stored and streamed, wakes nobody, not unread. */
-    const roomLine = (roomId, text) => { store.append({ conversationId: roomId, senderId: "system", senderName: "System", senderRole: "system", text }); };
+    const roomLine = (roomId, text, tainted = false) => { store.append({ conversationId: roomId, senderId: "system", senderName: "System", senderRole: "system", text, ...(tainted ? { tainted: true } : {}) }); };
     // P0 (lead's ruling): providers that aren't signed in on this server, kept current by checkProviders. Each change publishes
     // the status of every agent on that provider, so the owner sees provider_signed_out appear and clear without a reload.
     const signedOut = new Set();
@@ -1153,7 +1199,7 @@ export async function startServer(opts) {
             return true;
         if (p.state !== "approved" || !people.grants(p.id).rooms.includes(cid))
             return false;
-        return store.conversation(cid)?.kind === "room";
+        return store.conversation(cid)?.kind === "room" && !mirrors.byConversation(cid); // C4: another Orcie's room is the owner's to read only
     };
     /** L2.4: who can read a conversation, with cleaned names, for the roster block (read fresh: a revoked grant drops out at once). */
     const rosterOf = (cid) => [
@@ -2394,11 +2440,11 @@ export async function startServer(opts) {
                 case "GET /api/conversations": {
                     const me = session.person;
                     // A member gets only granted rooms, with no unread count: that is the owner's own read state.
-                    return send(res, 200, { conversations: me.role === "owner" ? store.conversations() : store.conversations().filter((c) => canSee(me, c.id)).map((c) => memberRoomView(me, c)) });
+                    return send(res, 200, { conversations: me.role === "owner" ? store.conversations().map(withC4) : store.conversations().filter((c) => canSee(me, c.id)).map((c) => memberRoomView(me, c)) });
                 }
                 case "GET /api/conversations/:id": {
                     const c = canSee(session.person, id) ? store.conversation(id) : undefined;
-                    return c ? send(res, 200, session.person.role === "owner" ? c : memberRoomView(session.person, c)) : notFound(res);
+                    return c ? send(res, 200, session.person.role === "owner" ? withC4(c) : memberRoomView(session.person, c)) : notFound(res);
                 }
                 case "GET /api/conversations/:id/messages": {
                     if (!canSee(session.person, id))
@@ -2418,6 +2464,10 @@ export async function startServer(opts) {
                 }
                 case "POST /api/conversations/:id/messages": {
                     const me = session.person, isOwner = me.role === "owner";
+                    if (mirrors.byConversation(id)) {
+                        req.resume();
+                        return isOwner ? send(res, 409, { error: "this room belongs to another Orcie; you can read it here", code: "mirror_read_only" }) : notFound(res);
+                    }
                     // L2.3: a member posts only where granted (else the same 404 as an unknown id), and only with every condition met. Checked before the body is read.
                     if (!isOwner) {
                         if (!canSee(me, id)) {
@@ -3517,6 +3567,10 @@ export async function startServer(opts) {
                     return room === "no-agent" ? notFound(res) : send(res, 201, room);
                 }
                 case "POST /api/rooms/:id/members": {
+                    if (mirrors.byConversation(id)) {
+                        req.resume();
+                        return notFound(res);
+                    } // C4: add your agent to a mirror with POST …/mirror/agents
                     const body = await readJson(req);
                     if (!body.ok)
                         return send(res, body.status, { error: "bad_body" });
@@ -3545,6 +3599,61 @@ export async function startServer(opts) {
                         return notFound(res);
                     audit.record({ kind: "room.updated", detail: `${id}: ${Object.keys(parsed.value).sort().join(", ")}` }, clock.now());
                     return send(res, 200, room);
+                }
+                // C4 release 1 (room-views.ts): share a room with a paired Orcie, take it or one of its agents out (host); add one of your
+                // agents to a room shared with you, take it out, or leave (guest). Owner only, 2FA, CSRF; anything not yours is the same 404.
+                case "POST /api/conversations/:id/peers":
+                case "DELETE /api/conversations/:id/peers/:peerId":
+                case "DELETE /api/conversations/:id/remote-members/:peerId/:agentId":
+                case "POST /api/conversations/:id/mirror/agents":
+                case "DELETE /api/conversations/:id/mirror/agents/:agentId":
+                case "POST /api/conversations/:id/mirror/leave": {
+                    if (session.person.role !== "owner") {
+                        req.resume();
+                        return notFound(res);
+                    } // also owner-only in the route table
+                    if (!browserTwoFactorOk(session)) {
+                        req.resume();
+                        return send(res, 403, { error: "turn on two-step sign-in in Settings before sharing rooms with another Orcie", code: "2fa_required" });
+                    }
+                    const peerId = hit.params["peerId"], agentId = hit.params["agentId"];
+                    if ((peerId !== undefined && !isValidId(peerId)) || (agentId !== undefined && !isValidId(agentId))) {
+                        req.resume();
+                        return notFound(res);
+                    }
+                    let r;
+                    if (req.method === "DELETE") {
+                        req.resume();
+                        r = key.startsWith("DELETE /api/conversations/:id/peers/") ? roomHost.removePeer(id, peerId)
+                            : key.includes("/remote-members/") ? roomHost.removeAgent(id, peerId, agentId)
+                                : roomGuest.removeAgent(id, agentId);
+                    }
+                    else {
+                        const body = await readJson(req);
+                        if (!body.ok)
+                            return send(res, body.status, { error: "bad_body" });
+                        if (key.endsWith("/peers")) {
+                            const b = parseSharePeerBody(body.value);
+                            if (!b)
+                                return send(res, 400, { error: "send {peerId}", code: "bad_body" });
+                            r = roomHost.share(id, b.peerId);
+                        }
+                        else if (key.endsWith("/mirror/agents")) {
+                            const b = parseMirrorAddAgentBody(body.value);
+                            if (!b)
+                                return send(res, 400, { error: "send {agentId}", code: "bad_body" });
+                            r = roomGuest.addAgent(id, b.agentId);
+                        }
+                        else {
+                            if (!parseMirrorLeaveBody(body.value))
+                                return send(res, 400, { error: "send {}", code: "bad_body" });
+                            r = roomGuest.leave(id);
+                        }
+                    }
+                    if (!r.ok)
+                        return r.status === 404 ? notFound(res) : send(res, r.status, { error: r.code, code: r.code });
+                    const c = store.conversation(id);
+                    return c ? send(res, 200, withC4(c)) : send(res, 204);
                 }
                 case "DELETE /api/rooms/:id/members/:agentId": {
                     const agentId = hit.params["agentId"] ?? "";
@@ -4083,7 +4192,50 @@ export async function startServer(opts) {
     c1Stop = () => { c1Stopped = true; clearTimeout(c1Timer); clearTimeout(c1DelTimer); c1Reset(); };
     peers = createPeerLink({ identity: loadPeerIdentity(opts.dataDir), name: (opts.instanceName ?? "Orcie").slice(0, PEER_LIMITS.nameMax), store: peerStore, audit, clock,
         ...(opts.peer ? { listen: opts.peer } : {}), uiPort, ...(opts.peerTimers === false ? { timers: false } : {}),
-        ...(opts.relay ? { relay: { name: () => (c1Tunnel_state === "ready" ? cloudStore.nameState().active : undefined), open: (name, auth) => openPeerRelay(opts.relay, name, auth) } } : {}) });
+        ...(opts.relay ? { relay: { name: () => (c1Tunnel_state === "ready" ? cloudStore.nameState().active : undefined), open: (name, auth) => openPeerRelay(opts.relay, name, auth) } } : {}),
+        onCut: (id) => { roomLink?.peerCut(id); roomGuest.peerCut(id); } });
+    // C4: the room frames. The host's own rooms are shared with a pairing by the owner (routes); every message of a shared room goes to that
+    // pairing as a room.msg. Guest hooks and the mirror lookup belong to the guest routes; until they are set no room here is a mirror.
+    const selfOrg = roomLabel((opts.instanceName ?? "Orcie"), "Orcie");
+    // Tests may swap a hook on this object (roomsForTest.guest); the link always calls through it.
+    const guestTap = { isMirror: roomGuest.isMirror, ...roomGuest.hooks };
+    roomLink = createRoomLink({
+        peers: peers, store: netRooms, peer: (id) => { const p = peerStore.peer(id); return p ? { state: p.state, name: p.name } : undefined; },
+        audit: (kind, detail) => audit.record({ kind, detail }, clock.now()), now: () => clock.now(), selfOrg: () => selfOrg,
+        isMirror: (roomId, peerId) => guestTap.isMirror(roomId, peerId),
+        host: { joined: (j) => {
+                audit.record({ kind: "room.agent_joined", detail: `pairing ${j.peerId}: an agent joined a shared room` }, clock.now());
+                // A system line on the host (labels are already cleaned by the strict parse); it is a system message, so it is never forwarded back.
+                roomLine(j.roomId, `${j.name} (${j.org}) joined the room.`, true); // the name is the guest's own text: stored tainted
+                // The guest's first add is its acceptance: the share no longer lapses with the invite's 7 days, so later adds are not refused.
+                netRooms.addInvite({ roomId: j.roomId, peerId: j.peerId, agentRef: ORG_REF, delivery: "all", createdAt: clock.now().toISOString(), expiresAt: new Date(clock.now().getTime() + 365 * 86_400_000).toISOString() });
+            }, left: (l) => {
+                audit.record({ kind: "room.agent_left", detail: `pairing ${l.peerId}: an agent left a shared room` }, clock.now());
+                roomLine(l.roomId, `${l.name} (${l.org}) left the room.`, true);
+            }, reply: () => { } },
+        guest: { invited: (r) => guestTap.invited(r), msg: (r) => guestTap.msg(r), ended: (r) => guestTap.ended(r) },
+    });
+    const offRoomEvents = store.onEvent((_id, json) => {
+        // A message in a room shared with other Orcies goes to each of them. System notices stay here; a message sent from a tainted turn goes as it is
+        // (the other side treats every host text as untrusted).
+        let ev;
+        try {
+            ev = JSON.parse(json);
+        }
+        catch {
+            return;
+        }
+        const m = ev.type === "message" ? ev.message : undefined;
+        if (!m || m.senderRole === "system")
+            return;
+        const c = store.conversation(m.conversationId);
+        if (!c || c.kind !== "room")
+            return;
+        for (const peerId of netRooms.sharedWith(m.conversationId, clock.now())) {
+            const wake = netRooms.members(m.conversationId).filter((x) => x.peerId === peerId).map((x) => x.agentRef);
+            roomLink.sendMsg(peerId, { roomId: m.conversationId, roomSeq: m.seq, sender: { org: selfOrg, displayName: m.senderName, kind: m.senderRole === "agent" ? "agent" : "person" }, text: m.text, wake, ...(m.parentSeq !== undefined ? { parentSeq: m.parentSeq } : {}) });
+        }
+    });
     try {
         await syncExternal();
     }
@@ -4097,6 +4249,12 @@ export async function startServer(opts) {
         get externalUrl() { return externalUrlOf(); },
         get publicListenUrl() { return publicPortBound !== undefined ? `http://${publicServer === undefined || staticPublic ? urlHost : "127.0.0.1"}:${publicPortBound}` : undefined; },
         ...(testCloud ? { testCloudNames: testCloud.names } : {}),
+        ...(opts.testLogin ? { roomsForTest: {
+                share: (roomId, peerId, ttlMs = 365 * 86_400_000) => netRooms.addInvite({ roomId, peerId, agentRef: ORG_REF, delivery: "all", createdAt: clock.now().toISOString(), expiresAt: new Date(clock.now().getTime() + ttlMs).toISOString() }),
+                shareExpiry: (roomId, peerId) => netRooms.invite(roomId, peerId, ORG_REF, clock.now())?.expiresAt,
+                members: (roomId) => netRooms.members(roomId).map((m) => ({ peerId: m.peerId, agentRef: m.agentRef, name: m.name })),
+                link: () => roomLink, guest: guestTap
+            } } : {}),
         ...(opts.testLogin ? { peersForTest: { reconnectNow: () => peers.reconnectNow(), dropSessions: async () => peers.dropSessions(), openGate: async () => peers.openGateForTest(), markCutInStore: (id) => { peerStore.update(id, { state: "cut" }); } } } : {}),
         get peers() { return peers; },
         store,
@@ -4126,6 +4284,9 @@ export async function startServer(opts) {
             clearInterval(reminderTimer);
             clearInterval(fileSweep);
             await peers?.stop();
+            offRoomEvents();
+            netRooms.close();
+            mirrors.close();
             peerStore.close();
             await externalSync.catch(() => undefined);
             await externalApi?.stop();

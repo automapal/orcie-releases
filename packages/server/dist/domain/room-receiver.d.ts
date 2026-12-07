@@ -1,5 +1,5 @@
 import type { PeerFrameHandler } from "../adapters/peer-link.js";
-import type { NetRoomStore } from "../adapters/sqlite-netrooms.js";
+import { type NetRoomStore } from "../adapters/sqlite-netrooms.js";
 export interface RoomReceiverDeps {
     store: NetRoomStore;
     /** The pairing as the host's own record has it. Only an active pairing's frames are acted on. */
@@ -22,19 +22,23 @@ export interface RoomReceiverDeps {
         }): void | Promise<void>;
         joined?(r: {
             peerId: string;
+            org: string;
             roomId: string;
             agentRef: string;
+            name: string;
         }): void;
         left?(r: {
             peerId: string;
+            org: string;
             roomId: string;
             agentRef: string;
+            name: string;
         }): void;
     };
 }
 export interface RoomReceiver {
     /** One handler per frame type a guest may send. */
-    readonly handlers: Readonly<Record<"room.reply" | "room.leave" | "room.invite.answer" | "room.ack", PeerFrameHandler>>;
+    readonly handlers: Readonly<Record<"room.reply" | "room.leave" | "room.agents" | "room.ack", PeerFrameHandler>>;
     /** A pairing was cut: its memberships and pending invites go, and its reply count is forgotten. */
     peerCut(peerId: string): void;
 }

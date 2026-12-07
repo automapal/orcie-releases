@@ -1,4 +1,3 @@
-// Conversation views. Spec 01 sections 1, 6 and 8.
 /** Longest lastPreview, in characters. */
 export const PREVIEW_MAX = 80;
 /** Collapses whitespace and cuts to PREVIEW_MAX characters, ending with an ellipsis when cut. */
