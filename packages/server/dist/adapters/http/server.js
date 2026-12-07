@@ -1442,7 +1442,8 @@ export async function startServer(opts) {
                 return notFound(res);
             switch (key) {
                 case "GET /api/health": return send(res, 200, { ok: true });
-                case "GET /api/status": return send(res, 200, { version: process.env["ORCIE_VERSION"] ?? "0.0.0", build: process.env["ORCIE_BUILD"] ?? "dev" });
+                case "GET /api/status":
+                case "GET /api/version": return send(res, 200, { version: process.env["ORCIE_VERSION"] ?? "0.0.0", build: process.env["ORCIE_BUILD"] ?? "dev" });
                 case "GET /api/local-signin": {
                     // Local requests only; a session cookie alone is not enough. Wrong, expired and reused tokens look the same.
                     if (!local)
