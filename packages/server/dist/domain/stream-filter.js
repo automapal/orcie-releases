@@ -14,7 +14,12 @@ export function messageForViewer(viewer, m) {
 export function eventForViewer(viewer, event) {
     if (!canSend(viewer, event))
         return undefined;
-    if (viewer.role === "owner" || event["type"] !== "message")
+    if (viewer.role === "owner")
+        return event;
+    // `unread` is the owner's own read state: a member's copy of a conversation event carries 0, as their lists and rooms do.
+    if (event["type"] === "conversation")
+        return "unread" in event ? { ...event, unread: 0 } : event;
+    if (event["type"] !== "message")
         return event;
     const m = event["message"];
     return typeof m === "object" && m !== null ? { ...event, message: messageForViewer(viewer, m) } : event;

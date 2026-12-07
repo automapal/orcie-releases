@@ -2,7 +2,8 @@
 // tested with fakes and the real wiring in orcie.ts stays thin. Nothing here uses sudo. Only `uninstall` and `images prune`
 // delete anything, and only after the owner says yes to each step.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { uptime } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, relative, isAbsolute, resolve } from "node:path";
 import { ensureEngine, findCommand, offer } from "./engine.js";
@@ -79,6 +80,17 @@ async function buildImages(d, hadCodex) {
 }
 const settingsFile = (d) => join(d.dataDir, "settings.json");
 const pidFile = (d) => join(d.dataDir, "server.pid");
+const lockHolder = (d) => {
+    // A lock older than this boot is stale: its pid may belong to something else now (same rule as the server's own lock).
+    try {
+        const f = join(d.dataDir, "server.lock");
+        const n = Number(readFileSync(f, "utf8").trim());
+        return Number.isInteger(n) && n > 0 && statSync(f).mtimeMs >= Date.now() - uptime() * 1000 ? n : undefined;
+    }
+    catch {
+        return undefined;
+    }
+};
 export const logFile = (d) => join(d.dataDir, "server.log");
 /** Written by `down`, removed by `up`: the watchdog (`orcie watch`) does not start a server the owner stopped. */
 export const stoppedMark = (d) => join(d.dataDir, "stopped");
@@ -290,6 +302,12 @@ export async function up(d) {
         // The server reports these in /api/status and refuses to start an agent from an image labelled with another build.
         ...(d.buildId ? { ORCIE_BUILD: d.buildId, ORCIE_VERSION: d.buildId.split("+")[0] } : {}),
     };
+    // A live server already holds this data directory: say so and leave its pid file alone (D87).
+    const holder = lockHolder(d);
+    if (holder !== undefined && d.alive(holder)) {
+        d.log(`Another Orcie server (pid ${holder}) is already using ${d.dataDir}. Run "orcie down" first.`);
+        return 1;
+    }
     const pid = d.spawnServer(env);
     writeFileSync(pidFile(d), `${pid}\n`, { mode: 0o600 });
     for (let i = 0; i < 100; i++) {
