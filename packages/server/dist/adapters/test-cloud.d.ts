@@ -89,6 +89,10 @@ export declare function createInProcessCloud(nowS: () => number): {
             revoked: boolean;
         } | undefined;
         revoke(name: string): void;
+        /** Another instance already holds `name`, so a claim for it is refused as taken. */
+        take(name: string): void;
+        /** The body of the last register request (what the instance sent the cloud). */
+        lastRegister(): Record<string, unknown> | undefined;
     };
     authorize(p: Parameters<TestCloud["assertion"]>[0]): string;
 };

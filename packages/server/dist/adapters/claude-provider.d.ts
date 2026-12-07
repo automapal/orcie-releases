@@ -1,3 +1,4 @@
+import { RESTRICTED_UNSUPPORTED } from "../domain/turns.js";
 import { type ModelLimiter, type ModelRules } from "./model-proxy.js";
 import { type AiProvider, type ContainerRuntime, type CredentialStore } from "../ports.js";
 export declare const CLAUDE_PROVIDER_ID = "claude";
@@ -58,7 +59,7 @@ export interface ContainerTurnDeps {
  * cut long quiet turns ("terminated") before the ping existed; this shorter limit always fires first.
  */
 export declare const TURN_IDLE_MS = 120000;
+export { RESTRICTED_UNSUPPORTED };
 export declare const TURN_QUIET_ERROR = "the agent stopped responding (nothing for 2 minutes)";
 /** One turn: POST /turn to the agent's service, then its NDJSON lines (text, tools, usage, tool calls, D46 model calls). */
 export declare function runContainerTurn(t: ContainerTurnDeps, input: TurnInput): ReturnType<AiProvider["runTurn"]>;
-export {};

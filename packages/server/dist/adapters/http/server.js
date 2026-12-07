@@ -488,6 +488,8 @@ export async function startServer(opts) {
     /** C1's part of GET /api/cloud, and its shutdown; both set once the listeners are up. */
     let c1View = () => ({ nameState: "none", tunnel: "off" });
     let c1Stop = () => { };
+    /** C1: claims `name` at the cloud and follows its approval (the name route, and right after Connect). Set once the listeners are up. */
+    let c1ClaimName = async () => ({ ok: false, code: "cloud_unreachable" });
     // C0 registration in progress: the approval page the owner opens, and a poll of the completion until approved (10 minutes).
     let cloudPending;
     const cloudRefresh = setInterval(() => { if (cloud?.instanceId())
@@ -794,7 +796,7 @@ export async function startServer(opts) {
     // (external and any host-session agent never do); the test provider only on a test server.
     const codeHost = createCodeHost({ enabled: VAULT_ENABLED, vault: () => vault, agent: (id) => store.agent(id), audit, clock,
         containerProviders: new Set(["claude", "openai", ...(defaultFake ? [defaultFake.id] : [])]), sudo: (a) => a.sudo === true });
-    const router = createRouter({ codeHost: (ctx, host) => codeHost.credential(ctx, host), roster: (cid) => rosterOf(cid), memberCharge: (pid, t) => people.addUsage(pid, utcDay(clock.now()), 0, t), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? async (agentId) => {
+    const router = createRouter({ ...(opts.restricted ? { restricted: opts.restricted } : {}), codeHost: (ctx, host) => codeHost.credential(ctx, host), roster: (cid) => rosterOf(cid), memberCharge: (pid, t) => people.addUsage(pid, utcDay(clock.now()), 0, t), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? async (agentId) => {
             if (opts.containers.hasBrowser?.(agentId) === false)
                 return { ok: false, release: () => undefined };
             const l = await sidecars.lease(agentId);
@@ -1525,7 +1527,7 @@ export async function startServer(opts) {
                     }
                     if (key === "GET /api/test/turns") {
                         return send(res, 200, { turns: defaultFake.turns.map((t) => ({
-                                agentId: t.agentId, model: t.model, prompt: t.prompt, system: t.system ?? "", sessionIn: t.sessionRef?.value ?? null, sessionOut: t.sessionOut, toolResults: t.toolResults,
+                                agentId: t.agentId, model: t.model, prompt: t.prompt, system: t.system ?? "", sessionIn: t.sessionRef?.value ?? null, sessionOut: t.sessionOut, toolResults: t.toolResults, restricted: t.restricted === true, web: t.web === true, browser: t.browser === true, images: t.images?.length ?? 0,
                             })) });
                     }
                     if (key === "POST /api/test/script") {
@@ -1538,7 +1540,7 @@ export async function startServer(opts) {
                         const okCall = (c) => typeof c === "object" && c !== null && !Array.isArray(c) && ["args,name", "args,hold,name"].includes(Object.keys(c).sort().join()) && (c.hold ?? true) === true
                             && typeof c.name === "string" && /^(?:[a-z_]{1,40}|WebSearch|WebFetch|Bash|Write|Edit|Read)$/.test(c.name)
                             && typeof c.args === "object" && c.args !== null && !Array.isArray(c.args);
-                        const okFail = (x) => typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).join() === "fail" && ["model_not_found", "transient"].includes(x.fail);
+                        const okFail = (x) => typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).join() === "fail" && ["model_not_found", "transient", "restricted_unsupported"].includes(x.fail);
                         const okReply = (x) => okText(x) || okFail(x) || (typeof x === "object" && x !== null && !Array.isArray(x)
                             && Object.keys(x).every((k) => k === "text" || k === "tools") && (x.text === undefined || okText(x.text))
                             && Array.isArray(x.tools) && x.tools.length >= 1 && x.tools.length <= 5 && x.tools.every(okCall));
@@ -2069,19 +2071,20 @@ export async function startServer(opts) {
                         return send(res, 409, { error: "connect to the cloud first", code: "not_registered" });
                     if (cloudStore.nameState().active === name)
                         return send(res, 409, { error: "that is already this Orcie's name", code: "same_name" });
-                    const r = await cloud.claimName(name);
-                    if (!r.ok) {
-                        audit.record({ kind: "cloud.name_refused", detail: `${name}: ${r.code}` }, clock.now());
+                    // The same name already on its way for this Orcie (e.g. claimed right after Connect while the page still showed the
+                    // picker): the claim in flight, not a second one. Only this instance's own pending claim; the cloud is not asked.
+                    const pend = cloudStore.nameState().pending;
+                    if (pend && pend.name === name && pend.until > clock.now().getTime())
+                        return send(res, 200, { approveUrl: pend.approveUrl });
+                    const r = await c1ClaimName(name);
+                    if (!r.ok)
                         return send(res, r.code === "cloud_unreachable" ? 502 : r.code === "name_taken" || r.code === "name_held" ? 409 : 400, { error: NAME_TEXT[r.code] ?? "the cloud refused the name", code: r.code });
-                    }
-                    const prev = cloudStore.nameState();
-                    cloudStore.setNameState({ ...(prev.active ? { active: prev.active } : {}), pending: { name, requestId: r.requestId, approveUrl: r.approveUrl, until: clock.now().getTime() + 15 * 60_000 } });
-                    audit.record({ kind: "cloud.name_claimed", detail: name }, clock.now());
-                    void c1Poll();
                     return send(res, 200, { approveUrl: r.approveUrl });
                 }
                 case "POST /api/cloud/register": {
-                    req.resume();
+                    // The name typed on the Connect screen comes along and is claimed as soon as the owner has approved (it used to be dropped,
+                    // so Settings asked for it a second time). Optional: no body, or {}, registers without a name, as before.
+                    const body = req.headers["content-type"] === undefined && (req.headers["content-length"] ?? "0") === "0" && !req.headers["transfer-encoding"] ? (req.resume(), { ok: true, value: {} }) : await readJson(req);
                     // Binds this instance to a cloud account: the owner, with two-step sign-in set up and passed (as provider sign-in).
                     if (!browserTwoFactorOk(session))
                         return send(res, 403, { error: "turn on two-step sign-in in Settings before connecting to the cloud", code: "2fa_required" });
@@ -2092,7 +2095,18 @@ export async function startServer(opts) {
                     // A disconnect the cloud hasn't confirmed yet: a late retry could delete the new registration, so finish it first.
                     if (cloudStore.pendingDelete() && await c1Deregister() === "pending")
                         return send(res, 409, { error: "still telling the cloud about the last disconnect; try again in a minute", code: "disconnect_pending" });
-                    const r = await cloud.register();
+                    const rb = body.ok ? body.value : undefined;
+                    if (!rb || typeof rb !== "object" || Array.isArray(rb) || Object.keys(rb).some((k) => k !== "name") || (rb["name"] !== undefined && typeof rb["name"] !== "string"))
+                        return send(res, 400, { error: "bad request", code: "bad_request" });
+                    const wantName = typeof rb["name"] === "string" && rb["name"] !== "" ? rb["name"] : undefined;
+                    if (wantName !== undefined) {
+                        const check = checkName(wantName);
+                        if (check !== "ok")
+                            return send(res, 400, { error: check === "name_reserved" ? "that name is reserved" : "3 to 32 characters: a-z, 0-9 and inner -", code: check });
+                        if (staticPublic)
+                            return send(res, 409, { error: "this Orcie has a fixed public address", code: "public_fixed" });
+                    }
+                    const r = await cloud.register(wantName);
                     if (!r.ok) {
                         audit.record({ kind: "cloud.register_failed", detail: r.reason }, clock.now());
                         return send(res, r.reason === "cloud_unreachable" ? 502 : 409, { error: r.reason === "cloud_unreachable" ? "the cloud can't be reached; try again" : "the cloud refused the request", code: r.reason });
@@ -2107,6 +2121,15 @@ export async function startServer(opts) {
                         if (out === "registered") {
                             cloudPending = undefined;
                             audit.record({ kind: "cloud.registered", detail: cloud.instanceId() ?? "" }, clock.now());
+                            // Once, with the name from Connect. A refusal lands in the name state, so Settings shows why and asks for another; it is
+                            // never retried by itself.
+                            if (wantName !== undefined) {
+                                const c = await c1ClaimName(wantName).catch(() => ({ ok: false, code: "cloud_unreachable" }));
+                                if (!c.ok) {
+                                    const prev = cloudStore.nameState();
+                                    cloudStore.setNameState({ ...(prev.active ? { active: prev.active } : {}), error: c.code });
+                                }
+                            }
                             return;
                         }
                         if (out === "refused") {
@@ -2241,6 +2264,7 @@ export async function startServer(opts) {
                         secondFactorPassed: session.passed || !required, secondFactorRequired: required, secondFactorEnrolled: isOwner ? twofa.enrolled() : false,
                         personState: me.state,
                         ...(status ? { status } : {}),
+                        ...(!isOwner && status === "approved" ? { canSend: me.role === "member" && me.canSend } : {}),
                         ...(deniedUntil ? { retryAfter: Math.max(1, Math.ceil((deniedUntil - clock.now().getTime()) / 1000)) } : {}),
                         // Route groups served here. The page calls one only when its flag is on (no 501s at start-up).
                         features: { requests: true, files: true, browser: browserAvailable && !!opts.containers, vault: VAULT_ENABLED, vm: isOwner && await vmRuntime() === "colima" }, // the same pair the browser routes check
@@ -2382,7 +2406,7 @@ export async function startServer(opts) {
                             req.resume();
                             return notFound(res);
                         }
-                        if (me.role !== "member" || !me.canSend || opts.memberSending !== true) {
+                        if (me.role !== "member" || !me.canSend) {
                             req.resume();
                             audit.record({ kind: "member.send_refused", detail: me.id }, clock.now());
                             return send(res, 403, { error: "cannot_send" });
@@ -4008,6 +4032,18 @@ export async function startServer(opts) {
         finally {
             c1Polling = false;
         }
+    };
+    c1ClaimName = async (name) => {
+        const r = await cloud.claimName(name);
+        if (!r.ok) {
+            audit.record({ kind: "cloud.name_refused", detail: `${name}: ${r.code}` }, clock.now());
+            return r;
+        }
+        const prev = cloudStore.nameState();
+        cloudStore.setNameState({ ...(prev.active ? { active: prev.active } : {}), pending: { name, requestId: r.requestId, approveUrl: r.approveUrl, until: clock.now().getTime() + 15 * 60_000 } });
+        audit.record({ kind: "cloud.name_claimed", detail: name }, clock.now());
+        void c1Poll();
+        return r;
     };
     c1View = () => {
         const st = cloudStore.nameState();

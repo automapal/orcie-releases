@@ -42,6 +42,17 @@ export interface RouterDeps {
     containers?: AgentContainers | undefined;
     /** Builds the tool handler for one turn; its caller (agent and conversation) is fixed by the turn. */
     toolsFor?: ((ctx: ToolContext) => ToolHandler) | undefined;
+    /**
+     * C3/C4: a conversation whose turns run restricted (peer DMs, a guest's turns). Undefined for every ordinary conversation. A
+     * restricted turn gets a fresh provider session that is never saved, a fixed minimal wake note (no roster, no memory block, no
+     * images, no web, no browser), and only the platform tools named here; the provider is told `restricted` and refuses (never
+     * falls back to a normal turn) when its image can't switch its own tools off. `refused` is called once for that refusal, and
+     * the batch is then treated as handled, so it is not retried.
+     */
+    restricted?: ((conversationId: string) => {
+        readonly tools: readonly string[];
+        readonly refused?: (reason: string) => void;
+    } | undefined) | undefined;
     audit: AuditLog;
     /** Reminders and promises (U7): open promises go in the memory block; due reminders are delivered by `remind`. */
     reminders?: ReminderStore | undefined;

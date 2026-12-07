@@ -1,3 +1,4 @@
+import { RESTRICTED_UNSUPPORTED } from "../domain/turns.js";
 import { ProviderTurnError } from "../ports.js";
 /** The text of the last "#<seq> <author>: <text>" line of a turn prompt (indented continuation lines belong to it), else the prompt. */
 export function lastMessageText(prompt) {
@@ -72,6 +73,8 @@ export class FakeProvider {
                     throw new ProviderTurnError("the provider reports that this model doesn't exist", "model_not_found");
                 if (fail === "stopped_vault")
                     throw new ProviderTurnError("stopped: another turn signed in with a password", "stopped_vault");
+                if (fail === "restricted_unsupported")
+                    throw new Error(RESTRICTED_UNSUPPORTED);
                 if (fail === "transient")
                     throw new Error("the provider is overloaded (scripted transient failure)");
                 // Scripted tool calls go through the same handler a real provider would use, so the platform's checks apply.

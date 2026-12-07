@@ -33,7 +33,7 @@ export interface CloudSignIn {
      * Registration, step 1: sends the instance's public key; returns where the owner approves (on the cloud, after Google) and a
      * `finish` that proves the key by signing the challenge and stores the instance id once the owner has approved.
      */
-    register(): Promise<{
+    register(name?: string): Promise<{
         ok: true;
         approveUrl: string;
         finish(): Promise<"registered" | "waiting" | "refused" | "cloud_unreachable">;

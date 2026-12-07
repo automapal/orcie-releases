@@ -132,7 +132,7 @@ export function createCloudSignIn(o) {
             pending = refresh().finally(() => { pending = undefined; });
             return pending;
         },
-        async register() {
+        async register(name) {
             const post = async (path, body) => {
                 const r = await doFetch(`${base}${path}`, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15_000), headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
                 if (r.status !== 200) {
@@ -151,7 +151,7 @@ export function createCloudSignIn(o) {
             };
             let start;
             try {
-                start = await post("/api/v1/instances", { public_key: o.instancePublic.toString("base64url") });
+                start = await post("/api/v1/instances", { public_key: o.instancePublic.toString("base64url"), ...(name ? { name } : {}) });
             }
             catch {
                 return { ok: false, reason: "cloud_unreachable" };

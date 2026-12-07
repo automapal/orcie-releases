@@ -5,10 +5,10 @@ import { ProviderTurnError } from "../ports.js";
 import { namedWithAt, wakeTargets } from "./addressing.js";
 import { buildMemoryBlock } from "./memory-block.js";
 import { createToolGate } from "./tool-gate.js";
-import { BROWSER_NOTE, frameHash, neutralise, profileFrame } from "./profile.js";
+import { BROWSER_NOTE, frameHash, neutralise, profileFrame, restrictedFrame } from "./profile.js";
 import { activitySummary, builtinSummary, isPlatformToolEvent, isWebTool, toolLabel, webSummary } from "./activity.js";
 import { createScheduler } from "./scheduler.js";
-import { buildTurnPrompt, replyToPost, rosterBlock, TURN_IMAGE_BYTES, turnImages, wakeNote } from "./turns.js";
+import { buildTurnPrompt, RESTRICTED_NOTE, RESTRICTED_UNSUPPORTED, replyToPost, rosterBlock, TURN_IMAGE_BYTES, turnImages, wakeNote } from "./turns.js";
 import { createRedactor, redactDeep } from "./redact.js";
 /** The provider id of external agents (spec 07.5): no container and no provider; a remote client drives them. */
 export const EXTERNAL_PROVIDER = "external";
@@ -207,6 +207,8 @@ export function createRouter(d) {
         here.set(conversationId, (here.get(conversationId) ?? 0) + 1);
         if (here.get(conversationId) === 1)
             publishStatus(agentId); // working, or working in one more conversation
+        const rt = d.restricted?.(conversationId);
+        const allowed = (tool) => rt === undefined || rt.tools.includes(tool);
         let rowKey; // the turn's in-flight row (G4), deleted however the turn ends in this process
         let browserRelease;
         try {
@@ -221,7 +223,7 @@ export function createRouter(d) {
             await d.containers?.ensure(agentId); // recreates a missing or outdated container before the turn (02.4)
             // The profile goes into the system instructions (spec 02.3). A session made under another profile is not resumed, so an
             // edited or removed instruction can never linger in an old conversation; the memory block carries continuity instead.
-            const browserOn = d.browserAvailable === true && agent.browser === true;
+            const browserOn = rt === undefined && d.browserAvailable === true && agent.browser === true;
             // D62: the sidecar for this turn. The note stays in the instructions either way (the session's hash must not change with
             // the sidecar), but the tools come only with a running sidecar.
             let browserNow = browserOn;
@@ -230,25 +232,28 @@ export function createRouter(d) {
                 browserRelease = l.release;
                 browserNow = l.ok;
             }
-            const system = [profileFrame(agent.name, agent.profile, agent.org), browserOn ? BROWSER_NOTE : ""].filter(Boolean).join("\n\n");
+            const system = rt !== undefined ? (profileFrame(agent.name, { ...agent.profile, startingMemory: "" }) || restrictedFrame(agent.name, agent.profile)) : [profileFrame(agent.name, agent.profile, agent.org), browserOn ? BROWSER_NOTE : ""].filter(Boolean).join("\n\n");
             const hash = system ? frameHash(system) : "";
             const saved = d.sessions.get(agentId, conversationId);
             // Not resumed: a session made under another profile, or one that held tainted text when the owner's batch ends the taint.
-            const prior = saved?.ref && saved.profileHash === hash && !freshAfterTaint ? saved : undefined;
+            const prior = rt === undefined && saved?.ref && saved.profileHash === hash && !freshAfterTaint ? saved : undefined;
             // Scenario 35 (spec 04 section 6): where anyone but the owner can read the conversation, the agent's reply could repeat what is in
             // the block (its notes, promises and what happened in owner-only conversations), so the block is left out, tainted or not.
             const sharedWithOthers = (d.roster?.(conversationId) ?? []).some((e) => e.role !== "owner");
-            const block = tainted || sharedWithOthers ? "" : buildMemoryBlock(d.memory, { agentId, conversationId, prompt: unseen.map((m) => m.text).join("\n"), sessionIsNew: prior === undefined, ...(d.reminders ? { promises: d.reminders.promises({ agentId }, d.clock.now()) } : {}) });
+            const block = rt !== undefined || tainted || sharedWithOthers ? "" : buildMemoryBlock(d.memory, { agentId, conversationId, prompt: unseen.map((m) => m.text).join("\n"), sessionIsNew: prior === undefined, ...(d.reminders ? { promises: d.reminders.promises({ agentId }, d.clock.now()) } : {}) });
             // The key is a full UUID and the look-back is scoped to this agent and conversation (QA on #63): no other turn's calls.
             const earlier = retry ? (d.activity?.calls(turnKey, agentId, conversationId) ?? []) : [];
             // A turn woken by a reply in a thread answers in that thread: the thread of the last message that isn't a notice.
             const threadSeq = [...unseen].reverse().find((m) => m.senderRole !== "system")?.parentSeq;
-            const prompt = buildTurnPrompt({ note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked, ...(threadSeq !== undefined ? { thread: threadSeq } : {}), ...(retry ? { retry: retryLine(attempt, earlier) } : {}) }), memoryBlock: block, messages: unseen, roster: rosterBlock(d.roster?.(conversationId) ?? []) });
+            const prompt = rt !== undefined ? buildTurnPrompt({ note: RESTRICTED_NOTE, memoryBlock: "", messages: unseen }) : buildTurnPrompt({ note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked, ...(threadSeq !== undefined ? { thread: threadSeq } : {}), ...(retry ? { retry: retryLine(attempt, earlier) } : {}) }), memoryBlock: block, messages: unseen, roster: rosterBlock(d.roster?.(conversationId) ?? []) });
             let usedTools = false;
+            let refusedRestricted = false;
             const ownerOnly = kind === "owner-dm" && !tainted && unseen.length > 0 && unseen.every((m) => m.senderRole === "owner" && !m.tainted);
             const ctx = { agentId, conversationId, tainted, ownerOnly, turnKey };
             /** D37 rule 1: the server's decision for one call; a refusal is audited with the tool name only, never the input. */
             const decide = (tool, input) => {
+                if (!allowed(tool))
+                    return { allow: false, reason: "not available in this conversation" };
                 const r = d.egress?.decide(agentId, tool, input) ?? { allow: true };
                 if (!r.allow)
                     d.audit.record({ kind: "vault.egress_refused", agentId, conversationId, detail: toolLabel(tool) }, d.clock.now());
@@ -274,7 +279,8 @@ export function createRouter(d) {
                 }
             });
             const turnGate = gate.begin(ctx);
-            const inner = d.toolsFor?.(ctx);
+            const full = d.toolsFor?.(ctx);
+            const inner = full && rt !== undefined ? ((n, a, io) => (allowed(n) ? full(n, a, io) : Promise.reject(new Error("not available in this conversation")))) : full;
             const handler = inner ? turnGate.wrap(inner) : undefined;
             let text = "";
             // Each text event is one whole block of the turn (the providers send blocks, never deltas), redacted on its own. Only the last
@@ -369,15 +375,15 @@ export function createRouter(d) {
                     done.set(`${c.tool}\u0000${c.argsHash}`, (done.get(`${c.tool}\u0000${c.argsHash}`) ?? 0) + 1);
             try {
                 const images = [];
-                for (const im of d.imageData ? turnImages(unseen) : []) {
+                for (const im of d.imageData && rt === undefined ? turnImages(unseen) : []) {
                     const data = await d.imageData(im.id, TURN_IMAGE_BYTES).catch(() => undefined);
                     if (data)
                         images.push({ ...im, data });
                 }
                 const turn = found.provider.runTurn({
-                    agentId, sessionRef: prior?.ref, prompt, model: agent.model, ...(images.length > 0 ? { images } : {}), signal: abort.signal, ...(system ? { system } : {}), web: agent.web, browser: browserNow,
+                    agentId, sessionRef: prior?.ref, prompt, model: agent.model, ...(images.length > 0 ? { images } : {}), signal: abort.signal, ...(system ? { system } : {}), web: rt === undefined && agent.web, browser: rt === undefined && browserNow, ...(rt !== undefined ? { restricted: true } : {}),
                     // D46: the agent's web setting as it is now, read on each model call, so switching web off mid-turn applies at once.
-                    webNow: () => d.store.agent(agentId)?.web === true,
+                    webNow: () => rt === undefined && d.store.agent(agentId)?.web === true,
                     decide,
                     ...(d.codeHost ? { codeHost: (host) => d.codeHost(ctx, host) } : {}),
                     ...(handler ? {
@@ -479,7 +485,8 @@ export function createRouter(d) {
                 if (!abort.signal.aborted) {
                     const ref = await turn.session;
                     // D37: a provider session that has held a secret is never resumed; the next turn starts a new one.
-                    if (d.egress?.heldBy(turnKey))
+                    if (rt !== undefined) { /* a restricted turn's session is never kept */ }
+                    else if (d.egress?.heldBy(turnKey))
                         d.sessions.end(agentId, conversationId);
                     else
                         d.sessions.put(agentId, conversationId, ref, ctx.tainted, hash);
@@ -493,7 +500,11 @@ export function createRouter(d) {
                     if (e.stack)
                         e.stack = redactor.quiet(e.stack);
                 }
-                throw e;
+                // The image can't run a restricted turn: not an error to retry, and never run as a normal turn (checked before any /turn).
+                if (rt !== undefined && e instanceof Error && e.message === RESTRICTED_UNSUPPORTED)
+                    refusedRestricted = true;
+                else
+                    throw e;
             }
             finally {
                 const tail = replyStream.flush(); // every way out: done, stopped, failed or timed out
@@ -514,7 +525,7 @@ export function createRouter(d) {
                 if (lateTaint)
                     taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 1) - 1);
                 // Stopped or failed while tainted: the provider may have kept part of the turn in the old session, so it stays marked.
-                if (!completed && ctx.tainted && saved?.ref)
+                if (!completed && ctx.tainted && saved?.ref && rt === undefined)
                     d.sessions.put(agentId, conversationId, saved.ref, true, saved.profileHash);
                 // D37: held a secret, however the turn ended: the session is dropped (after the line above, which could re-save it).
                 if (d.egress?.heldBy(turnKey))
@@ -523,6 +534,11 @@ export function createRouter(d) {
                 turnGate.end();
                 for (const id of [...openItems])
                     endItem(id, completed); // stopped or failed: whatever is still open ends, not ok
+            }
+            if (refusedRestricted) {
+                d.delivery.advance(agentId, conversationId, unseen[unseen.length - 1].seq); // handled: the caller answers with its fixed text
+                rt?.refused?.(RESTRICTED_UNSUPPORTED);
+                return;
             }
             if (abort.signal.aborted)
                 return; // cancelled: post nothing, keep the messages unseen

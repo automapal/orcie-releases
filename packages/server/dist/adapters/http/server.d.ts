@@ -5,6 +5,7 @@ import { type HostResources } from "../../domain/resources.js";
 import { type CloudSignIn } from "../cloud-client.js";
 import { type PeerLink } from "../peer-link.js";
 import { type HireCaps } from "../../domain/hiring.js";
+import { createRouter } from "../../domain/conversation-router.js";
 import type { AgentContainers } from "../../domain/agent-containers.js";
 import type { VmEngine } from "../colima-vm.js";
 import type { AiProvider, Clock, CredentialStore, ProviderRegistry, Store } from "../../ports.js";
@@ -77,8 +78,6 @@ export interface ServerOptions {
     readonly clientAddressHeader?: string;
     /** Optional pre-seed (ORCIE_OWNER_EMAIL): the first Google sign-in with this verified email binds to the owner (L2.2). */
     readonly ownerEmail?: string;
-    /** L2.3: the server-wide switch for member posting (default off, fails closed). A member can post only with this on AND their own can-send grant. */
-    readonly memberSending?: boolean;
     /** L2.4: what one member may start per UTC day, whatever the autonomy level (spec 04 section 5). */
     readonly memberBudget?: {
         readonly turns: number;
@@ -96,6 +95,8 @@ export interface ServerOptions {
     readonly providers?: ProviderRegistry;
     /** Tests only (with testLogin): replies the built-in fake provider gives first, set before start-up's retries run (G4). */
     readonly fakeScript?: readonly ScriptedReply[];
+    /** C3/C4: which conversations run restricted turns (see the router's `restricted`). Unset until the peer DM store sets it; tests set it. */
+    readonly restricted?: NonNullable<Parameters<typeof createRouter>[0]["restricted"]>;
     /** Tests only (with testLogin): the fake provider's first turn waits for POST /api/test/release, a start-up retry included (G4). */
     readonly fakeBlockFirstTurn?: boolean;
     /** Only with testLogin and the default registry: providers added next to the fake one (e2e of the ChatGPT sign-in, D49). */
@@ -150,6 +151,8 @@ export interface RunningServer {
             revoked: boolean;
         } | undefined;
         revoke(name: string): void;
+        take(name: string): void;
+        lastRegister(): Record<string, unknown> | undefined;
     };
     readonly store: Store;
     /** Test seam: link tokens that are still pending. */

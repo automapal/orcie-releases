@@ -85,7 +85,9 @@ export function createInProcessCloud(nowS) {
         if (u.pathname === "/api/v1/instances" && init?.method === "POST") {
             let pk;
             try {
-                pk = JSON.parse(String(init.body)).public_key;
+                const b = JSON.parse(String(init.body));
+                pk = b.public_key;
+                state.lastRegister = b;
             }
             catch {
                 pk = undefined;
@@ -217,6 +219,10 @@ export function createInProcessCloud(nowS) {
             revoke(name) { for (const v of names.values())
                 if (v.name === name)
                     v.revoked = true; },
+            /** Another instance already holds `name`, so a claim for it is refused as taken. */
+            take(name) { names.set("inst_other", { name, revoked: false }); },
+            /** The body of the last register request (what the instance sent the cloud). */
+            lastRegister() { return state.lastRegister; },
         },
         authorize(p) {
             const code = randomBytes(18).toString("base64url");

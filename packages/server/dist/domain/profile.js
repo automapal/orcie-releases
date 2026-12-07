@@ -91,3 +91,5 @@ export const BROWSER_NOTE = [
 ].join("\n");
 /** Short stable hash of the framed text; a provider session made under another hash is not resumed. */
 export const frameHash = (frame) => createHash("sha256").update(frame).digest("hex").slice(0, 16);
+/** C3/C4: what a restricted turn knows about an agent with an empty profile: its name and role. With a profile, the turn gets the profile frame without starting memory and without the org block (lead and QA: role, description, instructions and skills are shared on purpose; team, responsibilities, starting memory and org text never). */
+export const restrictedFrame = (agentName, p) => `You are ${neutralise(agentName)}${p.role.trim() ? `, ${neutralise(p.role)}` : ""}.`;
