@@ -166,6 +166,13 @@ export interface RunningServer {
     /** Test seam: the peer link (C2). */
     readonly peers: PeerLink;
 }
+/**
+ * D85: the owner has the same rights on every address (an instance may run on a cloud desktop where all use is remote). What
+ * stays off the public address is only what is not owner UI: test controls, and the routes the CLI calls on the same machine with
+ * the service token (the fleet, local sign-in, `2fa reset` and `2fa setup-code`). First-time two-step setup is open there, but only
+ * with a one-time setup code that `orcie 2fa setup-code` prints at the machine.
+ */
+export declare const PUBLIC_DENY: string[];
 /** 0.0.102: for this long after a name is approved, a tunnel refused with name_unknown is retried every C1_FRESH_RETRY_MS. */
 export declare const C1_FRESH_CLAIM_MS = 60000;
 export declare const C1_FRESH_RETRY_MS = 10000;

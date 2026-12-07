@@ -30,8 +30,6 @@ export interface PeopleStore {
     }, at: Date): Person;
     /** Approving also records `approvedAt` and clears `requested_at`, so a person approved through the public flow is never swept as a request. */
     setState(id: string, state: PersonState, at: Date): void;
-    /** Restarts the 14 days of an approved member without touching their grants. */
-    restartApproval(id: string, at: Date): void;
     /** Binds (or with null, removes) the Google account of a person. */
     setSub(id: string, sub: string | null, email?: string): void;
     seen(id: string, at: Date): void;

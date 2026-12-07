@@ -10,13 +10,21 @@ export interface AutostartDeps {
     readonly launcher: string;
     /** PATH for the LaunchAgent: launchd's own has neither Node nor Docker. */
     readonly path: string;
+    /** The user's login name (Linux: `loginctl enable-linger <user>`). */
+    readonly user?: string;
+    /** Whether a person can answer a sudo password prompt; without one, sudo runs with -n and fails at once (QA). */
+    readonly tty?: boolean;
 }
 /** One LaunchAgent per install (its Docker namespace), so a second stack on the machine gets its own. */
 export declare const labelFor: (d: Deps) => string;
 export declare const watchLog: (d: Deps) => string;
 /** The LaunchAgent: runs `orcie watch` at login and again whenever it exits; only this install's settings are passed. */
 export declare function plist(d: Deps, a: AutostartDeps, label: string): string;
-/** `orcie autostart on | off | status`. macOS only for now. */
+/** Linux (D86): a systemd user unit per install, never a system one. */
+export declare const unitNameFor: (d: Deps) => string;
+/** The user unit: `orcie watch` from boot (with linger) and again whenever it exits; only this install's settings are passed. */
+export declare function unit(d: Deps, a: AutostartDeps): string;
+/** `orcie autostart on | off | status`: a LaunchAgent on macOS, a systemd user service on Linux. */
 export declare function autostart(d: Deps, a: AutostartDeps, args: readonly string[]): Promise<number>;
 export interface WatchOptions {
     readonly intervalMs?: number;

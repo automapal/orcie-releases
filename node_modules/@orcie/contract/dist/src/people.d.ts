@@ -7,11 +7,10 @@ export type PersonView = Omit<Wire<PersonViewJson>, "state" | "role" | "lastSeen
     readonly role: PersonViewRole;
     readonly lastSeenAt?: string;
     /** D78: this person has set up their own two-step sign-in. */
-    readonly twoFactor?: boolean;
     /** D78: ISO time until which this pending person is denied (they cannot ask again before it). Absent when not denied. */
     readonly deniedUntil?: string;
-    /** D78: approved, no two-step of their own 14 days after approval: refused on the public address (needs_owner) until reopened. */
-    readonly enrolExpired?: boolean;
+    /** Removed by D83 (members have no two-step); never sent. Kept only until the web drops its last reference. */
+    readonly twoFactor?: boolean;
 };
 export interface PeopleListBody {
     readonly people: readonly PersonView[];

@@ -23,6 +23,8 @@ export interface Deps {
     readonly root: string;
     /** An installed release package: already built, so setup builds only the agent image. */
     readonly prebuilt?: boolean;
+    /** A release package built for tests (a TEST-BUILD file beside RELEASE): only such a package may run fake mode (QA, D86). */
+    readonly testBuild?: boolean;
     readonly dataDir: string;
     readonly workspaceId: string;
     readonly log: (line: string) => void;
@@ -157,6 +159,30 @@ export declare function dataFolderRefusal(dataDir: string, o: {
 }): string | undefined;
 export declare function uninstall(d: Deps, o?: {
     keyPath?: string;
+}): Promise<number>;
+/** What `orcie reset` reaches outside this module (wired in orcie.ts; fakes in tests). */
+export interface ResetDeps {
+    /** The signed delete to the cloud with this Orcie's own key: "none" when it never registered. */
+    deregister(): Promise<"deleted" | "unknown" | "none" | {
+        retry: string;
+    }>;
+    /** Turns the login item off (macOS); nothing when there is none. */
+    autostartOff(): Promise<void>;
+    /** Deletes the Colima VM setup made for Orcie (profile "orcie"), never another profile; false when there is none. */
+    deleteVm(): Promise<"deleted" | "none" | "failed">;
+    keyPath?: string;
+}
+/**
+ * `orcie reset` (owner, 2026-12-06: "nuke the whole local Orcie: every agent, the passwords, deregister, 2FA, everything, so the
+ * user can install again"). One question, answered by typing `reset`, then all of it, in an order that never strands the
+ * cloud name: stop and remove the containers, release the name with this Orcie's own key, then the images, the login item,
+ * the data folder (conversations, agents' files, vault, AI sign-ins, two-step, sign-ins), the server key and Orcie's VM.
+ * If the cloud can't be told, it stops before deleting anything it would need to try again (`--offline` goes on anyway).
+ * The orcie command itself stays, so `orcie setup` starts again.
+ */
+export declare function reset(d: Deps, r: ResetDeps, o?: {
+    yes?: boolean;
+    offline?: boolean;
 }): Promise<number>;
 export declare function providerCommand(d: Deps, args: readonly string[]): Promise<number>;
 /** The same rule as the server's: one lower-case DNS name with a dot; never an IP literal or a loopback name. */

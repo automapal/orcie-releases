@@ -60,7 +60,6 @@ export function openSqlitePeople(dataDir, workspaceId, now) {
             else
                 q("UPDATE people SET state=? WHERE workspace_id=? AND id=? AND role<>'owner'").run(state, workspaceId, id);
         },
-        restartApproval(id, at) { q("UPDATE people SET approved_at=? WHERE workspace_id=? AND id=? AND state='approved' AND role<>'owner'").run(at.toISOString(), workspaceId, id); },
         setSub(id, sub, email) {
             q("UPDATE people SET google_sub=? WHERE workspace_id=? AND id=?").run(sub, workspaceId, id);
             if (email !== undefined)

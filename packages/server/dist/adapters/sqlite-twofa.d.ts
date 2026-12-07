@@ -22,3 +22,8 @@ export interface TwoFactorStore {
     close(): void;
 }
 export declare function openSqliteTwoFactor(dataDir: string, workspaceId: string): TwoFactorStore;
+/**
+ * D83: members no longer have a two-step of their own. Deletes the rows an earlier version kept for them (one per member, keyed
+ * `<workspace>:member:<id>`), with their recovery codes and attempt counters. The owner's row is never matched.
+ */
+export declare function dropMemberTwoFactor(dataDir: string, workspaceId: string): void;
