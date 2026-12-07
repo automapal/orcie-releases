@@ -264,7 +264,8 @@ export function createPeerLink(d) {
         q.pending++;
         const queue = q;
         queue.tail = queue.tail.then(async () => {
-            if (c.socket.destroyed || stopped)
+            // Read the pairing again: a frame that waited behind a slow handler must not run once the owner has cut it (the socket is destroyed only 500 ms after a cut).
+            if (c.socket.destroyed || stopped || d.store.peer(p.id)?.state !== "active" || sessions.get(p.id) !== c)
                 return;
             try {
                 await handler({ peerId: p.id, frame: f });
