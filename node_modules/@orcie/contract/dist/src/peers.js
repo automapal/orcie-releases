@@ -111,6 +111,7 @@ export function parseRelayAddress(a) {
 }
 export const isPeerAddress = (a) => parsePeerAddress(a) !== undefined || parseRelayAddress(a) !== undefined;
 export const peerPairText = (codeId, ts, nonce, target) => `orcie-peer-pair|${codeId}|${ts}|${nonce}|${target}`;
+export const peerAddressText = (address, at) => `orcie-peer-address|${address}|${at}`;
 export const peerDialText = (ts, nonce, target) => `orcie-peer-dial|${ts}|${nonce}|${target}`;
 /** Parses the header's shape only (the caller checks time, nonce reuse and the MAC or signature). */
 export function parsePeerRelayAuth(h) {

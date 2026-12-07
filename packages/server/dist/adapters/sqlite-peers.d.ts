@@ -51,7 +51,7 @@ export interface PeerStore {
     byKey(key: Uint8Array): PeerRow | undefined;
     byInstance(instanceId: string): PeerRow | undefined;
     addPeer(p: PeerRow): void;
-    update(id: string, change: Partial<Pick<PeerRow, "state" | "confirmedByMe" | "confirmedByPeer" | "name" | "lastSeenAt">>): void;
+    update(id: string, change: Partial<Pick<PeerRow, "state" | "confirmedByMe" | "confirmedByPeer" | "name" | "lastSeenAt" | "address">>): void;
 }
 export declare function openSqlitePeers(dataDir: string, workspaceId: string): PeerStore & {
     close(): void;

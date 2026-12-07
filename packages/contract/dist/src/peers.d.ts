@@ -107,6 +107,7 @@ export declare const PEER_RELAY_PAIR_FAILS = 5;
 export declare function parseRelayAddress(a: string): string | undefined;
 export declare const isPeerAddress: (a: string) => boolean;
 export declare const peerPairText: (codeId: string, ts: number, nonce: string, target: string) => string;
+export declare const peerAddressText: (address: string, at: number) => string;
 export declare const peerDialText: (ts: number, nonce: string, target: string) => string;
 export type PeerRelayAuth = {
     readonly kind: "pair";
@@ -173,6 +174,22 @@ export type PeerFrame =
     readonly fingerprint: string;
 } | {
     readonly t: "cut";
+    readonly seq: number;
+    readonly ts: number;
+}
+/** D80: the sender's cloud name changed; sent to live peers before its old tunnel closes. `sig` is the sender's Ed25519
+ * signature (base64url) over peerAddressText(address, at); the receiver checks it against the pinned key. */
+ | {
+    readonly t: "address";
+    readonly seq: number;
+    readonly ts: number;
+    readonly address: string;
+    readonly at: number;
+    readonly sig: string;
+}
+/** The answer to `address` (whether or not it was taken), so the sender knows the frame arrived before its tunnel closes. */
+ | {
+    readonly t: "address_ok";
     readonly seq: number;
     readonly ts: number;
 } | {

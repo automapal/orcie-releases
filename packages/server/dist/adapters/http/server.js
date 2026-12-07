@@ -1864,6 +1864,7 @@ export async function startServer(opts) {
                         id: p.id, displayName: p.displayName, email: p.email, state: p.state, role: p.role, createdAt: p.createdAt,
                         ...(p.lastSeenAt ? { lastSeenAt: p.lastSeenAt } : {}), googleLinked: p.googleSub !== null,
                         twoFactor: twofaOf(p).enrolled(),
+                        ...(p.state === "pending" && people.denial(p.id, clock.now()) ? { deniedUntil: new Date(people.denial(p.id, clock.now())).toISOString() } : {}),
                         ...(p.role === "owner" ? {} : { canSend: p.canSend, grants: people.grants(p.id) }),
                     }));
                     return send(res, 200, { people: list });
@@ -3924,6 +3925,9 @@ export async function startServer(opts) {
                         cutStreams(keys);
                         audit.record({ kind: "cloud.name_changed", detail: `${keys.length} sign-ins ended` }, clock.now());
                     }
+                    // D80 point 4: live peers hear the new address over the old tunnel, before it closes.
+                    if (changed)
+                        await peers?.announceAddress(`relay:${r.name}`).catch(() => undefined);
                     c1Reset();
                     void c1Connect();
                     return;

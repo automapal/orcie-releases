@@ -40,6 +40,16 @@ export type PeerResult<T> = {
  * zero-width characters removed, spaces collapsed, at most PEER_LIMITS.nameMax; a reserved name gets " (peer)" (spec 04 section 5).
  */
 export declare function cleanPeerName(raw: string): string;
+/**
+ * D80 point 4: an `address` frame from a peer whose key is `pinned`. The new address is taken only if it is a valid
+ * "relay:<name>", the pairing already goes through the relay, the signature over peerAddressText(address, at) is the pinned
+ * key's, and `at` is within the frame time window of `nowMs`. Returns the address to store, or undefined (ignored).
+ */
+export declare function acceptAddressFrame(pinned: Uint8Array, current: string, f: {
+    address?: unknown;
+    at?: unknown;
+    sig?: unknown;
+}, nowMs: number): string | undefined;
 export interface PeerLink {
     listener(): {
         host: string;
@@ -61,6 +71,11 @@ export interface PeerLink {
     relayUpgrade(upgrade: unknown, auth: unknown, sock: Duplex, head: Buffer): boolean;
     /** Dials every paired instance that has an address and no open session (the timer does this every 30 s). */
     reconnectNow(): Promise<void>;
+    /**
+     * D80 point 4: this instance's cloud name changed. Tells every live peer the new address, signed with the identity key, and
+     * resolves once the frames are written (at most 2 s), so the caller can then close the old tunnel.
+     */
+    announceAddress(address: string): Promise<void>;
     /** Ends every open session (tests: a redial then has to go through again). */
     dropSessions(): void;
     /** Tests only (test login): the relay gate lets every well-formed header through, to drive the inner key pin. */

@@ -5,7 +5,7 @@
 import { createHmac, createPublicKey, randomBytes, randomUUID, sign, timingSafeEqual, verify } from "node:crypto";
 import { constants as cryptoConstants } from "node:crypto";
 import tls from "node:tls";
-import { PEER_EXPORTER_LABEL, PEER_LIMITS, PEER_RELAY_NONCE_KEEP_MS, PEER_RELAY_PAIR_FAILS, PEER_RELAY_SKEW_MS, PEER_RELAY_UPGRADE, decodePairingCode, encodePairingCode, fromBase64Url, isLoopbackHost, pairingFingerprint, parsePeerAddress, parsePeerRelayAuth, parseRelayAddress, peerDialText, peerPairText, toBase64Url, } from "@orcie/contract";
+import { PEER_EXPORTER_LABEL, PEER_LIMITS, PEER_RELAY_NONCE_KEEP_MS, PEER_RELAY_PAIR_FAILS, PEER_RELAY_SKEW_MS, PEER_RELAY_UPGRADE, decodePairingCode, encodePairingCode, fromBase64Url, isLoopbackHost, pairingFingerprint, parsePeerAddress, parsePeerRelayAuth, parseRelayAddress, peerAddressText, peerDialText, peerPairText, toBase64Url, } from "@orcie/contract";
 import { allowedExternalHost } from "./http/external-api.js";
 import { instanceIdOf, rawEd25519 } from "./peer-identity.js";
 const fail = (status, code, error) => ({ ok: false, status, code, error });
@@ -34,6 +34,29 @@ const keyOf = (s) => {
         return undefined;
     }
 };
+/**
+ * D80 point 4: an `address` frame from a peer whose key is `pinned`. The new address is taken only if it is a valid
+ * "relay:<name>", the pairing already goes through the relay, the signature over peerAddressText(address, at) is the pinned
+ * key's, and `at` is within the frame time window of `nowMs`. Returns the address to store, or undefined (ignored).
+ */
+export function acceptAddressFrame(pinned, current, f, nowMs) {
+    if (typeof f.address !== "string" || typeof f.at !== "number" || typeof f.sig !== "string")
+        return undefined;
+    if (!parseRelayAddress(f.address) || !parseRelayAddress(current) || f.address === current)
+        return undefined;
+    if (Math.abs(f.at - nowMs) > PEER_LIMITS.clockSkewMs)
+        return undefined;
+    const sig = fromBase64Url(f.sig);
+    if (!sig || sig.length !== 64)
+        return undefined;
+    try {
+        const key = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(pinned)]), format: "der", type: "spki" });
+        return verify(null, Buffer.from(peerAddressText(f.address, f.at)), key, Buffer.from(sig)) ? f.address : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
 export function createPeerLink(d) {
     const now = () => d.clock.now();
     const audit = (kind, detail) => d.audit.record({ kind, detail }, now());
@@ -49,6 +72,8 @@ export function createPeerLink(d) {
     const pairFails = new Map(); // D80: wrong first-contact HMACs per code id, from any address
     const relayNext = new Map(); // D80: redial backoff for peers behind the relay
     let gateOpenForTest = false;
+    const relaySockets = new WeakSet(); // D80: sessions that run through the relay (either direction)
+    const addressAcks = new Map(); // D80 point 4: sessions told a new address, waiting for their address_ok
     const fingerprint = async (p) => {
         let f = fps.get(p.id);
         if (!f) {
@@ -109,8 +134,10 @@ export function createPeerLink(d) {
         socket.on("error", () => undefined);
         return c;
     }
-    const firstFrame = (c, ms = PEER_LIMITS.handshakeMs) => new Promise((resolve) => {
-        const t = setTimeout(() => { resolve(undefined); c.socket.destroy(); }, ms);
+    /** The next frame, or undefined after `ms`; on that timeout the connection is closed unless `keepOnTimeout`. */
+    const firstFrame = (c, ms = PEER_LIMITS.handshakeMs, keepOnTimeout = false) => new Promise((resolve) => {
+        const t = setTimeout(() => { resolve(undefined); if (!keepOnTimeout)
+            c.socket.destroy(); }, ms);
         c.onFrame = (f) => { clearTimeout(t); resolve(f); };
         c.socket.once("close", () => { clearTimeout(t); resolve(undefined); });
     });
@@ -139,6 +166,23 @@ export function createPeerLink(d) {
         d.store.update(p.id, { lastSeenAt: now().toISOString() });
         if (f.t === "ping") {
             send(c, { t: "pong" });
+            return;
+        }
+        if (f.t === "address") {
+            const next = acceptAddressFrame(p.key, p.address, f, now().getTime());
+            if (next) {
+                d.store.update(p.id, { address: next });
+                relayNext.delete(p.id);
+                audit("peer.address_changed", `pairing ${p.id}: the other instance moved to ${next}`);
+            }
+            else
+                audit("peer.refused", `pairing ${p.id}: an address message that was not signed by the pinned key, or not a cloud address`);
+            send(c, { t: "address_ok" });
+            return;
+        }
+        if (f.t === "address_ok") {
+            addressAcks.get(c)?.();
+            addressAcks.delete(c);
             return;
         }
         if (f.t === "pong")
@@ -388,6 +432,7 @@ export function createPeerLink(d) {
         // session looking connected until a ping failed. A peer stream has no half-close, so its end is the session's end.
         sock.once("end", () => t.destroy());
         t.once("end", () => t.destroy()); // the TLS layer takes over the socket's reads, and keeps its half-open setting
+        relaySockets.add(t);
         t.once("secure", () => {
             clearTimeout(timer);
             // A `key.` header opens a stream only for the instance that signed it: the client certificate must hold that same key.
@@ -459,6 +504,7 @@ export function createPeerLink(d) {
                     return;
                 }
                 go({ socket: raw });
+                relaySockets.add(socket);
                 // The TLS layer over a stream doesn't end the stream: closing the session must close the relay stream too, or the other
                 // side would keep a session that is gone.
                 socket.once("close", () => raw.destroy());
@@ -489,7 +535,9 @@ export function createPeerLink(d) {
             c.socket.destroy();
             return;
         }
-        const first = firstFrame(c, 1500);
+        // Silence here means accepted: a paired instance with nothing to say yet (a pairing neither side has confirmed) must keep
+        // the session. (Before, the timeout closed it, so such a pairing could never reconnect.)
+        const first = firstFrame(c, 1500, true);
         send(c, { t: "hello", instanceId: d.identity.instanceId });
         const f = await first; // either nothing yet (accepted; frames follow) or a refusal
         if (f?.t === "refused") {
@@ -674,6 +722,25 @@ export function createPeerLink(d) {
             await Promise.all(d.store.peers().filter((p) => p.state !== "cut" && p.address && !sessions.has(p.id)).map((p) => reconnect(p)));
         },
         openGateForTest() { gateOpenForTest = true; },
+        async announceAddress(address) {
+            if (!parseRelayAddress(address))
+                return;
+            const at = now().getTime();
+            const sig = toBase64Url(sign(null, Buffer.from(peerAddressText(address, at)), d.identity.keyPem));
+            await Promise.race([
+                // Each peer answers address_ok once it has the frame; only then is the old tunnel safe to close.
+                // Only sessions that run through the relay hear it: a direct (LAN) pairing doesn't change with the cloud name.
+                Promise.all([...sessions.values()].filter((c) => relaySockets.has(c.socket)).map((c) => new Promise((ok) => {
+                    if (c.socket.destroyed)
+                        return ok();
+                    addressAcks.set(c, ok);
+                    c.socket.once("close", () => { addressAcks.delete(c); ok(); });
+                    send(c, { t: "address", address, at, sig });
+                }))),
+                new Promise((ok) => setTimeout(ok, 2000).unref()),
+            ]);
+            audit("peer.address_announced", `${[...sessions.values()].filter((c) => relaySockets.has(c.socket)).length} paired instance(s) told the new address ${address}`);
+        },
         dropSessions() { for (const c of sessions.values())
             c.socket.destroy(); sessions.clear(); relayNext.clear(); },
         async stop() {

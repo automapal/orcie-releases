@@ -78,8 +78,8 @@ export function openSqlitePeers(dataDir, workspaceId) {
             if (!cur)
                 return;
             const n = { ...cur, ...c };
-            q("UPDATE peers SET state=?, confirmed_me=?, confirmed_peer=?, name=?, last_seen=? WHERE workspace_id=? AND id=?")
-                .run(n.state, n.confirmedByMe ? 1 : 0, n.confirmedByPeer ? 1 : 0, n.name, n.lastSeenAt ?? null, workspaceId, id);
+            q("UPDATE peers SET state=?, confirmed_me=?, confirmed_peer=?, name=?, last_seen=?, address=? WHERE workspace_id=? AND id=?")
+                .run(n.state, n.confirmedByMe ? 1 : 0, n.confirmedByPeer ? 1 : 0, n.name, n.lastSeenAt ?? null, n.address, workspaceId, id);
         },
         close: () => db.close(),
     };
