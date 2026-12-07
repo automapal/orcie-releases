@@ -1172,6 +1172,24 @@ export async function startServer(opts) {
             sharesAgent: (aid) => people.grants(p.id).rooms.some((r) => { const c = store.conversation(r); return c?.kind === "room" && c.memberIds.includes(aid); }),
         };
     };
+    /** What a member sees of a room: no unread count (the owner's own read state), only the agents granted to them by id, and the people and agents by name. */
+    const memberRoomView = (me, c) => {
+        const base = { ...c, unread: 0 };
+        if (c.kind !== "room")
+            return base;
+        const granted = new Set(people.grants(me.id).agents);
+        const agents = c.memberIds.map((id) => ({ id, name: store.agent(id)?.name ?? "" })).filter((a) => a.name !== "")
+            .map((a) => granted.has(a.id) ? { name: a.name, answersYou: true, id: a.id } : { name: a.name, answersYou: false });
+        // The names members see never fall back to the email: a person with no usable display name is "Member", "Member 2", ... (the roster
+        // block for agents may use the email's local part; other members may not).
+        let generic = 0;
+        const named = people.list().filter((p) => p.role !== "owner" && canSee(p, c.id)).map((p) => {
+            const name = sanitizeDisplayName(p.displayName, [...store.agents().map((a) => a.name), ...store.conversations().map((x) => x.title), ...people.list().filter((o) => o.id !== p.id).map((o) => o.displayName)]);
+            return { p, name: name === "Member" ? (++generic === 1 ? "Member" : `Member ${generic}`) : name };
+        });
+        const folk = [{ name: "Owner" }, ...named.map((n) => n.p.id === me.id ? { name: n.name, you: true } : { name: n.name })];
+        return { ...base, memberIds: c.memberIds.filter((id) => granted.has(id)), people: folk, agents };
+    };
     /** The agents a member may address: granted, and in the room. */
     const addressableFor = (p, cid) => { const c = store.conversation(cid), g = new Set(people.grants(p.id).agents); return c ? c.memberIds.filter((a) => g.has(a)) : []; };
     function sse(req, res, sessionKey, person) {
@@ -2376,11 +2394,11 @@ export async function startServer(opts) {
                 case "GET /api/conversations": {
                     const me = session.person;
                     // A member gets only granted rooms, with no unread count: that is the owner's own read state.
-                    return send(res, 200, { conversations: me.role === "owner" ? store.conversations() : store.conversations().filter((c) => canSee(me, c.id)).map((c) => ({ ...c, unread: 0 })) });
+                    return send(res, 200, { conversations: me.role === "owner" ? store.conversations() : store.conversations().filter((c) => canSee(me, c.id)).map((c) => memberRoomView(me, c)) });
                 }
                 case "GET /api/conversations/:id": {
                     const c = canSee(session.person, id) ? store.conversation(id) : undefined;
-                    return c ? send(res, 200, session.person.role === "owner" ? c : { ...c, unread: 0 }) : notFound(res);
+                    return c ? send(res, 200, session.person.role === "owner" ? c : memberRoomView(session.person, c)) : notFound(res);
                 }
                 case "GET /api/conversations/:id/messages": {
                     if (!canSee(session.person, id))
