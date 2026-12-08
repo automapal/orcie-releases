@@ -27,8 +27,6 @@ export interface RouterDeps {
     } | undefined;
     /** L2.4: the people who can read a conversation (the owner and every approved member or viewer granted its room), for the roster block. */
     readonly roster?: (conversationId: string) => readonly RosterEntry[];
-    /** L2.4: tokens a turn used, charged to the member whose message started it (the newest member message in the batch). */
-    readonly memberCharge?: (personId: string, tokens: number) => void;
     /** D37: the egress rules after a vault get, asked before every tool call. Absent: no vault, nothing to decide. */
     egress?: VaultEgress | undefined;
     store: Store;
@@ -89,17 +87,12 @@ export interface Router {
      */
     recover(): void;
     /** Call for every stored message: decides who is woken, applies the loop guard. */
-    /**
-     * `gate` (D88a, a member's message): called once with the number of agent turns the message would start, before any starts. When it
-     * returns false no turn starts at all.
-     */
     onMessage(conversationId: string, m: {
         senderId: string;
         senderRole: "owner" | "member" | "agent" | "system";
         text: string;
         addressable?: readonly string[];
         parentSeq?: number;
-        gate?: (turns: number) => boolean;
     }): void;
     /** An agent posts into a conversation it takes part in (the send tool). */
     /** D63: `attachmentIds` are files the agent shared (share_file), stored for this conversation and not yet attached. */

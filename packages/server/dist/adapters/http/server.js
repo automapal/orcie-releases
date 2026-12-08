@@ -21,7 +21,6 @@ import { openSqliteWebSessions } from "../sqlite-web-sessions.js";
 import { dropMemberTwoFactor, openSqliteTwoFactor } from "../sqlite-twofa.js";
 import { openServerKey } from "../server-key.js";
 import { createTwoFactor } from "../../domain/twofa.js";
-import { MEMBER_ROOM_TURNS, ROOM_LIMIT_NOTICE } from "@orcie/contract";
 import { openSqlitePeople, OWNER_ID } from "../sqlite-people.js";
 import { openSqliteInvites } from "../sqlite-invites.js";
 import { openFileCredentials } from "../file-credentials.js";
@@ -565,7 +564,6 @@ export async function startServer(opts) {
         ...store.agents().map((a) => a.name), ...store.conversations().map((c) => c.title),
         ...people.list().filter((p) => p.id !== me.id).map((p) => p.displayName),
     ], me.email);
-    const MEMBER_BUDGET = opts.memberBudget ?? { turns: 100, tokens: 1_000_000 };
     const MEMBER_POST_LIMITS = [{ max: 20, windowMs: 60_000 }, { max: 200, windowMs: 3_600_000 }];
     const hits = new Map();
     /** With `count`, records one more and says whether that one is over `max`; without, says whether `max` is already used up. */
@@ -843,7 +841,7 @@ export async function startServer(opts) {
     // (external and any host-session agent never do); the test provider only on a test server.
     const codeHost = createCodeHost({ enabled: VAULT_ENABLED, vault: () => vault, agent: (id) => store.agent(id), audit, clock,
         containerProviders: new Set(["claude", "openai", ...(defaultFake ? [defaultFake.id] : [])]), sudo: (a) => a.sudo === true });
-    const router = createRouter({ ...(opts.restricted ? { restricted: opts.restricted } : {}), codeHost: (ctx, host) => codeHost.credential(ctx, host), roster: (cid) => rosterOf(cid), memberCharge: (pid, t) => people.addUsage(pid, utcDay(clock.now()), 0, t), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? async (agentId) => {
+    const router = createRouter({ ...(opts.restricted ? { restricted: opts.restricted } : {}), codeHost: (ctx, host) => codeHost.credential(ctx, host), roster: (cid) => rosterOf(cid), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? async (agentId) => {
             if (opts.containers.hasBrowser?.(agentId) === false)
                 return { ok: false, release: () => undefined };
             const l = await sidecars.lease(agentId);
@@ -2506,11 +2504,7 @@ export async function startServer(opts) {
                     // L2.4 (spec 04 section 5): 20 posts a minute and 200 an hour per member, counted in the database so a restart does not reset them.
                     // Checked after the body is valid, so a malformed post costs nothing, and only a post that goes on is counted.
                     if (!isOwner) {
-                        const day = utcDay(clock.now()), used = people.dayUsage(me.id, day);
-                        if (used.turns >= MEMBER_BUDGET.turns || used.tokens >= MEMBER_BUDGET.tokens) {
-                            audit.record({ kind: "member.budget_exhausted", detail: me.id }, clock.now());
-                            return send(res, 429, { error: "daily limit reached; try again tomorrow", code: "member_budget" });
-                        }
+                        // D88 (owner 2026-12-08): no daily member budget; the post limits below stay.
                         const wait = people.takePost(me.id, clock.now(), MEMBER_POST_LIMITS);
                         if (wait !== undefined) {
                             audit.record({ kind: "member.rate_limited", detail: me.id }, clock.now());
@@ -2536,22 +2530,12 @@ export async function startServer(opts) {
                     if (r.status === "bad-attachment")
                         return send(res, 400, { error: "an attachment is not an unused upload of this conversation", code: "bad_attachment" });
                     // A reply in a thread wakes the agents too (owner: "after I reply thread, its not working"); the answer goes in the thread.
-                    // D88a: a member's agent turns are capped per room (MEMBER_ROOM_TURNS), all or nothing; the owner is never capped.
-                    let capped = false;
-                    const gate = isOwner ? undefined : (turns) => {
-                        if (people.takeRoomTurns(me.id, id, turns, clock.now(), MEMBER_ROOM_TURNS.max, MEMBER_ROOM_TURNS.windowMs))
-                            return true;
-                        capped = true;
-                        audit.record({ kind: "member.room_limit", detail: `${me.id} in ${id}: ${turns} turn(s) refused` }, clock.now());
-                        return false;
-                    };
+                    // D88 (owner 2026-12-08): no member room limit; agents that have nothing to add end with NO_REPLY.
                     if (r.status === "created")
-                        router.onMessage(id, { senderId: r.message.senderId, senderRole: isOwner ? "owner" : "member", text: parsed.value.text, ...(r.thread ? { parentSeq: r.thread.parentSeq } : {}), ...(isOwner ? {} : { addressable: addressableFor(me, id) }), ...(gate ? { gate } : {}) });
-                    if (r.status === "created" && !isOwner)
-                        people.addUsage(me.id, utcDay(clock.now()), 1, 0);
+                        router.onMessage(id, { senderId: r.message.senderId, senderRole: isOwner ? "owner" : "member", text: parsed.value.text, ...(r.thread ? { parentSeq: r.thread.parentSeq } : {}), ...(isOwner ? {} : { addressable: addressableFor(me, id) }) });
                     if (r.status === "created" && !isOwner)
                         audit.record({ kind: "member.posted", detail: `${me.id} in ${id}` }, clock.now());
-                    return send(res, r.status === "created" ? 201 : 200, { message: messageForViewer(reqViewer(), r.message), ...(r.thread ? { thread: r.thread } : {}), ...(capped ? { notice: ROOM_LIMIT_NOTICE } : {}) });
+                    return send(res, r.status === "created" ? 201 : 200, { message: messageForViewer(reqViewer(), r.message), ...(r.thread ? { thread: r.thread } : {}) });
                 }
                 case "GET /api/conversations/:id/hire-plan": {
                     const p = hirePlans.latest(id);

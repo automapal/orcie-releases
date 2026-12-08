@@ -309,7 +309,6 @@ export function createRouter(d) {
             // A batch is charged once (lead, G4): what earlier attempts charged is on the row, and a retry adds only what goes beyond it.
             const priorT = retry?.chargedTokens ?? 0, priorA = retry?.chargedActions ?? 0;
             let ownT = 0, ownA = 0, paidT = 0, paidA = 0;
-            const starter = [...unseen].reverse().find((m) => m.senderRole === "member")?.senderId;
             const charge = (tokens, actions) => {
                 ownT += tokens;
                 ownA += actions;
@@ -319,8 +318,6 @@ export function createRouter(d) {
                 paidA = wantA;
                 if (dt > 0 || da > 0)
                     d.control?.addUsage(agentId, day, dt, da);
-                if (dt > 0 && starter)
-                    d.memberCharge?.(starter, dt);
                 d.turns?.update(turnKey, { chargedTokens: Math.max(priorT, ownT), chargedActions: Math.max(priorA, ownA) });
             };
             const cancelForActions = () => { if (!abort.signal.aborted) {
@@ -721,9 +718,6 @@ export function createRouter(d) {
             woken = woken.filter((id) => may.has(id));
             asked = new Set([...asked].filter((id) => may.has(id)));
         }
-        // D88a: a member's turns are capped per room, all or nothing; every agent the message would wake counts (in order or not).
-        if (m.gate && woken.length > 0 && !m.gate(woken.length))
-            return;
         const isAsked = (id) => asked.has(id) || (kind === "owner-dm" && m.senderRole === "owner");
         // Sequential rooms (U2): a person's message is answered one agent at a time, in member order. Agent messages wake as usual.
         if (kind === "room" && m.senderRole !== "agent" && woken.length > 1 && d.delivery.replyMode(conversationId) === "sequential") {

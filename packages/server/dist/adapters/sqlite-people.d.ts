@@ -45,23 +45,10 @@ export interface PeopleStore {
      * L2.4: counts one member post against the person's durable limits (rows survive a restart). Returns undefined when the post is
      * allowed and recorded, or the seconds to wait when a limit is used up; a refused post is not recorded.
      */
-    /** L2.4 budget: turns and tokens a person has used on this UTC day. */
-    dayUsage(id: string, day: string): {
-        turns: number;
-        tokens: number;
-    };
-    addUsage(id: string, day: string, turns: number, tokens: number): void;
     takePost(id: string, at: Date, limits: ReadonlyArray<{
         max: number;
         windowMs: number;
     }>): number | undefined;
-    /**
-     * D88a: takes `n` agent turns for a member's message in a room, all or nothing. True when the turns fit under `max` in the window
-     * and are recorded; false when they don't, and then nothing is recorded (a refused message is not counted). Rows survive a restart.
-     */
-    takeRoomTurns(id: string, roomId: string, n: number, at: Date, max: number, windowMs: number): boolean;
-    /** D88a: the member's agent turns in the room within the window. */
-    roomTurns(id: string, roomId: string, at: Date, windowMs: number): number;
     /** D78 part (b): the pending requests. A denial blocks the same person until `until`; the row stays so the waiting page can say so. */
     denial(id: string, now: Date): number | undefined;
     deny(id: string, until: Date): void;

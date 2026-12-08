@@ -79,11 +79,6 @@ export interface ServerOptions {
     readonly clientAddressHeader?: string;
     /** Optional pre-seed (ORCIE_OWNER_EMAIL): the first Google sign-in with this verified email binds to the owner (L2.2). */
     readonly ownerEmail?: string;
-    /** L2.4: what one member may start per UTC day, whatever the autonomy level (spec 04 section 5). */
-    readonly memberBudget?: {
-        readonly turns: number;
-        readonly tokens: number;
-    };
     /** Where the Google sign-in client is kept (default: the file store in the data folder). */
     readonly credentials?: CredentialStore;
     /** Google's endpoints; tests inject one. With testLogin the fake issuer is used instead, and only then. */
