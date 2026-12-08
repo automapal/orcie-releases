@@ -33,6 +33,15 @@ export declare function createTestCloud(nowS: () => number): {
         over?: Record<string, unknown>;
         header?: Record<string, unknown>;
     }): string;
+    /** D101: a name statement, as `GET /api/v1/names/{name}/statement` returns it. `over` replaces any claim. */
+    statement(p: {
+        name: string;
+        instanceId: string;
+        publicKey: string;
+        kid?: string;
+        typ?: string;
+        over?: Record<string, unknown>;
+    }): string;
 };
 export type TestCloud = ReturnType<typeof createTestCloud>;
 /**
@@ -82,6 +91,15 @@ export declare function createInProcessCloud(nowS: () => number, keep?: InProces
             kid?: string;
             over?: Record<string, unknown>;
             header?: Record<string, unknown>;
+        }): string;
+        /** D101: a name statement, as `GET /api/v1/names/{name}/statement` returns it. `over` replaces any claim. */
+        statement(p: {
+            name: string;
+            instanceId: string;
+            publicKey: string;
+            kid?: string;
+            typ?: string;
+            over?: Record<string, unknown>;
         }): string;
     };
     base: string;

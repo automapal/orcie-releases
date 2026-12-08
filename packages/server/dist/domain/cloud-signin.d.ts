@@ -76,3 +76,21 @@ export declare function verifyAssertion(token: string, o: {
     nowS: number;
     useJti(jti: string, exp: number): boolean;
 }): Checked<CloudClaims>;
+export interface NameStatement {
+    readonly name: string;
+    readonly instanceId: string;
+    readonly publicKey: string;
+    readonly iat: number;
+    readonly exp: number;
+}
+/**
+ * D101 (c4-rooms.md §3.2): the cloud's name statement for `name`, checked through the same chain as a sign-in assertion: a
+ * key from a live root-signed list (`liveKeys`), its `kid` required and never a key from the header. Refused: another `typ`,
+ * an unknown or expired key, a bad signature, another issuer or name, a malformed instance id or public key, a lifetime over
+ * an hour or past the signing key's expiry, issued in the future or expired. The caller pins `instanceId` and `publicKey`.
+ */
+export declare function verifyNameStatement(token: string, o: {
+    keys: readonly CloudKey[];
+    name: string;
+    nowS: number;
+}): Checked<NameStatement>;
