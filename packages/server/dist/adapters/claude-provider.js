@@ -68,7 +68,7 @@ export function createClaudeProvider(opts) {
             return opts.credentials.get("provider", CLAUDE_PROVIDER_ID) ? "ok" : "missing";
         },
         runTurn: (input) => runContainerTurn({ providerId: CLAUDE_PROVIDER_ID, runtime: opts.runtime, agentToken: opts.agentToken, fetch: doFetch, limiter,
-            credential: () => opts.credentials.get("provider", CLAUDE_PROVIDER_ID), rules: anthropicRules(opts.modelUpstream), ...(opts.modelAudit ? { modelAudit: opts.modelAudit } : {}) }, input),
+            credential: () => opts.credentials.get("provider", CLAUDE_PROVIDER_ID), rules: anthropicRules(opts.modelUpstream), ...(opts.modelAudit ? { modelAudit: opts.modelAudit } : {}), ...(opts.modelLog ? { modelLog: opts.modelLog } : {}) }, input),
     };
 }
 /**
@@ -78,6 +78,8 @@ export function createClaudeProvider(opts) {
  */
 export const TURN_IDLE_MS = 120_000;
 export { RESTRICTED_UNSUPPORTED };
+/** A restricted (chat-only) reply asks the model for at most this many output tokens, enforced in the model proxy. */
+export const RESTRICTED_MAX_TOKENS = 1024;
 export const TURN_QUIET_ERROR = "the agent stopped responding (nothing for 2 minutes)";
 /** One turn: POST /turn to the agent's service, then its NDJSON lines (text, tools, usage, tool calls, D46 model calls). */
 export function runContainerTurn(t, input) {
@@ -140,6 +142,8 @@ export function runContainerTurn(t, input) {
                     credential: t.credential,
                     rules: t.rules,
                     ...(t.modelAudit ? { audit: t.modelAudit } : {}),
+                    ...(t.modelLog ? { log: t.modelLog } : {}),
+                    ...(input.restricted === true ? { maxTokens: RESTRICTED_MAX_TOKENS } : {}),
                 }, { id, provider: String(l["provider"]), method: String(l["method"]), path: String(l["path"]), headers: l["headers"], length: l["length"] }, signal)
                     .catch(() => undefined).finally(() => modelCalls.delete(id));
             };

@@ -48,10 +48,12 @@ export interface RouterDeps {
      * restricted turn gets a fresh provider session that is never saved, a fixed minimal wake note (no roster, no memory block, no
      * images, no web, no browser), and only the platform tools named here; the provider is told `restricted` and refuses (never
      * falls back to a normal turn) when its image can't switch its own tools off. `refused` is called once for that refusal, and
-     * the batch is then treated as handled, so it is not retried.
+     * the batch is then treated as handled, so it is not retried. `tainted`: the turn is tainted whatever was delivered (a guest's
+     * turns), so what it posts is stored tainted.
      */
-    restricted?: ((conversationId: string) => {
+    restricted?: ((conversationId: string, agentId: string) => {
         readonly tools: readonly string[];
+        readonly tainted?: boolean;
         readonly refused?: (reason: string) => void;
     } | undefined) | undefined;
     audit: AuditLog;
@@ -84,6 +86,8 @@ export interface RouterDeps {
     redactionFor?: ((agentId: string) => readonly RedactSecret[]) | undefined;
 }
 export interface Router {
+    /** What the router itself would restrict this conversation's turn with: the very hook it was given, so a test can prove the wiring. */
+    restrictedFor(conversationId: string, agentId: string): ReturnType<NonNullable<RouterDeps["restricted"]>>;
     /**
      * Start-up (G4, 02.7, 09.4): finds the turns the last process left in flight. Each is retried through the normal scheduler
      * (pause and limits still apply), at most twice; a turn interrupted on its third attempt is given up with a notice.

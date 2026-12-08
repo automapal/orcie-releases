@@ -88,6 +88,7 @@ import { openSqliteMemory } from "../sqlite-memory.js";
 import { openSqliteMirrors } from "../sqlite-mirrors.js";
 import { cleanPeerName } from "../peer-link.js";
 import { createRoomGuest } from "../../domain/room-guest.js";
+import { guestRestricted } from "../../domain/guest-restricted.js";
 import { createRoomHost } from "../../domain/room-host.js";
 import { parseMirrorAddAgentBody, parseMirrorLeaveBody, parseSharePeerBody } from "@orcie/contract";
 const BROWSER_HELD = { error: "the browser isn't available in this version yet", code: "browser_unavailable" };
@@ -842,12 +843,21 @@ export async function startServer(opts) {
     // (external and any host-session agent never do); the test provider only on a test server.
     const codeHost = createCodeHost({ enabled: VAULT_ENABLED, vault: () => vault, agent: (id) => store.agent(id), audit, clock,
         containerProviders: new Set(["claude", "openai", ...(defaultFake ? [defaultFake.id] : [])]), sudo: (a) => a.sudo === true });
+    // A mirror room's turns are chat-only and tainted; the test hook, if set, is asked first.
+    const guestHook = guestRestricted({
+        mirror: (cid) => { const m = mirrors.byConversation(cid); return m ? { roomName: m.roomName } : undefined; },
+        agentName: (aid) => store.agent(aid)?.name,
+        say: (cid, text) => roomLine(cid, text),
+        tellOwner: (aid, text) => { const a = store.agent(aid); if (a)
+            roomLine(a.dmId, text); },
+    });
     // D91 clear rule: per-agent taint for the router; `clearable` and `peerPending` for the owner's marker (false / [] on a mirror).
     const review = createReview({
         src: delivery.review, agentName: (id) => store.agent(id)?.name, members: (c) => delivery.members(c),
         isMirror: (c) => roomGuest.view(c) !== undefined, peerLabel: (id) => peerStore.peer(id)?.name,
     });
-    const router = createRouter({ review, ...(opts.restricted ? { restricted: opts.restricted } : {}), codeHost: (ctx, host) => codeHost.credential(ctx, host), roster: (cid) => rosterOf(cid), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? async (agentId) => {
+    const restrictedFor = (cid, aid) => opts.restricted?.(cid, aid) ?? guestHook(cid, aid); // the one hook the router is given
+    const router = createRouter({ review, restricted: restrictedFor, codeHost: (ctx, host) => codeHost.credential(ctx, host), roster: (cid) => rosterOf(cid), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? async (agentId) => {
             if (opts.containers.hasBrowser?.(agentId) === false)
                 return { ok: false, release: () => undefined };
             const l = await sidecars.lease(agentId);
@@ -4266,7 +4276,7 @@ export async function startServer(opts) {
                 share: (roomId, peerId, ttlMs = 365 * 86_400_000) => netRooms.addInvite({ roomId, peerId, agentRef: ORG_REF, delivery: "all", createdAt: clock.now().toISOString(), expiresAt: new Date(clock.now().getTime() + ttlMs).toISOString() }),
                 shareExpiry: (roomId, peerId) => netRooms.invite(roomId, peerId, ORG_REF, clock.now())?.expiresAt,
                 members: (roomId) => netRooms.members(roomId).map((m) => ({ peerId: m.peerId, agentRef: m.agentRef, name: m.name })),
-                link: () => roomLink, guest: guestTap
+                link: () => roomLink, guest: guestTap, restricted: (cid, aid) => router.restrictedFor(cid, aid)
             } } : {}),
         ...(opts.testLogin ? { peersForTest: { reconnectNow: () => peers.reconnectNow(), dropSessions: async () => peers.dropSessions(), openGate: async () => peers.openGateForTest(), markCutInStore: (id) => { peerStore.update(id, { state: "cut" }); } } } : {}),
         get peers() { return peers; },

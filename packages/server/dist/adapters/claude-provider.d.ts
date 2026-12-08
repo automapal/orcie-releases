@@ -33,6 +33,8 @@ export interface ClaudeProviderOptions {
     askToken?(): Promise<string | undefined>;
     /** D46: every model call an agent makes through the server, and every refusal (no headers, ever). */
     modelAudit?(agentId: string, detail: string): void;
+    /** One structured line per upstream model call, for the server log. */
+    modelLog?(line: string): void;
     /** D46: the provider's API host; a test points it at a fake. */
     modelUpstream?: string;
 }
@@ -50,6 +52,7 @@ export interface ContainerTurnDeps {
     credential(): string | undefined | Promise<string | undefined>;
     rules: ModelRules;
     modelAudit?(agentId: string, detail: string): void;
+    modelLog?(line: string): void;
     /** D61: how long the /turn stream may go without a byte (tests shorten it). */
     idleMs?: number;
 }
@@ -60,6 +63,8 @@ export interface ContainerTurnDeps {
  */
 export declare const TURN_IDLE_MS = 120000;
 export { RESTRICTED_UNSUPPORTED };
+/** A restricted (chat-only) reply asks the model for at most this many output tokens, enforced in the model proxy. */
+export declare const RESTRICTED_MAX_TOKENS = 1024;
 export declare const TURN_QUIET_ERROR = "the agent stopped responding (nothing for 2 minutes)";
 /** One turn: POST /turn to the agent's service, then its NDJSON lines (text, tools, usage, tool calls, D46 model calls). */
 export declare function runContainerTurn(t: ContainerTurnDeps, input: TurnInput): ReturnType<AiProvider["runTurn"]>;

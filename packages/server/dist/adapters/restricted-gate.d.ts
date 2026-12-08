@@ -20,7 +20,9 @@ export interface GateTurn {
         name: string;
         args: unknown;
     }>;
-    note: string;
+    note: string; /** The model_call lines the proxy wrote for this turn (the gate's proxy runs in the script's process, not the server's). */
+    proxy: string[]; /** The tool lists of the init lines the container's stream carried on this turn (read off a copy of the stream, never changed). */
+    inits: string[][];
 }
 /**
  * A turn function for the checks. `deps` is the real thing (the docker runtime, the agent's token, the stored credential);

@@ -193,7 +193,7 @@ export function createRouter(d) {
             && (sessionOrgs.length === 0 || ownerPosts.some((m) => namedWithAt(m.text, [{ id: agentId, name }]).length > 0));
         // A retry of a turn that was tainted when it was interrupted is tainted from the start (it counts in taintedInFlight, so the
         // agent's other turns see it too), and its stored session is marked: the provider may have kept part of the killed turn.
-        const tainted = batchTainted || (sessionTainted && !ownerClears) || retry?.tainted === true;
+        const tainted = batchTainted || (sessionTainted && !ownerClears) || retry?.tainted === true || d.restricted?.(conversationId, agentId)?.tainted === true;
         const orgs = new Set(tainted ? [...(rv?.orgs ?? []), ...(sessionTainted && !ownerClears ? sessionOrgs : []), ...(retry?.taintOrgs ?? [])] : []);
         if (retry?.tainted) {
             const saved = d.sessions.get(agentId, conversationId);
@@ -242,7 +242,7 @@ export function createRouter(d) {
         here.set(conversationId, (here.get(conversationId) ?? 0) + 1);
         if (here.get(conversationId) === 1)
             publishStatus(agentId); // working, or working in one more conversation
-        const rt = d.restricted?.(conversationId);
+        const rt = d.restricted?.(conversationId, agentId);
         const allowed = (tool) => rt === undefined || rt.tools.includes(tool);
         let rowKey; // the turn's in-flight row (G4), deleted however the turn ends in this process
         let browserRelease;
@@ -765,6 +765,7 @@ export function createRouter(d) {
             scheduler.wake(id, conversationId, isAsked(id));
     }
     return {
+        restrictedFor: (conversationId, agentId) => d.restricted?.(conversationId, agentId),
         stop(agentId) {
             scheduler.cancel(agentId);
             const live = [...(aborts.get(agentId) ?? [])];

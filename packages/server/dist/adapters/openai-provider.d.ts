@@ -12,6 +12,7 @@ export interface OpenAIProviderOptions {
     /** Setup's sign-in on this machine: shows the owner the ChatGPT sign-in link and waits for it. */
     showLink?(url: string): void;
     modelAudit?(agentId: string, detail: string): void;
+    modelLog?(line: string): void;
     /** Only for tests: fake hosts. */
     modelUpstream?: {
         chatgpt?: string;

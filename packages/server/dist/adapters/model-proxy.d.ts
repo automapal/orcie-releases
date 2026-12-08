@@ -97,7 +97,28 @@ export interface ModelProxyDeps {
     /** Per-agent limits, shared across turns (see createModelLimiter). */
     limiter: ModelLimiter;
     audit?: (agentId: string, detail: string) => void;
+    /** One JSON line per upstream call (see modelCallLine); the server log. Never a body, key or header value but retry-after. */
+    log?: (line: string) => void;
+    /** Restricted turns: the most output tokens one call may ask for. The request is rewritten down to it (and extended thinking dropped, which needs a larger budget). */
+    maxTokens?: number;
 }
+/** Lowers max_tokens (and the OpenAI spellings) to `n` and drops extended thinking; the rest of the request is untouched. Not JSON: unchanged (the body checks refuse it before). */
+export declare function capOutput(raw: ArrayBuffer, n: number): ArrayBuffer;
+/** The structured log line for one upstream call. Only numbers, the path without its query, and retry-after. */
+export declare function modelCallLine(f: {
+    agentId: string;
+    method: string;
+    path: string;
+    phase: "start" | "done" | "failed";
+    status?: number;
+    headersMs?: number;
+    totalMs?: number;
+    retried?: boolean;
+    retryAfter?: string | null;
+    bytes?: number;
+    firstByteMs?: number;
+    lastByteMs?: number;
+}): string;
 export interface ModelLimiter {
     take(agentId: string): boolean;
     done(agentId: string): void;

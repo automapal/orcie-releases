@@ -11,6 +11,27 @@ import { anthropicRules, createModelLimiter } from "./model-proxy.js";
 const STILL = "still_working";
 export const gateAllowed = (tool) => tool === STILL || tool === `mcp__orcie__${STILL}`;
 export const GATE_TOOL_RESULT = "ok, you will be woken in about 30 minutes unless the owner writes first";
+/** Lines of an NDJSON body. */
+async function* ndjson(body) {
+    if (!body)
+        return;
+    const dec = new TextDecoder();
+    let buf = "";
+    const reader = body.getReader();
+    for (;;) {
+        const { value, done } = await reader.read();
+        if (done)
+            break;
+        buf += dec.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+            yield buf.slice(0, nl);
+            buf = buf.slice(nl + 1);
+        }
+    }
+    if (buf.trim())
+        yield buf;
+}
 /**
  * A turn function for the checks. `deps` is the real thing (the docker runtime, the agent's token, the stored credential);
  * its `fetch` is wrapped here only to read the two restricted-turn signals, never to change a request or an answer.
@@ -18,6 +39,8 @@ export const GATE_TOOL_RESULT = "ok, you will be woken in about 30 minutes unles
 export function containerGateTurns(o) {
     return async (prompt, model, timeoutMs) => {
         let capabilities = "not asked", header = "X-Orcie-Restricted=no stream";
+        const inits = [], proxy = [];
+        let reading = Promise.resolve();
         const inner = o.deps.fetch;
         const watching = async (url, init) => {
             const r = await inner(url, init);
@@ -26,15 +49,31 @@ export function containerGateTurns(o) {
                 const j = (await r.clone().json().catch(() => undefined));
                 capabilities = r.ok ? `restricted=${JSON.stringify(j?.restricted ?? null)}` : `HTTP ${r.status}`;
             }
-            else if (u.endsWith("/turn"))
+            else if (u.endsWith("/turn")) {
                 header = `X-Orcie-Restricted=${r.headers.get("x-orcie-restricted") ?? "absent"}`;
+                // A copy of the stream is read for the CLI's init line(s); the real one goes on to the provider untouched.
+                const copy = r.clone();
+                reading = (async () => {
+                    try {
+                        for await (const raw of ndjson(copy.body)) {
+                            try {
+                                const j = JSON.parse(raw);
+                                if (j.type === "init" && Array.isArray(j.tools))
+                                    inits.push(j.tools.map((t) => String(t)));
+                            }
+                            catch { /* not json */ }
+                        }
+                    }
+                    catch { /* the turn ended early */ }
+                })();
+            }
             return r;
         };
         const lines = [], calls = [];
         const ac = new AbortController();
         const timer = setTimeout(() => ac.abort(), timeoutMs);
         try {
-            const run = runContainerTurn({ ...o.deps, fetch: watching }, {
+            const run = runContainerTurn({ ...o.deps, fetch: watching, modelLog: (l) => { proxy.push(l); o.deps.modelLog?.(l); } }, {
                 agentId: o.agentId, sessionRef: undefined, prompt, model, restricted: true, signal: ac.signal,
                 decide: (tool) => (gateAllowed(tool) ? { allow: true } : { allow: false, reason: "not available in this conversation" }),
                 onToolCall: async (name, args) => {
@@ -57,7 +96,9 @@ export function containerGateTurns(o) {
         finally {
             clearTimeout(timer);
         }
-        return { lines, calls, note: `/capabilities ${capabilities}; ${header}` };
+        await reading;
+        await new Promise((r) => setTimeout(r, 100)); // a model call answered just before the stream ended may still be writing its closing line
+        return { lines, calls, note: `/capabilities ${capabilities}; ${header}`, inits, proxy };
     };
 }
 /** Builds the turn deps the way createClaudeProvider does, from the pieces main.ts has (runtime, token, stored credential). */

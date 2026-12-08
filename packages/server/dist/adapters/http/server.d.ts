@@ -142,6 +142,7 @@ export interface RunningServer {
             name: string;
         }>;
         link(): RoomLink;
+        restricted(conversationId: string, agentId: string): ReturnType<NonNullable<Parameters<typeof createRouter>[0]["restricted"]>>;
         guest: {
             isMirror(roomId: string, peerId: string): boolean;
             invited(r: any): void | Promise<void>;
