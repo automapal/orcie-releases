@@ -41,3 +41,8 @@ export interface CloudName {
 export declare function openSqliteCloud(dataDir: string): CloudStore & {
     close(): void;
 };
+/**
+ * D97: the active cloud name for `orcie status`. Read only (QA on 9ff24770): it opens orcie.db read-only, with no pragma and no
+ * CREATE, so it never writes to a live database or makes one. Any failure (no file, no table, a lock, a bad file) gives nothing.
+ */
+export declare function readCloudName(dataDir: string): string | undefined;

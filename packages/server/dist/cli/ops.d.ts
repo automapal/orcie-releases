@@ -65,6 +65,8 @@ export interface Deps {
     readonly runtime: ContainerRuntime;
     /** `paste`: skip the Claude tool and ask for the token directly. */
     readonly signInClaude: (paste?: boolean) => Promise<void>;
+    /** C1: this Orcie's active name at the Automapal cloud, if it holds one. Only reads: never creates a database (D97 status line). */
+    readonly cloudName?: () => string | undefined;
     /** Which Orcie this is: "<version>+<commit>" for a release (RELEASE), "dev+<commit>" for a clone. Images are labelled with it. */
     readonly buildId?: string;
     /** P1: asks for an OpenAI API key (hidden), checks it with OpenAI and stores it. API keys only (request #7). */
@@ -125,6 +127,8 @@ export interface Status {
     readonly providers: string[];
 }
 export declare function status(d: Deps): Promise<Status>;
+/** D97 (b): the same sentence as the web's (CloudSection), the D97 row and the docs. It comes out when TLS passthrough ships. */
+export declare const RELAY_TRUST_LINE = "Your public address goes through the Automapal cloud, which could read or change this traffic. 127.0.0.1 does not.";
 export declare function printStatus(d: Deps): Promise<number>;
 /** Starts the server in the background from this checkout and waits until it answers. Idempotent. */
 export declare function up(d: Deps): Promise<number>;

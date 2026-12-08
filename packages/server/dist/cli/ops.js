@@ -182,6 +182,8 @@ export async function status(d) {
     }
     return { setUp: true, running, ...(running && pid !== undefined ? { pid } : {}), port: s.port, ...(running ? { url: url(s.port) } : {}), mode: s.mode, ...(version ? { version } : {}), ...(build ? { build } : {}), providers };
 }
+/** D97 (b): the same sentence as the web's (CloudSection), the D97 row and the docs. It comes out when TLS passthrough ships. */
+export const RELAY_TRUST_LINE = "Your public address goes through the Automapal cloud, which could read or change this traffic. 127.0.0.1 does not.";
 export async function printStatus(d) {
     const st = await status(d);
     if (!st.setUp) {
@@ -195,6 +197,18 @@ export async function printStatus(d) {
     if (st.version)
         d.log(`Release:   ${st.version}${st.build ? ` (${st.build})` : ""}`);
     d.log(`Providers: ${st.providers.length ? st.providers.join(", ") : "none signed in"}`);
+    // D97 (b): only a cloud name means the public address runs through our relay. The cloudflared stopgap (`publicHost`) doesn't.
+    let cloud;
+    try {
+        cloud = d.cloudName?.();
+    }
+    catch {
+        cloud = undefined;
+    } // status must print even when the cloud read fails (QA on 9ff24770)
+    if (cloud) {
+        d.log(`Cloud:     ${cloud}`);
+        d.log(`           ${RELAY_TRUST_LINE}`);
+    }
     const vm = readVmHardening(d.dataDir);
     if (vm?.own && vm.gateway !== "on")
         d.log("Warning:   agents can reach this computer's localhost (Orcie's VM firewall rule isn't set). Run `orcie doctor`.");

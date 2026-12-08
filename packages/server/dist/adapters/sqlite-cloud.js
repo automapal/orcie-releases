@@ -2,8 +2,9 @@
 // id), the last root-verified signing-key list with the highest version accepted (no rollback), and the assertion ids already
 // used (single use until they expire).
 import { createRequire } from "node:module";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 export function openSqliteCloud(dataDir) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -73,4 +74,32 @@ export function openSqliteCloud(dataDir) {
             put("pending_delete", id); },
         close: () => db.close(),
     };
+}
+/**
+ * D97: the active cloud name for `orcie status`. Read only (QA on 9ff24770): it opens orcie.db read-only, with no pragma and no
+ * CREATE, so it never writes to a live database or makes one. Any failure (no file, no table, a lock, a bad file) gives nothing.
+ */
+export function readCloudName(dataDir) {
+    const path = join(dataDir, "orcie.db");
+    if (!existsSync(path))
+        return undefined;
+    let db;
+    try {
+        // With no -wal file the server isn't writing: open immutable, so not even -wal/-shm sidecars get made (a sudo run would leave
+        // them root-owned). While the server runs they already exist, and a plain read-only open uses them without writing the database.
+        const target = existsSync(`${path}-wal`) ? path : `${pathToFileURL(path).href}?immutable=1`;
+        db = new DatabaseSync(target, { readOnly: true });
+        const row = db.prepare("SELECT v FROM cloud_state WHERE k = 'c1_name'").get();
+        const v = row ? JSON.parse(row.v) : undefined;
+        return typeof v?.active === "string" && v.active ? v.active : undefined;
+    }
+    catch {
+        return undefined;
+    }
+    finally {
+        try {
+            db?.close();
+        }
+        catch { /* already closed */ }
+    }
 }
