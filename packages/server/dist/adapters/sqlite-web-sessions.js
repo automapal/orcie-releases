@@ -28,7 +28,14 @@ export function openSqliteWebSessions(dataDir, workspaceId) {
     // C1: sign-ins made before it have no Host: they keep working on the local address and are refused on a public name.
     if (!cols.includes("host"))
         db.exec("ALTER TABLE web_sessions ADD COLUMN host TEXT NOT NULL DEFAULT ''");
-    const row = (r) => ({ keyHash: r.key_hash, csrf: r.csrf, created: Number(r.created), last: Number(r.last), passed: Number(r.passed) === 1, personId: r.person_id, publicId: r.public_id, host: String(r.host ?? "") });
+    // D94: sign-ins from before it count as known devices (no notice for them).
+    if (!cols.includes("device"))
+        db.exec("ALTER TABLE web_sessions ADD COLUMN device TEXT NOT NULL DEFAULT ''");
+    if (!cols.includes("device_new"))
+        db.exec("ALTER TABLE web_sessions ADD COLUMN device_new INTEGER NOT NULL DEFAULT 0");
+    // D94 (QA): devices are known per person, so a browser that once asked for access as a stranger is still new for the owner.
+    db.exec("CREATE TABLE IF NOT EXISTS web_person_devices (workspace_id TEXT NOT NULL, person_id TEXT NOT NULL, id_hash TEXT NOT NULL, first_seen INTEGER NOT NULL, PRIMARY KEY (workspace_id, person_id, id_hash))");
+    const row = (r) => ({ keyHash: r.key_hash, csrf: r.csrf, created: Number(r.created), last: Number(r.last), passed: Number(r.passed) === 1, personId: r.person_id, publicId: r.public_id, host: String(r.host ?? ""), device: String(r.device ?? ""), deviceNew: Number(r.device_new) === 1 });
     const q = (sql) => db.prepare(sql);
     return {
         get(keyHash) {
@@ -39,12 +46,18 @@ export function openSqliteWebSessions(dataDir, workspaceId) {
             return rest;
         },
         add(keyHash, s, max) {
-            q("INSERT OR REPLACE INTO web_sessions (workspace_id, key_hash, csrf, created, last, passed, person_id, public_id, host) VALUES (?,?,?,?,?,?,?,?,?)")
-                .run(workspaceId, keyHash, s.csrf, s.created, s.last, s.passed ? 1 : 0, s.personId, s.publicId, s.host ?? "");
+            q("INSERT OR REPLACE INTO web_sessions (workspace_id, key_hash, csrf, created, last, passed, person_id, public_id, host, device, device_new) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+                .run(workspaceId, keyHash, s.csrf, s.created, s.last, s.passed ? 1 : 0, s.personId, s.publicId, s.host ?? "", s.device ?? "", s.deviceNew ? 1 : 0);
             // Oldest first by the order they were added (rowid), not by their clock time: a clock set back must not make the new
             // sign-in look oldest. The one just added is never removed.
             q(`DELETE FROM web_sessions WHERE workspace_id=? AND person_id=? AND key_hash<>? AND key_hash NOT IN
            (SELECT key_hash FROM web_sessions WHERE workspace_id=? AND person_id=? ORDER BY rowid DESC LIMIT ?)`).run(workspaceId, s.personId, keyHash, workspaceId, s.personId, Math.max(1, max));
+        },
+        knownDevice(personId, idHash, at, firstIsKnown) {
+            // The first device an install ever sees (its owner's, at setup on this computer) has nothing to be new against.
+            const first = !q("SELECT 1 FROM web_person_devices WHERE workspace_id=? AND person_id=? LIMIT 1").get(workspaceId, personId);
+            const added = Number(q("INSERT OR IGNORE INTO web_person_devices (workspace_id, person_id, id_hash, first_seen) VALUES (?,?,?,?)").run(workspaceId, personId, idHash, at).changes) === 1;
+            return (first && firstIsKnown) || !added;
         },
         touch(keyHash, last) { q("UPDATE web_sessions SET last=MAX(last, ?) WHERE workspace_id=? AND key_hash=?").run(last, workspaceId, keyHash); },
         delete(keyHash) { q("DELETE FROM web_sessions WHERE workspace_id=? AND key_hash=?").run(workspaceId, keyHash); },

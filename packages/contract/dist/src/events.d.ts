@@ -159,6 +159,11 @@ export type StreamEvent =
     readonly type: "access";
     readonly waiting: number;
 })
+/** D94: a security notice (GET /api/notices) was added or dismissed; `open` = how many are open. Owner only. */
+ | (Base & {
+    readonly type: "notices";
+    readonly open: number;
+})
 /** The session was revoked or the person disabled; the server closes the stream next. */
  | (Base & {
     readonly type: "session-revoked";

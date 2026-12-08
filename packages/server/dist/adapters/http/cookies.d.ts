@@ -15,3 +15,13 @@ export declare function preSigninCookie(o: {
     maxAgeSec: number;
 }): string;
 export declare function readCookie(header: string | undefined, name: string): string | undefined;
+/**
+ * D94: the device id, so a sign-in from a device that never signed in before can be told apart (never an IP address).
+ * Long-lived and HttpOnly; SameSite=Lax so it comes along on the top-level return from Google, where the sign-in is made.
+ */
+export declare const deviceCookieName: (publicMode: boolean) => "__Host-orcie_dev" | "orcie_dev";
+export declare const DEVICE_COOKIE_MAX_AGE_S: number;
+export declare function deviceCookie(o: {
+    publicMode: boolean;
+    value: string;
+}): string;

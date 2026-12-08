@@ -7,6 +7,8 @@ export interface WebSession {
     /** Whose sign-in it is ("owner" for the owner). */ personId: string;
     /** A random id the owner sees in the sessions list; never the cookie or its hash. */ publicId: string;
     /** C1 (QA): the public Host it was made on, or "" for the local address. It works only there. */ host?: string;
+    /** D94: the browser and system it was made from ("Chrome on Android"), for the owner's notice. */ device?: string;
+    /** D94: made on a device that had never signed in before. */ deviceNew?: boolean;
 }
 export interface WebSessionRow extends WebSession {
     keyHash: string;
@@ -28,6 +30,10 @@ export interface WebSessionStore {
     deleteAll(): string[];
     /** Disconnect: ends every sign-in made through a public address (a non-empty Host); local ones stay. Returns their key hashes. */
     deletePublic(): string[];
+    /** D94: records a device id (its hash) and says whether it had signed in before (the install's first device counts as known). */
+    /** Records the device; true when it signed in before. `firstIsKnown`: the person's very first device counts as known (lead:
+     * only when it signs in on 127.0.0.1; a headless install's first sign-in through the public address raises the notice). */
+    knownDevice(personId: string, idHash: string, at: number, firstIsKnown: boolean): boolean;
     /** Removes every sign-in past the idle or absolute limit. */
     purge(now: number, idleMs: number, maxMs: number): void;
     close(): void;

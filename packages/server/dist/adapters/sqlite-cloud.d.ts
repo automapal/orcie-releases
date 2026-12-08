@@ -25,6 +25,9 @@ export interface CloudStore {
     /** Disconnect: the instance id whose registration the cloud has not yet confirmed deleted. Survives a restart. */
     pendingDelete(): string | undefined;
     setPendingDelete(instanceId: string | undefined): void;
+    /** D94: the Google account this Orcie was connected with (shown to the owner only). Cleared on disconnect. */
+    accountEmail(): string | undefined;
+    setAccountEmail(email: string | undefined): void;
 }
 /** C1. `active`: the name is this instance's. `pending`: a claim waits for the owner on /approve. `refused`: the last claim
  * failed, with its code. A pending claim never replaces the active name until the cloud confirms it. */

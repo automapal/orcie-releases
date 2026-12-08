@@ -5,6 +5,7 @@ import { type HostResources } from "../../domain/resources.js";
 import { type CloudSignIn } from "../cloud-client.js";
 import { type PeerLink } from "../peer-link.js";
 import { type RoomLink } from "../../domain/room-link.js";
+import { type GoogleKeys } from "../google-keys.js";
 import { type HireCaps } from "../../domain/hiring.js";
 import { createRouter } from "../../domain/conversation-router.js";
 import type { AgentContainers } from "../../domain/agent-containers.js";
@@ -83,6 +84,8 @@ export interface ServerOptions {
     readonly credentials?: CredentialStore;
     /** Google's endpoints; tests inject one. With testLogin the fake issuer is used instead, and only then. */
     readonly googleIdp?: IdentityProvider;
+    /** D94: Google's ID-token keys (tests and ORCIE_TEST_LOGIN=1 pass the in-process cloud's). Default: fetched from Google. */
+    readonly googleKeys?: GoogleKeys;
     /** C0 (D40): sign-in through the Automapal cloud. Off until the release pins the cloud's root key; test login runs it in process. */
     readonly cloudSignIn?: CloudSignIn;
     /** D75/D79: Orcie's own Colima profile, read and resized by GET/PUT /api/system/vm. Unset: no VM screen (features.vm off). */
@@ -168,6 +171,13 @@ export interface RunningServer {
         revoke(name: string): void;
         take(name: string): void;
         lastRegister(): Record<string, unknown> | undefined;
+        approveConnect(p: {
+            sub: string;
+            email: string;
+            verified?: boolean;
+            over?: Record<string, unknown>;
+            taken?: boolean;
+        }): boolean;
     };
     readonly store: Store;
     /** Test seam: link tokens that are still pending. */
@@ -184,6 +194,8 @@ export interface RunningServer {
     /** Test seam: the peer link (C2). */
     readonly peers: PeerLink;
 }
+/** The local listener's 421: a tunnel (cloudflared) pointed at the UI port carries the public name and lands here. */
+export declare const LOCAL_PORT_ONLY = "this is the local port, for 127.0.0.1 and localhost only; point the tunnel at ORCIE_PUBLIC_PORT instead";
 /**
  * D85: the owner has the same rights on every address (an instance may run on a cloud desktop where all use is remote). What
  * stays off the public address is only what is not owner UI: test controls, and the routes the CLI calls on the same machine with

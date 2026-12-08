@@ -122,7 +122,7 @@ export function createToolHandlers(memory, clock, send, hiring, reminders, brows
                 let id = a["conversationId"];
                 if (a["to"] !== undefined && text(a["to"], "to", 80).trim().toLowerCase() === "owner") {
                     // The agent's own DM with the owner, which it may always write to (tainted or not, like conversationId does).
-                    id = memory.conversationIds(ctx.agentId)[0];
+                    id = memory.dmOf(ctx.agentId);
                 }
                 else if (a["to"] !== undefined) {
                     // Opening a chat with another agent is a new channel: refused while handling untrusted input, like create_room (D30).
@@ -138,7 +138,7 @@ export function createToolHandlers(memory, clock, send, hiring, reminders, brows
                 // D91: a turn holding another Orcie's unreviewed text may answer where it is and tell its own owner, but carries nothing to a
                 // third conversation (QA's peer test). Checked after the membership check, so "not yours" still gets the same answer.
                 const known = typeof id === "string" && isValidId(id) && memory.conversationIds(ctx.agentId).includes(id);
-                if (known && id !== ctx.conversationId && id !== memory.conversationIds(ctx.agentId)[0] && (ctx.taintOrgs?.().length ?? 0) > 0)
+                if (known && id !== ctx.conversationId && id !== memory.dmOf(ctx.agentId) && (ctx.taintOrgs?.().length ?? 0) > 0)
                     throw new Error("not available while handling untrusted input");
                 const ok = send !== undefined && known && send(ctx.agentId, id, body, ctx.tainted);
                 if (!ok)
@@ -163,7 +163,7 @@ export function createToolHandlers(memory, clock, send, hiring, reminders, brows
                 const m = a["minutes"];
                 if (typeof m !== "number" || !Number.isInteger(m) || m < 5 || m > 120)
                     throw new Error("minutes must be a whole number from 5 to 120");
-                if (ctx.tainted || memory.conversationIds(ctx.agentId)[0] !== ctx.conversationId)
+                if (ctx.tainted || memory.dmOf(ctx.agentId) !== ctx.conversationId)
                     throw new Error("only in your direct message with the owner, in a turn that has not read the web");
                 stillWorking(ctx.agentId, m);
                 return `ok, you will be woken in about ${m} minutes unless the owner writes first`;

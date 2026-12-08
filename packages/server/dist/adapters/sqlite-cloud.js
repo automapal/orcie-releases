@@ -72,6 +72,11 @@ export function openSqliteCloud(dataDir) {
             del("pending_delete");
         else
             put("pending_delete", id); },
+        accountEmail: () => get("account_email"),
+        setAccountEmail(e) { if (e === undefined)
+            del("account_email");
+        else
+            put("account_email", e); },
         close: () => db.close(),
     };
 }

@@ -16,7 +16,7 @@ export function noticeVisibleToMembers(code) {
 export const ACTIVITY_END_REASONS = ["refused", "error"];
 export const isActivityEndReason = (v) => typeof v === "string" && ACTIVITY_END_REASONS.includes(v);
 /** Events only the owner's stream carries; a member's stream must drop them. */
-export const OWNER_ONLY_EVENT_TYPES = ["activity", "pause", "request", "browser", "hire_plan", "access"];
+export const OWNER_ONLY_EVENT_TYPES = ["activity", "pause", "request", "browser", "hire_plan", "access", "notices"];
 /** Compile-time exhaustiveness helper for clients: `default: return assertNever(ev)`. */
 export function assertNever(value) {
     throw new Error(`unhandled stream event: ${JSON.stringify(value)}`);

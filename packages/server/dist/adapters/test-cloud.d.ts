@@ -1,5 +1,6 @@
 import { type KeyObject } from "node:crypto";
 import { type Purpose } from "../domain/cloud-signin.js";
+import type { GoogleKeys } from "./google-keys.js";
 export declare function jws(typ: string, payload: unknown, key: KeyObject, kid?: string, extraHeader?: Record<string, unknown>): string;
 export declare function createTestCloud(nowS: () => number): {
     rootPublic: KeyObject;
@@ -91,8 +92,24 @@ export declare function createInProcessCloud(nowS: () => number): {
         revoke(name: string): void;
         /** Another instance already holds `name`, so a claim for it is refused as taken. */
         take(name: string): void;
+        /**
+         * D94: the owner's Google sign-in for the Connect in flight: the cloud registers it at once and holds Google's ID token
+         * (with the instance's nonce unless `over` replaces a claim). `taken`: the name went to someone else first.
+         */
+        approveConnect(p: {
+            sub: string;
+            email: string;
+            verified?: boolean;
+            over?: Record<string, unknown>;
+            taken?: boolean;
+        }): boolean;
         /** The body of the last register request (what the instance sent the cloud). */
         lastRegister(): Record<string, unknown> | undefined;
     };
-    authorize(p: Parameters<TestCloud["assertion"]>[0]): string;
+    googleKeys: GoogleKeys;
+    /** `google`: also hand over Google's own ID token for that Google sub (D94), with the flow's nonce unless `over` replaces it. */
+    authorize(p: Parameters<TestCloud["assertion"]>[0], google?: {
+        sub: string;
+        over?: Record<string, unknown>;
+    }): string;
 };

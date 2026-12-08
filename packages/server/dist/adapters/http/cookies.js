@@ -22,3 +22,12 @@ export function readCookie(header, name) {
     }
     return undefined;
 }
+/**
+ * D94: the device id, so a sign-in from a device that never signed in before can be told apart (never an IP address).
+ * Long-lived and HttpOnly; SameSite=Lax so it comes along on the top-level return from Google, where the sign-in is made.
+ */
+export const deviceCookieName = (publicMode) => (publicMode ? "__Host-orcie_dev" : "orcie_dev");
+export const DEVICE_COOKIE_MAX_AGE_S = 400 * 24 * 3600;
+export function deviceCookie(o) {
+    return `${deviceCookieName(o.publicMode)}=${o.value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${DEVICE_COOKIE_MAX_AGE_S}${o.publicMode ? "; Secure" : ""}`;
+}
