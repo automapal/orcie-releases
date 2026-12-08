@@ -23,6 +23,7 @@ export interface RoomGuestDeps {
     /** Shows a host message in the mirror (stored tainted: it is another Orcie's text). */
     show(r: {
         conversationId: string;
+        peerId: string;
         roomSeq: number;
         sender: {
             org: string;

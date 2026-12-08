@@ -26,7 +26,49 @@ export function openSqliteDelivery(dataDir, workspaceId) {
         const files = r.conversation_id !== undefined ? filesOf(r.conversation_id, r.seq) : [];
         return { seq: r.seq, senderId: r.sender_id, senderName: r.sender_name, senderRole: r.sender_role, text: r.text, createdAt: r.created_at, tainted: r.tainted === 1, ...(r.parent_seq !== null && r.parent_seq !== undefined ? { parentSeq: r.parent_seq } : {}), ...(files.length > 0 ? { files } : {}) };
     };
+    // D91 clear rule. The messages table belongs to the store; columns added after it was made are checked on each call (cheap),
+    // so a database the store hasn't upgraded yet is read as if no line carried a peer id.
+    const cols = () => new Set(q("PRAGMA table_info(messages)").all().map((c) => c.name));
+    const LOCAL_OWNER = "sender_role='owner' AND (sender_org IS NULL OR sender_org='')";
+    const review = {
+        lastOwnerSeq: (c) => q(`SELECT MAX(seq) AS s FROM messages WHERE workspace_id=? AND conversation_id=? AND ${LOCAL_OWNER}`).get(workspaceId, c).s ?? 0,
+        ownerPostsDesc: (c, limit) => q(`SELECT seq, text FROM messages WHERE workspace_id=? AND conversation_id=? AND ${LOCAL_OWNER} ORDER BY seq DESC LIMIT ?`).all(workspaceId, c, Math.max(1, limit)),
+        memberLineAfter(c, seq) {
+            const orgs = cols().has("taint_orgs") ? " AND (taint_orgs IS NULL OR taint_orgs='' OR taint_orgs='[]')" : "";
+            return q(`SELECT 1 FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? AND tainted=1 AND sender_role<>'owner' AND (sender_org IS NULL OR sender_org='')${orgs} LIMIT 1`).get(workspaceId, c, seq) !== undefined;
+        },
+        peerKeysAfter(c, seq) {
+            const has = cols();
+            const rows = q(`SELECT sender_org, ${has.has("sender_peer") ? "sender_peer" : "NULL AS sender_peer"}, ${has.has("taint_orgs") ? "taint_orgs" : "NULL AS taint_orgs"} FROM messages
+        WHERE workspace_id=? AND conversation_id=? AND seq>? AND tainted=1 AND ((sender_org IS NOT NULL AND sender_org<>'')${has.has("taint_orgs") ? " OR (taint_orgs IS NOT NULL AND taint_orgs NOT IN ('','[]'))" : ""})`)
+                .all(workspaceId, c, seq);
+            const keys = new Set();
+            for (const r of rows) {
+                if (r.sender_org)
+                    keys.add(r.sender_peer ? r.sender_peer : `label:${r.sender_org}`);
+                if (r.taint_orgs) {
+                    let list;
+                    try {
+                        list = JSON.parse(r.taint_orgs);
+                    }
+                    catch {
+                        list = undefined;
+                    }
+                    // An unreadable value still taints: it counts as a peer line from an org we can't name.
+                    if (Array.isArray(list)) {
+                        for (const k of list)
+                            if (typeof k === "string" && k)
+                                keys.add(k);
+                    }
+                    else
+                        keys.add("label:");
+                }
+            }
+            return [...keys].sort();
+        },
+    };
     return {
+        review,
         kind: (c) => q("SELECT kind FROM conversations WHERE workspace_id=? AND id=?").get(workspaceId, c)?.kind,
         title: (c) => q("SELECT title FROM conversations WHERE workspace_id=? AND id=?").get(workspaceId, c)?.title,
         members(c) {

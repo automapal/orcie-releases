@@ -52,7 +52,7 @@ export function createRoomGuest(d) {
                 const added = new Set(d.store.agents(m.conversationId));
                 if (f.wake.some((a) => !added.has(a)))
                     return refuse(f.peerId, "room.msg", "not_added");
-                d.show({ conversationId: m.conversationId, roomSeq: f.roomSeq, sender: f.sender, text: f.text, ...(f.parentSeq !== undefined ? { parentSeq: f.parentSeq } : {}) });
+                d.show({ conversationId: m.conversationId, peerId: f.peerId, roomSeq: f.roomSeq, sender: f.sender, text: f.text, ...(f.parentSeq !== undefined ? { parentSeq: f.parentSeq } : {}) });
                 if (f.wake.length === 0 || !d.turn)
                     return;
                 if (!turnOk(f.peerId, f.wake.length))

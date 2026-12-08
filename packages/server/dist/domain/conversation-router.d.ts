@@ -2,6 +2,7 @@ import { type ReminderView } from "@orcie/contract";
 import type { VaultEgress } from "./vault-egress.js";
 import type { ActivityLog, AuditLog, Clock, ControlStore, DeliveryStore, MemoryStore, ProviderRegistry, ReminderStore, SessionStore, Store, ToolContext, ToolHandler, TurnLog } from "../ports.js";
 import type { AgentContainers } from "./agent-containers.js";
+import { type Review } from "./review.js";
 import { type ToolLimits } from "./tool-gate.js";
 import { type RosterEntry } from "./turns.js";
 import { type RedactSecret } from "./redact.js";
@@ -20,6 +21,8 @@ export declare const LOOP_LIMITS: {
     readonly "owner-dm": 25;
 };
 export interface RouterDeps {
+    /** D91 clear rule (domain/review.ts). Absent: built from `delivery.review` with no mirrors and no peer labels. */
+    readonly review?: Review;
     /** D66: the code-host credential for git in this turn's container (domain/code-host.ts); absent, none is ever given. */
     readonly codeHost?: (ctx: ToolContext, host: string) => {
         readonly username: string;

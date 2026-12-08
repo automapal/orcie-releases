@@ -22,6 +22,13 @@ export interface NewMessage {
      * from a client or a frame. Such a message is always stored tainted.
      */
     readonly senderOrg?: string;
+    /** C4: the pairing (peer id) a `senderOrg` message came over; set by the server only. Lets the clear rule name our label for it. */
+    readonly senderPeer?: string;
+    /**
+     * D91 narrow `taint_orgs`: the peer ids whose unreviewed text tainted the turn that wrote this message. Set by the router only,
+     * on tainted agent posts. A line with any is a peer line for the clear rule (only the owner's @mention of an agent clears it).
+     */
+    readonly taintOrgs?: readonly string[];
 }
 export type AppendResult = {
     status: "created" | "existing";
@@ -341,6 +348,8 @@ export interface ToolContext {
     turnKey?: string;
     /** D63: taints the rest of the turn (set by the router), as a web call does: fetch_file of a file the owner didn't upload. */
     taint?: () => void;
+    /** D91: the peer ids behind this turn's taint and the agent's other tainted turns (set by the router); empty when none. */
+    taintOrgs?: () => readonly string[];
 }
 /** The server's decision on one tool call (contract ToolDecision; D37 rule 1). */
 export interface ToolDecisionResult {
@@ -419,8 +428,10 @@ export interface SessionStore {
         ref?: SessionRef;
         taintFresh: boolean;
         profileHash: string;
+        taintOrgs?: readonly string[];
     } | undefined;
-    put(agentId: string, conversationId: string, ref: SessionRef, taintFresh: boolean, profileHash?: string): void;
+    /** `taintOrgs` (D91): the peer ids whose text the tainted session holds; kept with the taint until the owner's @mention clears it. */
+    put(agentId: string, conversationId: string, ref: SessionRef, taintFresh: boolean, profileHash?: string, taintOrgs?: readonly string[]): void;
     /** Ends one conversation's session (for example when an agent leaves a room). */
     end(agentId: string, conversationId: string): void;
     /** Ends every session of an agent that ran on the provider. */
@@ -705,6 +716,8 @@ export interface DeliveryStore {
         messages: DeliveredMessage[];
         older: number;
     };
+    /** D91 clear rule: the rows it reads (domain/review.ts). */
+    review?: ReviewSource;
 }
 export interface AuditEvent {
     /** Short dotted name, for example "tool.refused". */
@@ -777,6 +790,8 @@ export interface TurnRow {
     attempt: number;
     /** Tainted from the start or from a mid-turn web call or tool result: set before the next tool call runs. */
     tainted: boolean;
+    /** D91: the peer ids that tainted it, so a retry stamps the same `taint_orgs`. */
+    taintOrgs?: readonly string[];
     startedAt: string;
     /** Tokens and actions this batch has been charged so far, across attempts: a retry charges only beyond them. */
     chargedTokens: number;
@@ -784,7 +799,7 @@ export interface TurnRow {
 }
 export interface TurnLog {
     begin(r: TurnRow): void;
-    update(turnKey: string, patch: Partial<Pick<TurnRow, "upto" | "attempt" | "tainted" | "chargedTokens" | "chargedActions">>): void;
+    update(turnKey: string, patch: Partial<Pick<TurnRow, "upto" | "attempt" | "tainted" | "taintOrgs" | "chargedTokens" | "chargedActions">>): void;
     end(turnKey: string): void;
     /** Rows left by an earlier process, oldest first. */
     leftover(): TurnRow[];
@@ -800,4 +815,18 @@ export interface AuditLog {
         before?: number;
         kind?: string;
     }): AuditEntry[];
+}
+/** D91: what the clear rule reads from the messages table. "Local owner" is senderRole owner with no senderOrg. */
+export interface ReviewSource {
+    /** Seq of the latest local-owner message (0 if none). */
+    lastOwnerSeq(conversationId: string): number;
+    /** Local-owner messages, newest first, at most `limit`. */
+    ownerPostsDesc(conversationId: string, limit: number): Array<{
+        seq: number;
+        text: string;
+    }>;
+    /** A tainted line after `seq` that is not a peer line (a member's, or an agent's with no `taint_orgs`). */
+    memberLineAfter(conversationId: string, seq: number): boolean;
+    /** Distinct peer keys of tainted peer lines after `seq`: a `senderPeer` or `taint_orgs` id, or `label:<senderOrg>` for a line stored before peer ids. */
+    peerKeysAfter(conversationId: string, seq: number): string[];
 }
