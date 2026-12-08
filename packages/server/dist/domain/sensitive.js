@@ -3,7 +3,7 @@
 // last 24 hours on a device that had never signed in before. "Device" is a random id in a long-lived HttpOnly cookie, never an
 // IP address; the label shown is the browser and system from the User-Agent. Pure: the HTTP layer calls these.
 export const UNUSUAL_WINDOW_MS = 24 * 3600_000;
-export const SENSITIVE_ACTIONS = ["room_granted", "can_send_granted", "person_approved", "invite_created", "pairing_approved", "vault_used", "room_shared", "peer_added", "room_trusted"];
+export const SENSITIVE_ACTIONS = ["room_granted", "can_send_granted", "person_approved", "invite_created", "pairing_approved", "vault_used", "room_shared", "peer_added", "room_trusted", "name_claimed"];
 /** "<browser> on <system>" from a User-Agent, for the owner's notice. Only fixed words come out: nothing from the header is echoed. */
 export function deviceLabel(ua) {
     const u = typeof ua === "string" ? ua.slice(0, 512) : "";

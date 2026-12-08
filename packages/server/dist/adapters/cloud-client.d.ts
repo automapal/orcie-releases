@@ -45,7 +45,10 @@ export interface CloudSignIn {
         reason: "cloud_unreachable" | "refused";
     }>;
     /** D94: the Connect screen's inline check. Unsigned; sends this instance's public key so its own name counts as free. */
-    nameAvailable(name: string): Promise<NameAvailability | undefined>;
+    /** `anonymous`: asked without this instance's key, so its own name reads as taken (D99: whether the cloud knows the name at all). */
+    nameAvailable(name: string, opts?: {
+        anonymous?: boolean;
+    }): Promise<NameAvailability | undefined>;
     /**
      * D94 (on D84's signed register): registers this instance under `name` with the owner's Google sign-in, carrying `nonce`, which
      * Google puts into the ID token. `finish` polls once; on `registered` it returns Google's ID token for the caller to check and

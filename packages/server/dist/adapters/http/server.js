@@ -528,7 +528,7 @@ export async function startServer(opts) {
     // assertion comes back server to server; otherwise the owner's own client as before. Test login: the cloud in process.
     const cloudStore = openSqliteCloud(opts.dataDir);
     const wiring = cloudWiring(opts);
-    const testCloud = wiring.root === "test" ? createInProcessCloud(() => Math.floor(clock.now().getTime() / 1000)) : undefined;
+    const testCloud = wiring.root === "test" ? createInProcessCloud(() => Math.floor(clock.now().getTime() / 1000), opts.testCloudKeep) : undefined;
     // Otherwise the real cloud, checked against the root key pinned in this release (never fetched, no override).
     const peerId = loadPeerIdentity(opts.dataDir);
     const cloud = opts.cloudSignIn ?? (() => {
@@ -551,7 +551,6 @@ export async function startServer(opts) {
     // C0 registration in progress: the approval page the owner opens, and a poll of the completion until approved (10 minutes).
     let cloudPending;
     /** C1: makes `name` this Orcie's active name and opens the tunnel (bound once the C1 part below is set up). */
-    let c1NameActive = () => undefined;
     /**
      * D94: the one Connect in flight. Its nonce is made here, kept here, and polled only by the local owner session that pressed
      * Connect (`sessionKey`); it expires after 10 minutes and is used once. A token whose nonce wasn't issued to that session
@@ -616,7 +615,14 @@ export async function startServer(opts) {
             audit.record({ kind: "owner.linked", detail: t.value.email }, clock.now());
             audit.record({ kind: "cloud.registered", detail: out.instanceId }, clock.now());
             connectFlow = undefined;
-            c1NameActive(out.name);
+            // The registration carries the name the owner saw, but the cloud's `names` row (what the relay looks up) is written only by a
+            // claim: the instance's first claim for exactly that name is approved at once (D84 first-name grant). Marking it active
+            // without the claim left a public address the relay answered with name_unknown. Active only once the claim is approved.
+            const c = await c1ClaimName(out.name).catch(() => ({ ok: false, code: "cloud_unreachable" }));
+            if (!c.ok) {
+                const prev = cloudStore.nameState();
+                cloudStore.setNameState({ ...(prev.active ? { active: prev.active } : {}), error: c.code });
+            }
         }
         finally {
             f.polling = false;
@@ -678,13 +684,14 @@ export async function startServer(opts) {
         const unusual = unusualDevice(s, clock.now().getTime());
         const room = what.roomId !== undefined ? noticeName(roomTitle(what.roomId)) : undefined;
         const person = what.person !== undefined ? noticeName(what.person) : undefined;
-        audit.record({ kind: "access.sensitive", detail: `${action}${room ? ` room ${room}` : ""}${person ? ` person ${person}` : ""}${unusual ? " (new device)" : ""}` }, clock.now());
+        const name = what.name !== undefined ? noticeName(what.name) : undefined; // D99: the cloud name claimed
+        audit.record({ kind: "access.sensitive", detail: `${action}${room ? ` room ${room}` : ""}${person ? ` person ${person}` : ""}${name ? ` name ${name}` : ""}${unusual ? " (new device)" : ""}` }, clock.now());
         // Trust: a new voice in a room (a person given the room or allowed to post, a paired Orcie, a shared room) ends the owner's trust of it.
         if (what.roomId !== undefined && TRUST_ENDERS.has(action))
             clearTrust(what.roomId, action);
         if (!unusual)
             return;
-        notices.add({ type: "access.unusual_device", action, ...(room !== undefined ? { room, roomId: what.roomId } : {}), ...(person !== undefined ? { person } : {}), device: s.device || "unknown device", ...(s.publicId ? { deviceId: s.publicId } : {}) }, clock.now());
+        notices.add({ type: "access.unusual_device", action, ...(room !== undefined ? { room, roomId: what.roomId } : {}), ...(person !== undefined ? { person } : {}), ...(name !== undefined ? { name } : {}), device: s.device || "unknown device", ...(s.publicId ? { deviceId: s.publicId } : {}) }, clock.now());
         store.publishEvent({ type: "notices", open: notices.open().length });
     };
     /** Trust (request #87): any new voice in a trusted room ends the trust; the owner can press Trust again. Audited. */
@@ -1053,10 +1060,14 @@ export async function startServer(opts) {
     /** D94: the owner-only part of GET /api/session: the owner's Google email and the cloud connection. */
     const accountOf = () => {
         const o = people.get(OWNER_ID);
-        const active = cloud?.instanceId() ? cloudStore.nameState().active : undefined;
+        const linked = cloud?.instanceId() !== undefined;
+        const active = linked ? cloudStore.nameState().active : undefined;
+        const account = linked ? cloudStore.accountEmail() : undefined;
+        // D99: the state of the claim as the cloud answered it (c1View: `active` only once the cloud approved, never a local guess).
+        const ns = linked ? c1View().nameState : "none";
         return {
             ...(o?.email ? { owner: { email: o.email } } : {}),
-            cloud: { name: active ? `${active}.${NAME_DOMAIN}` : null, email: cloud?.instanceId() ? cloudStore.accountEmail() ?? null : null },
+            cloud: { name: active ? `${active}.${NAME_DOMAIN}` : null, email: account ?? null, linked, ...(account ? { account } : {}), ...(ns === "active" || ns === "pending" || ns === "refused" ? { nameState: ns } : {}) },
         };
     };
     /** Records the holder; when control leaves the owner, every open view lets go of the keys and buttons it let through. */
@@ -2321,6 +2332,13 @@ export async function startServer(opts) {
                     return send(res, 200, { disconnected: true, cloud: result, ...(result === "pending" && c1DelReason ? { reason: c1DelReason } : {}) });
                 }
                 case "POST /api/cloud/name": {
+                    // D99 (lead, 2272562e): an owner who has set up the second factor must have passed it, on this computer too; an owner
+                    // who hasn't set it up can claim (the same rule as every owner route; the first name is once per registration, and a
+                    // rename still needs Google at the cloud).
+                    if (!session.passed && twofa.required()) {
+                        req.resume();
+                        return send(res, 403, { error: "2fa_required" });
+                    }
                     const body = await readJson(req);
                     const b = body.ok ? body.value : undefined;
                     if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "name" || typeof b["name"] !== "string")
@@ -2339,11 +2357,19 @@ export async function startServer(opts) {
                     // picker): the claim in flight, not a second one. Only this instance's own pending claim; the cloud is not asked.
                     const pend = cloudStore.nameState().pending;
                     if (pend && pend.name === name && pend.until > clock.now().getTime())
-                        return send(res, 200, { approveUrl: pend.approveUrl });
+                        return send(res, 200, { name: { value: name, state: "pending" }, approveUrl: pend.approveUrl });
+                    const answered = c1NextAnswer();
                     const r = await c1ClaimName(name);
                     if (!r.ok)
                         return send(res, r.code === "cloud_unreachable" ? 502 : r.code === "name_taken" || r.code === "name_held" ? 409 : 400, { error: NAME_TEXT[r.code] ?? "the cloud refused the name", code: r.code });
-                    return send(res, 200, { approveUrl: r.approveUrl });
+                    // D99: no Google step here. Who claimed it, from which device, is checked like any sensitive change.
+                    recordSensitive(session, "name_claimed", { name });
+                    // The cloud approves a first name at once; a rename waits for the owner on its approve page. Reply with the state the
+                    // cloud gave (its first answer), so the page shows the address only for `active` and the approve link only for `pending`.
+                    await answered;
+                    const st = cloudStore.nameState();
+                    const state = st.active === name && !st.pending ? "active" : st.pending?.name === name ? "pending" : "refused";
+                    return send(res, 200, { name: { value: name, state }, ...(state === "pending" ? { approveUrl: r.approveUrl } : {}), ...(state === "refused" && st.error ? { code: st.error } : {}) });
                 }
                 case "GET /api/notices": return send(res, 200, { notices: notices.open() });
                 case "POST /api/notices/:id/dismiss": {
@@ -4368,6 +4394,12 @@ export async function startServer(opts) {
     };
     const c1Reset = () => { const t = c1Tunnel; c1Tunnel = undefined; t?.close(); c1Tunnel_state = "off"; c1Why = ""; c1Traffic = undefined; c1Backoff = 1000; };
     /** Polls the cloud for a waiting claim (every 3 s, for 15 minutes). Approved: the new name, a new tunnel, and on a rename every session ends. */
+    /** Who waits for the cloud's next answer on the claim in flight (the claim route replies with the state the cloud gave). */
+    let c1Waiters = [];
+    const c1Answered = () => { const w = c1Waiters; c1Waiters = []; for (const f of w)
+        f(); };
+    /** Resolves once the poll has the cloud's answer for the current claim (approved, refused or still waiting), or after `ms`. */
+    const c1NextAnswer = (ms = 5000) => new Promise((ok) => { const t = setTimeout(ok, ms); t.unref(); c1Waiters.push(() => { clearTimeout(t); ok(); }); });
     const c1Poll = async () => {
         if (c1Polling)
             return;
@@ -4408,20 +4440,14 @@ export async function startServer(opts) {
                     audit.record({ kind: "cloud.name_refused", detail: `${st.pending.name}: ${r.code}` }, clock.now());
                     return;
                 }
+                c1Answered();
                 await new Promise((ok) => setTimeout(ok, 3000).unref());
             }
         }
         finally {
             c1Polling = false;
+            c1Answered();
         }
-    };
-    c1NameActive = (name) => {
-        cloudStore.setNameState({ active: name });
-        c1ApprovedAt = clock.now().getTime();
-        publicHost = c1PublicHost(name);
-        audit.record({ kind: "cloud.name_active", detail: name }, clock.now());
-        c1Reset();
-        void c1Connect();
     };
     c1ClaimName = async (name) => {
         const r = await cloud.claimName(name);
@@ -4450,6 +4476,34 @@ export async function startServer(opts) {
     };
     if (cloudStore.nameState().pending)
         void c1Poll();
+    // D99 repair: an Orcie connected through the D94 Connect bug holds its name as active locally while the cloud has no `names`
+    // row for it, so the relay answers name_unknown. On start, if the cloud doesn't know the name at all (asked without this
+    // instance's key, so its own name would read taken), it is claimed once: the cloud approves an instance's first name at once.
+    // A pending or refused claim is kept in the name state, so a later start doesn't claim again; nor does one the cloud knows.
+    void (async () => {
+        const st = cloudStore.nameState();
+        if (!cloud?.instanceId() || !st.active || st.pending || st.error || staticPublic)
+            return;
+        const a = await cloud.nameAvailable(st.active, { anonymous: true }).catch(() => undefined);
+        if (!a)
+            return; // can't tell: try again next start
+        if (!a.available) {
+            // Taken or held for someone. Asked with this instance's key, its own name reads free; still taken means another
+            // instance holds it (lead): the name isn't ours, so it is refused here and the tunnel the relay refuses is stopped.
+            const mine = await cloud.nameAvailable(st.active, {}).catch(() => undefined);
+            if (!mine || mine.available || cloudStore.nameState().active !== st.active)
+                return;
+            cloudStore.setNameState({ error: mine.reason === "held" ? "name_held" : "name_taken" });
+            publicHost = undefined;
+            audit.record({ kind: "cloud.name_lost", detail: `${st.active}: ${mine.reason}` }, clock.now());
+            c1Reset();
+            return;
+        }
+        audit.record({ kind: "cloud.name_repair", detail: st.active }, clock.now());
+        const c = await c1ClaimName(st.active).catch(() => ({ ok: false, code: "cloud_unreachable" }));
+        if (!c.ok && c.code !== "cloud_unreachable")
+            cloudStore.setNameState({ ...cloudStore.nameState(), error: c.code });
+    })();
     void c1Connect();
     c1DeregisterLater(); // a delete the cloud never confirmed (before a restart) goes on
     c1Stop = () => { c1Stopped = true; clearTimeout(c1Timer); clearTimeout(c1DelTimer); c1Reset(); };

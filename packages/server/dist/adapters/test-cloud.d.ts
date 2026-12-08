@@ -41,7 +41,17 @@ export type TestCloud = ReturnType<typeof createTestCloud>;
  * the cloud would give); `authorize` stands in for the user at Google: it makes the one-time code the callback trades for the
  * assertion.
  */
-export declare function createInProcessCloud(nowS: () => number): {
+/** What a test keeps across restarts of the server (the cloud would): registered keys and names, by instance id. */
+export type InProcessCloudKeep = {
+    instances: Map<string, string>;
+    names: Map<string, {
+        name: string;
+        revoked: boolean;
+    }>; /** name-check answers this much later (tests that need a tunnel open first) */
+    nameCheckDelayMs?: number;
+};
+export declare const newInProcessCloudKeep: () => InProcessCloudKeep;
+export declare function createInProcessCloud(nowS: () => number, keep?: InProcessCloudKeep): {
     cloud: {
         rootPublic: KeyObject;
         rootX: string;
@@ -89,6 +99,8 @@ export declare function createInProcessCloud(nowS: () => number): {
             publicKey: string;
             revoked: boolean;
         } | undefined;
+        /** Whether the cloud still holds this instance's registration (a delete it took removes it). */
+        registered(instanceId: string): boolean;
         revoke(name: string): void;
         /** Another instance already holds `name`, so a claim for it is refused as taken. */
         take(name: string): void;

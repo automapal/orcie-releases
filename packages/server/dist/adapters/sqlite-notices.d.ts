@@ -10,7 +10,8 @@ export interface Notice {
     readonly action: SensitiveAction;
     readonly room?: string;
     readonly roomId?: string;
-    readonly person?: string;
+    readonly person?: string; /** D99 `name_claimed`: the cloud name. */
+    readonly name?: string;
     readonly device: string;
     readonly deviceId?: string;
     readonly createdAt: string;

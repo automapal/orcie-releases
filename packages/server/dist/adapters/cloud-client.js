@@ -120,8 +120,8 @@ export function createCloudSignIn(o) {
     };
     const api = {
         instanceId: () => o.store.registration()?.instanceId,
-        async nameAvailable(name) {
-            const q = new URLSearchParams({ name, key: o.instancePublic.toString("base64url") });
+        async nameAvailable(name, opts) {
+            const q = new URLSearchParams(opts?.anonymous ? { name } : { name, key: o.instancePublic.toString("base64url") });
             try {
                 const r = await doFetch(`${base}/api/v1/name-check?${q}`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(5_000) });
                 const text = await capped(r);

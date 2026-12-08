@@ -3,6 +3,7 @@ import { type ScriptedReply } from "../fake-provider.js";
 import { type IdentityProvider } from "../google-idp.js";
 import { type HostResources } from "../../domain/resources.js";
 import { type CloudSignIn } from "../cloud-client.js";
+import { type InProcessCloudKeep } from "../test-cloud.js";
 import { type PeerLink } from "../peer-link.js";
 import { type RoomLink } from "../../domain/room-link.js";
 import { type GoogleKeys } from "../google-keys.js";
@@ -86,6 +87,8 @@ export interface ServerOptions {
     readonly googleIdp?: IdentityProvider;
     /** D94: Google's ID-token keys (tests and ORCIE_TEST_LOGIN=1 pass the in-process cloud's). Default: fetched from Google. */
     readonly googleKeys?: GoogleKeys;
+    /** Tests: the in-process cloud's instances and names, kept by the caller so they survive a restart of this server. */
+    readonly testCloudKeep?: InProcessCloudKeep;
     /** C0 (D40): sign-in through the Automapal cloud. Off until the release pins the cloud's root key; test login runs it in process. */
     readonly cloudSignIn?: CloudSignIn;
     /** D75/D79: Orcie's own Colima profile, read and resized by GET/PUT /api/system/vm. Unset: no VM screen (features.vm off). */
@@ -168,6 +171,7 @@ export interface RunningServer {
             publicKey: string;
             revoked: boolean;
         } | undefined;
+        registered(instanceId: string): boolean;
         revoke(name: string): void;
         take(name: string): void;
         lastRegister(): Record<string, unknown> | undefined;

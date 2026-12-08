@@ -45,13 +45,8 @@ export function createTestCloud(nowS) {
         },
     };
 }
-/**
- * ORCIE_TEST_LOGIN=1 only: the whole cloud in process, behind the real client (cloud-client.ts) through a fetch stand-in, so
- * the routes run every check with no cloud. Registering is the test route's (it writes the registration the owner's approval at
- * the cloud would give); `authorize` stands in for the user at Google: it makes the one-time code the callback trades for the
- * assertion.
- */
-export function createInProcessCloud(nowS) {
+export const newInProcessCloudKeep = () => ({ instances: new Map(), names: new Map() });
+export function createInProcessCloud(nowS, keep) {
     const cloud = createTestCloud(nowS);
     const codes = new Map();
     const requests = new Map();
@@ -66,8 +61,8 @@ export function createInProcessCloud(nowS) {
         const head = b64u({ alg: "RS256", kid: googleKid, typ: "JWT" }), body = b64u(claims);
         return `${head}.${body}.${sign("RSA-SHA256", Buffer.from(`${head}.${body}`), google.privateKey).toString("base64url")}`;
     };
-    const instances = new Map(); // instance id -> raw public key, once registered
-    const names = new Map(); // by instance id
+    const instances = keep?.instances ?? new Map(); // instance id -> raw public key, once registered
+    const names = keep?.names ?? new Map(); // by instance id
     const nameRequests = new Map();
     const nonces = new Set();
     const state = { holdNames: false, failDelete: false, oldCloud: false };
@@ -143,7 +138,8 @@ export function createInProcessCloud(nowS) {
                     return Response.json({ status: "waiting" }, { status: 202 });
                 requests.delete(m[1]);
                 instances.set("inst_test", r.pk);
-                names.set("inst_test", { name: r.d94.name, revoked: false });
+                // As the real cloud: approving the Connect writes no `names` row. The instance claims the name next (D84 first-name
+                // auto-approve); until then the relay doesn't know it.
                 return Response.json({ instance_id: "inst_test", name: r.d94.name, id_token: r.d94.idToken });
             }
             requests.delete(m[1]);
@@ -172,6 +168,8 @@ export function createInProcessCloud(nowS) {
         };
         // D94: the Connect screen's check, answered as the cloud does (taken, reserved or invalid; this instance's own name is free).
         if (u.pathname === "/api/v1/name-check" && (init?.method ?? "GET") === "GET") {
+            if (keep?.nameCheckDelayMs)
+                await new Promise((r) => setTimeout(r, keep.nameCheckDelayMs));
             const name = u.searchParams.get("name") ?? "", key = u.searchParams.get("key") ?? "";
             const c = checkName(name);
             if (c !== "ok")
@@ -260,6 +258,8 @@ export function createInProcessCloud(nowS) {
                         return { instanceId: id, publicKey: instances.get(id), revoked: v.revoked };
                 return undefined;
             },
+            /** Whether the cloud still holds this instance's registration (a delete it took removes it). */
+            registered(instanceId) { return instances.has(instanceId); },
             revoke(name) { for (const v of names.values())
                 if (v.name === name)
                     v.revoked = true; },

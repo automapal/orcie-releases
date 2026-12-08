@@ -15,7 +15,7 @@ export function openSqliteNotices(dataDir, workspaceId) {
   `);
     const view = (r) => {
         const p = JSON.parse(r.payload);
-        return { id: Number(r.id), type: "access.unusual_device", action: p["action"], ...(typeof p["room"] === "string" ? { room: p["room"] } : {}), ...(typeof p["roomId"] === "string" ? { roomId: p["roomId"] } : {}), ...(typeof p["person"] === "string" ? { person: p["person"] } : {}), device: String(p["device"] ?? ""), ...(typeof p["deviceId"] === "string" ? { deviceId: p["deviceId"] } : {}), createdAt: r.created };
+        return { id: Number(r.id), type: "access.unusual_device", action: p["action"], ...(typeof p["room"] === "string" ? { room: p["room"] } : {}), ...(typeof p["roomId"] === "string" ? { roomId: p["roomId"] } : {}), ...(typeof p["person"] === "string" ? { person: p["person"] } : {}), ...(typeof p["name"] === "string" ? { name: p["name"] } : {}), device: String(p["device"] ?? ""), ...(typeof p["deviceId"] === "string" ? { deviceId: p["deviceId"] } : {}), createdAt: r.created };
     };
     return {
         add(n, at) {
