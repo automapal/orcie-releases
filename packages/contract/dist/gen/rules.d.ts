@@ -498,6 +498,9 @@ export declare const RULES: {
         readonly vm: {
             readonly kind: "bool";
         };
+        readonly invites: {
+            readonly kind: "bool";
+        };
     };
     readonly "orcie.v1.TooManyAttempts": {
         readonly error: {

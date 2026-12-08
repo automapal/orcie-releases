@@ -554,6 +554,9 @@ export const RULES = {
         },
         "vm": {
             "kind": "bool"
+        },
+        "invites": {
+            "kind": "bool"
         }
     },
     "orcie.v1.TooManyAttempts": {

@@ -184,6 +184,13 @@ export type SessionFeatures = Message<"orcie.v1.SessionFeatures"> & {
      * @generated from field: bool vm = 5;
      */
     vm: boolean;
+    /**
+     * D98: Orcie-to-Orcie invites by name (GET /api/peers/invites and the rest). On for the owner once the pairing record is wired;
+     * off, those routes answer 501/503 and the page never calls them, so it shows no invite section, card or bell count.
+     *
+     * @generated from field: bool invites = 6;
+     */
+    invites: boolean;
 };
 /**
  * Route groups that land after the first release. Each flag turns true in the change that serves it.
@@ -224,6 +231,13 @@ export type SessionFeaturesJson = {
      * @generated from field: bool vm = 5;
      */
     vm?: boolean;
+    /**
+     * D98: Orcie-to-Orcie invites by name (GET /api/peers/invites and the rest). On for the owner once the pairing record is wired;
+     * off, those routes answer 501/503 and the page never calls them, so it shows no invite section, card or bell count.
+     *
+     * @generated from field: bool invites = 6;
+     */
+    invites?: boolean;
 };
 /**
  * Describes the message orcie.v1.SessionFeatures.
