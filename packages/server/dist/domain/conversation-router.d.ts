@@ -89,12 +89,17 @@ export interface Router {
      */
     recover(): void;
     /** Call for every stored message: decides who is woken, applies the loop guard. */
+    /**
+     * `gate` (D88a, a member's message): called once with the number of agent turns the message would start, before any starts. When it
+     * returns false no turn starts at all.
+     */
     onMessage(conversationId: string, m: {
         senderId: string;
         senderRole: "owner" | "member" | "agent" | "system";
         text: string;
         addressable?: readonly string[];
         parentSeq?: number;
+        gate?: (turns: number) => boolean;
     }): void;
     /** An agent posts into a conversation it takes part in (the send tool). */
     /** D63: `attachmentIds` are files the agent shared (share_file), stored for this conversation and not yet attached. */

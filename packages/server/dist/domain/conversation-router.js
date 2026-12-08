@@ -721,6 +721,9 @@ export function createRouter(d) {
             woken = woken.filter((id) => may.has(id));
             asked = new Set([...asked].filter((id) => may.has(id)));
         }
+        // D88a: a member's turns are capped per room, all or nothing; every agent the message would wake counts (in order or not).
+        if (m.gate && woken.length > 0 && !m.gate(woken.length))
+            return;
         const isAsked = (id) => asked.has(id) || (kind === "owner-dm" && m.senderRole === "owner");
         // Sequential rooms (U2): a person's message is answered one agent at a time, in member order. Agent messages wake as usual.
         if (kind === "room" && m.senderRole !== "agent" && woken.length > 1 && d.delivery.replyMode(conversationId) === "sequential") {

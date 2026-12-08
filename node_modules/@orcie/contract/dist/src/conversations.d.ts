@@ -1,4 +1,5 @@
 import type { MirrorInfo, RemoteMemberView, SharedWithView } from "./room-views.js";
+import type { MessageView } from "./events.js";
 export type ConversationKind = "owner-dm" | "room" | "agent-pair";
 export interface ConversationView {
     readonly id: string;
@@ -23,7 +24,10 @@ export interface ConversationView {
         readonly name: string;
         readonly you?: true;
     }[];
-    /** A member's view of a room only: every agent in it by name; `answersYou` is false for one the owner did not grant them. The id is given only when `answersYou` is true. */
+    /**
+     * A member's view of a room only: every agent in it by name and id. D88a: a member who can send is answered by every agent in the
+     * rooms they were given (the per-agent grant no longer limits it), so `answersYou` is true for all of them; for a read-only member it is false.
+     */
     readonly agents?: readonly {
         readonly name: string;
         readonly answersYou: boolean;
@@ -76,6 +80,25 @@ export interface PostMessageBody {
     readonly parentSeq?: number;
     /** Owner only: up to 10 uploads of this same conversation, each attached once (see files.ts); otherwise 400 bad_attachment. */
     readonly attachmentIds?: readonly string[];
+}
+/**
+ * D88a: a member's agent turns per room. Each agent a member's message would wake counts as one turn, all or nothing: a message that
+ * would go over starts no turn at all (it is still stored) and is not counted. The owner is never capped.
+ */
+export declare const MEMBER_ROOM_TURNS: {
+    readonly max: 30;
+    readonly windowMs: number;
+};
+/** The only notice a post may carry, word for word: a member's message was stored but woke no agent because of MEMBER_ROOM_TURNS. */
+export declare const ROOM_LIMIT_NOTICE = "You've reached this room's limit for now. Try again later.";
+/**
+ * 201/200 body of POST /api/conversations/:id/messages. `notice` is set only for the sender of a member message that hit the room
+ * limit; it is never stored or streamed.
+ */
+export interface PostMessageResult {
+    readonly message: MessageView;
+    readonly thread?: ThreadSummary;
+    readonly notice?: typeof ROOM_LIMIT_NOTICE;
 }
 /** Fields a post body may carry. Anything else is a 400. */
 export declare const POST_MESSAGE_FIELDS: readonly string[];
