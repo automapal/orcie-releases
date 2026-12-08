@@ -114,7 +114,7 @@ export interface ServerOptions {
         readonly host: string;
         readonly port: number;
     };
-    /** D98: the Orcie-to-Orcie invite record (orcie-backend-dev). Absent: the list is empty and the other invite routes answer 503 `invites_unavailable`. */
+    /** D98: the Orcie-to-Orcie invite record (orcie-backend-dev). Absent: GET answers 501 and the other invite routes 503, both `invites_unavailable`. */
     readonly pairing?: PairingStore;
     /** The name this instance shows to paired instances. Defaults to "Orcie". */
     readonly instanceName?: string;

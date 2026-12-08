@@ -3268,9 +3268,10 @@ export async function startServer(opts) {
                 case "POST /api/peers/invites/:id/decline":
                 case "DELETE /api/peers/invites/:id": {
                     const pairing = opts.pairing;
+                    // No record wired: GET answers 501 so the page hides the section (frontend-dev); the writes answer 503.
                     if (!pairing) {
                         req.resume();
-                        return key === "GET /api/peers/invites" ? send(res, 200, { invites: [] }) : send(res, 503, { error: "invites_unavailable", code: "invites_unavailable" });
+                        return send(res, key === "GET /api/peers/invites" ? 501 : 503, { error: "invites_unavailable", code: "invites_unavailable" });
                     }
                     const refuse = (e) => { const r = inviteRefusal(e); return send(res, r.status, { error: r.code, code: r.code }); };
                     const ended = () => send(res, 404, { error: "invite_ended", code: "invite_ended" });
@@ -3297,10 +3298,15 @@ export async function startServer(opts) {
                         return send(res, 400, { error: "bad_body", code: "bad_body" });
                     try {
                         if (key === "POST /api/peers/invites/:id/accept") {
+                            // No await between this read and the accept call: the record moves the invite to `confirming` before its first await,
+                            // so of two concurrent presses only the first reads `code` (one pairing_approved row; the route test fires two at once).
+                            const was = pairing.list().find((x) => x.id === id && x.direction === "in")?.state;
                             const v = await pairing.accept(id);
                             if (!v)
                                 return ended();
-                            recordSensitive(session, "pairing_approved", { name: v.name }); // who pressed Accept, from which device
+                            // Who pressed Accept, from which device: once, on the move out of `code` (a second press while confirming is not a new approval).
+                            if (was === "code")
+                                recordSensitive(session, "pairing_approved", { name: v.name });
                             return send(res, 200, { invite: ownerInviteView(v, clock.now()) });
                         }
                         const ok = key === "DELETE /api/peers/invites/:id" ? await pairing.cancel(id) : await pairing.decline(id);
