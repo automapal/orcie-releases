@@ -69,5 +69,19 @@ export interface RoomGuest {
     leave(conversationId: string): GuestResult;
     /** A cut pairing ends every mirror of it, with no frame needed. */
     peerCut(peerId: string): void;
+    /**
+     * C4 guest turns: one of our agents posted in a mirror. If the host woke it there, the text goes back as a room.reply answering the
+     * host message that woke it last. False (nothing sent) for anything else: not a mirror, an ended one, an agent not added or never
+     * woken there, or the host can't be reached.
+     */
+    agentPosted(conversationId: string, agentId: string, text: string): boolean;
+    /**
+     * The router's turn in a mirror starts and ends. A host wake allows the answers of the turns that start after it, until one of them
+     * ends; a wake that arrived during that turn stays for the next one (QA on dea83fdb: no stale wake lets a later turn answer).
+     */
+    turnStarted(conversationId: string, agentId: string): void;
+    turnEnded(conversationId: string, agentId: string): void;
+    /** Every agent the owner added to this mirror while it is active ([] otherwise): the agents a guest turn can run for. */
+    activeAgents(conversationId: string): readonly string[];
 }
 export declare function createRoomGuest(d: RoomGuestDeps): RoomGuest;

@@ -24,6 +24,11 @@ export function createRoomGuest(d) {
         turns.set(peerId, list);
         return true;
     };
+    // The host message that last woke each agent in each mirror (conversation, agent -> its roomSeq), so a reply says what it answers.
+    const wokenBy = new Map();
+    const startedAt = new Map(); // the wake generation each running turn started under
+    let gen = 0;
+    const wkey = (conversationId, agentId) => `${conversationId}\u0000${agentId}`;
     const active = (conversationId) => {
         const m = d.store.byConversation(conversationId);
         return m && m.state === "active" ? m : undefined;
@@ -57,6 +62,8 @@ export function createRoomGuest(d) {
                     return;
                 if (!turnOk(f.peerId, f.wake.length))
                     return refuse(f.peerId, "room.msg", "rate");
+                for (const a of new Set(f.wake))
+                    wokenBy.set(wkey(m.conversationId, a), { roomSeq: f.roomSeq, gen: ++gen, ...(f.parentSeq !== undefined ? { parentSeq: f.parentSeq } : {}) });
                 d.turn({ conversationId: m.conversationId, peerId: f.peerId, roomId: f.roomId, agentIds: [...new Set(f.wake)], text: f.text, hostOrg: m.hostOrg, roomSeq: f.roomSeq, ...(f.parentSeq !== undefined ? { parentSeq: f.parentSeq } : {}) });
             },
             ended(f) {
@@ -77,6 +84,36 @@ export function createRoomGuest(d) {
             },
         },
         isMirror: (roomId, peerId) => d.store.byRoom(peerId, roomId) !== undefined,
+        turnStarted(conversationId, agentId) {
+            const k = wkey(conversationId, agentId);
+            const w = wokenBy.get(k);
+            if (w)
+                startedAt.set(k, w.gen);
+            else
+                startedAt.delete(k);
+        },
+        turnEnded(conversationId, agentId) {
+            const k = wkey(conversationId, agentId);
+            const g = startedAt.get(k);
+            startedAt.delete(k);
+            const w = wokenBy.get(k);
+            if (w && g !== undefined && w.gen <= g)
+                wokenBy.delete(k); // used up; a newer wake (gen > g) waits for its own turn
+        },
+        activeAgents: (conversationId) => (active(conversationId) ? d.store.agents(conversationId) : []),
+        agentPosted(conversationId, agentId, text) {
+            const m = active(conversationId);
+            if (!m || !d.store.hasAgent(conversationId, agentId))
+                return false;
+            const k = wkey(conversationId, agentId);
+            const w = wokenBy.get(k);
+            if (!w || !startedAt.has(k))
+                return false; // only an answer to the host, from a turn its wake started: nothing else of ours leaves a mirror
+            const body = { roomId: m.roomId, agentId, text: text.slice(0, ROOM_LIMITS.textMax), inReplyTo: w.roomSeq, ...(w.parentSeq !== undefined ? { parentSeq: w.parentSeq } : {}) };
+            const ok = d.send(m.peerId, "room.reply", body);
+            d.audit(ok ? "room.reply_sent" : "room.reply_unsent", `mirror ${conversationId}: agent ${agentId} answered room message ${w.roomSeq}${ok ? "" : " (host unreachable)"}`);
+            return ok;
+        },
         view(conversationId) {
             const m = d.store.byConversation(conversationId);
             if (!m)

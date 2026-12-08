@@ -451,6 +451,8 @@ export async function startServer(opts) {
                 senderOrg: cleanPeerName(sender.org).slice(0, 60), senderPeer: peerId, text, tainted: true });
         },
         notice: (conversationId, text) => roomLine(conversationId, text),
+        // C4 guest turns: the host named these of our agents; each runs the mirror's turn (no tools, tainted, guestHook below).
+        turn: (r) => router.wakeIn(r.conversationId, r.agentIds),
     });
     /** C4: the owner's view of a room gains its shares (host) or its mirror (guest); members never get either. */
     const withC4 = (c) => {
@@ -978,7 +980,16 @@ export async function startServer(opts) {
         isMirror: (c) => roomGuest.view(c) !== undefined, trusted: (c) => delivery.trusted(c), peerLabel: (id) => peerStore.peer(id)?.name,
     });
     const restrictedFor = (cid, aid) => opts.restricted?.(cid, aid) ?? guestHook(cid, aid); // the one hook the router is given
-    const router = createRouter({ review, restricted: restrictedFor, codeHost: (ctx, host) => codeHost.credential(ctx, host), roster: (cid) => rosterOf(cid), imageData, egress, store, delivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? async (agentId) => {
+    // C4: in a mirror the router's members are the agents the owner added there (while it is active), and only the host wakes them.
+    const routerDelivery = Object.assign(Object.create(delivery), {
+        members: (c) => (mirrors.byConversation(c) ? roomGuest.activeAgents(c).flatMap((id) => { const a = store.agents().find((x) => x.id === id); return a ? [{ id: a.id, name: a.name }] : []; }) : delivery.members(c)),
+    });
+    const router = createRouter({ review, restricted: restrictedFor, wakesFromPeerOnly: (c) => mirrors.byConversation(c) !== undefined,
+        // A mirror turn's start and end, for which answers a host wake allows. The end is queued behind the turn's own reply sends (also microtasks).
+        turnStarted: (a, c) => { if (mirrors.byConversation(c))
+            roomGuest.turnStarted(c, a); },
+        turnEnded: (a, c) => { if (mirrors.byConversation(c))
+            queueMicrotask(() => roomGuest.turnEnded(c, a)); }, codeHost: (ctx, host) => codeHost.credential(ctx, host), roster: (cid) => rosterOf(cid), imageData, egress, store, delivery: routerDelivery, memory, sessions: sessionStore, providers, clock, containers: opts.containers, toolsFor, audit, browserAvailable, browserLease: opts.containers ? async (agentId) => {
             if (opts.containers.hasBrowser?.(agentId) === false)
                 return { ok: false, release: () => undefined };
             const l = await sidecars.lease(agentId);
@@ -4545,6 +4556,15 @@ export async function startServer(opts) {
         const m = ev.type === "message" ? ev.message : undefined;
         if (!m || m.senderRole === "system")
             return;
+        // C4 guest turns: our agent's post in a mirror goes back to the host as its room.reply (the host's own lines here are senderId "remote").
+        // Deferred: this event fires inside the append's transaction, and sending audits through another connection.
+        if (mirrors.byConversation(m.conversationId)) {
+            if (m.senderRole === "agent") {
+                const x = m;
+                queueMicrotask(() => roomGuest.agentPosted(x.conversationId, x.senderId, x.text));
+            }
+            return;
+        }
         const c = store.conversation(m.conversationId);
         if (!c || c.kind !== "room")
             return;

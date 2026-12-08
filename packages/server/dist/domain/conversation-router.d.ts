@@ -51,6 +51,14 @@ export interface RouterDeps {
      * the batch is then treated as handled, so it is not retried. `tainted`: the turn is tainted whatever was delivered (a guest's
      * turns), so what it posts is stored tainted.
      */
+    /**
+     * C4 guest mirror: a conversation whose turns are started only by the other Orcie (`wakeIn`, from a room.msg's `wake`). A message
+     * stored there, including our own agents' replies, wakes nobody here, so two guest agents can't start a local chain.
+     */
+    wakesFromPeerOnly?: ((conversationId: string) => boolean) | undefined;
+    /** C4 guest mirror: a turn there starts and ends (the room link lets one host wake allow only the answers of the turn it started). */
+    turnStarted?: ((agentId: string, conversationId: string) => void) | undefined;
+    turnEnded?: ((agentId: string, conversationId: string) => void) | undefined;
     restricted?: ((conversationId: string, agentId: string) => {
         readonly tools: readonly string[];
         readonly tainted?: boolean;
@@ -141,6 +149,11 @@ export interface Router {
     pauseAgent(agentId: string): number;
     /** Wakes the agent once in each conversation with unseen messages (resume, a raised limit, a new day). */
     wakeAgent(agentId: string): void;
+    /**
+     * C4 guest turns: the host named these agents in a room.msg. Each one that is a member of the conversation is woken there as asked;
+     * the turn is whatever `restricted` makes it (a mirror's: no tools, tainted). Others are ignored.
+     */
+    wakeIn(conversationId: string, agentIds: readonly string[]): void;
     /** Wakes agents a limit stopped once the limit no longer applies (a new UTC day). Call on a timer. */
     tick(): void;
     /** Idle wake: the agent asked (still_working) to be woken in `minutes`; the caller has checked the turn is clean and in the owner DM. */
