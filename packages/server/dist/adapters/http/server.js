@@ -450,7 +450,14 @@ export async function startServer(opts) {
             store.append({ conversationId, senderId: "remote", senderName: cleanPeerName(sender.displayName).slice(0, 60), senderRole: sender.kind === "agent" ? "agent" : "member",
                 senderOrg: cleanPeerName(sender.org).slice(0, 60), senderPeer: peerId, text, tainted: true });
         },
-        notice: (conversationId, text) => roomLine(conversationId, text),
+        // The notice names the host's org (and, for step 33, an org of the host's choosing): stored tainted, like any peer text.
+        notice: (conversationId, text) => roomLine(conversationId, text, true),
+        selfOrg: () => roomLabel(opts.instanceName ?? "Orcie", "Orcie"),
+        notifyOrgAdded: ({ conversationId, roomId, roomName, hostOrg, newOrg }) => {
+            const r = requests.ask("platform", conversationId, { kind: "fyi", title: `${hostOrg} shared this room with ${newOrg}`, urgency: "normal", conversationId, detail: { kind: "room_org_added", roomId, roomName, hostOrg, newOrg, createdAt: clock.now().toISOString(), state: "open" } }, true, clock.now());
+            if ("request" in r && r.request)
+                publishRequest(r.request);
+        },
         // C4 guest turns: the host named these of our agents; each runs the mirror's turn (no tools, tainted, guestHook below).
         turn: (r) => router.wakeIn(r.conversationId, r.agentIds),
     });
@@ -4540,9 +4547,27 @@ export async function startServer(opts) {
             }, left: (l) => {
                 audit.record({ kind: "room.agent_left", detail: `pairing ${l.peerId}: an agent left a shared room` }, clock.now());
                 roomLine(l.roomId, `${l.name} (${l.org}) left the room.`, true);
-            }, reply: () => { } },
-        guest: { invited: (r) => guestTap.invited(r), msg: (r) => guestTap.msg(r), ended: (r) => guestTap.ended(r) },
+            }, reply: (r) => {
+                // A remote agent's answer shows in the room as a peer line: stored tainted with the org and pairing from the pairing record
+                // (never from the frame), by `store.append` only. It never goes through the router, so it wakes nobody (no loop between Orcies).
+                const name = netRooms.member(r.roomId, r.peerId, r.agentRef)?.name ?? "Remote agent";
+                const base = { conversationId: r.roomId, senderId: "remote", senderName: cleanPeerName(name).slice(0, 60), senderRole: "agent",
+                    senderOrg: cleanPeerName(r.org).slice(0, 60), senderPeer: r.peerId, text: r.text, tainted: true };
+                // The forwarder below sees this append synchronously: it is from this pairing, so it never goes back to it (no ping-pong), and
+                // it goes on to any other pairing in the room waking nobody there (a remote reply never starts a turn anywhere).
+                appendingFromPeer = r.peerId;
+                try {
+                    const res = store.append({ ...base, ...(r.parentSeq !== undefined ? { parentSeq: r.parentSeq } : {}) });
+                    if (res.status === "no-parent")
+                        store.append(base);
+                }
+                finally {
+                    appendingFromPeer = undefined;
+                }
+            } },
+        guest: { invited: (r) => guestTap.invited(r), msg: (r) => guestTap.msg(r), ended: (r) => guestTap.ended(r), orgs: (r) => guestTap.orgs(r) },
     });
+    let appendingFromPeer; // C4: set only while the host's reply hook stores a pairing's room.reply
     const offRoomEvents = store.onEvent((_id, json) => {
         // A message in a room shared with other Orcies goes to each of them. System notices stay here; a message sent from a tainted turn goes as it is
         // (the other side treats every host text as untrusted).
@@ -4568,9 +4593,12 @@ export async function startServer(opts) {
         const c = store.conversation(m.conversationId);
         if (!c || c.kind !== "room")
             return;
+        const fromPeer = appendingFromPeer;
         for (const peerId of netRooms.sharedWith(m.conversationId, clock.now())) {
-            const wake = netRooms.members(m.conversationId).filter((x) => x.peerId === peerId).map((x) => x.agentRef);
-            roomLink.sendMsg(peerId, { roomId: m.conversationId, roomSeq: m.seq, sender: { org: selfOrg, displayName: m.senderName, kind: m.senderRole === "agent" ? "agent" : "person" }, text: m.text, wake, ...(m.parentSeq !== undefined ? { parentSeq: m.parentSeq } : {}) });
+            if (peerId === fromPeer)
+                continue; // never echoed back to the Orcie that sent it
+            const wake = fromPeer !== undefined ? [] : netRooms.members(m.conversationId).filter((x) => x.peerId === peerId).map((x) => x.agentRef);
+            roomLink.sendMsg(peerId, { roomId: m.conversationId, roomSeq: m.seq, sender: { org: fromPeer !== undefined && m.senderOrg ? m.senderOrg : selfOrg, displayName: m.senderName, kind: m.senderRole === "agent" ? "agent" : "person" }, text: m.text, wake, ...(m.parentSeq !== undefined ? { parentSeq: m.parentSeq } : {}) });
         }
     });
     try {
@@ -4590,7 +4618,7 @@ export async function startServer(opts) {
                 share: (roomId, peerId, ttlMs = 365 * 86_400_000) => netRooms.addInvite({ roomId, peerId, agentRef: ORG_REF, delivery: "all", createdAt: clock.now().toISOString(), expiresAt: new Date(clock.now().getTime() + ttlMs).toISOString() }),
                 shareExpiry: (roomId, peerId) => netRooms.invite(roomId, peerId, ORG_REF, clock.now())?.expiresAt,
                 members: (roomId) => netRooms.members(roomId).map((m) => ({ peerId: m.peerId, agentRef: m.agentRef, name: m.name })),
-                link: () => roomLink, guest: guestTap, restricted: (cid, aid) => router.restrictedFor(cid, aid)
+                link: () => roomLink, tainting: (c, a) => review.tainting(c, a), guest: guestTap, restricted: (cid, aid) => router.restrictedFor(cid, aid)
             } } : {}),
         ...(opts.testLogin ? { peersForTest: { reconnectNow: () => peers.reconnectNow(), dropSessions: async () => peers.dropSessions(), openGate: async () => peers.openGateForTest(), markCutInStore: (id) => { peerStore.update(id, { state: "cut" }); } } } : {}),
         get peers() { return peers; },

@@ -29,6 +29,9 @@ export interface MirrorStore {
     hostRemoved(conversationId: string, agentId: string): boolean;
     hasAgent(conversationId: string, agentId: string): boolean;
     count(peerId: string): number;
+    /** The other orgs the host says are in the room (replaced by each `room.orgs`). */
+    orgs(conversationId: string): string[];
+    setOrgs(conversationId: string, orgs: readonly string[]): void;
 }
 export declare function openSqliteMirrors(dataDir: string, workspaceId: string): MirrorStore & {
     close(): void;

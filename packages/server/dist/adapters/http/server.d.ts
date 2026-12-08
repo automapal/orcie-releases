@@ -149,11 +149,16 @@ export interface RunningServer {
         }>;
         link(): RoomLink;
         restricted(conversationId: string, agentId: string): ReturnType<NonNullable<Parameters<typeof createRouter>[0]["restricted"]>>;
+        tainting(conversationId: string, agentId: string): {
+            tainted: boolean;
+            orgs: string[];
+        };
         guest: {
             isMirror(roomId: string, peerId: string): boolean;
             invited(r: any): void | Promise<void>;
             msg(r: any): void | Promise<void>;
             ended(r: any): void | Promise<void>;
+            orgs(r: any): void | Promise<void>;
         };
     };
     readonly peersForTest?: {

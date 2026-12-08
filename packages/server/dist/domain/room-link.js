@@ -51,6 +51,14 @@ export function createRoomLink(d) {
             return refuse(ctx, "room.invite", "already_known");
         await d.guest.invited({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, roomName: f.roomName, orgs: f.orgs });
     });
+    d.peers.register("room.orgs", async (ctx) => {
+        const got = take(ctx, "room.orgs");
+        if (!got)
+            return;
+        if (!d.isMirror(got.frame.roomId, ctx.peerId))
+            return refuse(ctx, "room.orgs", "not_a_mirror");
+        await d.guest.orgs({ peerId: ctx.peerId, org: got.org, roomId: got.frame.roomId, orgs: got.frame.orgs });
+    });
     d.peers.register("room.msg", async (ctx) => {
         const got = take(ctx, "room.msg");
         if (!got)
@@ -65,6 +73,7 @@ export function createRoomLink(d) {
     });
     return {
         receiver,
+        sendOrgs: (peerId, r) => send(peerId, "room.orgs", { roomId: r.roomId, orgs: [...r.orgs] }),
         sendInvite: (peerId, r) => send(peerId, "room.invite", { roomId: r.roomId, roomName: r.roomName, orgs: [...r.orgs] }),
         sendAgents: (peerId, roomId, r) => send(peerId, "room.agents", { roomId, ...(r.add ? { add: [...r.add] } : {}), ...(r.remove ? { remove: [...r.remove] } : {}) }),
         sendLeave: (peerId, roomId, agentId) => send(peerId, "room.leave", { roomId, ...(agentId !== undefined ? { agentId } : {}) }),

@@ -44,6 +44,16 @@ export interface RoomGuestDeps {
         roomSeq: number;
         parentSeq?: number;
     }): void;
+    /** Step 33: the Needs-you notice that the host shared the room with one more org (Leave is on the mirror). */
+    notifyOrgAdded(r: {
+        conversationId: string;
+        roomId: string;
+        roomName: string;
+        hostOrg: string;
+        newOrg: string;
+    }): void;
+    /** This Orcie's own org name, never listed as "added". */
+    selfOrg(): string;
     /** A system line in the mirror ("<agent> was removed by <org>", "Removed by <org>", "Pairing cut"). */
     notice(conversationId: string, text: string): void;
     send(peerId: string, type: string, body: Record<string, unknown>): boolean;

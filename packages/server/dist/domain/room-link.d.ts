@@ -30,6 +30,13 @@ export interface GuestHooks {
         roomId: string;
         agentId?: string;
     }): void | Promise<void>;
+    /** The host shared the room with one more Orcie (step 33): the full list of the other orgs in it, in the host's words. */
+    orgs(r: {
+        peerId: string;
+        org: string;
+        roomId: string;
+        orgs: readonly string[];
+    }): void | Promise<void>;
 }
 export interface RoomLinkDeps {
     peers: Pick<PeerLink, "register" | "sendFrame">;
@@ -47,6 +54,10 @@ export interface RoomLinkDeps {
 }
 export interface RoomLink {
     readonly receiver: RoomReceiver;
+    sendOrgs(peerId: string, r: {
+        roomId: string;
+        orgs: readonly string[];
+    }): boolean;
     sendInvite(peerId: string, r: {
         roomId: string;
         roomName: string;

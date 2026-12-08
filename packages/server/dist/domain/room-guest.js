@@ -46,6 +46,7 @@ export function createRoomGuest(d) {
                 const m = d.store.create({ conversationId, peerId: f.peerId, roomId: f.roomId, roomName, hostOrg: f.org, createdAt: d.now().toISOString() });
                 if (!m)
                     return refuse(f.peerId, "room.invite", "exists");
+                d.store.setOrgs(conversationId, f.orgs);
                 d.audit("room.shared_with_us", `pairing ${f.peerId} shared a room; mirror ${conversationId}`);
                 d.notify({ conversationId, hostOrg: f.org, roomName });
             },
@@ -65,6 +66,20 @@ export function createRoomGuest(d) {
                 for (const a of new Set(f.wake))
                     wokenBy.set(wkey(m.conversationId, a), { roomSeq: f.roomSeq, gen: ++gen, ...(f.parentSeq !== undefined ? { parentSeq: f.parentSeq } : {}) });
                 d.turn({ conversationId: m.conversationId, peerId: f.peerId, roomId: f.roomId, agentIds: [...new Set(f.wake)], text: f.text, hostOrg: m.hostOrg, roomSeq: f.roomSeq, ...(f.parentSeq !== undefined ? { parentSeq: f.parentSeq } : {}) });
+            },
+            orgs(f) {
+                const m = d.store.byRoom(f.peerId, f.roomId);
+                if (!m || m.state !== "active")
+                    return refuse(f.peerId, "room.orgs", "no_mirror");
+                const known = new Set(d.store.orgs(m.conversationId).map((o) => o.toLowerCase()));
+                const mine = d.selfOrg().toLowerCase();
+                const added = f.orgs.map((o) => cleanPeerName(o)).filter((o) => o && !known.has(o.toLowerCase()) && o.toLowerCase() !== mine);
+                d.store.setOrgs(m.conversationId, f.orgs);
+                // The text names an org of the host's choosing, so the line is stored tainted like any other peer text.
+                for (const org of added) {
+                    d.notice(m.conversationId, `${m.hostOrg} shared this room with ${org}, including earlier messages.`);
+                    d.notifyOrgAdded({ conversationId: m.conversationId, roomId: m.roomId, roomName: m.roomName, hostOrg: m.hostOrg, newOrg: org });
+                }
             },
             ended(f) {
                 const m = d.store.byRoom(f.peerId, f.roomId);
