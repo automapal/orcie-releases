@@ -7,6 +7,7 @@ import { type InProcessCloudKeep } from "../test-cloud.js";
 import { type PeerLink } from "../peer-link.js";
 import { type RoomLink } from "../../domain/room-link.js";
 import { type GoogleKeys } from "../google-keys.js";
+import { type LocalCloud } from "../local-cloud.js";
 import { type HireCaps } from "../../domain/hiring.js";
 import { createRouter } from "../../domain/conversation-router.js";
 import type { AgentContainers } from "../../domain/agent-containers.js";
@@ -91,6 +92,12 @@ export interface ServerOptions {
     readonly testCloudKeep?: InProcessCloudKeep;
     /** C0 (D40): sign-in through the Automapal cloud. Off until the release pins the cloud's root key; test login runs it in process. */
     readonly cloudSignIn?: CloudSignIn;
+    /**
+     * D101 gate e2e only (ORCIE_TEST_LOCAL_CLOUD, test login only): a real `packages/cloud` and relay run by the test on loopback, in
+     * place of the in-process stand-in, so two instances share one cloud. `root` is that cloud's root key, `googleCerts` the test
+     * Google's key list. start-up refuses it without test login.
+     */
+    readonly localCloud?: LocalCloud;
     /** D75/D79: Orcie's own Colima profile, read and resized by GET/PUT /api/system/vm. Unset: no VM screen (features.vm off). */
     readonly vm?: VmEngine;
     /** Providers by id. Defaults to the fake provider only. */
@@ -221,8 +228,8 @@ export declare const C1_FRESH_RETRY_MS = 10000;
  *  passes: the cloud client checks key lists against the root pinned in this release (the test cloud's own root only with test
  *  login; a test may inject a whole client), signs with the instance's peer key from its data folder, and the tunnel goes to
  *  RELAY_URL (none with test login unless a test passes its own relay). */
-export declare function cloudWiring(o: Pick<ServerOptions, "testLogin" | "relay" | "cloudSignIn">): {
-    root: "pinned" | "test" | "injected";
+export declare function cloudWiring(o: Pick<ServerOptions, "testLogin" | "relay" | "cloudSignIn" | "localCloud">): {
+    root: "pinned" | "test" | "local" | "injected";
     relay?: NonNullable<ServerOptions["relay"]>;
     peerKey: "data_dir";
 };

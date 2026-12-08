@@ -56,6 +56,7 @@ import { checkLimitsBody, effectiveLimits, nextReset, overLimit, utcDay } from "
 import { codeHostSudoScopeOk } from "@orcie/contract";
 import { safeReturn } from "../../domain/return-path.js";
 import { openGoogleKeys } from "../google-keys.js";
+import { localCloudCerts } from "../local-cloud.js";
 import { GOOGLE_CLIENT_ID } from "../../domain/google-idtoken.js";
 import { CLAUDE_TOKEN_BODY_MAX, CLAUDE_TOKEN_HINT, PROVIDERS, defaultModel, checkName, NAME_DOMAIN, PEER_RELAY_AUTH_HEADER, PEER_RELAY_PATH } from "@orcie/contract";
 /** C1: the owner's words for the cloud's name refusals. */
@@ -191,8 +192,11 @@ const TEST_CONTROLS = [
  *  login; a test may inject a whole client), signs with the instance's peer key from its data folder, and the tunnel goes to
  *  RELAY_URL (none with test login unless a test passes its own relay). */
 export function cloudWiring(o) {
-    const root = o.cloudSignIn ? "injected" : o.testLogin ? "test" : "pinned";
-    const relay = o.relay ?? (o.testLogin ? undefined : { url: RELAY_URL });
+    if (o.localCloud && !o.testLogin)
+        throw new Error("refusing to start: a local test cloud needs test login");
+    const root = o.cloudSignIn ? "injected" : o.localCloud ? "local" : o.testLogin ? "test" : "pinned";
+    // D101 gate e2e: a local test cloud brings its own relay, under the pinned tunnel host name.
+    const relay = o.relay ?? (o.localCloud ? { url: o.localCloud.relay, tunnelHost: new URL(RELAY_URL).host } : o.testLogin ? undefined : { url: RELAY_URL });
     return { root, ...(relay ? { relay } : {}), peerKey: "data_dir" };
 }
 export async function startServer(opts) {
@@ -538,14 +542,15 @@ export async function startServer(opts) {
     // assertion comes back server to server; otherwise the owner's own client as before. Test login: the cloud in process.
     const cloudStore = openSqliteCloud(opts.dataDir);
     const wiring = cloudWiring(opts);
+    const localCloud = wiring.root === "local" ? opts.localCloud : undefined;
     const testCloud = wiring.root === "test" ? createInProcessCloud(() => Math.floor(clock.now().getTime() / 1000), opts.testCloudKeep) : undefined;
     // Otherwise the real cloud, checked against the root key pinned in this release (never fetched, no override).
     const peerId = loadPeerIdentity(opts.dataDir);
     const cloud = opts.cloudSignIn ?? (() => {
         const id = peerId;
         return createCloudSignIn({
-            store: cloudStore, root: testCloud ? testCloud.cloud.rootPublic : pinnedCloudRoot(), instanceKey: createPrivateKey(id.keyPem), instancePublic: id.publicKey,
-            nowS: () => Math.floor(clock.now().getTime() / 1000), nowMs: () => clock.now().getTime(), ...(testCloud ? { fetch: testCloud.fetch, base: testCloud.base } : {}),
+            store: cloudStore, root: testCloud ? testCloud.cloud.rootPublic : localCloud ? localCloud.root : pinnedCloudRoot(), instanceKey: createPrivateKey(id.keyPem), instancePublic: id.publicKey,
+            nowS: () => Math.floor(clock.now().getTime() / 1000), nowMs: () => clock.now().getTime(), ...(testCloud ? { fetch: testCloud.fetch, base: testCloud.base } : localCloud ? { base: localCloud.base } : {}),
             onKeyListRefused: (why) => audit.record({ kind: "cloud.keys_refused", detail: why }, clock.now()),
         });
     })();
@@ -638,7 +643,7 @@ export async function startServer(opts) {
             f.polling = false;
         }
     };
-    const googleKeys = opts.googleKeys ?? testCloud?.googleKeys ?? openGoogleKeys();
+    const googleKeys = opts.googleKeys ?? testCloud?.googleKeys ?? (localCloud ? openGoogleKeys({ fetch: localCloudCerts(localCloud) }) : openGoogleKeys());
     const cloudRefresh = setInterval(() => { if (cloud?.instanceId())
         void cloud.refreshKeys().catch(() => undefined); }, 5 * 60_000);
     cloudRefresh.unref();
