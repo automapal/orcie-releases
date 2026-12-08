@@ -159,6 +159,12 @@ export type StreamEvent =
     readonly type: "access";
     readonly waiting: number;
 })
+/** D98: an Orcie-to-Orcie invite was added or changed state (GET /api/peers/invites is the list). `waiting` = incoming invites showing
+ *  their code, waiting for the owner's Accept or Decline. Owner only. */
+ | (Base & {
+    readonly type: "invites";
+    readonly waiting: number;
+})
 /** D94: a security notice (GET /api/notices) was added or dismissed; `open` = how many are open. Owner only. */
  | (Base & {
     readonly type: "notices";

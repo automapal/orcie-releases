@@ -6,3 +6,11 @@ export class ProviderTurnError extends Error {
         this.code = code;
     }
 }
+export class InviteError extends Error {
+    code;
+    constructor(code) {
+        super(code);
+        this.code = code;
+        this.name = "InviteError";
+    }
+}

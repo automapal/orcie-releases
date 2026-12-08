@@ -11,7 +11,7 @@ import { type HireCaps } from "../../domain/hiring.js";
 import { createRouter } from "../../domain/conversation-router.js";
 import type { AgentContainers } from "../../domain/agent-containers.js";
 import type { VmEngine } from "../colima-vm.js";
-import type { AiProvider, Clock, CredentialStore, ProviderRegistry, Store } from "../../ports.js";
+import type { AiProvider, Clock, CredentialStore, PairingStore, ProviderRegistry, Store } from "../../ports.js";
 /** One provider's web sign-in (P1): save a key (checked with the provider first), delete it, and the stored kind. */
 export interface ProviderKeys {
     /** D49: the device-code sign-ins (OpenAI, ChatGPT account), made once by the server with its audit. */
@@ -114,6 +114,8 @@ export interface ServerOptions {
         readonly host: string;
         readonly port: number;
     };
+    /** D98: the Orcie-to-Orcie invite record (orcie-backend-dev). Absent: the list is empty and the other invite routes answer 503 `invites_unavailable`. */
+    readonly pairing?: PairingStore;
     /** The name this instance shows to paired instances. Defaults to "Orcie". */
     readonly instanceName?: string;
     /** Background dialing and pings for peer links (default on). */
