@@ -98,6 +98,12 @@ export interface Images {
 export declare const imagesFor: (buildId: string | undefined) => Images;
 /** D48: a short id for this install's Docker objects, from its data folder's real path. */
 export declare function namespaceFor(dataDir: string): string;
+/**
+ * One spelling of a path whether or not it exists yet: the real path of its nearest existing folder, plus the rest as given.
+ * Without it a folder not made yet hashed as typed and the same folder later as its real path; on macOS the temp and home
+ * folders sit behind symlinks (/var -> /private/var), so `setup` and a later read got two namespaces for one data folder.
+ */
+export declare function canonicalPath(p: string): string;
 /** The label every image setup builds carries: the build it came from. `up` and the server refuse an image from another build. */
 export { IMAGE_BUILD_LABEL } from "../domain/agent-containers.js";
 /** The build label of a local image, or undefined (no such image, no label, Docker unreachable). */

@@ -7,30 +7,35 @@ export function openFileCredentials(dataDir, workspaceId) {
         throw new Error("invalid workspace id");
     const root = join(dataDir, "credentials", workspaceId);
     const KINDS = new Set(["provider", "connector", "agent", "signin"]);
-    const dirFor = (kind) => {
+    const pathOf = (kind) => {
         if (!KINDS.has(kind))
             throw new Error("invalid credential kind");
-        const d = join(root, kind);
+        return join(root, kind);
+    };
+    /** Only a write makes the folders (and sets their mode). Reads never create anything: `orcie status` and `orcie up` read here,
+     * and a folder made by a `sudo` run would be root-owned, so the server could no longer save a sign-in in it. */
+    const dirFor = (kind) => {
+        const d = pathOf(kind);
         mkdirSync(d, { recursive: true, mode: 0o700 });
         for (const p of [join(dataDir, "credentials"), root, d])
             chmodSync(p, 0o700);
         return d;
     };
-    const fileFor = (kind, name) => {
+    const fileIn = (dir, name) => {
         if (!isValidId(name))
             throw new Error("invalid credential name");
-        return join(dirFor(kind), name);
+        return join(dir, name);
     };
     return {
         put(kind, name, secret) {
-            const f = fileFor(kind, name);
+            const f = fileIn(dirFor(kind), name);
             const tmp = `${f}.tmp`;
             writeFileSync(tmp, secret, { mode: 0o600 });
             chmodSync(tmp, 0o600);
             renameSync(tmp, f);
         },
         get(kind, name) {
-            const f = fileFor(kind, name);
+            const f = fileIn(pathOf(kind), name);
             let st;
             try {
                 st = lstatSync(f);
@@ -45,12 +50,17 @@ export function openFileCredentials(dataDir, workspaceId) {
             return readFileSync(f, "utf8");
         },
         remove(kind, name) {
-            const f = fileFor(kind, name);
+            const f = fileIn(pathOf(kind), name);
             if (!existsSync(f))
                 return false;
             rmSync(f);
             return true;
         },
-        list: (kind) => readdirSync(dirFor(kind)).filter((n) => isValidId(n)).sort(),
+        list: (kind) => {
+            const d = pathOf(kind);
+            if (!existsSync(d))
+                return [];
+            return readdirSync(d).filter((n) => isValidId(n)).sort();
+        },
     };
 }
