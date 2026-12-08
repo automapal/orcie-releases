@@ -25,7 +25,7 @@ export function openSqliteMemory(dataDir, workspaceId) {
         const rooms = q("SELECT room_id FROM room_members WHERE workspace_id=? AND agent_id=?").all(workspaceId, agentId);
         return [dm.dm_id, ...rooms.map((r) => r.room_id)];
     };
-    // Top-level and thread messages alike. System notices and tainted messages are never journaled (spec 03.2).
+    // Top-level and thread messages alike. System notices are never journaled (spec 03.2). D93: tainted messages are journaled too; the router taints a turn that pulls one in from a conversation where it isn't reviewed.
     const SELECT = `SELECT m.conversation_id, c.title, m.seq, m.sender_name, m.text, m.created_at FROM messages m
     JOIN conversations c ON c.workspace_id=m.workspace_id AND c.id=m.conversation_id`;
     const inList = (ids) => ids.map(() => "?").join(",");
@@ -52,14 +52,14 @@ export function openSqliteMemory(dataDir, workspaceId) {
                 return { notes: [], messages: [] };
             const hits = (s) => { const l = s.toLowerCase(); return words.filter((w) => l.includes(w)).length; };
             const notes = this.notes(agentId).split("\n").map((l) => ({ l, n: hits(l) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).slice(0, limit).map((x) => x.l);
-            const rows = q(`${SELECT} WHERE m.workspace_id=? AND m.sender_role != 'system' AND m.tainted=0 AND m.conversation_id IN (${inList(ids)}) ORDER BY m.created_at DESC LIMIT 2000`).all(workspaceId, ...ids);
+            const rows = q(`${SELECT} WHERE m.workspace_id=? AND m.sender_role != 'system' AND m.conversation_id IN (${inList(ids)}) ORDER BY m.created_at DESC LIMIT 2000`).all(workspaceId, ...ids);
             const messages = rows.map((r) => ({ r, n: hits(r.text) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n || (a.r.created_at < b.r.created_at ? 1 : -1)).slice(0, limit).map((x) => msg(x.r));
             return { notes, messages };
         },
         readRoom(agentId, conversationId, limit) {
             if (!conversationIds(agentId).includes(conversationId))
                 return undefined;
-            const rows = q(`${SELECT} WHERE m.workspace_id=? AND m.conversation_id=? AND m.sender_role != 'system' AND m.tainted=0 ORDER BY m.seq DESC LIMIT ?`).all(workspaceId, conversationId, Math.max(1, Math.min(100, Math.floor(limit))));
+            const rows = q(`${SELECT} WHERE m.workspace_id=? AND m.conversation_id=? AND m.sender_role != 'system' ORDER BY m.seq DESC LIMIT ?`).all(workspaceId, conversationId, Math.max(1, Math.min(100, Math.floor(limit))));
             return rows.reverse().map(msg);
         },
         others(agentId, exceptConversationId, limit) {
@@ -69,7 +69,7 @@ export function openSqliteMemory(dataDir, workspaceId) {
             // `mine`: the agent's own messages, for the ranking (the legacy memory.ts boosted them).
             return q(`SELECT m.conversation_id, c.title, m.seq, m.sender_name, m.text, m.created_at, (m.sender_id = ? AND m.sender_role = 'agent') AS mine FROM messages m
         JOIN conversations c ON c.workspace_id=m.workspace_id AND c.id=m.conversation_id
-        WHERE m.workspace_id=? AND m.sender_role != 'system' AND m.tainted=0 AND m.conversation_id IN (${inList(ids)}) ORDER BY m.created_at DESC LIMIT ?`).all(agentId, workspaceId, ...ids, limit).map(msg);
+        WHERE m.workspace_id=? AND m.sender_role != 'system' AND m.conversation_id IN (${inList(ids)}) ORDER BY m.created_at DESC LIMIT ?`).all(agentId, workspaceId, ...ids, limit).map(msg);
         },
         lastLookedAt: (agentId, conversationId) => q("SELECT looked_at FROM agent_cursors WHERE workspace_id=? AND agent_id=? AND conversation_id=?").get(workspaceId, agentId, conversationId)?.looked_at,
         touch(agentId, conversationId, at) {

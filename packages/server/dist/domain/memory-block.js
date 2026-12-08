@@ -98,6 +98,8 @@ export function buildMemoryBlock(memory, input) {
     // Related older messages: not those the digest shows and, for a session with a cursor, only ones from before it (newer ones are the digest's).
     const pool = others.filter((m) => !shown.has(`${m.conversationId}:${m.seq}`) && (after === undefined || m.createdAt <= after));
     const related = rankRelated(pool, input.prompt).sort((x, y) => (x.createdAt < y.createdAt ? -1 : x.createdAt > y.createdAt ? 1 : 0));
+    for (const m of [...related, ...meanwhile])
+        input.sources?.push({ conversationId: m.conversationId, seq: m.seq });
     if (related.length)
         parts.push(`Possibly related, from earlier in your other conversations (found automatically; use recall for more):\n${related.map(digestLine).join("\n")}`);
     if (meanwhile.length)
@@ -112,8 +114,8 @@ const when = (iso) => flatten(iso).slice(0, 16).replace("T", " ");
 /**
  * D87: what a new session (not resumed: new, profile changed, tainted, lost) is given of this conversation's own recent history,
  * oldest first. Sender labels and times come from the store; message text is flattened to one line and neutralised, so no line can
- * pose as another sender and nothing can close the block. A tainted message is shown only as a placeholder built from its stored
- * sender and time when `showTainted` is false (the turn is clean); when the turn is already tainted it is shown in full.
+ * pose as another sender and nothing can close the block. D93: every message is shown in full, tainted or not; the turn's taint
+ * (domain/review.ts), not hiding, decides what it may do.
  */
 export function buildHistoryBlock(history, o) {
     const lines = [];
@@ -124,9 +126,7 @@ export function buildHistoryBlock(history, o) {
         const m = history.messages[i];
         const who = neutralize(flatten(m.senderName).slice(0, 60)) + (m.senderId === o.agentId ? " (you)" : "");
         const at = when(m.createdAt);
-        const item = m.tainted && !o.showTainted
-            ? `[${who}'s message at ${at} used web content and isn't shown. Ask again or run the search again.]`
-            : `${who} at ${at}${m.parentSeq !== undefined ? ` (in the thread of message ${m.parentSeq})` : ""}: ${neutralize(flatten(m.text).slice(0, HISTORY_ITEM_CHARS))}`;
+        const item = `${who} at ${at}${m.parentSeq !== undefined ? ` (in the thread of message ${m.parentSeq})` : ""}: ${neutralize(flatten(m.text).slice(0, HISTORY_ITEM_CHARS))}`;
         if (kept.length >= HISTORY_MAX_MESSAGES || used + item.length > HISTORY_MAX_CHARS) {
             cut += i + 1;
             break;

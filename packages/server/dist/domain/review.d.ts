@@ -9,12 +9,14 @@ export interface ReviewDeps {
     /** Our agents in the room now (the peer marker is pending while any of them hasn't been @mentioned since). */
     members(conversationId: string): readonly Member[];
     isMirror(conversationId: string): boolean;
+    /** Trusted rooms (request #87): when its lines are pulled into another conversation, the members' lines count as reviewed. */
+    trusted?(conversationId: string): boolean;
     /** Our local label for a peer id (kept after the pairing is cut); undefined if we never had one. */
     peerLabel(peerId: string): string | undefined;
 }
 export interface Review {
-    /** True if the agent's turn here is tainted by unreviewed lines; `orgs` are the peer ids among them (for `taint_orgs`). */
-    tainting(conversationId: string, agentId: string): {
+    /** True if the agent's turn here is tainted by unreviewed lines (with `among`, by those of the listed seqs only); `orgs` are the peer ids among them (for `taint_orgs`). */
+    tainting(conversationId: string, agentId: string, among?: readonly number[], pulled?: boolean): {
         tainted: boolean;
         orgs: string[];
     };

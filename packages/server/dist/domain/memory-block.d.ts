@@ -34,22 +34,25 @@ export declare function buildMemoryBlock(memory: MemoryStore, input: {
     conversationId: string;
     prompt: string;
     sessionIsNew: boolean;
-    promises?: readonly PromiseView[];
+    promises?: readonly PromiseView[]; /** D93: filled with the lines (conversation and seq) the block shows from other conversations. */
+    sources?: {
+        conversationId: string;
+        seq: number;
+    }[];
 }): string;
 export declare const HISTORY_MAX_MESSAGES = 30;
 export declare const HISTORY_MAX_CHARS = 12000;
 /**
  * D87: what a new session (not resumed: new, profile changed, tainted, lost) is given of this conversation's own recent history,
  * oldest first. Sender labels and times come from the store; message text is flattened to one line and neutralised, so no line can
- * pose as another sender and nothing can close the block. A tainted message is shown only as a placeholder built from its stored
- * sender and time when `showTainted` is false (the turn is clean); when the turn is already tainted it is shown in full.
+ * pose as another sender and nothing can close the block. D93: every message is shown in full, tainted or not; the turn's taint
+ * (domain/review.ts), not hiding, decides what it may do.
  */
 export declare function buildHistoryBlock(history: {
     messages: readonly JournalMessageLike[];
     older: number;
 }, o: {
     agentId: string;
-    showTainted: boolean;
 }): string;
 interface JournalMessageLike {
     readonly senderId: string;
