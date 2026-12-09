@@ -84,7 +84,7 @@ import { openSqliteAudit } from "../sqlite-audit.js";
 import { openSqliteVault, VaultRefused, VaultUnavailable } from "../sqlite-vault.js";
 import { parseVaultCreate, parseVaultGrants, parseVaultUpdate } from "../../domain/vault-routes.js";
 import { createVaultTools } from "../../domain/vault-tools.js";
-import { RELAXED_VAULT_ALL_PROVIDERS } from "../../domain/relaxed.js";
+import { GUEST_TURNS_FOLLOW_RELAXED, RELAXED_VAULT_ALL_PROVIDERS } from "../../domain/relaxed.js";
 import { codeHostGrant, createCodeHost } from "../../domain/code-host.js";
 import { createVaultEgress } from "../../domain/vault-egress.js";
 import { VAULT_ENABLED, VAULT_FILL_ENABLED } from "../../vault-flag.js";
@@ -1138,7 +1138,10 @@ export async function startServer(opts) {
         src: delivery.review, agentName: (id) => store.agent(id)?.name, members: (c) => delivery.members(c),
         isMirror: (c) => roomGuest.view(c) !== undefined, trusted: (c) => delivery.trusted(c), peerLabel: (id) => peerStore.peer(id)?.name,
     });
-    const restrictedFor = (cid, aid) => opts.restricted?.(cid, aid) ?? guestHook(cid, aid); // the one hook the router is given
+    // The one hook the router is given. D104 (owner, 2026-12-09): with this Orcie's own relaxed mode on (D102), a guest agent's
+    // turn in a mirror room runs like a home turn (memory block, session, normal tools). Only the local flag is read, at each
+    // turn's start; nothing the host sends can set or clear it. The room notice and the D69 clearing are unchanged.
+    const restrictedFor = (cid, aid) => opts.restricted?.(cid, aid) ?? (GUEST_TURNS_FOLLOW_RELAXED && control.relaxedSince() !== undefined ? undefined : guestHook(cid, aid));
     // C4: in a mirror the router's members are the agents the owner added there (while it is active), and only the host wakes them.
     const routerDelivery = Object.assign(Object.create(delivery), {
         members: (c) => (mirrors.byConversation(c) ? roomGuest.activeAgents(c).flatMap((id) => { const a = store.agents().find((x) => x.id === id); return a ? [{ id: a.id, name: a.name }] : []; }) : delivery.members(c)),
