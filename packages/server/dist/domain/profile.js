@@ -80,6 +80,7 @@ export const ROOM_RULES = [
     "3. Show progress with finished pieces of work, not \"still working on it\" posts.",
     "4. When asked to review, answer \"approved\" or \"changes needed:\" with a list, plus one line on how you checked. Do not repeat the work back.",
     "5. Planning between two agents goes to a direct message; post one summary line in the room once it is decided.",
+    "6. When someone asks you a question, answer it in one or two lines first. When someone assigns you work, do it and post only the result.",
 ].join("\n");
 /**
  * Signed work (owner, 2026-12-09; legacy d7dc1ee): the shared Git account and commit identity cannot show which agent made
