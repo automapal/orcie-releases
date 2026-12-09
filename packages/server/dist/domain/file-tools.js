@@ -68,8 +68,8 @@ export function createFileTools(d) {
     }
     async function shareFile(ctx, args, io) {
         // Defence in depth: the gate refuses it in a tainted turn already (GATED).
-        if (ctx.tainted)
-            throw new Error("not available while handling untrusted input");
+        if (ctx.tainted && ctx.relaxed !== true)
+            throw new Error("not available while handling untrusted input"); // D102: not in relaxed mode
         const path = arg(args, "path", 1000);
         const caption = arg(args, "caption", 2000, false);
         const now = d.clock.now();

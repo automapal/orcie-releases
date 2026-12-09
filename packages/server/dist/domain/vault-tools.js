@@ -79,7 +79,7 @@ export function createVaultTools(o) {
                 return fillCall(ctx, args);
             }
             // The gate (GATED) refuses a tainted call first and audits it tool.refused; this is the same refusal if the gate is ever bypassed.
-            if (ctx.tainted) {
+            if (ctx.tainted && ctx.relaxed !== true) {
                 record(ctx, "tool.refused", `${name}: tainted`);
                 throw new Error(VAULT_TAINTED);
             }

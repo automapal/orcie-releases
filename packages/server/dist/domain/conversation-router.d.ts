@@ -93,6 +93,8 @@ export interface RouterDeps {
      * False: no browser note and no lease; the agent is told instead that its browser is off on this provider. Absent: true.
      */
     browserForProvider?: ((agentId: string) => boolean) | undefined;
+    /** D102: relaxed mode is on (the owner's switch); read when each turn starts. Absent: off. */
+    relaxed?: (() => boolean) | undefined;
     /** P0: true while the agent's AI provider isn't signed in (the server keeps this current); shown as `provider_signed_out`. */
     providerSignedOut?: ((agentId: string) => boolean) | undefined;
     /** V 1b (07.3): the workspace's grantable secrets for this agent's turn; read once as each turn starts. None: nothing to redact. */

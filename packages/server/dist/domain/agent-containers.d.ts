@@ -22,6 +22,8 @@ export interface AgentContainers {
     useBrowser(browserFor: (agentId: string) => boolean): void;
     /** D71: whether the agent's container gets sudo (the owner's switch). */
     useSudo?(sudoFor: (agentId: string) => boolean): void;
+    /** D102: whether relaxed mode is on, asked at every start: then a Codex agent can have its browser too (RELAXED_BROWSER_PROVIDERS). */
+    useRelaxed?(relaxed: () => boolean): void;
     /** Told at each start whether the agent's browser had to stay off (D58(d)), so the server can audit it and say so once. */
     useBrowserOff?(fn: (agentId: string, off: BrowserOff | undefined) => void): void;
     /** Stops the agent's browser only (pause): no live Chromium with logged-in sites while paused. The next turn's ensure starts it. */

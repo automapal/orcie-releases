@@ -32,7 +32,7 @@ export function createToolGate(deps) {
                         return refuse(name, "the turn has ended");
                     // Agent-wide (D30): one container is shared by an agent's turns and its shell can read another turn's token, so a gated
                     // tool is refused while ANY turn of this agent is tainted, not only this one.
-                    if (GATED.has(name) && (ctx.tainted || deps.agentTainted?.(ctx.agentId) === true))
+                    if (GATED.has(name) && ctx.relaxed !== true && (ctx.tainted || deps.agentTainted?.(ctx.agentId) === true))
                         return refuse(name, name === "use_approval" ? APPROVAL_TAINTED : "not available while handling untrusted input");
                     let size = 0;
                     try {

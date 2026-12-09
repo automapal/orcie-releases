@@ -6,6 +6,7 @@ import { namedWithAt, wakeTargets } from "./addressing.js";
 import { createReview } from "./review.js";
 import { buildHistoryBlock, buildMemoryBlock, HISTORY_MAX_MESSAGES } from "./memory-block.js";
 import { createToolGate } from "./tool-gate.js";
+import { RELAXED_LINKED_ORCIES } from "./relaxed.js";
 import { BROWSER_NOTE, noBrowserNote, frameHash, platformRules, neutralise, profileFrame, restrictedFrame } from "./profile.js";
 import { activitySummary, builtinSummary, isPlatformToolEvent, isWebTool, toolLabel, webSummary } from "./activity.js";
 import { createScheduler } from "./scheduler.js";
@@ -335,7 +336,11 @@ export function createRouter(d) {
             let usedTools = false;
             let refusedRestricted = false;
             const ownerOnly = kind === "owner-dm" && !tainted && unseen.length > 0 && unseen.every((m) => m.senderRole === "owner" && !m.tainted);
-            const ctx = { agentId, conversationId, tainted, ownerOnly, turnKey, taintOrgs: () => [...new Set([...orgs, ...agentOrgs(agentId)])] };
+            const taintOrgs = () => [...new Set([...orgs, ...agentOrgs(agentId)])];
+            const ctx = { agentId, conversationId, tainted, ownerOnly, turnKey, taintOrgs,
+                // D102: read at each check, so turning the switch off guards at once. A restricted turn stays guarded. A turn a linked
+                // Orcie stands behind (this turn's or another in-flight turn's peer orgs, D101) is relaxed only by the owner's #103 answer.
+                get relaxed() { return d.relaxed?.() === true && rt === undefined && (RELAXED_LINKED_ORCIES || taintOrgs().length === 0); } };
             /** D37 rule 1: the server's decision for one call; a refusal is audited with the tool name only, never the input. */
             const decide = (tool, input) => {
                 if (!allowed(tool))
@@ -486,7 +491,7 @@ export function createRouter(d) {
                         images.push({ ...im, data });
                 }
                 const turn = found.provider.runTurn({
-                    agentId, sessionRef: prior?.ref, prompt, model: agent.model, ...(images.length > 0 ? { images } : {}), signal: abort.signal, ...(system ? { system } : {}), web: rt === undefined && agent.web, browser: rt === undefined && browserNow, ...(rt !== undefined ? { restricted: true } : {}),
+                    agentId, sessionRef: prior?.ref, prompt, model: agent.model, ...(images.length > 0 ? { images } : {}), signal: abort.signal, ...(system ? { system } : {}), web: rt === undefined && agent.web, browser: rt === undefined && browserNow, ...(rt !== undefined ? { restricted: true } : {}), ...(ctx.relaxed === true ? { relaxed: true } : {}),
                     // D46: the agent's web setting as it is now, read on each model call, so switching web off mid-turn applies at once.
                     webNow: () => rt === undefined && d.store.agent(agentId)?.web === true,
                     decide,

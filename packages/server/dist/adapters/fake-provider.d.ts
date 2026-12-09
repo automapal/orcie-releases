@@ -34,6 +34,7 @@ export declare class FakeProvider implements AiProvider {
         web?: boolean;
         browser?: boolean;
         restricted?: boolean;
+        relaxed?: boolean;
         images?: readonly unknown[];
         sessionOut: string;
         onToolCall?: ToolHandler;
@@ -72,6 +73,7 @@ export declare class FakeProvider implements AiProvider {
         web?: boolean;
         browser?: boolean;
         restricted?: boolean;
+        relaxed?: boolean;
         decide?: DecideTool;
         codeHost?: (host: string) => {
             readonly username: string;

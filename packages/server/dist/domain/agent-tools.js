@@ -76,7 +76,7 @@ export function agentPairResolver(store, excludedProvider) {
 export function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests, vault, pair, files, stillWorking, taskTools) {
     return (ctx) => async (name, args, io) => {
         // Defence in depth (D30): the gate already refuses these while any turn of the agent is tainted; refuse here too.
-        if (ctx.tainted && GATED.has(name))
+        if (ctx.tainted && ctx.relaxed !== true && GATED.has(name))
             throw new Error("not available while handling untrusted input");
         switch (name) {
             case "request_browser_help": {

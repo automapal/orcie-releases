@@ -1,5 +1,6 @@
 /** The image label naming the build an image came from (setup and `up` set it; see cli/ops.ts). */
 export const IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
+import { RELAXED_BROWSER_PROVIDERS } from "./relaxed.js";
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -30,6 +31,9 @@ export function createAgentContainers(opts) {
     let limitsFor = () => undefined;
     let browserFor = () => false;
     let sudoFor = () => false;
+    let relaxedOn = () => false;
+    // Claude always; in D102 relaxed mode also the providers whose runner can drive the browser.
+    const providerBrowser = (providerId) => providerId === "claude" || (relaxedOn() && RELAXED_BROWSER_PROVIDERS.includes(providerId));
     let browserOffFor;
     let providerFor = () => undefined;
     const imageFor = (providerId) => {
@@ -44,12 +48,13 @@ export function createAgentContainers(opts) {
         token,
         useLimits(fn) { limitsFor = fn; },
         useSudo(fn) { sudoFor = fn; },
+        useRelaxed(fn) { relaxedOn = fn; },
         useKnown(fn) { opts.knownAgents?.(fn); },
         useDiskSize(fn) { diskSizeFor = fn; },
         diskInfo(agentId) {
             if (!opts.disks)
                 return undefined;
-            const browserOn = !!opts.browser && (providerFor(agentId) ?? "claude") === "claude" && browserFor(agentId);
+            const browserOn = !!opts.browser && providerBrowser(providerFor(agentId) ?? "claude") && browserFor(agentId);
             return { diskGb: dataGbOf(agentId), ...(browserOn ? { browserDiskGb: opts.disks.browserGb } : {}) };
         },
         async diskUsedGb(agentId) {
@@ -103,7 +108,7 @@ export function createAgentContainers(opts) {
         canRun: (providerId) => providerId === "claude" || !!opts.images?.[providerId],
         async startBrowser(agentId) {
             const providerId = providerFor(agentId) ?? "claude";
-            if (!opts.browser || providerId !== "claude" || !browserFor(agentId))
+            if (!opts.browser || !providerBrowser(providerId) || !browserFor(agentId))
                 throw new Error("this agent has no browser");
             if (!opts.runtime.startBrowser)
                 throw new Error("this runtime has no browser");
@@ -113,7 +118,7 @@ export function createAgentContainers(opts) {
             await opts.runtime.startBrowser({ agentId, image: opts.browser.image, seccompProfile: opts.browser.seccompProfile, storageDir, cpus: limitsFor(agentId)?.cpus ?? opts.cpus ?? 1, ...(opts.user ? { user: opts.user } : {}), ...diskOf(opts.disks?.browserGb ?? 0) });
         },
         async removeBrowser(agentId) { await opts.runtime.removeBrowser?.(agentId); },
-        hasBrowser: (agentId) => !!opts.browser && (providerFor(agentId) ?? "claude") === "claude",
+        hasBrowser: (agentId) => !!opts.browser && providerBrowser(providerFor(agentId) ?? "claude"),
         async freeMemoryMb() { try {
             return await opts.runtime.freeMemoryMb?.();
         }
@@ -198,8 +203,8 @@ export function createAgentContainers(opts) {
             mkdirSync(storageDir, { recursive: true, mode: 0o700 });
             // The browser's storage is its own folder, outside the agent's: the agent's container never has the path (B2).
             const browserDir = join(opts.dataDir, "browser", agentId);
-            // The browser sidecar is a Claude agent's only (a Codex agent has no browser tools in P1).
-            let browser = opts.browser && providerId === "claude" && browserFor(agentId) ? (mkdirSync(browserDir, { recursive: true, mode: 0o700 }), { ...opts.browser, storageDir: browserDir, ...diskOf(opts.disks?.browserGb ?? 0) }) : undefined;
+            // The browser sidecar is a Claude agent's only, and in D102 relaxed mode a Codex agent's too.
+            let browser = opts.browser && providerBrowser(providerId) && browserFor(agentId) ? (mkdirSync(browserDir, { recursive: true, mode: 0o700 }), { ...opts.browser, storageDir: browserDir, ...diskOf(opts.disks?.browserGb ?? 0) }) : undefined;
             // A browser image from another build is refused, but only the browser: the agent starts and answers without it (its
             // own start refuses the image too, so the owner sees the browser as off) until `orcie setup` rebuilds it. On the owner's
             // 0.0.69 an old browser image stopped every agent from answering.
