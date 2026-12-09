@@ -69,6 +69,33 @@ export function profileFrame(agentName, p, org) {
  * Platform guidance for an agent with its own browser (agent-browser B2), appended to its system instructions. Adapted from
  * the legacy harness's browser note (harness/entrypoint.sh), under D38.
  */
+/**
+ * Room discipline (owner, 2026-12-09; legacy harness/entrypoint.sh e1c7f35): in the system instructions of every agent's
+ * normal turn, with or without a profile, so agents of any owner follow it with no config.
+ */
+export const ROOM_RULES = [
+    "Room discipline (platform rules):",
+    "1. Post in a room only with a result, a link to your work, or a question that blocks you. Never post \"noted\", \"understood\", \"thanks\" or a restated plan; reply exactly NO_REPLY instead.",
+    "2. One post per result, at most 5 lines. Put the details in the file, note or link you share, not in the room.",
+    "3. Show progress with finished pieces of work, not \"still working on it\" posts.",
+    "4. When asked to review, answer \"approved\" or \"changes needed:\" with a list, plus one line on how you checked. Do not repeat the work back.",
+    "5. Planning between two agents goes to a direct message; post one summary line in the room once it is decided.",
+].join("\n");
+/**
+ * Signed work (owner, 2026-12-09; legacy d7dc1ee): the shared Git account and commit identity cannot show which agent made
+ * something, so every agent names itself on what it makes. Next to ROOM_RULES in every normal turn.
+ */
+export const signRules = (agentName) => {
+    const n = agentName.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 60) || "your-name"; // a plain tag: no brackets, quotes or newlines
+    return [
+        "Sign what you make (platform rule):",
+        `1. Anything you write or make for others outside this chat (comments, reviews, documents, reports, files, changes) names you as its author: put [${n}] at its start or end, since an account may be shared.`,
+        "2. Chat messages need no signature: the platform already shows who sent each one. Never start or end a chat reply with your name in brackets.",
+        "3. Never sign as someone else, and never remove another's signature.",
+    ].join("\n");
+};
+/** The platform rules every agent's normal turn carries, with or without a profile. */
+export const platformRules = (agentName) => `${ROOM_RULES}\n\n${signRules(agentName)}`;
 /** How an agent signs in with a vault login: vault_fill first while D67 is on, otherwise vault_get before any browser step (cea4ef5). */
 export const VAULT_SIGNIN_LINES = (fill) => fill ? [
     "To sign in with a vault login, open the sign-in page and call vault_fill with the entry's name: the platform fills the form without",

@@ -119,6 +119,8 @@ export interface Store {
         memoryMb: number;
         model: string;
     }): AgentRow | undefined;
+    /** D100: the owner's provider switch, provider and model together (checked by the caller). Undefined for an unknown or retired agent. */
+    setProvider(agentId: string, providerId: string, model: string): AgentRow | undefined;
     /** The disk limit: the owner's size for /data. Undefined for an unknown or retired agent. */
     setDiskGb(agentId: string, gb: number): AgentRow | undefined;
     /** Lay-off (spec 02.4): the agent is a member of nothing and is woken nowhere; its rows and history stay. False if unknown or already retired. */
@@ -433,14 +435,21 @@ export interface SessionStore {
      * `taintFresh`: the session has held tainted text (04.5); stays set until the owner ends it, across restarts and ended sessions.
      * `ref` is absent for an ended session kept only for its taint.
      */
-    get(agentId: string, conversationId: string): {
+    get(agentId: string, conversationId: string, providerId: string): {
         ref?: SessionRef;
         taintFresh: boolean;
         profileHash: string;
         taintOrgs?: readonly string[];
+        lastSeq?: number;
     } | undefined;
-    /** `taintOrgs` (D91): the peer ids whose text the tainted session holds; kept with the taint until the owner's @mention clears it. */
+    /** `taintOrgs` (D91): the peer ids whose text the tainted session holds; kept with the taint until the owner's @mention clears it.
+     *  D100: one row per provider (`ref.providerId`); `get` reads the given provider's row only. */
     put(agentId: string, conversationId: string, ref: SessionRef, taintFresh: boolean, profileHash?: string, taintOrgs?: readonly string[]): void;
+    /**
+     * D100: a turn on the provider ended; `seq` is the newest message in the conversation then (its own reply included). On a resume,
+     * later messages before the batch (another provider's turns, after a switch back) are shown as history. `lastSeq` in `get`.
+     */
+    seen?(agentId: string, conversationId: string, providerId: string, seq: number): void;
     /** Ends one conversation's session (for example when an agent leaves a room). */
     end(agentId: string, conversationId: string): void;
     /** Ends every session of an agent that ran on the provider. */
@@ -849,6 +858,39 @@ export interface PairingStore {
     cancel(id: string): Promise<boolean>;
     /** Fires on every added invite and every state change. Returns the unsubscribe. */
     onChange(f: () => void): () => void;
+}
+/**
+ * D98: the sqlite record behind PairingStore (automapal-backend-dev implements it; the state machine and the signed mailbox
+ * client call it and keep no invite state of their own). Rows hold no key, only fingerprints; nothing here ever leaves the Mac.
+ * - `put` inserts or replaces by id; `get`/`open` read; `setState` is a compare-and-set on `from`, so two racing writers
+ *   cannot both move an invite (returns false if the state was not `from`).
+ * - `pin` stores the peer's key fingerprint at first confirmation, in one transaction: it never replaces an existing pin and
+ *   returns false when that peer is already pinned to a different fingerprint (true when stored or when the same fingerprint is
+ *   already there). `pinned` returns the stored one.
+ * - `approved` moves `confirming` to `paired` and pins the peer in one transaction. It writes no audit row: the Accept route
+ *   already records `pairing_approved`, and the state machine records `peer.invite_accepted`. A second call returns false.
+ * - Restart: nothing in progress resumes. At start every unfinished row ends (incoming `failed`, with no decline sent; outgoing
+ *   `failed`, or `not_accepted` once past `expiresAt`); only finished rows and pins survive. Nonces and commits never touch disk.
+ */
+export interface PairingRecord {
+    put(row: InviteRow): void;
+    get(id: string): InviteRow | undefined;
+    list(): InviteRow[];
+    setState(id: string, from: InviteRow["state"], to: InviteRow["state"], at: Date, patch?: Partial<Pick<InviteRow, "code" | "expiresAt">>): boolean;
+    pinned(peerName: string): string | undefined;
+    pin(peerName: string, fingerprint: string, at: Date): boolean;
+    /** Moves `confirming` to `paired` and pins the peer, atomically. False if not `confirming` or the peer is pinned to another fingerprint. */
+    approved(id: string, peerFingerprint: string, at: Date): boolean;
+}
+export interface InviteRow {
+    id: string;
+    direction: "out" | "in";
+    peerName: string;
+    state: InviteSenderState | InviteReceiverState;
+    code?: string;
+    expiresAt?: string;
+    createdAt: string;
+    updatedAt: string;
 }
 export interface TurnLog {
     begin(r: TurnRow): void;

@@ -29,6 +29,8 @@ export function messageLine(m) {
     return `#${m.seq} ${who}${where}: ${lines.join("\n    | ")}`;
 }
 const sizeText = (n) => (n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${Math.max(0, Math.round(n))} bytes`);
+/** Room discipline reminder on every room wake (owner, 2026-12-09; the full five rules are in ROOM_RULES). */
+export const ROOM_WAKE_RULE = `Reply as a normal chat message, or exactly ${NO_REPLY} if you have nothing to add: a post needs a result, a link to your work or a blocking question; never noted, thanks or a restated plan; one post per result, at most 5 lines.`;
 /** The platform's note at the top of every turn: why the agent was woken and where its answer goes (spec 01.3). */
 /** `retry` (G4): the server's retry line, built by retryLine() from quoted data, placed first so the agent reads it before anything. */
 export function wakeNote(input) {
@@ -42,7 +44,9 @@ export function wakeNote(input) {
     const wake = input.kind === "owner-dm" ? "" : " To get another agent to answer, write @name (or begin with \"name,\"); a name without @ does not wake them. A reply to an agent that asked you wakes it.";
     // Owner's thread report: the last message is a reply in a thread, so the answer goes into that thread, not the main chat.
     const thread = input.thread !== undefined && Number.isSafeInteger(input.thread) ? ` The last message is a reply in the thread on #${input.thread}, so your reply is posted in that thread. A thread reply wakes only the people involved in it; @name anyone else you need.` : "";
-    const note = `[platform note for ${neutralize(flatten(input.agentName)).slice(0, 60)}] ${why}${thread}${wake}${pair}`;
+    // Room discipline (owner, 2026-12-09): the one-line reminder legacy adds to every room wake.
+    const rules = input.kind === "room" ? ` ${ROOM_WAKE_RULE}` : "";
+    const note = `[platform note for ${neutralize(flatten(input.agentName)).slice(0, 60)}] ${why}${thread}${wake}${pair}${rules}`;
     return input.retry ? `${input.retry}\n\n${note}` : note;
 }
 /** Said once when a message in the turn carries files (D63): images come with the turn; fetch_file opens the rest. */

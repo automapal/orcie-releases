@@ -20,6 +20,18 @@ export declare function profileFrame(agentName: string, p: AgentProfile, org?: P
  * Platform guidance for an agent with its own browser (agent-browser B2), appended to its system instructions. Adapted from
  * the legacy harness's browser note (harness/entrypoint.sh), under D38.
  */
+/**
+ * Room discipline (owner, 2026-12-09; legacy harness/entrypoint.sh e1c7f35): in the system instructions of every agent's
+ * normal turn, with or without a profile, so agents of any owner follow it with no config.
+ */
+export declare const ROOM_RULES: string;
+/**
+ * Signed work (owner, 2026-12-09; legacy d7dc1ee): the shared Git account and commit identity cannot show which agent made
+ * something, so every agent names itself on what it makes. Next to ROOM_RULES in every normal turn.
+ */
+export declare const signRules: (agentName: string) => string;
+/** The platform rules every agent's normal turn carries, with or without a profile. */
+export declare const platformRules: (agentName: string) => string;
 /** How an agent signs in with a vault login: vault_fill first while D67 is on, otherwise vault_get before any browser step (cea4ef5). */
 export declare const VAULT_SIGNIN_LINES: (fill: boolean) => string[];
 export declare const BROWSER_NOTE: string;

@@ -1,4 +1,4 @@
-// P0 (plan row P, owner's rule): the provider is chosen at the hire and fixed after it; the model is one of that provider's.
+// P0 (plan row P): the model is one of the agent's provider's. D100: the owner can switch the provider, with its model, after the hire.
 import { PROVIDERS } from "@orcie/contract";
 /**
  * Whether `model` is one of the provider's built-in models. A provider this release doesn't ship (the test provider) has no
@@ -27,14 +27,15 @@ export function listsWith(providerId, models) {
     const p = PROVIDERS[providerId];
     return p ? { ...PROVIDERS, [providerId]: { ...p, models } } : PROVIDERS;
 }
-export const PROVIDER_FIXED = { error: "an agent's provider is fixed at the hire; hire a new agent to use another provider", code: "provider_fixed" };
+/** D100: the provider changes only with its model, from PUT /api/agents/:id/resources (P0's provider_fixed is gone). */
+export const PROVIDER_VIA_RESOURCES = { error: "switch the provider with its model in the agent's Resources (PUT /api/agents/:id/resources)", code: "provider_via_resources" };
 /** Where each provider signs in: OpenAI from the web (Settings → AI providers, P1); Claude only with `orcie setup`. */
 const SIGN_IN_WHERE = { openai: "under Settings → AI providers", claude: "under Settings → AI providers or with orcie provider signin claude" };
 export const providerNotSignedIn = (providerId) => ({
     error: `${PROVIDERS[providerId]?.name ?? providerId} isn't signed in: the owner can sign in ${SIGN_IN_WHERE[providerId] ?? "under Settings → AI providers or with orcie setup"}`,
     code: "provider_not_signed_in",
 });
-/** A body that names `providerId` at all, after the hire: refused, never ignored. */
+/** A body that names `providerId` at all: PATCH refuses it, PUT /resources treats it as a switch (D100); never ignored. */
 export const touchesProvider = (raw) => typeof raw === "object" && raw !== null && !Array.isArray(raw) && "providerId" in raw;
 /**
  * Start-up reset (a): agents whose stored model is in another provider's built-in list (clearly the wrong provider) move to

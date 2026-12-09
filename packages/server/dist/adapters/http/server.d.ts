@@ -123,6 +123,8 @@ export interface ServerOptions {
     };
     /** D98: the Orcie-to-Orcie invite record (orcie-backend-dev). Absent: GET answers 501 and the other invite routes 503, both `invites_unavailable`. */
     readonly pairing?: PairingStore;
+    /** Tests only (ORCIE_TEST_PAIRING_POLL_MS, test login): how often the mailbox is polled, in ms. Default 5000. */
+    readonly pairingPollMs?: number;
     /** The name this instance shows to paired instances. Defaults to "Orcie". */
     readonly instanceName?: string;
     /** Background dialing and pings for peer links (default on). */

@@ -143,6 +143,14 @@ export interface Router {
      * the agent is already held, so a second lay-off of the same agent is refused.
      */
     hold(agentId: string): boolean;
+    /**
+     * D100 provider switch: from now no turn of the agent starts (its messages stay unseen; reminders and wakes wait), while the
+     * turns already running finish and post as usual. Returns a promise that resolves once none is running, or undefined at once
+     * (nothing changed) if the agent is already switching or held. `endSwitch` ends it.
+     */
+    beginSwitch(agentId: string): Promise<void> | undefined;
+    /** Ends a switch: the agent gets one turn wherever it has unseen messages, on whatever provider it has now. */
+    endSwitch(agentId: string): void;
     /** Ends a hold. The agent gets a turn wherever it has unseen messages (a rolled-back lay-off loses nothing). */
     release(agentId: string): void;
     /** Per-agent pause (spec 06.2): cancels the agent's running and queued turns; returns how many running turns were cancelled. */

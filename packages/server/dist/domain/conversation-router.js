@@ -6,7 +6,7 @@ import { namedWithAt, wakeTargets } from "./addressing.js";
 import { createReview } from "./review.js";
 import { buildHistoryBlock, buildMemoryBlock, HISTORY_MAX_MESSAGES } from "./memory-block.js";
 import { createToolGate } from "./tool-gate.js";
-import { BROWSER_NOTE, frameHash, neutralise, profileFrame, restrictedFrame } from "./profile.js";
+import { BROWSER_NOTE, frameHash, platformRules, neutralise, profileFrame, restrictedFrame } from "./profile.js";
 import { activitySummary, builtinSummary, isPlatformToolEvent, isWebTool, toolLabel, webSummary } from "./activity.js";
 import { createScheduler } from "./scheduler.js";
 import { buildTurnPrompt, RESTRICTED_NOTE, RESTRICTED_UNSUPPORTED, replyToPost, rosterBlock, TURN_IMAGE_BYTES, turnImages, wakeNote } from "./turns.js";
@@ -49,6 +49,11 @@ export function createRouter(d) {
     };
     const aborts = new Map(); // agent -> its running turns, for Stop
     const held = new Set(); // agents being laid off: no turn starts, nothing is posted
+    // D100: agents switching provider: no turn starts; running ones finish. `entered` counts turns from their first check to their
+    // end (wider than `running`, which starts after the provider lookup), so a switch never restarts a container under a turn.
+    const switching = new Set();
+    const entered = new Map();
+    const switchWaiters = new Map();
     const agentTainted = (agentId) => (taintedInFlight.get(agentId) ?? 0) > 0;
     // D91 narrow taint_orgs: the peer ids behind each in-flight tainted turn, per agent. Whatever the agent posts while any of them
     // runs carries their union (D30), so a peer's text can't be laundered through another turn or another conversation.
@@ -92,7 +97,7 @@ export function createRouter(d) {
         const stats = agent ? d.delivery.wakeStats?.(agent.dmId, agentId, `${d.clock.now().toISOString().slice(0, 10)}T00:00:00.000Z`) : undefined;
         if (!agent || !stats || agent.role === undefined)
             return false;
-        if (d.control?.paused() || held.has(agentId) || blocked(agentId) !== undefined || d.providerSignedOut?.(agentId))
+        if (d.control?.paused() || held.has(agentId) || switching.has(agentId) || blocked(agentId) !== undefined || d.providerSignedOut?.(agentId))
             return false;
         if (!d.delivery.members(agent.dmId).some((m) => m.id === agentId) || running.has(agentId))
             return false;
@@ -142,6 +147,33 @@ export function createRouter(d) {
         notice(agent.dmId, `${agent.name} reached its ${what} for ${utcDay(d.clock.now())} and stopped. It continues at 00:00 UTC, or when you raise the limit.`);
     }
     async function runTurn(agentId, conversationId, asked) {
+        if (switching.has(agentId))
+            return; // D100: the messages stay unseen and are delivered when the switch ends
+        entered.set(agentId, (entered.get(agentId) ?? 0) + 1);
+        try {
+            await turnOnce(agentId, conversationId, asked);
+        }
+        finally {
+            // D100: what this provider's session has now seen, its reply included (the provider can't change while a turn runs).
+            const a = d.store.agent(agentId), newest = d.sessions.seen ? d.delivery.recentBefore?.(conversationId, Number.MAX_SAFE_INTEGER, 1).messages.at(-1)?.seq : undefined;
+            if (a && newest !== undefined) {
+                try {
+                    d.sessions.seen?.(agentId, conversationId, a.providerId, newest);
+                }
+                catch { /* best effort: at worst a resume repeats some history */ }
+            }
+            const left = (entered.get(agentId) ?? 1) - 1;
+            if (left > 0)
+                entered.set(agentId, left);
+            else {
+                entered.delete(agentId);
+                for (const w of switchWaiters.get(agentId) ?? [])
+                    w();
+                switchWaiters.delete(agentId);
+            }
+        }
+    }
+    async function turnOnce(agentId, conversationId, asked) {
         if (d.control?.paused())
             return; // paused: the messages stay unseen and are delivered on resume
         if (held.has(agentId))
@@ -183,7 +215,7 @@ export function createRouter(d) {
         // lines and agent lines with taint_orgs); a reviewed line delivered now doesn't taint, an unreviewed one seen earlier still does.
         const rv = review?.tainting(conversationId, agentId);
         const batchTainted = rv ? rv.tainted : unseen.some((m) => m.tainted);
-        const session = d.sessions.get(agentId, conversationId);
+        const session = d.sessions.get(agentId, conversationId, agent.providerId);
         const sessionTainted = session?.taintFresh === true;
         const sessionOrgs = session?.taintOrgs ?? [];
         // The owner's post ends a tainted session; one holding a peer's text ends only with a post that @mentions this agent.
@@ -196,7 +228,7 @@ export function createRouter(d) {
         const tainted = batchTainted || (sessionTainted && !ownerClears) || retry?.tainted === true || d.restricted?.(conversationId, agentId)?.tainted === true;
         const orgs = new Set(tainted ? [...(rv?.orgs ?? []), ...(sessionTainted && !ownerClears ? sessionOrgs : []), ...(retry?.taintOrgs ?? [])] : []);
         if (retry?.tainted) {
-            const saved = d.sessions.get(agentId, conversationId);
+            const saved = d.sessions.get(agentId, conversationId, agent.providerId);
             if (saved?.ref && !saved.taintFresh)
                 d.sessions.put(agentId, conversationId, saved.ref, true, saved.profileHash, [...orgs]);
         }
@@ -274,9 +306,9 @@ export function createRouter(d) {
                 browserRelease = l.release;
                 browserNow = l.ok;
             }
-            const system = rt !== undefined ? (profileFrame(agent.name, { ...agent.profile, startingMemory: "" }) || restrictedFrame(agent.name, agent.profile)) : [profileFrame(agent.name, agent.profile, agent.org), browserOn ? BROWSER_NOTE : ""].filter(Boolean).join("\n\n");
+            const system = rt !== undefined ? (profileFrame(agent.name, { ...agent.profile, startingMemory: "" }) || restrictedFrame(agent.name, agent.profile)) : [profileFrame(agent.name, agent.profile, agent.org), platformRules(agent.name), browserOn ? BROWSER_NOTE : ""].filter(Boolean).join("\n\n");
             const hash = system ? frameHash(system) : "";
-            const saved = d.sessions.get(agentId, conversationId);
+            const saved = d.sessions.get(agentId, conversationId, agent.providerId);
             // Not resumed: a session made under another profile, or one that held tainted text when the owner's batch ends the taint.
             const prior = rt === undefined && saved?.ref && saved.profileHash === hash && !freshAfterTaint ? saved : undefined;
             // D93: every turn but a restricted one gets the memory block, built from everything the agent has seen, in any conversation.
@@ -285,9 +317,13 @@ export function createRouter(d) {
             const block = rt !== undefined ? "" : buildMemoryBlock(d.memory, { agentId, conversationId, prompt: unseen.map((m) => m.text).join("\n"), sessionIsNew: prior === undefined, sources: blockSources, ...(d.reminders ? { promises: d.reminders.promises({ agentId }, d.clock.now()) } : {}) });
             // D87: a session that is not resumed starts blank, so it is given this conversation's own recent history (never another's).
             // D93: every line is shown in full; taint (below), not hiding, decides what the turn may do.
+            // D100: a resumed session gets the messages it never saw, from after its last turn to this batch (another provider's turns,
+            // after a switch back); normally there are none.
+            const missed = rt === undefined && prior?.lastSeq !== undefined && d.delivery.recentBefore ? d.delivery.recentBefore(conversationId, unseen[0].seq, HISTORY_MAX_MESSAGES) : undefined;
+            const missedNew = missed ? missed.messages.filter((m) => m.seq > prior.lastSeq) : [];
             const history = rt === undefined && prior === undefined && d.delivery.recentBefore
                 ? buildHistoryBlock(d.delivery.recentBefore(conversationId, unseen[0].seq, HISTORY_MAX_MESSAGES), { agentId })
-                : "";
+                : missed && missedNew.length > 0 ? buildHistoryBlock({ messages: missedNew, older: missedNew.length < missed.messages.length ? 0 : missed.older }, { agentId }) : "";
             // The key is a full UUID and the look-back is scoped to this agent and conversation (QA on #63): no other turn's calls.
             const earlier = retry ? (d.activity?.calls(turnKey, agentId, conversationId) ?? []) : [];
             // A turn woken by a reply in a thread answers in that thread: the thread of the last message that isn't a notice.
@@ -656,6 +692,15 @@ export function createRouter(d) {
             }
         }
     }
+    /** Wakes the agent once wherever it has unseen messages (after a hold or a switch ends). */
+    function wakeUnseen(agentId) {
+        for (const c of d.store.conversations()) {
+            if (d.wakesFromPeerOnly?.(c.id) === true)
+                continue; // a mirror: only the host's room.msg wakes anyone there (QA on dea83fdb)
+            if (d.delivery.members(c.id).some((m) => m.id === agentId) && d.delivery.unseen(agentId, c.id, 1).length > 0)
+                scheduler.wake(agentId, c.id, c.kind === "owner-dm");
+        }
+    }
     const scheduler = createScheduler(runTurn, (e, agentId, conversationId) => {
         d.onError?.(e);
         const agent = d.store.agent(agentId);
@@ -884,7 +929,7 @@ export function createRouter(d) {
                     // fresh instead of resuming it with memory and the gated tools. Past its batch only, so later messages still wake the
                     // agent; the row goes after the position moved, so a kill in between finds the row again and moves the position to the same place.
                     if (r.tainted) {
-                        const saved = d.sessions.get(r.agentId, r.conversationId);
+                        const saved = d.sessions.get(r.agentId, r.conversationId, agent.providerId);
                         if (saved?.ref && !saved.taintFresh)
                             d.sessions.put(r.agentId, r.conversationId, saved.ref, true, saved.profileHash);
                     }
@@ -971,21 +1016,29 @@ export function createRouter(d) {
             }
         },
         hold(agentId) {
-            if (held.has(agentId))
+            if (held.has(agentId) || switching.has(agentId))
                 return false;
             held.add(agentId);
             scheduler.cancel(agentId);
             return true;
         },
+        beginSwitch(agentId) {
+            if (held.has(agentId) || switching.has(agentId))
+                return undefined;
+            switching.add(agentId);
+            if (!entered.has(agentId))
+                return Promise.resolve();
+            return new Promise((r) => { switchWaiters.set(agentId, [...(switchWaiters.get(agentId) ?? []), r]); });
+        },
+        endSwitch(agentId) {
+            if (!switching.delete(agentId))
+                return;
+            wakeUnseen(agentId);
+        },
         release(agentId) {
             if (!held.delete(agentId))
                 return;
-            for (const c of d.store.conversations()) {
-                if (d.wakesFromPeerOnly?.(c.id) === true)
-                    continue; // a mirror: only the host's room.msg wakes anyone there (QA on dea83fdb)
-                if (d.delivery.members(c.id).some((m) => m.id === agentId) && d.delivery.unseen(agentId, c.id, 1).length > 0)
-                    scheduler.wake(agentId, c.id, c.kind === "owner-dm");
-            }
+            wakeUnseen(agentId);
         },
         remind(r) {
             const agent = d.store.agent(r.agentId);

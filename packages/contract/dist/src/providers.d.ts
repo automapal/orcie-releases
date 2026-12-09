@@ -20,7 +20,7 @@ export interface ProviderModelsView {
     readonly models: readonly string[];
     readonly defaultModel: string;
 }
-export type ProviderRefusal = "model_not_for_provider" | "provider_fixed" | "provider_not_signed_in";
+export type ProviderRefusal = "model_not_for_provider" | "provider_via_resources" | "provider_not_signed_in";
 /**
  * Signing in to a provider from the web (P1, Settings → AI providers), D49. OpenAI signs in only with the owner's ChatGPT
  * account, by device code, never an API key (owner, request #7, 2026-12-05). Works from any browser, a phone included.

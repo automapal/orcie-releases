@@ -17,9 +17,10 @@ export declare function checkModelFor(providerId: string, model: string, lists?:
 export declare function offeredModels(builtIn: readonly string[], account: readonly string[] | undefined): readonly string[];
 /** PROVIDERS with one provider's models replaced by what is offered now (for checkModelFor). */
 export declare function listsWith(providerId: string, models: readonly string[]): Readonly<Record<string, ProviderInfo>>;
-export declare const PROVIDER_FIXED: ModelRefusal;
+/** D100: the provider changes only with its model, from PUT /api/agents/:id/resources (P0's provider_fixed is gone). */
+export declare const PROVIDER_VIA_RESOURCES: ModelRefusal;
 export declare const providerNotSignedIn: (providerId: string) => ModelRefusal;
-/** A body that names `providerId` at all, after the hire: refused, never ignored. */
+/** A body that names `providerId` at all: PATCH refuses it, PUT /resources treats it as a switch (D100); never ignored. */
 export declare const touchesProvider: (raw: unknown) => boolean;
 /**
  * Start-up reset (a): agents whose stored model is in another provider's built-in list (clearly the wrong provider) move to
