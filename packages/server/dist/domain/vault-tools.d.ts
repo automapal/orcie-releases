@@ -40,4 +40,9 @@ export declare function createVaultTools(o: {
         account: string;
         secret: string;
     }) => Promise<Record<string, unknown> | undefined>;
+    /**
+     * D100: whether the agent's provider can have a browser (only Claude). False: vault_fill is refused no_browser before the
+     * secret is read, even if a sidecar from before a provider switch is still running. Absent: true.
+     */
+    hasBrowser?: (agentId: string) => boolean;
 }): VaultTools;

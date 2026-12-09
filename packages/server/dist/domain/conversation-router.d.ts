@@ -88,6 +88,11 @@ export interface RouterDeps {
         ok: boolean;
         release: () => void;
     }>) | undefined;
+    /**
+     * D100: whether the agent's provider can have a browser at all (only Claude: the browser's vault guard is Claude Code hooks).
+     * False: no browser note and no lease; the agent is told instead that its browser is off on this provider. Absent: true.
+     */
+    browserForProvider?: ((agentId: string) => boolean) | undefined;
     /** P0: true while the agent's AI provider isn't signed in (the server keeps this current); shown as `provider_signed_out`. */
     providerSignedOut?: ((agentId: string) => boolean) | undefined;
     /** V 1b (07.3): the workspace's grantable secrets for this agent's turn; read once as each turn starts. None: nothing to redact. */

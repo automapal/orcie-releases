@@ -853,6 +853,10 @@ export async function startServer(opts) {
                         return;
                     }
                 }
+                // A provider without a browser (Codex): the sidecar left from before the switch goes now, not at its idle time, so nothing
+                // (a vault_fill, the live view) can reach a browser the agent no longer has. Its profile folder and logins stay for Claude.
+                if (opts.containers?.hasBrowser?.(a.id) === false)
+                    await sidecars.remove(a.id).catch(() => undefined);
                 audit.record({ kind: "agent.provider_changed", agentId: a.id, detail: `${from.providerId} ${from.model} -> ${to} ${model}` }, clock.now());
                 store.append({ conversationId: moved.dmId, senderId: "system", senderName: "System", senderRole: "system",
                     text: `${moved.name} now runs on ${providerName(to)} (${model}). Its memory, notes, promises, reminders and work carry over.` });
@@ -931,7 +935,8 @@ export async function startServer(opts) {
                 throw new Error("refused: your browser could not be held to the login's site; try again");
         },
         // D67: only to the agent's own running sidecar, over docker exec stdin; nothing of it is logged.
-        ...(opts.containers ? { fill: (agentId, cmd) => opts.containers.browserControl(agentId, cmd, 15_000) } : {}),
+        ...(opts.containers ? { fill: (agentId, cmd) => opts.containers.browserControl(agentId, cmd, 15_000),
+            hasBrowser: (agentId) => opts.containers.hasBrowser?.(agentId) !== false } : {}),
     });
     // Requests for input and approvals (spec 05, G1). Every change is an owner-only `request` event with the open count; audit rows
     // carry ids, kind and agent, never title or body (05.6). Expiry and snooze wake-up run on the 5 s tick and before every read
@@ -1146,7 +1151,7 @@ export async function startServer(opts) {
                 return l;
             l.release();
             return { ok: false, release: () => undefined }; // D69: a sidecar that can't be told the hold stays closed; no browser
-        } : undefined, reminders, control, activity, turns, providerSignedOut,
+        } : undefined, browserForProvider: (agentId) => opts.containers?.hasBrowser?.(agentId) !== false, reminders, control, activity, turns, providerSignedOut,
         // V 1b (07.3): every grantable secret, opened as each turn starts; a vault error fails the turn rather than skip redaction.
         redactionFor: (id) => vault?.redactionSecrets(id) ?? [],
         containsLiveToken: (t) => external.containsLiveToken(t), onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error") });
@@ -3804,6 +3809,9 @@ export async function startServer(opts) {
                         return notFound(res);
                     if (!browserAvailable || !a.browser || !opts.containers)
                         return send(res, 409, { error: "this agent has no browser on", code: "browser_off" });
+                    // D100: on a provider without a browser (Codex), nothing starts a sidecar for it; the page shows the browser off.
+                    if (opts.containers.hasBrowser?.(a.id) === false)
+                        return send(res, 409, { error: `${a.name} has no browser on ${PROVIDERS[a.providerId]?.name ?? a.providerId}`, code: "browser_off" });
                     const ctl = (cmd, ms) => opts.containers.browserControl(a.id, cmd, ms).catch(() => undefined);
                     const busy = () => send(res, 503, { error: "the agent's browser isn't answering", code: "browser_busy" });
                     // No answer from the sidecar: browser_busy while its container is running (slow, mid-turn; left alone), else
@@ -4446,7 +4454,7 @@ export async function startServer(opts) {
             const a = store.agent(m[1]);
             if (!a || a.providerId === EXTERNAL_PROVIDER)
                 return refuseUpgrade(sock, 404);
-            if (!browserAvailable || !a.browser || !opts.containers)
+            if (!browserAvailable || !a.browser || !opts.containers || opts.containers.hasBrowser?.(a.id) === false)
                 return refuseUpgrade(sock, 409);
             const st = browserStateOf(await opts.containers.browserControl(a.id, { cmd: "state" }, 5000).catch(() => undefined));
             if (st)

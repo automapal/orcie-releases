@@ -1,4 +1,4 @@
-import { VAULT_DETAIL_WITHHELD } from "@orcie/contract";
+import { PROVIDERS, VAULT_DETAIL_WITHHELD } from "@orcie/contract";
 import { scrubTokens } from "./scrub-tokens.js";
 import { effectiveLimits, estimateTokens, overLimit, utcDay } from "./budget.js";
 import { ProviderTurnError } from "../ports.js";
@@ -6,7 +6,7 @@ import { namedWithAt, wakeTargets } from "./addressing.js";
 import { createReview } from "./review.js";
 import { buildHistoryBlock, buildMemoryBlock, HISTORY_MAX_MESSAGES } from "./memory-block.js";
 import { createToolGate } from "./tool-gate.js";
-import { BROWSER_NOTE, frameHash, platformRules, neutralise, profileFrame, restrictedFrame } from "./profile.js";
+import { BROWSER_NOTE, noBrowserNote, frameHash, platformRules, neutralise, profileFrame, restrictedFrame } from "./profile.js";
 import { activitySummary, builtinSummary, isPlatformToolEvent, isWebTool, toolLabel, webSummary } from "./activity.js";
 import { createScheduler } from "./scheduler.js";
 import { buildTurnPrompt, RESTRICTED_NOTE, RESTRICTED_UNSUPPORTED, replyToPost, rosterBlock, TURN_IMAGE_BYTES, turnImages, wakeNote } from "./turns.js";
@@ -297,7 +297,10 @@ export function createRouter(d) {
             await d.containers?.ensure(agentId); // recreates a missing or outdated container before the turn (02.4)
             // The profile goes into the system instructions (spec 02.3). A session made under another profile is not resumed, so an
             // edited or removed instruction can never linger in an old conversation; the memory block carries continuity instead.
-            const browserOn = rt === undefined && d.browserAvailable === true && agent.browser === true;
+            const browserWanted = rt === undefined && d.browserAvailable === true && agent.browser === true;
+            // D100: an agent switched to a provider without a browser (Codex) is told so, never handed a note for tools it lacks.
+            const browserOn = browserWanted && (d.browserForProvider?.(agentId) ?? true);
+            const browserNote = browserOn ? BROWSER_NOTE : browserWanted ? noBrowserNote(PROVIDERS[agent.providerId]?.name ?? agent.providerId) : "";
             // D62: the sidecar for this turn. The note stays in the instructions either way (the session's hash must not change with
             // the sidecar), but the tools come only with a running sidecar.
             let browserNow = browserOn;
@@ -306,7 +309,7 @@ export function createRouter(d) {
                 browserRelease = l.release;
                 browserNow = l.ok;
             }
-            const system = rt !== undefined ? (profileFrame(agent.name, { ...agent.profile, startingMemory: "" }) || restrictedFrame(agent.name, agent.profile)) : [profileFrame(agent.name, agent.profile, agent.org), platformRules(agent.name), browserOn ? BROWSER_NOTE : ""].filter(Boolean).join("\n\n");
+            const system = rt !== undefined ? (profileFrame(agent.name, { ...agent.profile, startingMemory: "" }) || restrictedFrame(agent.name, agent.profile)) : [profileFrame(agent.name, agent.profile, agent.org), platformRules(agent.name), browserNote].filter(Boolean).join("\n\n");
             const hash = system ? frameHash(system) : "";
             const saved = d.sessions.get(agentId, conversationId, agent.providerId);
             // Not resumed: a session made under another profile, or one that held tainted text when the owner's batch ends the taint.

@@ -116,6 +116,16 @@ export const BROWSER_NOTE = [
     "owner sees only that you need help and the site, not your reason. It waits for the owner to hand the browser back and returns their note.",
     "</browser>",
 ].join("\n");
+/**
+ * D100: the agent's browser is on, but its provider can't have one (only Claude can: the browser's vault guard is Claude Code
+ * hooks). Said plainly so the agent doesn't look for browser tools or report a broken tool host.
+ */
+export const noBrowserNote = (providerName) => [
+    "<browser>",
+    `You have no web browser while you run on ${providerName.replace(/[^A-Za-z0-9 ._-]/g, "").slice(0, 40)}: there are no browser tools in this turn.`,
+    "If a task needs a browser, say so; the owner can switch you back to Claude, where your browser and its site logins are kept.",
+    "</browser>",
+].join("\n");
 /** Short stable hash of the framed text; a provider session made under another hash is not resumed. */
 export const frameHash = (frame) => createHash("sha256").update(frame).digest("hex").slice(0, 16);
 /** C3/C4: what a restricted turn knows about an agent with an empty profile: its name and role. With a profile, the turn gets the profile frame without starting memory and without the org block (lead and QA: role, description, instructions and skills are shared on purpose; team, responsibilities, starting memory and org text never). */
