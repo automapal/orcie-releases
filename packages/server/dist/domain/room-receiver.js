@@ -37,6 +37,19 @@ export function createRoomReceiver(d) {
         replies.set(peerId, list);
         return true;
     };
+    // D105: the guest owner's posts per peer per minute, a bucket of their own so agent replies can't crowd out the person.
+    const posts = new Map();
+    const postOk = (peerId) => {
+        const t = d.now().getTime(), from = t - 60_000;
+        const list = (posts.get(peerId) ?? []).filter((x) => x > from);
+        if (list.length >= ROOM_LIMITS.postsPerMinute) {
+            posts.set(peerId, list);
+            return false;
+        }
+        list.push(t);
+        posts.set(peerId, list);
+        return true;
+    };
     // Agent changes per peer per hour: a flood of adds and removes cannot fill the room's notices.
     const changes = new Map();
     const changeOk = (peerId, n) => {
@@ -66,6 +79,29 @@ export function createRoomReceiver(d) {
                 if (!rateOk(ctx.peerId))
                     return refuse(ctx, "room.reply", "rate");
                 await d.hooks?.reply?.({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, agentRef: f.agentId, text: f.text, inReplyTo: f.inReplyTo, ...(f.parentSeq !== undefined ? { parentSeq: f.parentSeq } : {}) });
+            },
+            "room.post": async (ctx) => {
+                const got = take(ctx, "room.post");
+                if (!got)
+                    return; // a bad frame or a pairing not active gets no answer: the guest times out
+                const f = got.frame;
+                // Every parsed post is answered (lead, D105 option a): the guest stores its line only when the host has stored it.
+                const answer = (result) => d.answer?.(ctx.peerId, { roomId: f.roomId, postId: f.postId, result });
+                // Only from an Orcie the room is shared with (the host's own act) that has not left it.
+                if (d.store.hasLeft(f.roomId, ctx.peerId, ORG_REF)) {
+                    refuse(ctx, "room.post", "left");
+                    return answer("not_shared");
+                }
+                if (!d.store.invite(f.roomId, ctx.peerId, ORG_REF, d.now())) {
+                    refuse(ctx, "room.post", "not_shared");
+                    return answer("not_shared");
+                }
+                if (!postOk(ctx.peerId)) {
+                    refuse(ctx, "room.post", "rate");
+                    return answer("room_post_rate");
+                }
+                const stored = await d.hooks?.post?.({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, postId: f.postId, text: f.text, ...(f.parentSeq !== undefined ? { parentSeq: f.parentSeq } : {}) });
+                answer(stored === true ? "accepted" : "not_shared");
             },
             "room.agents": (ctx) => {
                 const got = take(ctx, "room.agents");
@@ -137,6 +173,6 @@ export function createRoomReceiver(d) {
                     d.store.ack(f.roomId, ctx.peerId, m.agentRef, f.upTo);
             },
         },
-        peerCut(peerId) { d.store.removePeer(peerId); replies.delete(peerId); changes.delete(peerId); },
+        peerCut(peerId) { d.store.removePeer(peerId); replies.delete(peerId); posts.delete(peerId); changes.delete(peerId); },
     };
 }

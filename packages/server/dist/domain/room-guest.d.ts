@@ -59,6 +59,10 @@ export interface RoomGuestDeps {
     send(peerId: string, type: string, body: Record<string, unknown>): boolean;
     audit(kind: string, detail: string): void;
     now(): Date;
+    /** D105: a new id for one room.post (the id alphabet). */
+    newPostId?(): string;
+    /** D105: how long the owner's post waits for the host's answer before it counts as host_unreachable (default 10 s). */
+    postTimeoutMs?: number | (() => number);
 }
 export type GuestResult = {
     ok: true;
@@ -93,5 +97,12 @@ export interface RoomGuest {
     turnEnded(conversationId: string, agentId: string): void;
     /** Every agent the owner added to this mirror while it is active ([] otherwise): the agents a guest turn can run for. */
     activeAgents(conversationId: string): readonly string[];
+    /**
+     * D105 (lead: option a): this Orcie's owner posts in a mirror. The host is sent room.post and answers with room.post_result; only
+     * when it stored the post (accepted) is the owner's line stored here (`storeLine`) and are the owner's own added agents woken, as
+     * the host's message wakes them (the same guest turn); their answers go back as room.reply. Refused, unreachable or no answer in
+     * time: nothing is stored here and nobody wakes.
+     */
+    post(conversationId: string, text: string, storeLine: () => void, postId?: string): Promise<GuestResult>;
 }
 export declare function createRoomGuest(d: RoomGuestDeps): RoomGuest;

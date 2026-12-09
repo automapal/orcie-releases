@@ -16,6 +16,8 @@ export declare const ROOM_LIMITS: {
     readonly roomsPerPeer: 50;
     /** `room.reply` frames per peer per minute; the 21st is refused. */
     readonly repliesPerMinute: 20;
+    /** D105: `room.post` frames (the guest owner's own posts) per peer per minute, a cap of their own; the 21st is refused. */
+    readonly postsPerMinute: 20;
     /** What the host keeps for a peer that has not acked, and for how long. */
     readonly resendMaxBytes: number;
     readonly resendMaxMs: number;
@@ -60,6 +62,21 @@ export type RoomFrame = (Base & {
     readonly text: string;
     readonly inReplyTo: number;
     readonly parentSeq?: number;
+})
+/** D105: the guest owner's own message in a room the host shares with it (guest -> host); `postId` is the guest's, for the answer. */
+ | (Base & {
+    readonly t: "room.post";
+    readonly roomId: string;
+    readonly postId: string;
+    readonly text: string;
+    readonly parentSeq?: number;
+})
+/** D105: the host's answer to one `room.post` (host -> guest): stored, or refused with the reason. */
+ | (Base & {
+    readonly t: "room.post_result";
+    readonly roomId: string;
+    readonly postId: string;
+    readonly result: RoomPostResult;
 }) | (Base & {
     readonly t: "room.ack";
     readonly roomId: string;
@@ -73,6 +90,8 @@ export type RoomFrame = (Base & {
     readonly roomId: string;
     readonly agentId?: string;
 });
+export type RoomPostResult = "accepted" | "room_post_rate" | "not_shared";
+export declare const ROOM_POST_RESULTS: readonly RoomPostResult[];
 export type RoomFrameType = RoomFrame["t"];
 export declare const ROOM_FRAME_TYPES: readonly RoomFrameType[];
 export declare const isRoomFrameType: (t: unknown) => t is RoomFrameType;

@@ -19,13 +19,16 @@ export const ROOM_LIMITS = {
     roomsPerPeer: 50,
     /** `room.reply` frames per peer per minute; the 21st is refused. */
     repliesPerMinute: 20,
+    /** D105: `room.post` frames (the guest owner's own posts) per peer per minute, a cap of their own; the 21st is refused. */
+    postsPerMinute: 20,
     /** What the host keeps for a peer that has not acked, and for how long. */
     resendMaxBytes: 5 * 1024 * 1024,
     resendMaxMs: 24 * 60 * 60_000,
     /** An invite that is not answered. */
     inviteTtlMs: 7 * 24 * 60 * 60_000,
 };
-export const ROOM_FRAME_TYPES = ["room.invite", "room.agents", "room.msg", "room.reply", "room.ack", "room.orgs", "room.leave"];
+export const ROOM_POST_RESULTS = ["accepted", "room_post_rate", "not_shared"];
+export const ROOM_FRAME_TYPES = ["room.invite", "room.agents", "room.msg", "room.reply", "room.post", "room.post_result", "room.ack", "room.orgs", "room.leave"];
 export const isRoomFrameType = (t) => typeof t === "string" && ROOM_FRAME_TYPES.includes(t);
 const ID = /^[A-Za-z0-9_-]+$/;
 // Names are what a person reads to decide who is talking, so they take no invisible or format characters at all: no control
@@ -107,6 +110,16 @@ export function parseRoomFrame(raw) {
             if (!exactly(o, [...base, "roomId", "agentId", "text", "inReplyTo"], ["parentSeq"]) || !id(o["roomId"]) || !id(o["agentId"]) || !text(o["text"]) || !nat(o["inReplyTo"]))
                 return undefined;
             if (o["parentSeq"] !== undefined && !nat(o["parentSeq"]))
+                return undefined;
+            return o;
+        case "room.post":
+            if (!exactly(o, [...base, "roomId", "postId", "text"], ["parentSeq"]) || !id(o["roomId"]) || !id(o["postId"]) || !text(o["text"]))
+                return undefined;
+            if (o["parentSeq"] !== undefined && !nat(o["parentSeq"]))
+                return undefined;
+            return o;
+        case "room.post_result":
+            if (!exactly(o, [...base, "roomId", "postId", "result"]) || !id(o["roomId"]) || !id(o["postId"]) || !ROOM_POST_RESULTS.includes(o["result"]))
                 return undefined;
             return o;
         case "room.ack":

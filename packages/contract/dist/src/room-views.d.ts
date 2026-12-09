@@ -51,7 +51,13 @@ export type RoomRouteRefusal =
 /** The host removed this agent from that room, which is final; the guest's own remove is not. */
  | "agent_removed"
 /** The other Orcie can't be reached right now; nothing was changed on either side. */
- | "peer_unreachable";
+ | "peer_unreachable"
+/** D105, the guest owner's post: the host didn't answer (unreachable, or no answer in time); nothing was stored here. */
+ | "host_unreachable"
+/** D105: the host refused the post: over its 20 a minute for this Orcie. Nothing was stored here. */
+ | "room_post_rate"
+/** D105: the host refused the post: the room is no longer shared with this Orcie. Nothing was stored here. */
+ | "not_shared";
 /** Strict body checks: exactly these keys, ids in the contract's id alphabet. Anything else is a 400. */
 export declare function parseSharePeerBody(v: unknown): SharePeerBody | undefined;
 export declare function parseMirrorAddAgentBody(v: unknown): MirrorAddAgentBody | undefined;

@@ -1,3 +1,4 @@
+import { type RoomPostResult } from "@orcie/contract";
 import type { PeerFrameHandler } from "../adapters/peer-link.js";
 import { type NetRoomStore } from "../adapters/sqlite-netrooms.js";
 export interface RoomReceiverDeps {
@@ -9,6 +10,12 @@ export interface RoomReceiverDeps {
     } | undefined;
     audit(kind: string, detail: string): void;
     now(): Date;
+    /** D105: the host's answer to a `room.post` (room.post_result), sent on the pairing it came on. */
+    answer?(peerId: string, r: {
+        roomId: string;
+        postId: string;
+        result: RoomPostResult;
+    }): void;
     hooks?: {
         /** A reply from an agent that is in the room. `org` is the pairing's name. Delivery (posting) is the next part. */
         reply?(r: {
@@ -34,11 +41,20 @@ export interface RoomReceiverDeps {
             agentRef: string;
             name: string;
         }): void;
+        /** D105: the guest owner's own post. `org` is the pairing's name; the person is that org's, never a name from the frame. True: stored. */
+        post?(r: {
+            peerId: string;
+            org: string;
+            roomId: string;
+            postId: string;
+            text: string;
+            parentSeq?: number;
+        }): boolean | Promise<boolean>;
     };
 }
 export interface RoomReceiver {
     /** One handler per frame type a guest may send. */
-    readonly handlers: Readonly<Record<"room.reply" | "room.leave" | "room.agents" | "room.ack", PeerFrameHandler>>;
+    readonly handlers: Readonly<Record<"room.reply" | "room.post" | "room.leave" | "room.agents" | "room.ack", PeerFrameHandler>>;
     /** A pairing was cut: its memberships and pending invites go, and its reply count is forgotten. */
     peerCut(peerId: string): void;
 }

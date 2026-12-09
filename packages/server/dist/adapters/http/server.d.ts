@@ -74,6 +74,8 @@ export interface ServerOptions {
     readonly require2fa?: boolean;
     /** Where the server key file is (default: the platform's config folder); `serverKey` (base64) replaces the file. */
     readonly serverKeyPath?: string;
+    /** Tests only: how long the owner's post in a mirror waits for the host's answer (D105; default 10 s), read at each post. */
+    readonly roomPostTimeoutMs?: () => number;
     readonly serverKey?: string;
     /** The repository folder, which the key file must stay out of. */
     readonly repoDir?: string;

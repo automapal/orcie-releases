@@ -1,4 +1,4 @@
-import { type RoomSender } from "@orcie/contract";
+import { type RoomPostResult, type RoomSender } from "@orcie/contract";
 import type { PeerLink } from "../adapters/peer-link.js";
 import type { NetRoomStore } from "../adapters/sqlite-netrooms.js";
 import { type RoomReceiver, type RoomReceiverDeps } from "./room-receiver.js";
@@ -30,6 +30,13 @@ export interface GuestHooks {
         roomId: string;
         agentId?: string;
     }): void | Promise<void>;
+    /** D105: the host's answer to our owner's room.post (already refused if the room is not a mirror of this pairing). */
+    postResult(r: {
+        peerId: string;
+        roomId: string;
+        postId: string;
+        result: RoomPostResult;
+    }): void;
     /** The host shared the room with one more Orcie (step 33): the full list of the other orgs in it, in the host's words. */
     orgs(r: {
         peerId: string;

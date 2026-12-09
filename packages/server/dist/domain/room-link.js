@@ -12,7 +12,8 @@ export const roomLabel = (raw, fallback = "Someone") => {
 /** Message text the strict parse accepts: control characters (but not newline or tab), line and paragraph separators, BOM, tag characters and bidi embeddings or overrides removed; at most 8000 characters. */
 export const roomText = (raw) => raw.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\ufeff\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}]/gu, "").slice(0, 8000);
 export function createRoomLink(d) {
-    const receiver = createRoomReceiver({ store: d.store, peer: d.peer, audit: d.audit, now: d.now, hooks: d.host });
+    const receiver = createRoomReceiver({ store: d.store, peer: d.peer, audit: d.audit, now: d.now, hooks: d.host,
+        answer: (peerId, r) => { d.peers.sendFrame(peerId, "room.post_result", { roomId: r.roomId, postId: r.postId, result: r.result }); } });
     const refuse = (ctx, type, reason) => d.audit("room.refused", `pairing ${ctx.peerId}: ${type} refused: ${reason}`);
     const take = (ctx, type) => {
         const p = d.peer(ctx.peerId);
@@ -29,6 +30,15 @@ export function createRoomLink(d) {
     };
     const send = (peerId, type, body) => d.peers.sendFrame(peerId, type, body);
     d.peers.register("room.reply", receiver.handlers["room.reply"]);
+    d.peers.register("room.post", receiver.handlers["room.post"]);
+    d.peers.register("room.post_result", (ctx) => {
+        const got = take(ctx, "room.post_result");
+        if (!got)
+            return;
+        if (!d.isMirror(got.frame.roomId, ctx.peerId))
+            return refuse(ctx, "room.post_result", "not_a_mirror");
+        d.guest.postResult({ peerId: ctx.peerId, roomId: got.frame.roomId, postId: got.frame.postId, result: got.frame.result });
+    });
     d.peers.register("room.agents", receiver.handlers["room.agents"]);
     d.peers.register("room.ack", receiver.handlers["room.ack"]);
     d.peers.register("room.leave", async (ctx) => {
