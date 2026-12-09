@@ -38,7 +38,7 @@ export type MemberResetResult = {
 export interface PersonTwoFactor {
     readonly twoFactor: boolean;
 }
-/** Invites: POST /api/invites {email, role?, canSend?, rooms?, agents?}, GET /api/invites, DELETE /api/invites/:id (owner, two-step). */
+/** Invites: POST /api/invites {email, role?, canSend?, rooms?, agents?}, GET /api/invites, PUT /api/invites/:id (replaces an open invite's grants), DELETE /api/invites/:id (owner, two-step). */
 export type InviteStatus = "open" | "used" | "expired";
 export interface Invite {
     readonly id: string;
@@ -53,5 +53,7 @@ export interface InvitesBody {
 export interface InviteCreate extends ApproveBody {
     readonly email: string;
 }
+/** PUT /api/invites/:id: the grants as on create, without `email`; they replace the invite's grants as a whole. 200 returns the {@link Invite}; 409 `invite_not_open` for a used or expired one. */
+export type InviteEdit = ApproveBody;
 /** Errors on the owner routes above. */
-export type MemberAccessError = "not_found" | "not_pending" | "bad_email" | "invite_exists" | "bad_grants" | "2fa_required";
+export type MemberAccessError = "not_found" | "not_pending" | "bad_email" | "invite_exists" | "bad_grants" | "invite_not_open" | "2fa_required";

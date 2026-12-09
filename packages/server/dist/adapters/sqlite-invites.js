@@ -38,6 +38,13 @@ export function openSqliteInvites(dataDir, workspaceId) {
                 return "deleted";
             return q("SELECT 1 AS x FROM invites WHERE workspace_id=? AND id=?").get(workspaceId, id) ? "used" : "missing";
         },
+        update(id, grants, now) {
+            const r = q("UPDATE invites SET grants=? WHERE workspace_id=? AND id=? AND used_at IS NULL AND expires_at>?").run(JSON.stringify(grants), workspaceId, id, now.toISOString());
+            if (Number(r.changes) === 1)
+                return "updated";
+            const row = q("SELECT used_at FROM invites WHERE workspace_id=? AND id=?").get(workspaceId, id);
+            return !row ? "missing" : row.used_at ? "used" : "expired";
+        },
         consume(verifiedEmail, sub, now) {
             // One statement matches the open invite and marks it used, so two sign-ins racing for it can't both take it. `create` allows
             // one open invite per email, so at most one row matches.
