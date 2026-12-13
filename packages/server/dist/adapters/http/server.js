@@ -2017,7 +2017,7 @@ export async function startServer(given) {
                         const okCall = (c) => typeof c === "object" && c !== null && !Array.isArray(c) && ["args,name", "args,hold,name"].includes(Object.keys(c).sort().join()) && (c.hold ?? true) === true
                             && typeof c.name === "string" && /^(?:[a-z_]{1,40}|WebSearch|WebFetch|Bash|Write|Edit|Read)$/.test(c.name)
                             && typeof c.args === "object" && c.args !== null && !Array.isArray(c.args);
-                        const okFail = (x) => typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).join() === "fail" && ["model_not_found", "transient", "restricted_unsupported"].includes(x.fail);
+                        const okFail = (x) => typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).join() === "fail" && ["model_not_found", "transient", "restricted_unsupported", "container_down", "provider_limit"].includes(x.fail);
                         const okReply = (x) => okText(x) || okFail(x) || (typeof x === "object" && x !== null && !Array.isArray(x)
                             && Object.keys(x).every((k) => k === "text" || k === "tools") && (x.text === undefined || okText(x.text))
                             && Array.isArray(x.tools) && x.tools.length >= 1 && x.tools.length <= 5 && x.tools.every(okCall));
