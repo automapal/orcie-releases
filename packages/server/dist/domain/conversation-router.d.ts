@@ -19,6 +19,7 @@ export declare const LOOP_LIMITS: {
     readonly room: 12;
     readonly "agent-pair": 10;
     readonly "owner-dm": 25;
+    readonly "member-dm": 25;
 };
 export interface RouterDeps {
     /** D91 clear rule (domain/review.ts). Absent: built from `delivery.review` with no mirrors and no peer labels. */
@@ -68,7 +69,8 @@ export interface RouterDeps {
     turnEnded?: ((agentId: string, conversationId: string) => void) | undefined;
     restricted?: ((conversationId: string, agentId: string) => {
         readonly tools: readonly string[];
-        readonly tainted?: boolean;
+        readonly tainted?: boolean; /** D116: a member's own DM turn: it gets the memory block and its own notes, nothing else of an ordinary turn. */
+        readonly member?: boolean;
         readonly refused?: (reason: string) => void;
     } | undefined) | undefined;
     audit: AuditLog;
@@ -101,7 +103,7 @@ export interface RouterDeps {
      */
     browserForProvider?: ((agentId: string) => boolean) | undefined;
     /** D102: relaxed mode is on (the owner's switch); read when each turn starts. Absent: off. */
-    relaxed?: (() => boolean) | undefined;
+    relaxed?: ((conversationId: string) => boolean) | undefined;
     /** P0: true while the agent's AI provider isn't signed in (the server keeps this current); shown as `provider_signed_out`. */
     providerSignedOut?: ((agentId: string) => boolean) | undefined;
     /** V 1b (07.3): the workspace's grantable secrets for this agent's turn; read once as each turn starts. None: nothing to redact. */

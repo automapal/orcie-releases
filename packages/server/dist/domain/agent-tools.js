@@ -1,6 +1,8 @@
 import { BROWSER_LIMITS, isValidId, PROMISE_LIMITS, REMINDER_LIMITS } from "@orcie/contract";
 import { flatten, line, neutralize, QUOTED_DATA_HEADER } from "./memory-block.js";
 /** Tools refused during a tainted turn (spec 04.5): they read or write the owner's private memory and conversations. */
+/** D116: the only tools a member's own DM turn has; the memory store keeps each to that member, so the taint gate lets them run. */
+export const MEMBER_DM_TOOLS = new Set(["remember", "recall", "read_room"]);
 export const GATED = new Set(["remember", "recall", "read_room", "hire_agent", "create_room",
     // Reminders and promises (spec 03.3-03.4): refused while handling untrusted input.
     "remind_me", "still_working", "list_reminders", "cancel_reminder", "promise_add", "promise_list", "promise_done", "promise_cancel",
@@ -76,7 +78,7 @@ export function agentPairResolver(store, excludedProvider) {
 export function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests, vault, pair, files, stillWorking, taskTools) {
     return (ctx) => async (name, args, io) => {
         // Defence in depth (D30): the gate already refuses these while any turn of the agent is tainted; refuse here too.
-        if (ctx.tainted && ctx.relaxed !== true && GATED.has(name))
+        if (ctx.tainted && ctx.relaxed !== true && GATED.has(name) && !(ctx.memberDm === true && MEMBER_DM_TOOLS.has(name)))
             throw new Error("not available while handling untrusted input");
         switch (name) {
             case "request_browser_help": {
@@ -87,7 +89,7 @@ export function createToolHandlers(memory, clock, send, hiring, reminders, brows
             }
             case "remember": {
                 const a = obj(args, ["text"]);
-                return memory.remember(ctx.agentId, text(a["text"], "text", 2000), clock.now()) ? "saved" : (() => { throw new Error("could not save"); })();
+                return memory.remember(ctx.agentId, text(a["text"], "text", 2000), clock.now(), ctx.conversationId) ? "saved" : (() => { throw new Error("could not save"); })();
             }
             case "recall": {
                 const a = obj(args, ["query", "limit"]);

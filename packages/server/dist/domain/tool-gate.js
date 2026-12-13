@@ -1,4 +1,4 @@
-import { GATED } from "./agent-tools.js";
+import { GATED, MEMBER_DM_TOOLS } from "./agent-tools.js";
 /** Defaults for the tool-call budget (D32; spec 00 rule 9: every number is a default, not a constant of the design). */
 export const TOOL_LIMITS = { perTurn: 30, inFlight: 4, rememberPerTurn: 10, perAgentPerMinute: 60, timeoutMs: 10_000, maxArgBytes: 64 * 1024 };
 /**
@@ -32,7 +32,7 @@ export function createToolGate(deps) {
                         return refuse(name, "the turn has ended");
                     // Agent-wide (D30): one container is shared by an agent's turns and its shell can read another turn's token, so a gated
                     // tool is refused while ANY turn of this agent is tainted, not only this one.
-                    if (GATED.has(name) && ctx.relaxed !== true && (ctx.tainted || deps.agentTainted?.(ctx.agentId) === true))
+                    if (GATED.has(name) && !(ctx.memberDm === true && MEMBER_DM_TOOLS.has(name)) && ctx.relaxed !== true && (ctx.tainted || deps.agentTainted?.(ctx.agentId) === true))
                         return refuse(name, name === "use_approval" ? APPROVAL_TAINTED : "not available while handling untrusted input");
                     let size = 0;
                     try {

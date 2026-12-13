@@ -56,6 +56,14 @@ export interface PeopleStore {
         max: number;
         windowMs: number;
     }>): number | undefined;
+    /** D116: the member's daily limit of agent turns in their DMs (counted across them): the owner's setting, or 50. */
+    dmCap(id: string): number;
+    setDmCap(id: string, perDay: number | null): void;
+    /** D116: counts one turn for `day` ("YYYY-MM-DD", the server's local day). `ok` while under the cap; past it, nothing is counted and `notify` is true once for that day. */
+    takeDmTurn(id: string, day: string): {
+        ok: boolean;
+        notify: boolean;
+    };
     /** D78 part (b): the pending requests. A denial blocks the same person until `until`; the row stays so the waiting page can say so. */
     denial(id: string, now: Date): number | undefined;
     deny(id: string, until: Date): void;

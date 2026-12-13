@@ -92,7 +92,7 @@ export function openSqliteDelivery(dataDir, workspaceId) {
             const dm = q("SELECT id, name FROM agents WHERE workspace_id=? AND dm_id=? AND retired=0").all(workspaceId, c);
             if (dm.length)
                 return dm;
-            const co = q("SELECT a.id, a.name FROM conversations c JOIN agents a ON a.workspace_id=c.workspace_id AND a.id=c.dm_agent WHERE c.workspace_id=? AND c.id=? AND c.kind='owner-dm' AND a.retired=0").all(workspaceId, c); // D115: a co-owner's own DM
+            const co = q("SELECT a.id, a.name FROM conversations c JOIN agents a ON a.workspace_id=c.workspace_id AND a.id=c.dm_agent WHERE c.workspace_id=? AND c.id=? AND c.kind IN ('owner-dm','member-dm') AND a.retired=0").all(workspaceId, c); // D115, D116: a co-owner's own DM
             if (co.length)
                 return co;
             // An archived room (U2) wakes nobody and takes no agent posts. Member order is join order (sequential reply mode).

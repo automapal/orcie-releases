@@ -68,9 +68,9 @@ export function rankRelated(candidates, query, k = RELATED_MAX) {
  */
 export function buildMemoryBlock(memory, input) {
     const parts = [];
-    const notes = memory.notes(input.agentId);
+    const notes = memory.notes(input.agentId, input.conversationId);
     const since = memory.lastLookedAt(input.agentId, input.conversationId);
-    const changed = (memory.notesUpdatedAt(input.agentId) ?? "") > (since ?? "");
+    const changed = (memory.notesUpdatedAt(input.agentId, input.conversationId) ?? "") > (since ?? "");
     if (notes && (input.sessionIsNew || changed))
         parts.push(`Your notes:\n${neutralize(notes.split("\n").map(flatten).join("\n"))}`);
     // Open promises (spec 03.2, 03.8): on every turn until done, overdue ones first, so a due promise is not forgotten.

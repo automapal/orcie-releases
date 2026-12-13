@@ -3,6 +3,8 @@ import type { VaultTools } from "./vault-tools.js";
 import type { FileTools } from "./file-tools.js";
 import type { TaskTools } from "./task-tools.js";
 /** Tools refused during a tainted turn (spec 04.5): they read or write the owner's private memory and conversations. */
+/** D116: the only tools a member's own DM turn has; the memory store keeps each to that member, so the taint gate lets them run. */
+export declare const MEMBER_DM_TOOLS: ReadonlySet<string>;
 export declare const GATED: ReadonlySet<string>;
 /** B4: asks the owner to take over the agent's browser and waits for the hand-back; see server.ts. */
 export type BrowserHelp = (ctx: ToolContext, reason: string) => Promise<string>;
