@@ -14,7 +14,7 @@ export function createProviderRegistry() {
         async models(id) {
             const builtIn = PROVIDERS[id]?.models ?? [];
             const account = await providers.get(id)?.accountModels?.().catch(() => undefined);
-            return offeredModels(builtIn, account);
+            return PROVIDERS[id]?.accountList && account && account.length > 0 ? account : offeredModels(builtIn, account);
         },
         async resolve(id) {
             const provider = providers.get(id);

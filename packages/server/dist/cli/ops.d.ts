@@ -76,6 +76,8 @@ export interface Deps {
     readonly signInOpenAI?: (browser?: boolean) => Promise<void>;
     /** D103: the Google sign-in for Gemini: shows the link, asks for the code Google displays, stores the account's tokens. */
     readonly signInGemini?: () => Promise<void>;
+    /** D112: asks for the OpenRouter key (never from the command line) and stores it. */
+    readonly signInOpenRouter?: () => Promise<void>;
     /** D79: this machine, for starting Orcie's engine (Docker). Absent (tests): nothing is found on disk, and `docker` is run by name. */
     readonly engineEnv?: EngineEnv;
     /** Milliseconds, for the times setup prints. */

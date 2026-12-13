@@ -5,6 +5,8 @@ export interface ProviderInfo {
     readonly models: readonly string[];
     /** Models this provider used to offer and now refuses; agents still on one move to the default at start-up. */
     readonly retired?: readonly string[];
+    /** The account's own list is the list (OpenRouter: hundreds of models), not a narrowing of `models`; `models` are then the default and the fallback when the list can't be read. */
+    readonly accountList?: boolean;
 }
 /**
  * The providers this release ships, by id. P2 adds grok. OpenAI (P1) runs the Codex CLI and lists only models that passed the
