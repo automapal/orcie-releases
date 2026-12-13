@@ -61,8 +61,10 @@ export function openSqlitePeople(dataDir, workspaceId, now) {
             else
                 q("UPDATE people SET state=? WHERE workspace_id=? AND id=? AND id<>?").run(state, workspaceId, id, OWNER_ID); // D115: a co-owner can be disabled; the first owner never
         },
-        setSub(id, sub, email) {
+        setSub(id, sub, email, name) {
             q("UPDATE people SET google_sub=? WHERE workspace_id=? AND id=?").run(sub, workspaceId, id);
+            if (name !== undefined && name.trim())
+                q("UPDATE people SET display_name=? WHERE workspace_id=? AND id=? AND lower(display_name)='owner'").run(name.trim().slice(0, 60), workspaceId, id);
             if (email !== undefined)
                 q("UPDATE people SET email=? WHERE workspace_id=? AND id=?").run(email, workspaceId, id);
         },

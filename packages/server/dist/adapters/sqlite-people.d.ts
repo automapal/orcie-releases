@@ -33,7 +33,8 @@ export interface PeopleStore {
     /** Approving also records `approvedAt` and clears `requested_at`, so a person approved through the public flow is never swept as a request. */
     setState(id: string, state: PersonState, at: Date): void;
     /** Binds (or with null, removes) the Google account of a person. */
-    setSub(id: string, sub: string | null, email?: string): void;
+    /** `name` (D115) replaces the placeholder name "Owner" only: every owner has a name of their own. */
+    setSub(id: string, sub: string | null, email?: string, name?: string): void;
     seen(id: string, at: Date): void;
     grants(id: string): Grants;
     /** Replaces the member's grants, can-send and role (member or viewer) in one transaction. Never touches the owner record. */

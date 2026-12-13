@@ -5,9 +5,19 @@ import { type NoticeCode } from "@orcie/contract";
  */
 export type Viewer = {
     readonly role: "owner"; /** D115: another owner's direct message is not this owner's to see. */
-    hides?(conversationId: string): boolean;
+    hides?(conversationId: string): boolean; /** D115: an owner line shows the owner's current name, looked up from senderId. */
+    named?(m: {
+        senderId: string;
+        senderRole: string;
+        senderName: string;
+    }): string;
 } | {
     readonly role: "member";
+    named?(m: {
+        senderId: string;
+        senderRole: string;
+        senderName: string;
+    }): string;
     canSeeConversation(conversationId: string): boolean;
     /** True when the agent is in a conversation this member can see. */
     sharesAgent(agentId: string): boolean;
@@ -18,6 +28,7 @@ export declare const OWNER_VIEWER: Viewer;
  * notice code becomes `agent-unavailable` (events.ts, noticeVisibleToMembers), and a notice's agent id is dropped.
  */
 export declare function messageForViewer<M extends {
+    readonly senderName?: string;
     readonly tainted?: boolean;
     readonly noticeCode?: NoticeCode;
     readonly noticeAgentId?: string;

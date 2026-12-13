@@ -5,6 +5,9 @@ export const OWNER_VIEWER = { role: "owner" };
  * notice code becomes `agent-unavailable` (events.ts, noticeVisibleToMembers), and a notice's agent id is dropped.
  */
 export function messageForViewer(viewer, m) {
+    const nm = viewer.named && typeof m.senderRole === "string" ? viewer.named(m) : undefined;
+    if (nm !== undefined && nm !== m.senderName)
+        m = { ...m, senderName: nm };
     if (viewer.role === "owner")
         return m;
     const { tainted: _drop, noticeAgentId: _agent, ...rest } = m;
@@ -14,8 +17,10 @@ export function messageForViewer(viewer, m) {
 export function eventForViewer(viewer, event) {
     if (!canSend(viewer, event))
         return undefined;
-    if (viewer.role === "owner")
-        return event;
+    if (viewer.role === "owner") {
+        const om = event["message"];
+        return event["type"] === "message" && viewer.named && typeof om === "object" && om !== null ? { ...event, message: messageForViewer(viewer, om) } : event; // D115: old owner lines show the current name here too
+    }
     // `unread` is the owner's own read state: a member's copy of a conversation event carries 0, as their lists and rooms do.
     if (event["type"] === "conversation")
         return "unread" in event ? { ...event, unread: 0 } : event;

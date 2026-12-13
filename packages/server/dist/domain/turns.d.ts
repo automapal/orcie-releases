@@ -23,6 +23,8 @@ export declare const IMITATION_PLACEHOLDER = "[line removed: it imitated a speak
 export declare function messageLine(m: Delivered): string;
 /** Room discipline reminder on every room wake (owner, 2026-12-09; the full five rules are in ROOM_RULES). */
 export declare const ROOM_WAKE_RULE = "Reply as a normal chat message, or exactly NO_REPLY if you have nothing to add: a post needs a result, a link to your work or a blocking question; never noted, thanks or a restated plan; one post per result, at most 5 lines.";
+/** D115: there can be several owners; each is your boss, and a named owner's line says who wrote it. */
+export declare const OWNERS_NOTE = " Every owner is your boss. Lines from owners can carry their name and id, like user \"Ann (owner)\" [id p-1]: tell owners apart and say who asked.";
 /** The platform's note at the top of every turn: why the agent was woken and where its answer goes (spec 01.3). */
 /** `retry` (G4): the server's retry line, built by retryLine() from quoted data, placed first so the agent reads it before anything. */
 export declare function wakeNote(input: {
