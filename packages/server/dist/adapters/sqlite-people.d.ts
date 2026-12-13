@@ -55,8 +55,18 @@ export interface PeopleStore {
     /** Marks a person as created by a public access request. Only such rows are ever swept. */
     markRequested(id: string, at: Date): void;
     clearDenial(id: string): void;
-    /** D110: deletes a pending (or denied) person who is not the owner, with their grants, denial and post counts. False if not such a row. */
-    removeRequest(id: string): boolean;
+    /**
+     * D110: binds the owner to Google account `sub` in one transaction. Another person holding it refuses (a member, or a blocked
+     * person), except a pending or denied request: the owner's own earlier visit, removed first (`tookOver` names it). A refusal
+     * or a failure rolls back the whole step: no request removed without the bind, no bind while anyone else holds `sub`.
+     */
+    bindOwner(sub: string, email: string): {
+        ok: true;
+        tookOver?: string;
+    } | {
+        ok: false;
+        code: "google_account_is_member" | "google_account_disabled";
+    };
     /** Pending people who are not denied: the ones holding one of the owner's request slots. */
     pendingOpen(now: Date): Person[];
     /**

@@ -118,15 +118,25 @@ export function openSqlitePeople(dataDir, workspaceId, now) {
         },
         markRequested(id, at) { q("UPDATE people SET requested_at=? WHERE workspace_id=? AND id=? AND role<>'owner'").run(at.toISOString(), workspaceId, id); },
         deny(id, until) { q("INSERT OR REPLACE INTO people_denials (workspace_id, person_id, until_ms) VALUES (?,?,?)").run(workspaceId, id, until.getTime()); },
-        removeRequest(id) {
+        bindOwner(sub, email) {
             db.exec("BEGIN IMMEDIATE");
             try {
-                const r = q("DELETE FROM people WHERE workspace_id=? AND id=? AND state='pending' AND role<>'owner'").run(workspaceId, id);
-                if (Number(r.changes) === 1)
+                const holder = q("SELECT id, state, role FROM people WHERE workspace_id=? AND google_sub=?").get(workspaceId, sub);
+                let tookOver;
+                if (holder && holder.id !== OWNER_ID) {
+                    if (holder.state !== "pending" || holder.role === "owner") {
+                        db.exec("ROLLBACK");
+                        return { ok: false, code: holder.state === "disabled" ? "google_account_disabled" : "google_account_is_member" };
+                    }
+                    q("DELETE FROM people WHERE workspace_id=? AND id=? AND state='pending' AND role<>'owner'").run(workspaceId, holder.id);
                     for (const t of ["people_grants", "people_denials", "member_posts"])
-                        q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId, id);
+                        q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId, holder.id);
+                    tookOver = holder.id;
+                }
+                // The unique index on google_sub makes this throw (and roll back, binding nothing) if anyone else still held it.
+                q("UPDATE people SET google_sub=?, email=? WHERE workspace_id=? AND id=?").run(sub, email, workspaceId, OWNER_ID);
                 db.exec("COMMIT");
-                return Number(r.changes) === 1;
+                return tookOver ? { ok: true, tookOver } : { ok: true };
             }
             catch (e) {
                 db.exec("ROLLBACK");
