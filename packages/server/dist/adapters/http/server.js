@@ -10,6 +10,9 @@ import { isHashedAsset, pickEncoding, precompressed, staticCacheControl } from "
 import { createHash, createPrivateKey, randomBytes, sign as edSign, timingSafeEqual, verify as edVerify, createPublicKey } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
+import { stat, statfs } from "node:fs/promises";
+import { doctorChecks } from "../../domain/doctor.js";
+import { trackStarts } from "../../domain/start-tracking.js";
 import { maxVmSize, recommendedVmSize, VM_LOW_DISK_GIB } from "@orcie/contract";
 import { AUTONOMY_LEVELS, TASK_LIMITS, M1_ROUTES, isValidId, isValidSeq } from "@orcie/contract";
 import { createRouteRegistry, isLocalRequest } from "../../route-registry.js";
@@ -106,6 +109,8 @@ import { guestRestricted } from "../../domain/guest-restricted.js";
 import { createRoomHost } from "../../domain/room-host.js";
 import { connectErrorText, isRoomLabel, parseMirrorAddAgentBody, parseMirrorLeaveBody, parseSharePeerBody } from "@orcie/contract";
 const BROWSER_HELD = { error: "the browser isn't available in this version yet", code: "browser_unavailable" };
+/** GET /api/doctor: one answer serves every refresh for this long (ms). */
+const DOCTOR_CACHE_MS = 10_000;
 const LOOPBACK_BIND = new Set(["127.0.0.1", "::1", "localhost"]);
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 /** The local listener's 421: a tunnel (cloudflared) pointed at the UI port carries the public name and lands here. */
@@ -206,7 +211,10 @@ export function cloudWiring(o) {
     const relay = o.relay ?? (o.localCloud ? { url: o.localCloud.relay, tunnelHost: new URL(RELAY_URL).host } : o.testLogin ? undefined : { url: RELAY_URL });
     return { root, ...(relay ? { relay } : {}), peerKey: "data_dir" };
 }
-export async function startServer(opts) {
+export async function startServer(given) {
+    // GET /api/doctor: every container start and restart records whether it worked (start-tracking.ts).
+    const starts = given.containers ? trackStarts(given.containers) : undefined;
+    const opts = starts ? { ...given, containers: starts.containers } : given;
     const host = opts.host ?? "127.0.0.1";
     if (!LOOPBACK_BIND.has(host))
         throw new Error(`refusing to bind ${host}: only a loopback address is allowed until auth lands (M3)`);
@@ -898,6 +906,42 @@ export async function startServer(opts) {
         pending.add(run);
         publishAgent(a.id);
         return send(res, 202, { agent: agentView(a) });
+    };
+    // GET /api/doctor (domain/doctor.ts): asked only when the owner opens the panel. Names and counts only: no path, host name,
+    // address or port. Only the disk and log reads are kept DOCTOR_CACHE_MS; everything a sign-in, a sign-out or a Restart changes
+    // (providers, the agents, their last start) is read on every request, so "Run again" right after a fix shows it (QA on 88524de9).
+    let diskCache;
+    const doctorFacts = async () => {
+        const agents = store.agents().filter((a) => a.providerId !== EXTERNAL_PROVIDER);
+        const nameOf = (pid) => PROVIDERS[pid]?.name ?? pid;
+        const inUse = [...new Set(agents.map((a) => a.providerId))];
+        const signedIn = [...new Set([...credentials.list("provider"), ...inUse.filter((p) => !signedOut.has(p))])].filter((p) => p !== "fake").map(nameOf);
+        const failed = new Set(starts?.failed() ?? []);
+        const now = clock.now().getTime();
+        if (!diskCache || now - diskCache.at >= DOCTOR_CACHE_MS) {
+            let diskFreeBytes;
+            try {
+                const st = await statfs(opts.dataDir);
+                diskFreeBytes = Number(st.bavail) * Number(st.bsize);
+            }
+            catch { /* can't tell: no row */ }
+            let logBytes;
+            try {
+                logBytes = (await stat(join(opts.dataDir, "server.log"))).size;
+            }
+            catch { /* no log yet */ }
+            diskCache = { at: now, diskFreeBytes, logBytes };
+        }
+        const { diskFreeBytes, logBytes } = diskCache;
+        return {
+            containers: !!opts.containers,
+            signedIn,
+            signedOutAgents: agents.filter((a) => signedOut.has(a.providerId)).map((a) => ({ name: a.name, provider: nameOf(a.providerId) })),
+            startFailed: agents.filter((a) => failed.has(a.id)).map((a) => ({ id: a.id, name: a.name })),
+            agentCount: agents.length,
+            browserOff: agents.flatMap((a) => { const why = browserKeptOff.get(a.id); return why ? [{ name: a.name, why }] : []; }),
+            diskFreeBytes, logBytes,
+        };
     };
     /** Ids a hire may name: every shipped provider (set up or not: the sign-in check refuses it) and every registered one. */
     const hireableProviderIds = () => [...new Set([...Object.keys(PROVIDERS), ...providers.ids()])];
@@ -3193,7 +3237,7 @@ export async function startServer(opts) {
                         const token = keys.check?.(v.token);
                         if (!token) {
                             audit.record({ kind: "provider.signin_failed", detail: pid }, clock.now());
-                            return send(res, 400, { error: CLAUDE_TOKEN_HINT, code: "token_invalid" });
+                            return send(res, 400, { error: keys.hint ?? CLAUDE_TOKEN_HINT, code: "token_invalid" });
                         }
                         keys.paste(token);
                         audit.record({ kind: "provider.signed_in", detail: pid }, clock.now());
@@ -3746,6 +3790,7 @@ export async function startServer(opts) {
                     return send(res, 200, { agentIds: external.deny(a.id) });
                 }
                 case "GET /api/resources": return send(res, 200, hostView(await engineSize()));
+                case "GET /api/doctor": return send(res, 200, { checks: doctorChecks(await doctorFacts()) });
                 case "GET /api/models": {
                     // Per account: the built-in list narrowed to what the signed-in account offers (OpenAI's ChatGPT list), when known.
                     const groups = await Promise.all(Object.entries(PROVIDERS).map(async ([pid, p]) => {

@@ -37,8 +37,8 @@ export function createAgentContainers(opts) {
     let browserOffFor;
     let providerFor = () => undefined;
     const imageFor = (providerId) => {
-        if (providerId === "claude")
-            return opts.image;
+        if (providerId === "claude" || providerId === "openrouter")
+            return opts.image; // D112: OpenRouter agents run Claude Code
         const img = opts.images?.[providerId];
         if (!img)
             throw new Error(`no agent image for provider ${providerId.slice(0, 40)}`);
@@ -105,7 +105,7 @@ export function createAgentContainers(opts) {
         useBrowser(fn) { browserFor = fn; },
         useBrowserOff(fn) { browserOffFor = fn; },
         useProvider(fn) { providerFor = fn; },
-        canRun: (providerId) => providerId === "claude" || !!opts.images?.[providerId],
+        canRun: (providerId) => providerId === "claude" || providerId === "openrouter" || !!opts.images?.[providerId],
         async startBrowser(agentId) {
             const providerId = providerFor(agentId) ?? "claude";
             if (!opts.browser || !providerBrowser(providerId) || !browserFor(agentId))

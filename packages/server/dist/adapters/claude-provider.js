@@ -131,7 +131,7 @@ export function runContainerTurn(t, input) {
                 method: "POST",
                 headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
                 signal: abort.signal,
-                body: JSON.stringify({ prompt: input.prompt, model: input.model, ...(input.images && input.images.length > 0 ? { images: input.images } : {}), ...(input.sessionRef ? { sessionId: input.sessionRef.value } : {}), ...(input.system ? { system: input.system } : {}), web: input.web === true, browser: input.browser === true, serverDecides: true, ...(input.restricted === true ? { restricted: true } : {}), ...(input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}) }),
+                body: JSON.stringify({ prompt: input.prompt, model: input.model, ...(input.images && input.images.length > 0 ? { images: input.images } : {}), ...(input.sessionRef ? { sessionId: input.sessionRef.value } : {}), ...(input.system ? { system: input.system } : {}), web: input.web === true, browser: input.browser === true, serverDecides: true, ...(t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}), ...(input.restricted === true ? { restricted: true } : {}), ...(input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}) }),
             }).catch((e) => { throw abort.signal.aborted ? e : new ProviderTurnError("the agent container did not answer", "container_down"); });
             if (!r.ok || !r.body)
                 throw new Error(`agent service answered ${r.status}`);

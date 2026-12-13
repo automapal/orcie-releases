@@ -37,6 +37,8 @@ export interface ProviderKeys {
     paste?(token: string): void;
     /** D59: the provider's own check of a pasted token; the cleaned token, or undefined. Required with `paste`. */
     check?(raw: string): string | undefined;
+    /** What to tell the owner when `check` refuses (default: Claude's token hint). */
+    hint?: string;
 }
 export interface ServerOptions {
     readonly port: number;
@@ -250,4 +252,4 @@ export declare function cloudWiring(o: Pick<ServerOptions, "testLogin" | "relay"
     relay?: NonNullable<ServerOptions["relay"]>;
     peerKey: "data_dir";
 };
-export declare function startServer(opts: ServerOptions): Promise<RunningServer>;
+export declare function startServer(given: ServerOptions): Promise<RunningServer>;

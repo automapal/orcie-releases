@@ -47,7 +47,7 @@ export declare function betaRefusal(header: unknown): string | undefined;
  * Checks a messages or count_tokens body: JSON, only known keys, plain tools (web search only in a turn with web on, as
  * /decide treats WebSearch), the locked model, and a bounded max_tokens. Returns why not, or undefined.
  */
-export declare function bodyRefusal(hired: string, raw: ArrayBuffer, web?: boolean): string | undefined;
+export declare function bodyRefusal(hired: string, raw: ArrayBuffer, web?: boolean, modelOk?: (hired: string, requested: unknown) => boolean): string | undefined;
 /** The headers sent upstream: the forwardable ones from the CLI (no credential among them, CR/LF refused), then the real one. */
 export declare function upstreamHeaders(client: unknown, credential: string): Record<string, string>;
 /**
@@ -75,6 +75,17 @@ export interface ModelRules {
 }
 /** Anthropic (Claude agents). `base` is only for tests (a fake API). */
 export declare function anthropicRules(base?: string): ModelRules;
+/** D112: OpenRouter's Anthropic-compatible API. */
+export declare const OPENROUTER_API = "https://openrouter.ai/api";
+/** The key's shape (OpenRouter's own prefix); nothing else is stored or sent as a bearer. */
+export declare const OPENROUTER_KEY: RegExp;
+/**
+ * D112: the rules for an OpenRouter agent, which runs Claude Code. The container's CLI speaks Anthropic's wire format to the
+ * tunnel's `anthropic` segment (the CLI's own), so `provider` is that segment; what differs is where the call goes and with what:
+ * only POST /v1/messages, on OpenRouter's host, with the owner's key as the bearer, and no model but the hired one (its id is
+ * OpenRouter's, e.g. openai/gpt-5; the CLI is told every family means that model). The key never leaves the server.
+ */
+export declare function openrouterRules(base?: string): ModelRules;
 export interface ModelCallLine {
     id: string;
     provider: string;
