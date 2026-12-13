@@ -1,7 +1,7 @@
 import type { InviteStatus } from "@orcie/contract";
 export declare const INVITE_TTL_MS: number;
 export interface InviteGrants {
-    role: "member" | "viewer";
+    role: "member" | "viewer" | "owner";
     canSend: boolean;
     rooms: readonly string[];
     agents: readonly string[];

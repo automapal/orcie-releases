@@ -18,6 +18,8 @@ export function openSqliteReminders(dataDir, workspaceId) {
       due_at TEXT, created_at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', ended_at TEXT, PRIMARY KEY (workspace_id, id));
   `);
     const q = (sql) => db.prepare(sql);
+    if (!db.prepare("PRAGMA table_info(reminders)").all().some((c) => c.name === "conversation_id"))
+        db.exec("ALTER TABLE reminders ADD COLUMN conversation_id TEXT"); // D115
     const rView = (r) => ({ id: r.id, agentId: r.agent_id, note: r.note, dueAt: r.due_at, createdAt: r.created_at, state: r.state, ...(r.ended_at ? { endedAt: r.ended_at } : {}) });
     const pView = (r, now) => ({
         id: r.id, agentId: r.agent_id, text: r.text, ...(r.due_at ? { dueAt: r.due_at } : {}), createdAt: r.created_at, state: r.state,
@@ -26,12 +28,13 @@ export function openSqliteReminders(dataDir, workspaceId) {
     const newId = (prefix) => `${prefix}-${randomBytes(6).toString("hex")}`;
     const agentFilter = (agentId) => (agentId ? { sql: " AND agent_id=?", args: [agentId] } : { sql: "", args: [] });
     return {
-        addReminder(agentId, note, dueAt, now) {
+        reminderConversation(id) { return q("SELECT conversation_id FROM reminders WHERE workspace_id=? AND id=?").get(workspaceId, id)?.conversation_id ?? undefined; },
+        addReminder(agentId, note, dueAt, now, conversationId) {
             const n = q("SELECT COUNT(*) AS n FROM reminders WHERE workspace_id=? AND agent_id=? AND state='pending'").get(workspaceId, agentId).n;
             if (n >= REMINDER_LIMITS.pendingPerAgent)
                 return "limit";
             const id = newId("r");
-            q("INSERT INTO reminders (workspace_id, id, agent_id, note, due_at, created_at) VALUES (?,?,?,?,?,?)").run(workspaceId, id, agentId, note, dueAt.toISOString(), now.toISOString());
+            q("INSERT INTO reminders (workspace_id, id, agent_id, note, due_at, created_at, conversation_id) VALUES (?,?,?,?,?,?,?)").run(workspaceId, id, agentId, note, dueAt.toISOString(), now.toISOString(), conversationId ?? null);
             return rView(q("SELECT * FROM reminders WHERE workspace_id=? AND id=?").get(workspaceId, id));
         },
         reminder(id) {

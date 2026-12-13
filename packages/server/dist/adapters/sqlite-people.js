@@ -57,9 +57,9 @@ export function openSqlitePeople(dataDir, workspaceId, now) {
         },
         setState(id, state, at) {
             if (state === "approved")
-                q("UPDATE people SET state='approved', approved_at=?, requested_at=NULL WHERE workspace_id=? AND id=? AND role<>'owner'").run(at.toISOString(), workspaceId, id);
+                q("UPDATE people SET state='approved', approved_at=?, requested_at=NULL WHERE workspace_id=? AND id=? AND id<>?").run(at.toISOString(), workspaceId, id, OWNER_ID);
             else
-                q("UPDATE people SET state=? WHERE workspace_id=? AND id=? AND role<>'owner'").run(state, workspaceId, id);
+                q("UPDATE people SET state=? WHERE workspace_id=? AND id=? AND id<>?").run(state, workspaceId, id, OWNER_ID); // D115: a co-owner can be disabled; the first owner never
         },
         setSub(id, sub, email) {
             q("UPDATE people SET google_sub=? WHERE workspace_id=? AND id=?").run(sub, workspaceId, id);
@@ -91,6 +91,30 @@ export function openSqlitePeople(dataDir, workspaceId, now) {
         grants(id) {
             const rows = q("SELECT kind, target_id FROM people_grants WHERE workspace_id=? AND person_id=? ORDER BY target_id").all(workspaceId, id);
             return { rooms: rows.filter((r) => r.kind === "room").map((r) => r.target_id), agents: rows.filter((r) => r.kind === "agent").map((r) => r.target_id) };
+        },
+        makeOwner(id) {
+            if (id === OWNER_ID)
+                return false;
+            return Number(q("UPDATE people SET role='owner', state='approved', can_send=0 WHERE workspace_id=? AND id=? AND role<>'owner'").run(workspaceId, id).changes) === 1;
+        },
+        demoteOwner(id) {
+            if (id === OWNER_ID)
+                return false;
+            db.exec("BEGIN IMMEDIATE");
+            try {
+                const n = q("UPDATE people SET role='member', can_send=0 WHERE workspace_id=? AND id=? AND role='owner'").run(workspaceId, id).changes;
+                if (Number(n) !== 1) {
+                    db.exec("ROLLBACK");
+                    return false;
+                }
+                q("DELETE FROM people_grants WHERE workspace_id=? AND person_id=?").run(workspaceId, id);
+                db.exec("COMMIT");
+                return true;
+            }
+            catch (e) {
+                db.exec("ROLLBACK");
+                throw e;
+            }
         },
         setAccess(id, a) {
             db.exec("BEGIN IMMEDIATE");

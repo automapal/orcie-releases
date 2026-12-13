@@ -87,6 +87,8 @@ export interface ServerOptions {
     };
     /** Owner 2FA is required even before enrolling (ORCIE_REQUIRE_2FA=1); public mode always requires it (spec 04 section 2). */
     readonly require2fa?: boolean;
+    /** D109 option B (owner): a member who signs in with only a password needs no second factor, so this is off. D115 co-owners will turn it on for them. */
+    readonly passwordSecondFactor?: boolean;
     /** Where the server key file is (default: the platform's config folder); `serverKey` (base64) replaces the file. */
     readonly serverKeyPath?: string;
     /** Tests only: how long the owner's post in a mirror waits for the host's answer (D105; default 10 s), read at each post. */

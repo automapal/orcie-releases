@@ -23,13 +23,24 @@ export function openSqliteMemory(dataDir, workspaceId) {
     const q = (sql) => db.prepare(sql);
     const msg = (r) => ({ conversationId: r.conversation_id, conversationTitle: r.title, seq: r.seq, senderName: r.sender_name, text: r.text, createdAt: r.created_at, ...(r.mine === 1 ? { mine: true } : {}) });
     const agentExists = (id) => q("SELECT 1 AS x FROM agents WHERE workspace_id=? AND id=?").get(workspaceId, id) !== undefined;
-    const dmOf = (agentId) => q("SELECT dm_id FROM agents WHERE workspace_id=? AND id=?").get(workspaceId, agentId)?.dm_id;
-    const conversationIds = (agentId) => {
-        const dm = q("SELECT dm_id FROM agents WHERE workspace_id=? AND id=?").get(workspaceId, agentId);
+    /** The owner DM of this turn: a co-owner's own DM with this agent when the turn is in it, else the first owner's. */
+    const dmOf = (agentId, turn) => {
+        if (turn !== undefined && q("SELECT 1 AS x FROM conversations WHERE workspace_id=? AND id=? AND kind='owner-dm' AND dm_agent=?").get(workspaceId, turn, agentId) !== undefined)
+            return turn;
+        return q("SELECT dm_id FROM agents WHERE workspace_id=? AND id=?").get(workspaceId, agentId)?.dm_id;
+    };
+    const tableExists = (name) => q("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name=?").get(name) !== undefined;
+    const conversationIds = (agentId, turn) => {
+        const dm = dmOf(agentId, turn);
         if (!dm)
             return [];
         const rooms = q("SELECT room_id FROM room_members WHERE workspace_id=? AND agent_id=?").all(workspaceId, agentId);
-        return [dm.dm_id, ...rooms.map((r) => r.room_id)];
+        // D115: with a co-owner in the house, a turn that is not in an owner's own DM (a room, an agent pair) reaches no owner's DM,
+        // or either owner could ask the agent in a room what the other said. Without co-owners D93's rule stands unchanged.
+        const inOwnerDm = turn === undefined || turn === dm;
+        // Whether a co-owner exists, not whether their DM row does: rows are made lazily, and a co-owner who has not listed yet still counts.
+        const coOwners = tableExists("people") && q("SELECT 1 AS x FROM people WHERE workspace_id=? AND role='owner' AND id<>'owner' LIMIT 1").get(workspaceId) !== undefined;
+        return inOwnerDm || !coOwners ? [dm, ...rooms.map((r) => r.room_id)] : rooms.map((r) => r.room_id);
     };
     // Top-level and thread messages alike. System notices are never journaled (spec 03.2). D93: tainted messages are journaled too; the router taints a turn that pulls one in from a conversation where it isn't reviewed.
     const SELECT = `SELECT m.conversation_id, c.title, m.seq, m.sender_name, m.text, m.created_at FROM messages m
@@ -51,9 +62,9 @@ export function openSqliteMemory(dataDir, workspaceId) {
             q("INSERT INTO agent_notes (workspace_id, agent_id, notes, updated_at) VALUES (?,?,?,?) ON CONFLICT (workspace_id, agent_id) DO UPDATE SET notes=excluded.notes, updated_at=excluded.updated_at").run(workspaceId, agentId, next, at.toISOString());
             return true;
         },
-        recall(agentId, query, limit) {
+        recall(agentId, query, limit, turn) {
             const words = keywords(query, 3);
-            const ids = conversationIds(agentId);
+            const ids = conversationIds(agentId, turn);
             if (words.length === 0 || ids.length === 0)
                 return { notes: [], messages: [] };
             const hits = (s) => { const l = s.toLowerCase(); return words.filter((w) => l.includes(w)).length; };
@@ -67,8 +78,8 @@ export function openSqliteMemory(dataDir, workspaceId) {
             const messages = rows.map(msg);
             return { notes, messages };
         },
-        readRoom(agentId, conversationId, limit, before) {
-            if (!conversationIds(agentId).includes(conversationId))
+        readRoom(agentId, conversationId, limit, before, turn) {
+            if (!conversationIds(agentId, turn).includes(conversationId))
                 return undefined;
             const n = Math.max(1, Math.min(100, Math.floor(limit)));
             const rows = (before !== undefined
@@ -77,7 +88,7 @@ export function openSqliteMemory(dataDir, workspaceId) {
             return rows.reverse().map(msg);
         },
         others(agentId, exceptConversationId, limit) {
-            const ids = conversationIds(agentId).filter((c) => c !== exceptConversationId);
+            const ids = conversationIds(agentId, exceptConversationId).filter((c) => c !== exceptConversationId);
             if (ids.length === 0)
                 return [];
             // `mine`: the agent's own messages, for the ranking (the legacy memory.ts boosted them).

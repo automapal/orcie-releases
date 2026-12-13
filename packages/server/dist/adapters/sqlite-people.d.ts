@@ -37,6 +37,10 @@ export interface PeopleStore {
     seen(id: string, at: Date): void;
     grants(id: string): Grants;
     /** Replaces the member's grants, can-send and role (member or viewer) in one transaction. Never touches the owner record. */
+    /** D115: makes an approved-or-new person a co-owner (role owner, approved). Never the first owner's row. */
+    makeOwner(id: string): boolean;
+    /** D115: a co-owner back to a member with no grants. Never the first owner. */
+    demoteOwner(id: string): boolean;
     setAccess(id: string, a: {
         role: "member" | "viewer";
         canSend: boolean;

@@ -1,7 +1,10 @@
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
+/** D115: the co-owner whose request is running; every audit row it causes says so, with no change to the 100 call sites. */
+export const auditActor = new AsyncLocalStorage();
 export function openSqliteAudit(dataDir, workspaceId) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const db = new DatabaseSync(join(dataDir, "orcie.db"));
@@ -13,7 +16,7 @@ export function openSqliteAudit(dataDir, workspaceId) {
     return {
         record(e, at) {
             db.prepare("INSERT INTO audit (workspace_id, at, kind, agent_id, conversation_id, detail) VALUES (?,?,?,?,?,?)")
-                .run(workspaceId, at.toISOString(), e.kind.slice(0, 80), e.agentId ?? null, e.conversationId ?? null, e.detail.slice(0, 300));
+                .run(workspaceId, at.toISOString(), e.kind.slice(0, 80), e.agentId ?? null, e.conversationId ?? null, (auditActor.getStore() ? `${e.detail.slice(0, 260)} (by ${auditActor.getStore().id})` : e.detail).slice(0, 300));
         },
         recent(limit) {
             return db.prepare("SELECT at, kind, agent_id, conversation_id, detail FROM audit WHERE workspace_id=? ORDER BY id DESC LIMIT ?").all(workspaceId, Math.max(1, limit))

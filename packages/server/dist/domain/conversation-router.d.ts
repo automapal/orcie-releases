@@ -180,7 +180,7 @@ export interface Router {
     /** Wakes agents a limit stopped once the limit no longer applies (a new UTC day). Call on a timer. */
     tick(): void;
     /** Idle wake: the agent asked (still_working) to be woken in `minutes`; the caller has checked the turn is clean and in the owner DM. */
-    stillWorking(agentId: string, minutes: number): void;
+    stillWorking(agentId: string, minutes: number, conversationId?: string): void;
     /** External agents (spec 07.5): the remote client says it is working in a conversation, or stopped. */
     externalWorking(agentId: string, conversationId: string, on: boolean): void;
     /** What stops the agent now: its own pause, or a daily limit (every agent, D42). */

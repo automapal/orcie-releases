@@ -4,7 +4,8 @@ import { type NoticeCode } from "@orcie/contract";
  * they share one with (spec 01, web-ui design §8 and §9). Members arrive with L2; the filter is in place before them.
  */
 export type Viewer = {
-    readonly role: "owner";
+    readonly role: "owner"; /** D115: another owner's direct message is not this owner's to see. */
+    hides?(conversationId: string): boolean;
 } | {
     readonly role: "member";
     canSeeConversation(conversationId: string): boolean;

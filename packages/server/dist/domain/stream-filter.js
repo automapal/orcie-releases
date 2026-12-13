@@ -25,6 +25,25 @@ export function eventForViewer(viewer, event) {
     return typeof m === "object" && m !== null ? { ...event, message: messageForViewer(viewer, m) } : event;
 }
 const str = (v) => (typeof v === "string" ? v : undefined);
+/** Every conversation id an event names (message, conversation, typing, agent events and where an agent works). */
+function eventConversations(event) {
+    const out = [];
+    const m = event["message"];
+    if (typeof m === "object" && m !== null) {
+        const c = str(m["conversationId"]);
+        if (c)
+            out.push(c);
+    }
+    const c = str(event["conversationId"]);
+    if (c)
+        out.push(c);
+    const w = event["workingIn"];
+    if (Array.isArray(w))
+        for (const x of w)
+            if (typeof x === "string")
+                out.push(x);
+    return out;
+}
 /**
  * The one decision, used on the live path and on replay alike: may this event go to this viewer? Default deny for members:
  * a type this function does not know is not sent to them.
@@ -34,7 +53,7 @@ export function canSend(viewer, event) {
     if (type === undefined)
         return false;
     if (viewer.role === "owner")
-        return true;
+        return !viewer.hides || !eventConversations(event).some((c) => viewer.hides(c));
     if (OWNER_ONLY_EVENT_TYPES.includes(type))
         return false;
     switch (type) {

@@ -161,6 +161,10 @@ export function openSqliteStore(dataDir, clock, workspaceId, opts = {}) {
         db.exec("ALTER TABLE conversations ADD COLUMN reply_mode TEXT NOT NULL DEFAULT 'parallel'");
     if (!convCols.includes("owner_facing"))
         db.exec("ALTER TABLE conversations ADD COLUMN owner_facing TEXT"); // D106
+    if (!convCols.includes("owner_person"))
+        db.exec("ALTER TABLE conversations ADD COLUMN owner_person TEXT"); // D115: a co-owner's own DM
+    if (!convCols.includes("dm_agent"))
+        db.exec("ALTER TABLE conversations ADD COLUMN dm_agent TEXT");
     if (!convCols.includes("archived"))
         db.exec("ALTER TABLE conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
     const seed = db.prepare("INSERT OR IGNORE INTO conversations (workspace_id, id, kind, title) VALUES (?, ?, ?, ?)");
@@ -428,6 +432,25 @@ export function openSqliteStore(dataDir, clock, workspaceId, opts = {}) {
                 return "no-room";
             const r = q("DELETE FROM room_members WHERE workspace_id=? AND room_id=? AND agent_id=?").run(workspaceId, roomId, agentId);
             return Number(r.changes) === 1 ? "ok" : "not-member";
+        },
+        ensureCoOwnerDm(agentId, personId) {
+            const a = q("SELECT name FROM agents WHERE workspace_id=? AND id=? AND retired=0").get(workspaceId, agentId);
+            if (!a || personId === "owner")
+                return undefined;
+            const id = `dm-${agentId}-${personId}`;
+            q("INSERT OR IGNORE INTO conversations (workspace_id, id, kind, title, owner_person, dm_agent) VALUES (?,?,?,?,?,?)").run(workspaceId, id, "owner-dm", a.name, personId, agentId);
+            return id;
+        },
+        ownerDmsOf(agentId) {
+            const first = q("SELECT dm_id FROM agents WHERE workspace_id=? AND id=?").get(workspaceId, agentId);
+            const co = q("SELECT id, owner_person FROM conversations WHERE workspace_id=? AND dm_agent=? AND owner_person IS NOT NULL ORDER BY id").all(workspaceId, agentId);
+            return [...(first ? [{ conversationId: first.dm_id, personId: "owner" }] : []), ...co.map((r) => ({ conversationId: r.id, personId: r.owner_person }))];
+        },
+        dmOwnerOf(cid) {
+            const c = q("SELECT kind, owner_person FROM conversations WHERE workspace_id=? AND id=?").get(workspaceId, cid);
+            if (!c || c.kind !== "owner-dm")
+                return undefined;
+            return c.owner_person ?? "owner";
         },
         conversations() {
             return q("SELECT id, kind, title, read_seq, reply_mode, archived FROM conversations WHERE workspace_id=? ORDER BY id").all(workspaceId).map(convView);
