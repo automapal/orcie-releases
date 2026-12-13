@@ -86,6 +86,8 @@ export interface ModelProxyDeps {
     /** The container's agent service and its token. */
     base: string;
     agentToken: string;
+    /** Commander item 3b: told the provider's status for each answer that came back (the turn uses a 429 to name a usage limit). */
+    onUpstreamStatus?: (status: number) => void;
     agentId: string;
     /** The model the agent was hired with, for the model lock. */
     hiredModel: string;

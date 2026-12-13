@@ -19,7 +19,7 @@ export type ScriptedReply = string | {
 }
 /** P0b: the turn fails, with the provider's "model not found" code or as an ordinary (transient) failure. */
  | {
-    fail: "model_not_found" | "transient" | "stopped_vault" | "restricted_unsupported";
+    fail: "model_not_found" | "transient" | "stopped_vault" | "restricted_unsupported" | "container_down" | "provider_limit";
 };
 /** Scripted provider for CI: no Docker, no token. Replies "echo: <prompt>" and numbers its sessions. */
 export declare class FakeProvider implements AiProvider {

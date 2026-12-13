@@ -2,12 +2,12 @@ import { noticeVisibleToMembers, OWNER_ONLY_EVENT_TYPES } from "@orcie/contract"
 export const OWNER_VIEWER = { role: "owner" };
 /**
  * A message as this viewer may see it: `tainted` is for the owner only (MessageView, spec 04 section 5), and an owner-only
- * notice code becomes `agent-unavailable` (events.ts, noticeVisibleToMembers).
+ * notice code becomes `agent-unavailable` (events.ts, noticeVisibleToMembers), and a notice's agent id is dropped.
  */
 export function messageForViewer(viewer, m) {
     if (viewer.role === "owner")
         return m;
-    const { tainted: _drop, ...rest } = m;
+    const { tainted: _drop, noticeAgentId: _agent, ...rest } = m;
     return (rest.noticeCode !== undefined && !noticeVisibleToMembers(rest.noticeCode) ? { ...rest, noticeCode: "agent-unavailable" } : rest);
 }
 /** The event as written to this viewer's stream, or undefined when canSend refuses it. */

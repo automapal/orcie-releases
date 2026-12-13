@@ -10,6 +10,8 @@ export interface NewMessage {
     readonly parentSeq?: number;
     /** Set by the platform on its own notices only (system messages); clients show their fixed text for it. */
     readonly noticeCode?: NoticeCode;
+    /** With a notice only: the agent it is about (owner views only, see MessageView.noticeAgentId). */
+    readonly noticeAgentId?: string;
     /** G5: uploads of this conversation not yet attached anywhere; checked and attached in the same transaction as the post. */
     readonly attachmentIds?: readonly string[];
     /**
@@ -311,8 +313,8 @@ export interface SessionRef {
 }
 /** A turn the provider ended with its own structured error code (P0b); any other failure is a plain Error. */
 export declare class ProviderTurnError extends Error {
-    readonly code: "model_not_found" | "stopped_vault";
-    constructor(message: string, code: "model_not_found" | "stopped_vault");
+    readonly code: "model_not_found" | "stopped_vault" | "container_down" | "provider_limit";
+    constructor(message: string, code: "model_not_found" | "stopped_vault" | "container_down" | "provider_limit");
 }
 export type TurnEvent = {
     type: "text";

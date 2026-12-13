@@ -73,6 +73,10 @@ export class FakeProvider {
                     throw new ProviderTurnError("the provider reports that this model doesn't exist", "model_not_found");
                 if (fail === "stopped_vault")
                     throw new ProviderTurnError("stopped: another turn signed in with a password", "stopped_vault");
+                if (fail === "container_down")
+                    throw new ProviderTurnError("agent container is not running", "container_down");
+                if (fail === "provider_limit")
+                    throw new ProviderTurnError("the provider answered 429", "provider_limit");
                 if (fail === "restricted_unsupported")
                     throw new Error(RESTRICTED_UNSUPPORTED);
                 if (fail === "transient")

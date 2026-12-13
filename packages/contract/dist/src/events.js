@@ -8,6 +8,9 @@ export function noticeVisibleToMembers(code) {
         case "approval-expired":
         case "budget-stop":
         case "provider_signed_out":
+        case "agent-container-down":
+        case "provider-limit":
+        case "guest-tools-refused":
             return false;
         default:
             return assertNever(code);

@@ -359,6 +359,7 @@ export async function proxyModelCall(d, l, signal) {
         d.audit?.(d.agentId, `${l.method} ${l.path.split("?")[0]} ${up.status} ${Date.now() - started}ms${gone.length ? ` (dropped beta ${gone.join(",")})` : ""}`);
         const headersMs = Date.now() - started, retryAfter = up.headers.get("retry-after");
         remember(up.status);
+        d.onUpstreamStatus?.(up.status);
         // The answer's bytes are counted as they pass (counts and times only): a call that hangs shows whether upstream went quiet or kept sending.
         let bytes = 0, firstByteMs, lastByteMs;
         const counted = up.body ? up.body.pipeThrough(new TransformStream({ transform(c, ctl) { bytes += c.byteLength; const t = Date.now() - started; firstByteMs ??= t; lastByteMs = t; ctl.enqueue(c); } })) : null;

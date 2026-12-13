@@ -14,11 +14,12 @@ export type Viewer = {
 export declare const OWNER_VIEWER: Viewer;
 /**
  * A message as this viewer may see it: `tainted` is for the owner only (MessageView, spec 04 section 5), and an owner-only
- * notice code becomes `agent-unavailable` (events.ts, noticeVisibleToMembers).
+ * notice code becomes `agent-unavailable` (events.ts, noticeVisibleToMembers), and a notice's agent id is dropped.
  */
 export declare function messageForViewer<M extends {
     readonly tainted?: boolean;
     readonly noticeCode?: NoticeCode;
+    readonly noticeAgentId?: string;
 }>(viewer: Viewer, m: M): M;
 /** The event as written to this viewer's stream, or undefined when canSend refuses it. */
 export declare function eventForViewer(viewer: Viewer, event: Record<string, unknown>): Record<string, unknown> | undefined;
