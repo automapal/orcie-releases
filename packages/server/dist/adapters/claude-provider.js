@@ -81,6 +81,22 @@ export { RESTRICTED_UNSUPPORTED };
 /** A restricted (chat-only) reply asks the model for at most this many output tokens, enforced in the model proxy. */
 export const RESTRICTED_MAX_TOKENS = 1024;
 export const TURN_QUIET_ERROR = "the agent stopped responding (nothing for 2 minutes)";
+/** Whether the agent's container has stopped: checked again shortly after, since the runtime can lag the process by a moment. */
+async function containerGone(t, agentId, settleMs = CONTAINER_SETTLE_MS) {
+    const down = async () => { try {
+        return (await t.runtime.inspect(agentId)).state !== "running";
+    }
+    catch {
+        return false;
+    } };
+    if (await down())
+        return true;
+    if (settleMs <= 0)
+        return false;
+    await new Promise((r) => setTimeout(r, settleMs));
+    return down();
+}
+export const CONTAINER_SETTLE_MS = 750;
 /** One turn: POST /turn to the agent's service, then its NDJSON lines (text, tools, usage, tool calls, D46 model calls). */
 export function runContainerTurn(t, input) {
     let resolveSession;
@@ -297,8 +313,11 @@ export function runContainerTurn(t, input) {
                 throw new Error("turn ended without a session");
             resolveSession({ providerId: t.providerId, value: sessionValue });
         }
-        catch (e) {
+        catch (caught) {
             abort.abort();
+            // Commander's 1280/390 check: a container that crashed mid-turn drops the stream ("terminated", or no session line). If the
+            // container is no longer running, that is container_down (the owner gets Restart), not a plain failure. Not after a Stop.
+            const e = caught instanceof ProviderTurnError || input.signal?.aborted ? caught : await containerGone(t, input.agentId) ? new ProviderTurnError("the agent container stopped during the turn", "container_down") : caught;
             rejectSession(e);
             throw e;
         }

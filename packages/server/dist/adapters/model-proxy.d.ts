@@ -57,12 +57,14 @@ export declare function upstreamHeaders(client: unknown, credential: string): Re
  */
 export interface ModelRules {
     /** The provider segment of /model/<provider>/… this agent may use. */
-    provider: "anthropic" | "openai";
+    provider: "anthropic" | "openai" | "gemini";
     allowed(method: string, path: string): boolean;
     headerRefusal(clientHeaders: Record<string, unknown> | undefined): string | undefined;
-    bodyRefusal(hired: string, raw: ArrayBuffer, webAllowed: boolean): string | undefined;
+    bodyRefusal(hired: string, raw: ArrayBuffer, webAllowed: boolean, path: string): string | undefined;
     /** After the checks pass: the body as sent upstream, if the provider's rules change it (none for Anthropic). */
-    rewrite?(raw: ArrayBuffer): ArrayBuffer;
+    rewrite?(raw: ArrayBuffer, path: string, credential: string): ArrayBuffer;
+    /** The answer's bytes as passed on, when the provider's call is made in another shape than the container's (Gemini: Code Assist's wrapper). */
+    transformResponse?(path: string): TransformStream<Uint8Array, Uint8Array>;
     /** The upstream URL and headers for this stored credential, or a reason it can't be used. */
     upstream(path: string, clientHeaders: unknown, credential: string): {
         url: string;

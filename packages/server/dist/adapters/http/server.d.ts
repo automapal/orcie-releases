@@ -19,7 +19,20 @@ export interface ProviderKeys {
     deviceSignIns?(onEvent: (kind: "provider.signin_started" | "provider.signed_in" | "provider.signin_expired" | "provider.signin_denied") => void): DeviceSignIns;
     /** Deletes the stored credential; whether there was one. */
     remove(): boolean;
-    kind(): "chatgpt" | undefined;
+    kind(): "chatgpt" | "google" | undefined;
+    /** D103: the paste-a-code sign-in (Gemini). */
+    codeSignIns?(): {
+        start(sessionKey: string): {
+            url: string;
+        };
+        complete(sessionKey: string, code: string): Promise<{
+            ok: true;
+        } | {
+            ok: false;
+            code: string;
+        }>;
+        cancel(sessionKey: string): boolean;
+    };
     /** D59: stores a pasted token that already passed the provider's check (Claude). Absent: PUT is refused. */
     paste?(token: string): void;
     /** D59: the provider's own check of a pasted token; the cleaned token, or undefined. Required with `paste`. */

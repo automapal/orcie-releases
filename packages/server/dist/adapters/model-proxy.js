@@ -298,7 +298,7 @@ export async function proxyModelCall(d, l, signal) {
         return;
     }
     if (l.provider !== d.rules.provider)
-        return refuse(403, `this agent's provider is ${d.rules.provider === "anthropic" ? "Anthropic" : "OpenAI"}`);
+        return refuse(403, `this agent's provider is ${({ anthropic: "Anthropic", openai: "OpenAI", gemini: "Gemini" })[d.rules.provider]}`);
     if (!d.rules.allowed(l.method, l.path))
         return refuse(403, `${l.method} ${l.path.split("?")[0]?.slice(0, 80)} is not allowed through the platform`);
     if (typeof l.length === "number" && l.length > MODEL_BODY_MAX)
@@ -331,11 +331,11 @@ export async function proxyModelCall(d, l, signal) {
             body = await readCapped(b, MODEL_BODY_MAX);
             if (!body)
                 return refuse(413, "request too large");
-            const why = d.rules.bodyRefusal(d.hiredModel, body, d.webAllowed());
+            const why = d.rules.bodyRefusal(d.hiredModel, body, d.webAllowed(), l.path);
             if (why)
                 return refuse(403, why);
             if (d.rules.rewrite)
-                body = d.rules.rewrite(body);
+                body = d.rules.rewrite(body, l.path, credential);
             if (d.maxTokens !== undefined)
                 body = capOutput(body, d.maxTokens);
         }
@@ -362,7 +362,8 @@ export async function proxyModelCall(d, l, signal) {
         d.onUpstreamStatus?.(up.status);
         // The answer's bytes are counted as they pass (counts and times only): a call that hangs shows whether upstream went quiet or kept sending.
         let bytes = 0, firstByteMs, lastByteMs;
-        const counted = up.body ? up.body.pipeThrough(new TransformStream({ transform(c, ctl) { bytes += c.byteLength; const t = Date.now() - started; firstByteMs ??= t; lastByteMs = t; ctl.enqueue(c); } })) : null;
+        const shaped = up.body && up.ok && d.rules.transformResponse ? up.body.pipeThrough(d.rules.transformResponse(l.path)) : up.body;
+        const counted = shaped ? shaped.pipeThrough(new TransformStream({ transform(c, ctl) { bytes += c.byteLength; const t = Date.now() - started; firstByteMs ??= t; lastByteMs = t; ctl.enqueue(c); } })) : null;
         await reply(up.status, up.headers.get("content-type") ?? "application/json", counted);
         note(signal.aborted ? "failed" : "done", { status: up.status, headersMs, retryAfter, bytes, ...(firstByteMs !== undefined ? { firstByteMs } : {}), ...(lastByteMs !== undefined ? { lastByteMs } : {}) });
     }

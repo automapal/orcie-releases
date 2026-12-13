@@ -61,7 +61,25 @@ export declare function buildTurnPrompt(parts: {
     messages: readonly Delivered[];
     roster?: string;
     history?: string;
+    omitted?: {
+        count: number;
+        conversationId: string;
+    };
 }): string;
+/** Wake cap (owner's token plan, item B): one wake carries at most this many of the newest unseen messages and characters. */
+export declare const WAKE_MAX_MESSAGES = 30;
+export declare const WAKE_MAX_CHARS = 12000;
+/**
+ * The newest unseen messages that fit one wake (`messages` oldest first), and how many older ones are left out. They are kept from
+ * the newest back while the rendered lines fit WAKE_MAX_CHARS; the newest is always kept, its text cut to fit when it alone is too big.
+ */
+export declare function capWake<T extends Delivered>(messages: readonly T[], o?: {
+    maxMessages?: number;
+    maxChars?: number;
+}): {
+    kept: T[];
+    dropped: number;
+};
 /**
  * What to post. Nothing for the reserved word, an empty reply, or an acknowledgement: the agent was not asked, did no tool
  * work, and said at most five words drawn from the list (spec 01.4).

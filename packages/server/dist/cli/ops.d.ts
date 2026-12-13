@@ -14,6 +14,8 @@ export interface Settings {
     readonly dockerNamespace?: string;
     /** P1: the Codex agent image, once setup has built it. Only then does the server offer OpenAI (ORCIE_CODEX_IMAGE). */
     readonly codexImage?: string;
+    /** D103: the Gemini agent image, once setup has built it. Only then does the server offer Gemini (ORCIE_GEMINI_IMAGE). */
+    readonly geminiImage?: string;
     /** L2.5: the public name (`orcie public on`) and the loopback port its tunnel points at. Both or neither. */
     readonly publicHost?: string;
     readonly publicPort?: number;
@@ -72,6 +74,8 @@ export interface Deps {
     /** P1: asks for an OpenAI API key (hidden), checks it with OpenAI and stores it. API keys only (request #7). */
     /** D49: the ChatGPT sign-in by device code; `browser` (the CLI's --browser) uses the callback flow on this machine instead. */
     readonly signInOpenAI?: (browser?: boolean) => Promise<void>;
+    /** D103: the Google sign-in for Gemini: shows the link, asks for the code Google displays, stores the account's tokens. */
+    readonly signInGemini?: () => Promise<void>;
     /** D79: this machine, for starting Orcie's engine (Docker). Absent (tests): nothing is found on disk, and `docker` is run by name. */
     readonly engineEnv?: EngineEnv;
     /** Milliseconds, for the times setup prints. */
@@ -84,6 +88,7 @@ export declare const DEFAULT_IMAGE = "orcie-agent:1";
 /** The browser sidecar's image (agent-browser B2), built next to the agent's; used only for agents with their browser on. */
 export declare const BROWSER_IMAGE = "orcie-browser:1";
 export declare const CODEX_IMAGE = "orcie-agent-codex:1";
+export declare const GEMINI_IMAGE = "orcie-agent-gemini:1";
 /**
  * D48: images are tagged by build, not by install (`orcie-agent:<tag>`), so installs on one build share them and installs on
  * different builds never relabel each other's. The tag is the build id with `+` as `-` (a Docker tag can't hold `+`); the
@@ -94,6 +99,7 @@ export interface Images {
     readonly agent: string;
     readonly browser: string;
     readonly codex: string;
+    readonly gemini: string;
 }
 export declare const imagesFor: (buildId: string | undefined) => Images;
 /** D48: a short id for this install's Docker objects, from its data folder's real path. */
@@ -153,7 +159,7 @@ export declare function setup(d: Deps, flags?: {
 /** A fresh one-time sign-in link from the running server (the service token never leaves this machine). */
 export declare function signInLink(d: Deps): Promise<string | undefined>;
 /**
- * D48: `images prune` removes Orcie image tags of other builds (orcie-agent, orcie-agent-codex, orcie-browser), and keeps this
+ * D48: `images prune` removes Orcie image tags of other builds (orcie-agent, orcie-agent-codex, orcie-agent-gemini, orcie-browser), and keeps this
  * build's. It never forces: Docker refuses to remove an image a container (of any install) still uses, and that is reported.
  * Only the owner runs it; nothing else in Orcie removes images.
  */

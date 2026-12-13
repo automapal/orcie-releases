@@ -66,5 +66,6 @@ export { RESTRICTED_UNSUPPORTED };
 /** A restricted (chat-only) reply asks the model for at most this many output tokens, enforced in the model proxy. */
 export declare const RESTRICTED_MAX_TOKENS = 1024;
 export declare const TURN_QUIET_ERROR = "the agent stopped responding (nothing for 2 minutes)";
+export declare const CONTAINER_SETTLE_MS = 750;
 /** One turn: POST /turn to the agent's service, then its NDJSON lines (text, tools, usage, tool calls, D46 model calls). */
 export declare function runContainerTurn(t: ContainerTurnDeps, input: TurnInput): ReturnType<AiProvider["runTurn"]>;
