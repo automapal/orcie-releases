@@ -4,9 +4,10 @@
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 export const INVITE_TTL_MS = 14 * 24 * 60 * 60_000;
+export const hashInviteToken = (t) => createHash("sha256").update(t).digest("hex");
 export const normalizeEmail = (e) => e.trim().toLowerCase();
 export function openSqliteInvites(dataDir, workspaceId) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -18,6 +19,10 @@ export function openSqliteInvites(dataDir, workspaceId) {
       workspace_id TEXT NOT NULL, id TEXT NOT NULL, email TEXT NOT NULL, grants TEXT NOT NULL,
       created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, used_by_sub TEXT, PRIMARY KEY (workspace_id, id));
   `);
+    try {
+        db.exec("ALTER TABLE invites ADD COLUMN token_hash TEXT");
+    }
+    catch { /* already there */ }
     const q = (sql) => db.prepare(sql);
     const status = (r, now) => (r.used_at ? "used" : Date.parse(r.expires_at) <= now.getTime() ? "expired" : "open");
     const view = (r, now) => ({ id: r.id, email: r.email, status: status(r, now), createdAt: r.created_at, expiresAt: r.expires_at, grants: JSON.parse(r.grants) });
@@ -29,8 +34,9 @@ export function openSqliteInvites(dataDir, workspaceId) {
                 return undefined;
             const id = randomUUID();
             const createdAt = now.toISOString(), expiresAt = new Date(now.getTime() + INVITE_TTL_MS).toISOString();
-            q("INSERT INTO invites (workspace_id, id, email, grants, created_at, expires_at) VALUES (?,?,?,?,?,?)").run(workspaceId, id, e, JSON.stringify(grants), createdAt, expiresAt);
-            return { id, email: e, status: "open", createdAt, expiresAt, grants };
+            const token = randomBytes(32).toString("base64url"); // D109: the invite's own join link; only its hash is stored
+            q("INSERT INTO invites (workspace_id, id, email, grants, created_at, expires_at, token_hash) VALUES (?,?,?,?,?,?,?)").run(workspaceId, id, e, JSON.stringify(grants), createdAt, expiresAt, hashInviteToken(token));
+            return { id, email: e, status: "open", createdAt, expiresAt, grants, token };
         },
         list: (now) => q("SELECT id, email, grants, created_at, expires_at, used_at FROM invites WHERE workspace_id=? ORDER BY created_at DESC").all(workspaceId).map((r) => view(r, now)),
         delete(id) {
@@ -50,6 +56,12 @@ export function openSqliteInvites(dataDir, workspaceId) {
             // one open invite per email, so at most one row matches.
             const r = q("UPDATE invites SET used_at=?, used_by_sub=? WHERE workspace_id=? AND email=? AND used_at IS NULL AND expires_at>? RETURNING grants")
                 .get(now.toISOString(), sub, workspaceId, normalizeEmail(verifiedEmail), now.toISOString());
+            return r ? JSON.parse(r.grants) : undefined;
+        },
+        tokenUsable: (h, now) => !!q("SELECT 1 AS x FROM invites WHERE workspace_id=? AND token_hash=? AND used_at IS NULL AND expires_at>?").get(workspaceId, h, now.toISOString()),
+        consumeToken(h, email, now) {
+            const r = q("UPDATE invites SET used_at=?, used_by_sub=? WHERE workspace_id=? AND token_hash=? AND email=? AND used_at IS NULL AND expires_at>? RETURNING grants")
+                .get(now.toISOString(), "password", workspaceId, h, normalizeEmail(email), now.toISOString());
             return r ? JSON.parse(r.grants) : undefined;
         },
         close: () => db.close(),

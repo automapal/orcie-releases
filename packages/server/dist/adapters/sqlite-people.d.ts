@@ -21,6 +21,8 @@ export interface Grants {
 export interface PeopleStore {
     get(id: string): Person | undefined;
     bySub(sub: string): Person | undefined;
+    /** D109: the person with this email (case-insensitive), if any. Emails of password members are unique among people. */
+    byEmail(email: string): Person | undefined;
     list(): Person[];
     /** A new person, pending, as a member. */
     create(p: {

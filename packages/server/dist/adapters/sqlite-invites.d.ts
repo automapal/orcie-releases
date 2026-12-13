@@ -6,6 +6,7 @@ export interface InviteGrants {
     rooms: readonly string[];
     agents: readonly string[];
 }
+export declare const hashInviteToken: (t: string) => string;
 export interface InviteRow {
     id: string;
     email: string;
@@ -16,7 +17,9 @@ export interface InviteRow {
 }
 export interface InviteStore {
     /** Undefined when an open invite for this email already exists. */
-    create(email: string, grants: InviteGrants, now: Date): InviteRow | undefined;
+    create(email: string, grants: InviteGrants, now: Date): (InviteRow & {
+        token: string;
+    }) | undefined;
     list(now: Date): InviteRow[];
     /** A used invite is kept: its row records which Google account took it, and deleting it would not take the access away. */
     delete(id: string): "deleted" | "used" | "missing";
@@ -30,6 +33,10 @@ export interface InviteStore {
      * email has no open invite (none, used, expired or deleted). The email match is case-insensitive.
      */
     consume(verifiedEmail: string, sub: string, now: Date): InviteGrants | undefined;
+    /** D109: whether the invite's own join link (its token) can still be used. Takes nothing. */
+    tokenUsable(tokenHash: string, now: Date): boolean;
+    /** D109: uses the invite by its token with the email it was made for (case-insensitive); the grants, or undefined (unknown, used, expired, another email). One guarded statement. */
+    consumeToken(tokenHash: string, email: string, now: Date): InviteGrants | undefined;
     close(): void;
 }
 export declare const normalizeEmail: (e: string) => string;

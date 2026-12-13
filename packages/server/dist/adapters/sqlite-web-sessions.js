@@ -70,6 +70,11 @@ export function openSqliteWebSessions(dataDir, workspaceId) {
             q("DELETE FROM web_sessions WHERE workspace_id=? AND person_id=?").run(workspaceId, personId);
             return keys;
         },
+        deletePersonExcept(personId, keep) {
+            const keys = q("SELECT key_hash FROM web_sessions WHERE workspace_id=? AND person_id=? AND key_hash<>?").all(workspaceId, personId, keep).map((r) => r.key_hash);
+            q("DELETE FROM web_sessions WHERE workspace_id=? AND person_id=? AND key_hash<>?").run(workspaceId, personId, keep);
+            return keys;
+        },
         deleteAll() {
             const keys = q("SELECT key_hash FROM web_sessions WHERE workspace_id=?").all(workspaceId).map((r) => r.key_hash);
             q("DELETE FROM web_sessions WHERE workspace_id=?").run(workspaceId);

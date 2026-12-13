@@ -26,6 +26,8 @@ export interface WebSessionStore {
     byPublicId(publicId: string): WebSessionRow | undefined;
     /** Ends every sign-in of a person; returns their key hashes, so live streams can be cut. */
     deletePerson(personId: string): string[];
+    /** D109: end a person's other sign-ins (keeps the one making the change); returns the ended keys. */
+    deletePersonExcept(personId: string, keep: string): string[];
     /** Ends every sign-in (C1: the instance's name changed); returns their key hashes, so live streams can be cut. */
     deleteAll(): string[];
     /** Disconnect: ends every sign-in made through a public address (a non-empty Host); local ones stay. Returns their key hashes. */

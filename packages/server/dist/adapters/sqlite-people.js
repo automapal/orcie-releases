@@ -46,6 +46,8 @@ export function openSqlitePeople(dataDir, workspaceId, now) {
     return {
         get(id) { const r = q("SELECT * FROM people WHERE workspace_id=? AND id=?").get(workspaceId, id); return r ? row(r) : undefined; },
         bySub(sub) { const r = q("SELECT * FROM people WHERE workspace_id=? AND google_sub=?").get(workspaceId, sub); return r ? row(r) : undefined; },
+        byEmail(email) { const e = email.trim().toLowerCase(); if (e === "")
+            return undefined; const r = q("SELECT * FROM people WHERE workspace_id=? AND lower(email)=? ORDER BY created_at LIMIT 1").get(workspaceId, e); return r ? row(r) : undefined; },
         list() { return q("SELECT * FROM people WHERE workspace_id=? ORDER BY role='owner' DESC, created_at, id").all(workspaceId).map(row); },
         create(p, at) {
             const id = `p_${randomBytes(9).toString("base64url")}`;
