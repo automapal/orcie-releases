@@ -16,6 +16,14 @@ export interface Settings {
     readonly codexImage?: string;
     /** D103: the Gemini agent image, once setup has built it. Only then does the server offer Gemini (ORCIE_GEMINI_IMAGE). */
     readonly geminiImage?: string;
+    /**
+     * An optional image `up` tried to add for a build and could not (a setup from before that provider existed): it is not tried
+     * again on every `up` of the same build. Setup always tries again.
+     */
+    readonly triedImages?: {
+        readonly codex?: string;
+        readonly gemini?: string;
+    };
     /** L2.5: the public name (`orcie public on`) and the loopback port its tunnel points at. Both or neither. */
     readonly publicHost?: string;
     readonly publicPort?: number;

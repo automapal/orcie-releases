@@ -3408,7 +3408,8 @@ export async function startServer(given) {
                         const kind = ok ? opts.providerKeys?.[pid]?.kind() : undefined;
                         return { id: pid, signedIn: ok, ...(kind ? { kind } : {}) };
                     }));
-                    return send(res, 200, { providers: list });
+                    const missing = (opts.notSetUp ?? []).filter((pid) => !providers.ids().includes(pid)).map((pid) => ({ id: pid, signedIn: false, setup: "missing" }));
+                    return send(res, 200, { providers: [...list, ...missing] });
                 }
                 // D49 (request #7): OpenAI signs in only with a ChatGPT account, by device code, from any browser. Start, poll and cancel
                 // is open to any owner session (D94: no gate after sign-in); a flow belongs to the session that started it (404 for any other). The user code is in the

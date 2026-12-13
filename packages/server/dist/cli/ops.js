@@ -98,6 +98,37 @@ async function buildImages(d, hadCodex, hadGemini = false) {
         d.log(`Building the Gemini agent image failed (see above). Other agents work; Gemini agents are ${hadGemini ? "no longer" : "not"} offered until setup builds it.`);
     return { agent: true, codex: c.code === 0, gemini: g.code === 0 };
 }
+/**
+ * An install set up before a provider's image existed (Gemini came in 0.1.12) never got it: `up` only rebuilt what settings
+ * recorded. Builds each optional image settings lacks, once per build, and records it when it builds. `added`: the providers it added.
+ */
+async function addMissingImages(d, s0) {
+    if (s0.mode !== "docker" || !d.buildId)
+        return { s: s0, added: [] };
+    let s = s0;
+    const img = imagesFor(d.buildId);
+    const label = ["--label", `${IMAGE_BUILD_LABEL}=${d.buildId}`];
+    const want = [
+        ...(!s.codexImage ? [{ key: "codex", name: "Codex (OpenAI)", file: "packages/agent/Dockerfile.codex", tag: img.codex, record: { codexImage: CODEX_IMAGE } }] : []),
+        ...(!s.geminiImage ? [{ key: "gemini", name: "Gemini", file: "packages/agent/Dockerfile.gemini", tag: img.gemini, record: { geminiImage: GEMINI_IMAGE } }] : []),
+    ].filter((x) => s.triedImages?.[x.key] !== d.buildId);
+    const added = [];
+    for (const x of want) {
+        d.log(`${x.name} agents aren't set up on this Orcie yet. Building the ${x.name} agent image (this can take a few minutes)...`);
+        const r = await d.run("docker", ["build", "-f", x.file, "-t", x.tag, ...label, "."], { cwd: d.root, inherit: true });
+        if (r.code === 0) {
+            s = { ...s, ...x.record };
+            added.push(x.name);
+            d.log(`${x.name} agents are now available.`);
+        }
+        else {
+            s = { ...s, triedImages: { ...(s.triedImages ?? {}), [x.key]: d.buildId } };
+            d.log(`Building the ${x.name} agent image failed (see above). Other agents work; run \`./orcie setup\` to try again.`);
+        }
+        writeSettings(d, s);
+    }
+    return { s, added };
+}
 const settingsFile = (d) => join(d.dataDir, "settings.json");
 const pidFile = (d) => join(d.dataDir, "server.pid");
 const lockHolder = (d) => {
@@ -265,8 +296,17 @@ export async function up(d) {
             // vm-hardening.md: `orcie up` is what doctor and the browser-off notice tell the owner to run, so it (re)loads even here.
             if (s0.mode === "docker")
                 await hardenVm(engineIo(d, false), d.root, d.dataDir, { ask: true });
-            d.log(`Already running at ${url(s0.port)}`);
-            return 0;
+            // An image this install never had (set up before that provider existed): add it, and restart so the server offers it.
+            const m = await addMissingImages(d, s0);
+            if (m.added.length === 0) {
+                d.log(`Already running at ${url(s0.port)}`);
+                return 0;
+            }
+            d.log(`Restarting Orcie so it offers ${m.added.join(" and ")} agents. Any agent turn running now is stopped; the agents and their storage are kept.`);
+            const stopped0 = await down(d);
+            if (stopped0 !== 0)
+                return stopped0;
+            return up(d);
         }
         d.log(`Restarting Orcie because this is a new build (${d.buildId}; running ${st.build ?? "an unknown build"}). Any agent turn running now is stopped; the agents and their storage are kept.`);
         const stopped = await down(d);
@@ -326,7 +366,22 @@ export async function up(d) {
                 s = rest;
                 writeSettings(d, s);
             }
+            // What failed here was tried for this build: addMissingImages below does not build it a second time.
+            if (!built.codex || !built.gemini) {
+                s = { ...s, triedImages: { ...(s.triedImages ?? {}), ...(!built.codex ? { codex: d.buildId } : {}), ...(!built.gemini ? { gemini: d.buildId } : {}) } };
+                writeSettings(d, s);
+            }
+            // The rebuild builds every image: one this install never recorded is recorded now that it built.
+            if (!s.codexImage && built.codex) {
+                s = { ...s, codexImage: CODEX_IMAGE };
+                writeSettings(d, s);
+            }
+            if (!s.geminiImage && built.gemini) {
+                s = { ...s, geminiImage: GEMINI_IMAGE };
+                writeSettings(d, s);
+            }
         }
+        s = (await addMissingImages(d, s)).s;
     }
     mkdirSync(d.dataDir, { recursive: true, mode: 0o700 });
     rmSync(stoppedMark(d), { force: true });
