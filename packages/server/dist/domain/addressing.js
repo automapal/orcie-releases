@@ -1,8 +1,24 @@
 // Who is asked and who is only mentioned (spec 01 section 4). Pure functions; no storage.
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // Letters and digits make a word; names such as "Ada Lovelace" match as a phrase with flexible spacing.
-const word = (name) => new RegExp(`(?<![\\p{L}\\p{N}_])${esc(name.trim()).replace(/\s+/g, "\\s+")}(?![\\p{L}\\p{N}_])`, "iu");
-const at = (name) => new RegExp(`(?<![\\p{L}\\p{N}_])@${esc(name.trim()).replace(/\s+/g, "\\s+")}(?![\\p{L}\\p{N}_])`, "iu");
+const word = (name) => new RegExp(`(?<![\\p{L}\\p{N}_@])${esc(name.trim()).replace(/\s+/g, "\\s+")}(?![\\p{L}\\p{N}_])`, "iu");
+const phrase = (s) => esc(s.trim()).replace(/\s+/g, "\\s+");
+const orgAlt = (orgs) => orgs.filter((o) => o.trim()).map(phrase).join("|");
+/**
+ * `@name`, not followed by `@` (that is `@name@<orcie>`, someone else's unless the Orcie is one of `self`). `qualified`: only the
+ * `@name@<self>` form counts.
+ */
+const at = (name, self = [], qualified = false) => {
+    const alt = orgAlt(self);
+    const tail = alt ? `@(?:${alt})(?![\\p{L}\\p{N}_])` : "";
+    if (qualified)
+        return alt ? new RegExp(`(?<![\\p{L}\\p{N}_])@${phrase(name)}${tail}(?![@])`, "iu") : /(?!)/u;
+    return new RegExp(`(?<![\\p{L}\\p{N}_])@${phrase(name)}(?:${tail})?(?![\\p{L}\\p{N}_@])`, "iu");
+};
+/** `@name@<org>`: the agent `name` of that other Orcie. */
+export const atOrg = (name, org) => new RegExp(`(?<![\\p{L}\\p{N}_])@${phrase(name)}@${phrase(org)}(?![\\p{L}\\p{N}_@])`, "iu");
+/** A plain `@name` (no `@<orcie>` after it). */
+export const atPlain = (text, name) => at(name).test(text);
 const leading = (name) => new RegExp(`^\\s*${esc(name.trim()).replace(/\s+/g, "\\s+")}\\s*[,:]`, "iu");
 const ALL = /(?<![\p{L}\p{N}_])(@here|@everyone|everyone|each of you)(?![\p{L}\p{N}_])/iu;
 /**
@@ -14,8 +30,14 @@ export function addressing(text, from, members, opts = {}) {
     const asked = new Set();
     const mentioned = new Set();
     const strict = from === "agent" || opts.atOnly === true;
+    const self = opts.scope?.self ?? [];
     for (const m of members) {
-        if (at(m.name).test(text) || leading(m.name).test(text))
+        if (opts.scope?.qualifiedOnly?.has(m.id)) {
+            if (at(m.name, self, true).test(text))
+                asked.add(m.id);
+            continue;
+        }
+        if (at(m.name, self).test(text) || leading(m.name).test(text))
             asked.add(m.id);
         else if (word(m.name).test(text))
             (strict ? mentioned : asked).add(m.id);
@@ -40,6 +62,19 @@ export function wakeTargets(msg, members, opts = {}) {
     return { woken: a.asked.size > 0 ? [...a.asked] : members.map((m) => m.id), asked: a.asked };
 }
 /** Members named with `@name` in a text. Broadcast forms (@all, everyone) and bare names do not count. */
-export function namedWithAt(text, members) {
-    return members.filter((m) => at(m.name).test(text)).map((m) => m.id);
+export function namedWithAt(text, members, scope = {}) {
+    return members.filter((m) => at(m.name, scope.self ?? [], scope.qualifiedOnly?.has(m.id) === true).test(text)).map((m) => m.id);
 }
+/** Two names clash when they compare equal NFC and case-folded (as room labels do). */
+export const nameKey = (s) => s.trim().replace(/\s+/g, " ").normalize("NFC").toLowerCase();
+/**
+ * D111, host side: which of one guest Orcie's agents a room message wakes there. Guest turns are unchanged (every one of its
+ * agents in the room), except an agent whose name a local agent also has: a plain `@name` means the local one, so the guest's is
+ * left out unless the text names it `@name@<its orcie>`.
+ */
+export function guestWake(text, guests, localNames, guestOrg) {
+    const local = new Set(localNames.map(nameKey));
+    return guests.filter((g) => !local.has(nameKey(g.name)) || !atPlain(text, g.name) || atOrg(g.name, guestOrg).test(text)).map((g) => g.id);
+}
+/** D111: the one-line notice when an agent joins a room that already has one of the same name. */
+export const clashNotice = (name, theirOrg) => `Two agents are named ${name}. @${name} means yours; use @${name}@${theirOrg} for theirs.`;

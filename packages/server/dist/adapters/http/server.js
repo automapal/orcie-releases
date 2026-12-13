@@ -1,3 +1,4 @@
+import { clashNotice, guestWake, nameKey } from "../../domain/addressing.js";
 import { createBrowserOffNotice } from "../../domain/browser-off.js";
 import { createBrowserSidecars } from "../../domain/browser-sidecars.js";
 import { BROWSER_AVAILABLE } from "../../browser-flag.js";
@@ -26,6 +27,7 @@ import { openServerKey } from "../server-key.js";
 import { createTwoFactor } from "../../domain/twofa.js";
 import { openSqlitePeople, OWNER_ID } from "../sqlite-people.js";
 import { openSqliteInvites } from "../sqlite-invites.js";
+import { hashToken, LINK_DAYS_DEFAULT, LINK_DAYS_MAX, LINK_USES_MAX, openSqliteInviteLinks, TOKEN_SHAPE } from "../sqlite-invite-links.js";
 import { openFileCredentials } from "../file-credentials.js";
 import { createFakeIdp, createGoogleIdp, pkceChallenge, verifyIdToken } from "../google-idp.js";
 import { deviceCookie, deviceCookieName, preSigninCookie, preSigninCookieName, readCookie, sessionCookieAttrs, sessionCookieName } from "./cookies.js";
@@ -495,11 +497,11 @@ export async function startServer(given) {
             return c;
         const mirror = roomGuest.view(c.id);
         if (mirror)
-            return { ...c, mirror };
+            return { ...c, mirror, ...selfOrgView() };
         const h = roomHost.view(c.id);
         const of = delivery.ownerFacing?.(c.id);
         const t = { ...(delivery.trusted(c.id) ? { trusted: true } : {}), ...(of !== undefined ? { ownerFacing: of } : {}) };
-        return h.sharedWith.length || h.remoteMembers.length ? { ...c, ...t, sharedWith: h.sharedWith, remoteMembers: h.remoteMembers } : { ...c, ...t };
+        return h.sharedWith.length || h.remoteMembers.length ? { ...c, ...t, sharedWith: h.sharedWith, remoteMembers: h.remoteMembers, ...selfOrgView() } : { ...c, ...t };
     };
     let roomLink; // C4: set right after the peer link is built; a cut can only come after that
     let externalApi;
@@ -552,6 +554,7 @@ export async function startServer(given) {
     }
     const people = openSqlitePeople(opts.dataDir, workspaceId, clock.now());
     const invites = openSqliteInvites(opts.dataDir, workspaceId);
+    const inviteLinks = openSqliteInviteLinks(opts.dataDir, workspaceId);
     const credentials = opts.credentials ?? openFileCredentials(opts.dataDir, workspaceId);
     // Google sign-in (spec 04 section 1). With test login on, and only then, the fake issuer stands in for Google.
     const fakeIdp = opts.testLogin ? createFakeIdp(clock) : undefined;
@@ -568,6 +571,15 @@ export async function startServer(given) {
     // The name other Orcies see on this one's room lines: the owner's instance name, else the active cloud name (two linked Orcies would otherwise
     // both read "Orcie" and refuse each other's lines as own_org), else "Orcie".
     const selfOrgLabel = () => roomLabel(opts.instanceName ?? cloudStore.nameState().active ?? "Orcie", "Orcie");
+    // D111: the name every pairing is sent (bind and pairing code), and the label a peer stores for it (cleanPeerName, so a bare "Orcie"
+    // is held as "Orcie (peer)"). That stored label is what peers see beside our agents and type in `@name@<orcie>`.
+    const pairingName = () => (opts.instanceName ?? "Orcie").slice(0, PEER_LIMITS.nameMax);
+    // The names `@name@<orcie>` may use for this Orcie: the label peers hold, the name sent, our room label and the cloud name.
+    const selfOrgs = () => [...new Set([cleanPeerName(pairingName()).slice(0, 60), pairingName(), selfOrgLabel(), cloudStore.nameState().active].filter((x) => typeof x === "string" && x.length > 0))];
+    /** D111: the label peers store for us (from the name our pairings are sent); with no instance name set there is none to show. */
+    const selfOrgView = () => (opts.instanceName ? { selfOrg: cleanPeerName(pairingName()).slice(0, 60) } : {});
+    /** D111: this room's local agent members (id and name), for the clash checks. */
+    const localAgentsOf = (roomId) => delivery.members(roomId).map((x) => ({ id: x.id, name: x.name }));
     const wiring = cloudWiring(opts);
     const localCloud = wiring.root === "local" ? opts.localCloud : undefined;
     const testCloud = wiring.root === "test" ? createInProcessCloud(() => Math.floor(clock.now().getTime() / 1000), opts.testCloudKeep) : undefined;
@@ -776,6 +788,7 @@ export async function startServer(given) {
             return undefined;
         return { role, canSend: b["canSend"] === true && role === "member", rooms, agents: agentIds };
     };
+    const linkView = (r) => ({ id: r.id, uses: r.uses, used: r.used, createdAt: r.createdAt, expiresAt: r.expiresAt, state: r.state, letInWithoutAsking: r.letInWithoutAsking, role: r.grants.role, canSend: r.grants.canSend, rooms: r.grants.rooms, agents: r.grants.agents });
     const recordSensitive = (s, action, what = {}) => {
         const unusual = unusualDevice(s, clock.now().getTime());
         const room = what.roomId !== undefined ? noticeName(roomTitle(what.roomId)) : undefined;
@@ -1213,7 +1226,8 @@ export async function startServer(given) {
     const routerDelivery = Object.assign(Object.create(delivery), {
         members: (c) => (mirrors.byConversation(c) ? roomGuest.activeAgents(c).flatMap((id) => { const a = store.agents().find((x) => x.id === id); return a ? [{ id: a.id, name: a.name }] : []; }) : delivery.members(c)),
     });
-    const router = createRouter({ review, restricted: restrictedFor, wakesFromPeerOnly: (c) => mirrors.byConversation(c) !== undefined,
+    const router = createRouter({ review, restricted: restrictedFor, wakesFromPeerOnly: (c) => mirrors.byConversation(c) !== undefined, selfOrgs: () => selfOrgs(),
+        remoteAgents: (c) => netRooms.members(c).map((x) => ({ name: x.name, org: cleanPeerName(peerStore.peer(x.peerId)?.name ?? "").slice(0, 60) })),
         // A mirror turn's start and end, for which answers a host wake allows. The end is queued behind the turn's own reply sends (also microtasks).
         turnStarted: (a, c) => { if (mirrors.byConversation(c))
             roomGuest.turnStarted(c, a); },
@@ -2128,6 +2142,17 @@ export async function startServer(given) {
                     res.setHeader("Set-Cookie", [`${sidOf(req)}=${token}; ${cookieAttrsOf(req)}`, ...(dev ? [dev] : [])]);
                     return send(res, 200, { ok: true });
                 }
+                // D113: the join page's question: does this link work? Public, rate-limited per address, and the same 404 whatever is wrong with it.
+                case "GET /api/join/:token": {
+                    req.resume();
+                    if (limited(`join:${clientAddress(req)}`, 30, 60_000, true))
+                        return send(res, 429, { error: "rate_limited", code: "rate_limited" });
+                    const t = hit.params["token"] ?? "";
+                    if (!TOKEN_SHAPE.test(t) || !inviteLinks.usable(hashToken(t), clock.now()))
+                        return send(res, 404, { error: "link_unknown", code: "link_unknown" });
+                    const orcieName = opts.instanceName ?? cloudStore.nameState().active;
+                    return send(res, 200, orcieName ? { orcieName } : {});
+                }
                 case "GET /api/auth/methods": return send(res, 200, { google: googleConfigured() });
                 case "GET /api/auth/google/start":
                 case "GET /api/auth/google/link": {
@@ -2155,8 +2180,16 @@ export async function startServer(given) {
                         return redirect(idp.authorizeUrl({ clientId: client.clientId, redirectUri, state, nonce: flow.nonce, codeChallenge: pkceChallenge(flow.verifier) }));
                     }
                     const pre = randomBytes(24).toString("base64url");
+                    // D113: an invite link's token rides in the flow's own state (as a hash), never in the callback or the page's URL. A link that no longer works never starts a sign-in.
+                    const joinToken = url.searchParams.get("join");
+                    let joinHash;
+                    if (joinToken !== null) {
+                        if (!TOKEN_SHAPE.test(joinToken) || !inviteLinks.usable(hashToken(joinToken), clock.now()))
+                            return redirect("/?join=link_unknown");
+                        joinHash = hashToken(joinToken);
+                    }
                     // D94: the page's own path comes back after sign-in, if it is a same-site path; anything else lands on "/".
-                    const { state, flow } = newFlow({ kind: "signin", preHash: hash(pre), redirectUri, returnTo: safeReturn(url.searchParams.get("return")), ...(cloudFlow ? { via: "cloud" } : {}) });
+                    const { state, flow } = newFlow({ kind: "signin", preHash: hash(pre), redirectUri, returnTo: safeReturn(url.searchParams.get("return")), ...(joinHash ? { joinHash } : {}), ...(cloudFlow ? { via: "cloud" } : {}) });
                     res.setHeader("Set-Cookie", preSigninCookie({ publicMode: isPub(req), value: pre, maxAgeSec: FLOW_MS / 1000 }));
                     if (cloudFlow)
                         return redirect(cloud.authorizeUrl({ purpose: "signin", state, nonce: flow.nonce, redirectUri }));
@@ -2253,6 +2286,13 @@ export async function startServer(given) {
                     }
                     sweepAccessRequests();
                     let person = people.bySub(claims.sub);
+                    // D113: the owner or a member using a link is refused, and no use is spent. A blocked person falls through to the usual refusal
+                    // below, and one still waiting for approval keeps waiting: a link never overrides a block or a denial.
+                    const joinOwnerEmail = opts.ownerEmail?.trim().toLowerCase();
+                    if (flow.joinHash && ((person && person.state !== "disabled" && person.state !== "pending") || (!person && joinOwnerEmail && claims.email === joinOwnerEmail))) {
+                        audit.record({ kind: "invite.link_refused", detail: "already_member" }, clock.now());
+                        return land("/?join=already_member");
+                    }
                     if (!person) {
                         const owner = people.get(OWNER_ID);
                         const ownerEmail = opts.ownerEmail?.trim().toLowerCase();
@@ -2277,12 +2317,26 @@ export async function startServer(given) {
                             // D78 part (c): a verified email the owner invited is approved at once with exactly the invite's grants (they still need
                             // their own two-step on the public address, and their 14 days start now). The invite is single use and tied to this Google
                             // account. It comes before the limits below, so an invited person is never turned away as "requests full".
-                            const invite = claims.emailVerified ? invites.consume(claims.email, claims.sub, clock.now()) : undefined;
+                            // D113: an invite link takes one use here, in one statement; a link that is gone by now (used up, expired, revoked) is the same refusal as an unknown one.
+                            const linkUse = flow.joinHash ? inviteLinks.take(flow.joinHash, clock.now()) : undefined;
+                            if (flow.joinHash && !linkUse) {
+                                audit.record({ kind: "invite.link_refused", detail: "link_unknown" }, clock.now());
+                                return land("/?join=link_unknown");
+                            }
+                            const linkAdmits = linkUse !== undefined && (linkUse.uses === 1 || linkUse.letInWithoutAsking);
+                            const invite = linkAdmits ? linkUse.grants : !flow.joinHash && claims.emailVerified ? invites.consume(claims.email, claims.sub, clock.now()) : undefined;
                             if (invite) {
-                                person = people.create({ displayName: claims.name, email: claims.email, googleSub: claims.sub }, clock.now());
-                                people.setState(person.id, "approved", clock.now());
-                                people.setAccess(person.id, invite);
-                                audit.record({ kind: "invite.used", detail: person.id }, clock.now());
+                                try {
+                                    person = people.create({ displayName: claims.name, email: claims.email, googleSub: claims.sub }, clock.now());
+                                    people.setState(person.id, "approved", clock.now());
+                                    people.setAccess(person.id, invite);
+                                }
+                                catch (e) {
+                                    if (linkUse)
+                                        inviteLinks.giveBack(linkUse.id);
+                                    throw e;
+                                }
+                                audit.record({ kind: linkUse ? "invite.link_used" : "invite.used", detail: linkUse ? `${linkUse.id}: ${person.id}` : person.id }, clock.now());
                                 for (const r of invite.rooms)
                                     clearTrust(r, "invite_accepted"); // a new voice in those rooms ends the owner's trust of them
                             }
@@ -2291,10 +2345,14 @@ export async function startServer(given) {
                                 // Locally the owner's own sign-in still creates the person as before.
                                 if (pub) {
                                     if (!people.takeSignup(clientAddress(req), clock.now(), SIGNUPS_PER_HOUR, 3_600_000)) {
+                                        if (linkUse)
+                                            inviteLinks.giveBack(linkUse.id);
                                         audit.record({ kind: "google.signin_refused", detail: "too many new sign-ins from this address" }, clock.now());
                                         return land("/?signin=rate_limited");
                                     }
                                     if (people.pendingOpen(clock.now()).length >= REQUEST_CAP) {
+                                        if (linkUse)
+                                            inviteLinks.giveBack(linkUse.id);
                                         audit.record({ kind: "access.requests_full", detail: "" }, clock.now());
                                         return land("/?signin=requests_full");
                                     }
@@ -2436,6 +2494,35 @@ export async function startServer(given) {
                     return send(res, 201, pub);
                 }
                 // GAPS 148: replaces the grants of an open invite as a whole. Body: {role?, canSend?, rooms?, agents?} as on create, no email.
+                // D113: invite links. The token is in the create answer only; lists carry no `url`, and only a hash is stored.
+                case "POST /api/invite-links": {
+                    const body = await readJson(req);
+                    const b = body.ok ? body.value : undefined;
+                    if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["uses", "days", "letInWithoutAsking", "role", "canSend", "rooms", "agents"].includes(k)))
+                        return send(res, 400, { error: "bad_request", code: "bad_link" });
+                    const uses = b["uses"] ?? 1, days = b["days"] ?? LINK_DAYS_DEFAULT;
+                    const int = (v, max) => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= max;
+                    if (!int(uses, LINK_USES_MAX) || !int(days, LINK_DAYS_MAX) || (b["letInWithoutAsking"] !== undefined && typeof b["letInWithoutAsking"] !== "boolean"))
+                        return send(res, 400, { error: "bad_request", code: "bad_link" });
+                    const { uses: _u, days: _d, letInWithoutAsking: _l, ...grantFields } = b;
+                    const grants = inviteGrants(grantFields);
+                    // Which agents a member may DM is Phase 2 item 3; until it lands a link that names any is refused, not silently ignored.
+                    if (!grants || grants.agents.length > 0)
+                        return send(res, 400, { error: "bad_request", code: "bad_grants" });
+                    const made = inviteLinks.create({ uses: uses, days: days, letInWithoutAsking: b["letInWithoutAsking"] === true, grants }, clock.now());
+                    audit.record({ kind: "invite.link_created", detail: `${made.row.id}: ${made.row.uses} use(s), ${days} day(s), role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)${made.row.letInWithoutAsking ? ", let in without asking" : ""}` }, clock.now());
+                    recordSensitive(session, "invite_created");
+                    const base = publicHost ? `https://${publicHost}` : `http://${linkHost()}`;
+                    return send(res, 201, { ...linkView(made.row), url: `${base}/join/${made.token}` });
+                }
+                case "GET /api/invite-links": return send(res, 200, { links: inviteLinks.list(clock.now()).map(linkView) });
+                case "DELETE /api/invite-links/:id": {
+                    req.resume();
+                    if (!inviteLinks.revoke(id, clock.now()))
+                        return send(res, 404, { error: "not_found", code: "not_found" });
+                    audit.record({ kind: "invite.link_revoked", detail: id }, clock.now());
+                    return send(res, 204);
+                }
                 case "PUT /api/invites/:id": {
                     const body = await readJson(req);
                     const b = body.ok ? body.value : undefined;
@@ -4307,6 +4394,11 @@ export async function startServer(given) {
                         if (store.agent(parsed.value.agentId)?.providerId === EXTERNAL_PROVIDER)
                             clearTrust(id, "external_agent_added");
                         roomLine(id, `${store.agent(parsed.value.agentId)?.name ?? parsed.value.agentId} joined the room.`);
+                        // D111: another Orcie's agent of the same name is already here: the hint names that Orcie (its text, so tainted).
+                        const nm = store.agent(parsed.value.agentId)?.name;
+                        const twin = nm !== undefined ? netRooms.members(id).find((x) => nameKey(x.name) === nameKey(nm)) : undefined;
+                        if (twin && nm !== undefined)
+                            roomLine(id, clashNotice(nm, cleanPeerName(peerStore.peer(twin.peerId)?.name ?? "").slice(0, 60)), true);
                     }
                     return send(res, 200, store.conversation(id));
                 }
@@ -4966,7 +5058,7 @@ export async function startServer(given) {
     void c1Connect();
     c1DeregisterLater(); // a delete the cloud never confirmed (before a restart) goes on
     c1Stop = () => { c1Stopped = true; clearTimeout(c1Timer); clearTimeout(c1DelTimer); c1Reset(); };
-    peers = createPeerLink({ identity: loadPeerIdentity(opts.dataDir), name: (opts.instanceName ?? "Orcie").slice(0, PEER_LIMITS.nameMax), store: peerStore, audit, clock,
+    peers = createPeerLink({ identity: loadPeerIdentity(opts.dataDir), name: pairingName(), store: peerStore, audit, clock,
         ...(opts.peer ? { listen: opts.peer } : {}), uiPort, ...(opts.peerTimers === false ? { timers: false } : {}),
         ...(wiring.relay ? { relay: { name: () => (c1Tunnel_state === "ready" ? cloudStore.nameState().active : undefined), open: (name, auth) => openPeerRelay(wiring.relay, name, auth) } } : {}),
         onCut: (id) => { roomLink?.peerCut(id); roomGuest.peerCut(id); } });
@@ -4982,6 +5074,12 @@ export async function startServer(given) {
                 audit.record({ kind: "room.agent_joined", detail: `pairing ${j.peerId}: an agent joined a shared room` }, clock.now());
                 // A system line on the host (labels are already cleaned by the strict parse); it is a system message, so it is never forwarded back.
                 roomLine(j.roomId, `${j.name} (${j.org}) joined the room.`, true); // the name is the guest's own text: stored tainted
+                // D111: a same-named agent already here (ours, or another Orcie's) gets the one-line hint; nobody is renamed.
+                const k = nameKey(j.name);
+                const clash = localAgentsOf(j.roomId).some((x) => nameKey(x.name) === k)
+                    || netRooms.members(j.roomId).some((x) => !(x.peerId === j.peerId && x.agentRef === j.agentRef) && nameKey(x.name) === k);
+                if (clash)
+                    roomLine(j.roomId, clashNotice(cleanPeerName(j.name).slice(0, 60), cleanPeerName(j.org).slice(0, 60)), true);
                 // The guest's first add is its acceptance: the share no longer lapses with the invite's 7 days, so later adds are not refused.
                 netRooms.addInvite({ roomId: j.roomId, peerId: j.peerId, agentRef: ORG_REF, delivery: "all", createdAt: clock.now().toISOString(), expiresAt: new Date(clock.now().getTime() + 365 * 86_400_000).toISOString() });
             }, left: (l) => {
@@ -5034,7 +5132,10 @@ export async function startServer(given) {
                     return false;
                 audit.record({ kind: "room.post_received", detail: `pairing ${r.peerId}: the guest owner posted in a shared room` }, clock.now());
                 const c = store.conversation(r.roomId);
-                router.onMessage(r.roomId, { senderId: "remote", senderRole: "member", text: r.text, ...(res.thread ? { parentSeq: res.thread.parentSeq } : {}), addressable: c ? [...c.memberIds] : [] });
+                // D111: a plain @name from that Orcie means its own agent; ours of the same name need @name@<this orcie>.
+                const theirs = new Set(netRooms.members(r.roomId).filter((x) => x.peerId === r.peerId).map((x) => nameKey(x.name)));
+                const qualifiedOnly = new Set(localAgentsOf(r.roomId).filter((x) => theirs.has(nameKey(x.name))).map((x) => x.id));
+                router.onMessage(r.roomId, { senderId: "remote", senderRole: "member", text: r.text, ...(res.thread ? { parentSeq: res.thread.parentSeq } : {}), addressable: c ? [...c.memberIds] : [], ...(qualifiedOnly.size > 0 ? { qualifiedOnly } : {}) });
                 return true;
             } },
         guest: { invited: (r) => guestTap.invited(r), msg: (r) => guestTap.msg(r), ended: (r) => guestTap.ended(r), orgs: (r) => guestTap.orgs(r), postResult: (r) => guestTap.postResult(r) },
@@ -5071,7 +5172,9 @@ export async function startServer(given) {
         for (const peerId of netRooms.sharedWith(m.conversationId, clock.now())) {
             if (peerId === fromPeer)
                 continue; // never echoed back to the Orcie that sent it
-            const wake = fromPeer !== undefined ? [] : netRooms.members(m.conversationId).filter((x) => x.peerId === peerId).map((x) => x.agentRef);
+            // D111: a plain @name here means our agent, so a guest agent of the same name wakes only for @name@<its orcie>.
+            const org = peerStore.peer(peerId)?.name ?? "";
+            const wake = fromPeer !== undefined ? [] : guestWake(m.text, netRooms.members(m.conversationId).filter((x) => x.peerId === peerId).map((x) => ({ id: x.agentRef, name: x.name })), localAgentsOf(m.conversationId).map((x) => x.name), cleanPeerName(org).slice(0, 60));
             roomLink.sendMsg(peerId, { roomId: m.conversationId, roomSeq: m.seq, sender: { org: fromPeer !== undefined && m.senderOrg ? m.senderOrg : selfOrgLabel(), displayName: m.senderName, kind: m.senderRole === "agent" ? "agent" : "person" }, text: m.text, wake, ...(m.parentSeq !== undefined ? { parentSeq: m.parentSeq } : {}) });
         }
     });
@@ -5153,6 +5256,7 @@ export async function startServer(given) {
             external.close();
             people.close();
             invites.close();
+            inviteLinks.close();
             memory.close();
             delivery.close();
             audit.close();

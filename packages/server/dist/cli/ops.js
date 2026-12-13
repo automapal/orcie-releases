@@ -957,7 +957,7 @@ export async function providerCommand(d, args) {
         d.log("Removed.");
         return 0;
     }
-    d.log("Usage: provider list | provider signin claude [--paste] | provider signin openai | provider signin gemini | provider signin openrouter [--key] | provider remove claude|openai|gemini|openrouter");
+    d.log("Usage: provider list | provider signin claude [--paste] | provider signin openai | provider signin gemini | provider signin openrouter | provider remove claude|openai|gemini|openrouter");
     return 1;
 }
 // ---------------------------------------------------------------- public address (L2.5)

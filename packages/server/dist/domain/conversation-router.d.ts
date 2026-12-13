@@ -56,6 +56,13 @@ export interface RouterDeps {
      * stored there, including our own agents' replies, wakes nobody here, so two guest agents can't start a local chain.
      */
     wakesFromPeerOnly?: ((conversationId: string) => boolean) | undefined;
+    /** D111: the names this Orcie goes by (org label, cloud name), so `@name@<one of them>` is a local agent. */
+    selfOrgs?: (() => readonly string[]) | undefined;
+    /** D111: the other Orcies' agents in a room (name and that Orcie's label), so a post naming one of them names someone. */
+    remoteAgents?: ((conversationId: string) => readonly {
+        name: string;
+        org: string;
+    }[]) | undefined;
     /** C4 guest mirror: a turn there starts and ends (the room link lets one host wake allow only the answers of the turn it started). */
     turnStarted?: ((agentId: string, conversationId: string) => void) | undefined;
     turnEnded?: ((agentId: string, conversationId: string) => void) | undefined;
@@ -115,6 +122,7 @@ export interface Router {
         text: string;
         addressable?: readonly string[];
         parentSeq?: number;
+        qualifiedOnly?: ReadonlySet<string>;
     }): void;
     /** An agent posts into a conversation it takes part in (the send tool). */
     /** D63: `attachmentIds` are files the agent shared (share_file), stored for this conversation and not yet attached. */

@@ -2,7 +2,7 @@ import { PROVIDERS, VAULT_DETAIL_WITHHELD } from "@orcie/contract";
 import { scrubTokens } from "./scrub-tokens.js";
 import { effectiveLimits, estimateTokens, overLimit, utcDay } from "./budget.js";
 import { ProviderTurnError } from "../ports.js";
-import { namedWithAt, wakeTargets } from "./addressing.js";
+import { atOrg, atPlain, namedWithAt, wakeTargets } from "./addressing.js";
 import { createReview } from "./review.js";
 import { buildHistoryBlock, buildMemoryBlock, HISTORY_MAX_MESSAGES } from "./memory-block.js";
 import { createToolGate } from "./tool-gate.js";
@@ -234,7 +234,7 @@ export function createRouter(d) {
         const ownerPosts = unseen.filter((m) => m.senderRole === "owner" && !m.tainted);
         const name = agent.name;
         const ownerClears = sessionTainted && !batchTainted && ownerPosts.length > 0
-            && (sessionOrgs.length === 0 || ownerPosts.some((m) => namedWithAt(m.text, [{ id: agentId, name }]).length > 0));
+            && (sessionOrgs.length === 0 || ownerPosts.some((m) => namedWithAt(m.text, [{ id: agentId, name }], { self: d.selfOrgs?.() ?? [] }).length > 0));
         // A retry of a turn that was tainted when it was interrupted is tainted from the start (it counts in taintedInFlight, so the
         // agent's other turns see it too), and its stored session is marked: the provider may have kept part of the killed turn.
         const tainted = batchTainted || (sessionTainted && !ownerClears) || retry?.tainted === true || d.restricted?.(conversationId, agentId)?.tainted === true;
@@ -817,12 +817,19 @@ export function createRouter(d) {
                     scheduler.wake(x.id, conversationId, m.direct === true || waiting === x.id);
             return;
         }
-        const t = wakeTargets({ senderId: m.senderId, senderRole: m.senderRole, text: m.text }, members);
+        const scope = { self: d.selfOrgs?.() ?? [], ...(m.qualifiedOnly ? { qualifiedOnly: m.qualifiedOnly } : {}) };
+        const t = wakeTargets({ senderId: m.senderId, senderRole: m.senderRole, text: m.text }, members, { scope });
         let woken = [...t.woken], asked = new Set(t.asked);
         // D106: in a room, a post from the owner or a member that names nobody wakes only the room's owner-facing agent (set by the
         // owner, else the earliest-joined agent member; a room with no agent member wakes nobody). Named agents, "name:", @here and
         // everyone are unchanged; the others see the post on their next turn. Thread replies keep their own rule below.
-        if (kind === "room" && m.senderRole !== "agent" && m.parentSeq === undefined && t.asked.size === 0) {
+        // D111: a post that names only another Orcie's agent (@name@<orcie>, or a guest's plain @name for its own) named someone, so
+        // it wakes nobody here.
+        const namedRemote = kind === "room" && t.asked.size === 0 && ((d.remoteAgents?.(conversationId) ?? []).some((r) => atOrg(r.name, r.org).test(m.text))
+            || (m.qualifiedOnly !== undefined && members.some((x) => m.qualifiedOnly.has(x.id) && atPlain(m.text, x.name))));
+        if (namedRemote && m.senderRole !== "agent" && m.parentSeq === undefined)
+            woken = [];
+        else if (kind === "room" && m.senderRole !== "agent" && m.parentSeq === undefined && t.asked.size === 0) {
             const front = d.delivery.ownerFacing ? d.delivery.ownerFacing(conversationId) : undefined;
             woken = front !== undefined ? [front] : d.delivery.ownerFacing ? [] : woken;
         }
@@ -837,7 +844,7 @@ export function createRouter(d) {
                 involved.add(th.root.senderId);
             // "The root addressed" means agents @named in the root. A broadcast root (no @, @all, everyone) adds nobody, or every reply would wake the room. A system-notice root names nobody.
             if (th.root && th.root.senderRole !== "system")
-                for (const id of namedWithAt(th.root.text, members.filter((x) => x.id !== th.root.senderId)))
+                for (const id of namedWithAt(th.root.text, members.filter((x) => x.id !== th.root.senderId), { self: scope.self ?? [] }))
                     involved.add(id);
             woken = members.map((x) => x.id).filter((id) => id !== m.senderId && involved.has(id));
         }
