@@ -49,10 +49,11 @@ export declare function namedWithAt(text: string, members: readonly Member[], sc
 /** Two names clash when they compare equal NFC and case-folded (as room labels do). */
 export declare const nameKey: (s: string) => string;
 /**
- * D111, host side: which of one guest Orcie's agents a room message wakes there. Guest turns are unchanged (every one of its
- * agents in the room), except an agent whose name a local agent also has: a plain `@name` means the local one, so the guest's is
- * left out unless the text names it `@name@<its orcie>`.
+ * D111, host side: which of one guest Orcie's agents a room message wakes there. A person's post wakes every one of them (guest
+ * turns, unchanged), except an agent whose name a local agent also has: a plain `@name` means the local one, so the guest's is
+ * left out unless the text names it `@name@<its orcie>`. An agent's post wakes only the guest agents it names, as an agent's post
+ * does locally (`wakeTargets`): `@name@<its orcie>`, a plain `@name` that no local agent has, or @here / everyone.
  */
-export declare function guestWake(text: string, guests: readonly Member[], localNames: readonly string[], guestOrg: string): string[];
+export declare function guestWake(text: string, guests: readonly Member[], localNames: readonly string[], guestOrg: string, from?: "person" | "agent"): string[];
 /** D111: the one-line notice when an agent joins a room that already has one of the same name. */
 export declare const clashNotice: (name: string, theirOrg: string) => string;
