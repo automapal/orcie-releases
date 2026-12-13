@@ -48,6 +48,8 @@ const label = (v, max) => typeof v === "string" && v.trim() === v && v.length >=
 const text = (v) => typeof v === "string" && v.length >= 1 && v.length <= ROOM_LIMITS.textMax && !TEXT_CONTROL.test(v.replace(/[\n\t]/g, "")) && !TEXT_BAD.test(v);
 const nat = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 const orgs = (v) => Array.isArray(v) && v.length <= ROOM_LIMITS.orgsMax && v.every((o) => label(o, ROOM_LIMITS.labelMax)) && new Set(v.map(labelKey)).size === v.length;
+/** A display name or org label as the strict parse takes it (D105: also the owner's "Your name in shared rooms"). */
+export const isRoomLabel = (v) => label(v, ROOM_LIMITS.labelMax);
 const exactly = (o, keys, optional = []) => Object.keys(o).every((k) => keys.includes(k) || optional.includes(k)) && keys.every((k) => k in o);
 /**
  * The strict check of one room frame as it came off the wire (already JSON-parsed). Anything not exactly a frame of
@@ -113,7 +115,9 @@ export function parseRoomFrame(raw) {
                 return undefined;
             return o;
         case "room.post":
-            if (!exactly(o, [...base, "roomId", "postId", "text"], ["parentSeq"]) || !id(o["roomId"]) || !id(o["postId"]) || !text(o["text"]))
+            if (!exactly(o, [...base, "roomId", "postId", "text"], ["parentSeq", "name"]) || !id(o["roomId"]) || !id(o["postId"]) || !text(o["text"]))
+                return undefined;
+            if (o["name"] !== undefined && !label(o["name"], ROOM_LIMITS.labelMax))
                 return undefined;
             if (o["parentSeq"] !== undefined && !nat(o["parentSeq"]))
                 return undefined;

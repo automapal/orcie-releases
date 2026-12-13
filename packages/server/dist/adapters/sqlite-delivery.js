@@ -95,6 +95,13 @@ export function openSqliteDelivery(dataDir, workspaceId) {
         JOIN conversations c ON c.workspace_id=r.workspace_id AND c.id=r.room_id
         WHERE r.workspace_id=? AND r.room_id=? AND a.retired=0 AND c.archived=0 ORDER BY r.rowid`).all(workspaceId, c);
         },
+        ownerFacing(c) {
+            const room = q("SELECT owner_facing FROM conversations WHERE workspace_id=? AND id=? AND kind='room'").get(workspaceId, c);
+            if (!room)
+                return undefined;
+            const members = this.members(c);
+            return (members.find((m) => m.id === room.owner_facing) ?? members[0])?.id;
+        },
         replyMode: (c) => (q("SELECT reply_mode FROM conversations WHERE workspace_id=? AND id=? AND kind='room'").get(workspaceId, c)?.reply_mode === "sequential" ? "sequential" : "parallel"),
         position: (a, c) => q("SELECT seq FROM delivery_positions WHERE workspace_id=? AND agent_id=? AND conversation_id=?").get(workspaceId, a, c)?.seq ?? 0,
         advance(a, c, seq) {

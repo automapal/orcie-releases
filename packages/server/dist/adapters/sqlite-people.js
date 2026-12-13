@@ -118,6 +118,21 @@ export function openSqlitePeople(dataDir, workspaceId, now) {
         },
         markRequested(id, at) { q("UPDATE people SET requested_at=? WHERE workspace_id=? AND id=? AND role<>'owner'").run(at.toISOString(), workspaceId, id); },
         deny(id, until) { q("INSERT OR REPLACE INTO people_denials (workspace_id, person_id, until_ms) VALUES (?,?,?)").run(workspaceId, id, until.getTime()); },
+        removeRequest(id) {
+            db.exec("BEGIN IMMEDIATE");
+            try {
+                const r = q("DELETE FROM people WHERE workspace_id=? AND id=? AND state='pending' AND role<>'owner'").run(workspaceId, id);
+                if (Number(r.changes) === 1)
+                    for (const t of ["people_grants", "people_denials", "member_posts"])
+                        q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId, id);
+                db.exec("COMMIT");
+                return Number(r.changes) === 1;
+            }
+            catch (e) {
+                db.exec("ROLLBACK");
+                throw e;
+            }
+        },
         clearDenial(id) { q("DELETE FROM people_denials WHERE workspace_id=? AND person_id=?").run(workspaceId, id); },
         pendingOpen(now) {
             return q("SELECT * FROM people WHERE workspace_id=? AND state='pending' AND role<>'owner' AND id NOT IN (SELECT person_id FROM people_denials WHERE workspace_id=? AND until_ms>?) ORDER BY created_at, id")

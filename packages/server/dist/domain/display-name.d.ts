@@ -7,3 +7,7 @@ export declare const NAME_MAX = 40;
  * look-alike scripts is replaced by `fallback` (the part of the email before the "@", cleaned), or "Member" when that is empty too.
  */
 export declare function sanitizeDisplayName(raw: string, taken: Iterable<string>, fallback?: string): string;
+/** D105: a name the owner sends to other Orcies must not give away their sign-in address: no email-like text (anything with an
+ *  "@" in it) and not the part before the "@" of one of their own addresses, compared without case, spaces, dots, dashes or
+ *  underscores (so "dana.lee" and "Dana Lee" both match dana.lee@…). */
+export declare function revealsEmail(name: string, ownEmails: Iterable<string | undefined>): boolean;

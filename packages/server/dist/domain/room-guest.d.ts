@@ -1,5 +1,5 @@
 import { type RoomRouteRefusal, type MirrorInfo } from "@orcie/contract";
-import type { GuestHooks } from "./room-link.js";
+import { type GuestHooks } from "./room-link.js";
 import type { MirrorStore } from "../adapters/sqlite-mirrors.js";
 export interface RoomGuestDeps {
     store: MirrorStore;
@@ -103,6 +103,6 @@ export interface RoomGuest {
      * the host's message wakes them (the same guest turn); their answers go back as room.reply. Refused, unreachable or no answer in
      * time: nothing is stored here and nobody wakes.
      */
-    post(conversationId: string, text: string, storeLine: () => void, postId?: string): Promise<GuestResult>;
+    post(conversationId: string, text: string, storeLine: () => void, postId?: string, name?: string): Promise<GuestResult>;
 }
 export declare function createRoomGuest(d: RoomGuestDeps): RoomGuest;

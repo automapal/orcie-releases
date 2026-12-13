@@ -55,6 +55,8 @@ export interface PeopleStore {
     /** Marks a person as created by a public access request. Only such rows are ever swept. */
     markRequested(id: string, at: Date): void;
     clearDenial(id: string): void;
+    /** D110: deletes a pending (or denied) person who is not the owner, with their grants, denial and post counts. False if not such a row. */
+    removeRequest(id: string): boolean;
     /** Pending people who are not denied: the ones holding one of the owner's request slots. */
     pendingOpen(now: Date): Person[];
     /**

@@ -49,6 +49,7 @@ export interface RoomReceiverDeps {
             postId: string;
             text: string;
             parentSeq?: number;
+            name?: string;
         }): boolean | Promise<boolean>;
     };
 }

@@ -69,7 +69,8 @@ export type RoomFrame = (Base & {
     readonly roomId: string;
     readonly postId: string;
     readonly text: string;
-    readonly parentSeq?: number;
+    readonly parentSeq?: number; /** The guest owner's display name, if set; the host falls back to "Owner". */
+    readonly name?: string;
 })
 /** D105: the host's answer to one `room.post` (host -> guest): stored, or refused with the reason. */
  | (Base & {
@@ -97,6 +98,8 @@ export declare const ROOM_FRAME_TYPES: readonly RoomFrameType[];
 export declare const isRoomFrameType: (t: unknown) => t is RoomFrameType;
 /** What two labels are compared by: NFC, case-folded. */
 export declare const labelKey: (s: string) => string;
+/** A display name or org label as the strict parse takes it (D105: also the owner's "Your name in shared rooms"). */
+export declare const isRoomLabel: (v: unknown) => v is string;
 /**
  * The strict check of one room frame as it came off the wire (already JSON-parsed). Anything not exactly a frame of
  * docs/design/c4-rooms.md section 2 is `undefined`: an unknown type, a missing, extra or mistyped field, an over-long or

@@ -6,6 +6,7 @@
 // for a room this Orcie has no active mirror of is refused and audited, with the type and reason only (never the text or ids).
 import { ROOM_LIMITS } from "@orcie/contract";
 import { cleanPeerName } from "../adapters/peer-link.js";
+import { roomLabel } from "./room-link.js";
 const NOT_FOUND = { ok: false, status: 404, code: "not_found" };
 const refusal = (code) => ({ ok: false, status: 409, code });
 export function createRoomGuest(d) {
@@ -140,7 +141,7 @@ export function createRoomGuest(d) {
             d.audit(ok ? "room.reply_sent" : "room.reply_unsent", `mirror ${conversationId}: agent ${agentId} answered room message ${w.roomSeq}${ok ? "" : " (host unreachable)"}`);
             return ok;
         },
-        async post(conversationId, text, storeLine, givenId) {
+        async post(conversationId, text, storeLine, givenId, ownerName) {
             const byId = d.store.byConversation(conversationId);
             if (!byId)
                 return NOT_FOUND;
@@ -158,7 +159,9 @@ export function createRoomGuest(d) {
                 pending.set(postId, { peerId: m.peerId, roomId: m.roomId, done });
                 timer = setTimeout(() => done("timeout"), (typeof d.postTimeoutMs === "function" ? d.postTimeoutMs() : d.postTimeoutMs) ?? 10_000);
             });
-            if (!d.send(m.peerId, "room.post", { roomId: m.roomId, postId, text: body })) {
+            // The owner's display name, cleaned to what the strict parse takes; none (or nothing left) and the host shows "Owner".
+            const name = ownerName !== undefined ? roomLabel(ownerName, "") : "";
+            if (!d.send(m.peerId, "room.post", { roomId: m.roomId, postId, text: body, ...(name ? { name } : {}) })) {
                 clearTimeout(timer);
                 pending.delete(postId);
                 return refusal("host_unreachable");

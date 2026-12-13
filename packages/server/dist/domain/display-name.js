@@ -36,3 +36,18 @@ export function sanitizeDisplayName(raw, taken, fallback = "") {
         name = `${name.slice(0, NAME_MAX - 9).trim()} (member)`;
     return name;
 }
+/** D105: a name the owner sends to other Orcies must not give away their sign-in address: no email-like text (anything with an
+ *  "@" in it) and not the part before the "@" of one of their own addresses, compared without case, spaces, dots, dashes or
+ *  underscores (so "dana.lee" and "Dana Lee" both match dana.lee@…). */
+export function revealsEmail(name, ownEmails) {
+    if (name.includes("@") || name.includes("＠"))
+        return true;
+    const key = (s) => s.normalize("NFKC").toLowerCase().replace(/[\s._\-+]/gu, "");
+    const k = key(name);
+    for (const e of ownEmails) {
+        const local = e?.split("@")[0]?.split("+")[0] ?? "";
+        if (local && key(local) === k)
+            return true;
+    }
+    return false;
+}

@@ -100,7 +100,7 @@ export function createRoomReceiver(d) {
                     refuse(ctx, "room.post", "rate");
                     return answer("room_post_rate");
                 }
-                const stored = await d.hooks?.post?.({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, postId: f.postId, text: f.text, ...(f.parentSeq !== undefined ? { parentSeq: f.parentSeq } : {}) });
+                const stored = await d.hooks?.post?.({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, postId: f.postId, text: f.text, ...(f.parentSeq !== undefined ? { parentSeq: f.parentSeq } : {}), ...(f.name !== undefined ? { name: f.name } : {}) });
                 answer(stored === true ? "accepted" : "not_shared");
             },
             "room.agents": (ctx) => {

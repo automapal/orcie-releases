@@ -225,6 +225,11 @@ export interface UpdateRoomBody {
     readonly replyMode?: ReplyMode;
     /** An archived room keeps its history, stays readable, and wakes no agent; posting to it is refused with 409 `archived`. */
     readonly archived?: boolean;
+    /**
+     * D106: the agent that answers a post naming nobody (an agent id, a current agent member, else 400 `not_member`); null clears
+     * it, and the earliest-joined agent member answers.
+     */
+    readonly ownerFacing?: string | null;
 }
 /** POST /api/agents/:id/restart, owner only, CSRF, body {}. Stops the agent's running turns and recreates its container. */
 export interface RestartAgentBody {
