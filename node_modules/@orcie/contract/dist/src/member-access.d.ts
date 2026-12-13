@@ -26,7 +26,8 @@ export interface AccessRequestsBody {
 }
 /** POST /api/people/:id/approve (owner, two-step, CSRF). Defaults are the safest: read-only, no rooms, no agents. */
 export interface ApproveBody {
-    readonly role?: "member" | "viewer";
+    /** D115: "owner" (first owner only, on an invite or a single-use link) makes a co-owner: no rooms, agents or canSend with it. */
+    readonly role?: "member" | "viewer" | "owner";
     readonly canSend?: boolean;
     readonly rooms?: readonly string[];
     readonly agents?: readonly string[];
