@@ -148,6 +148,8 @@ export interface ServerOptions {
     readonly hostTunnel?: HostTunnelDeps;
     /** D114: the owner's home folder for the host-agent folder rule (default: this process's home). Tests set it. */
     readonly hostHome?: string;
+    /** D117: a team server runs as a service user with no owner desktop, so host agents are unavailable (409 `host_agents_unavailable`; the Settings switch is hidden). */
+    readonly serverMode?: boolean;
     readonly clock?: Clock;
     /** Peer listener for direct pairing (C2, D44): same address rules as the external listener; absent means none opens. */
     readonly peer?: {

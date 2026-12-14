@@ -1272,7 +1272,10 @@ export async function startServer(given) {
      * expanded (~/), resolved and checked by the row's rule; the agent is stored with the host provider and its folder, and has no
      * container. Its session starts on its first turn.
      */
+    const HOST_UNAVAILABLE = { error: "host agents are not available on a server install: there is no owner desktop to run them on", code: "host_agents_unavailable" };
     const hireHostAgent = async (res, v) => {
+        if (opts.serverMode)
+            return send(res, 409, HOST_UNAVAILABLE);
         if (!control.hostAgentsSince?.() || !control.setHostFolder)
             return send(res, 409, { error: "host agents are turned off in Settings → Safety", code: "host_agents_off" });
         const home = opts.hostHome ?? homedir();
@@ -4055,6 +4058,8 @@ export async function startServer(given) {
                 // D114 host agents (owner, 2026-12-13; off by default): agents that run Claude Code in a tmux session on this Mac, outside
                 // any container. On needs a passed two-step sign-in; on and off are audited; off ends every host session.
                 case "GET /api/safety/host-agents": {
+                    if (opts.serverMode)
+                        return send(res, 200, { on: false, unavailable: true });
                     const since = control.hostAgentsSince?.();
                     return send(res, 200, since ? { on: true, since } : { on: false });
                 }
@@ -4067,6 +4072,8 @@ export async function startServer(given) {
                         return send(res, 400, { error: "the body must be {on: boolean}", code: "bad_body" });
                     if (!control.setHostAgents)
                         return send(res, 404, { error: "not_found" });
+                    if (opts.serverMode && b["on"])
+                        return send(res, 409, HOST_UNAVAILABLE);
                     if (b["on"] && (!(isCoOwner(session.person) ? memberTwofa(session.person.id, session.person.email ?? session.person.id) : twofa).enrolled() || !session.passed)) { // a co-owner: their own authenticator
                         audit.record({ kind: "safety.host_agents_refused", detail: "two-step sign-in not set up or not passed" }, clock.now());
                         return send(res, 403, { error: "turning host agents on needs two-step sign-in set up and passed", code: "2fa_setup_required" });
