@@ -1,5 +1,6 @@
 /** Where the key file lives: $XDG_CONFIG_HOME when set, else the platform's config folder, in automapal-orcie/. */
 export declare function defaultKeyPath(env?: NodeJS.ProcessEnv): string;
+export declare const inside: (child: string, parent: string) => boolean;
 export interface ServerKey {
     /** The key bytes, or undefined when it cannot be had without making a new one and `create` is false. */
     load(create: boolean): Buffer | undefined;

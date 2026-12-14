@@ -45,6 +45,8 @@ export interface ServerOptions {
     readonly port: number;
     readonly host?: string;
     readonly dataDir: string;
+    /** D97(a): where the instance's TLS key and certificate are (default: beside the server key). Tests set it. */
+    readonly instanceTlsDir?: string;
     /** Workspace every stored key carries (D20); one workspace in v1. */
     readonly workspaceId?: string;
     /** When set, each agent runs in its own container and turns go through it; otherwise agents are only what `providers` makes of them. */

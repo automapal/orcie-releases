@@ -67,7 +67,8 @@ import { createInviteClient } from "../invite-client.js";
 import { createNameStatement } from "../name-statement.js";
 import { loadPeerIdentity } from "../peer-identity.js";
 import { CLOUD_URL, createCloudSignIn, pinnedCloudRoot, RELAY_URL } from "../cloud-client.js";
-import { openTunnel } from "@orcie/relay";
+import { InstanceLimits, openTunnel } from "@orcie/relay";
+import { instanceCertSource } from "../instance-tls-cert.js";
 import { openSqliteCloud } from "../sqlite-cloud.js";
 import { createInProcessCloud } from "../test-cloud.js";
 import { createPeerLink } from "../peer-link.js";
@@ -282,7 +283,7 @@ export function cloudWiring(o) {
         throw new Error("refusing to start: a local test cloud needs test login");
     const root = o.cloudSignIn ? "injected" : o.localCloud ? "local" : o.testLogin ? "test" : "pinned";
     // D101 gate e2e: a local test cloud brings its own relay, under the pinned tunnel host name.
-    const relay = o.relay ?? (o.localCloud ? { url: o.localCloud.relay, tunnelHost: new URL(RELAY_URL).host } : o.testLogin ? undefined : { url: RELAY_URL });
+    const relay = o.relay ?? (o.localCloud ? { url: o.localCloud.relay, tunnelHost: new URL(RELAY_URL).host, ...(o.localCloud.relayCa ? { ca: o.localCloud.relayCa } : {}) } : o.testLogin ? undefined : { url: RELAY_URL });
     return { root, ...(relay ? { relay } : {}), peerKey: "data_dir" };
 }
 export async function startServer(given) {
@@ -5582,6 +5583,9 @@ export async function startServer(given) {
         publicPortBound = ps.address().port;
         return publicPortBound;
     };
+    // D97(a): the instance's own certificate (none until the cloud orders one: slice 3) and the limits that go with carrying its TLS.
+    const c1Cert = instanceCertSource(opts.instanceTlsDir);
+    const c1Limits = new InstanceLimits({ file: join(opts.dataDir, "unauth-budget.json") });
     let c1Tunnel;
     let c1Tunnel_state = "off";
     let c1Why = "";
@@ -5603,7 +5607,7 @@ export async function startServer(given) {
         const t = openTunnel({
             relay: relay.url, ...(relay.tunnelHost ? { tunnelHost: relay.tunnelHost } : {}), ...(relay.ca ? { ca: relay.ca } : {}),
             name, instanceId: cloud.instanceId(), key: createPrivateKey(loadPeerIdentity(opts.dataDir).keyPem),
-            target: { host: "127.0.0.1", port }, publicHost: c1PublicHost(name),
+            target: { host: "127.0.0.1", port }, publicHost: c1PublicHost(name), passthrough: c1Cert, limits: c1Limits,
             onState: (st) => {
                 if (st.kind === "ready") {
                     c1Tunnel_state = "ready";
@@ -5792,7 +5796,7 @@ export async function startServer(given) {
     })();
     void c1Connect();
     c1DeregisterLater(); // a delete the cloud never confirmed (before a restart) goes on
-    c1Stop = () => { c1Stopped = true; clearTimeout(c1Timer); clearTimeout(c1DelTimer); c1Reset(); };
+    c1Stop = () => { c1Stopped = true; c1Limits.flush(); clearTimeout(c1Timer); clearTimeout(c1DelTimer); c1Reset(); };
     peers = createPeerLink({ identity: loadPeerIdentity(opts.dataDir), name: pairingName(), store: peerStore, audit, clock,
         ...(opts.peer ? { listen: opts.peer } : {}), uiPort, ...(opts.peerTimers === false ? { timers: false } : {}),
         ...(wiring.relay ? { relay: { name: () => (c1Tunnel_state === "ready" ? cloudStore.nameState().active : undefined), open: (name, auth) => openPeerRelay(wiring.relay, name, auth) } } : {}),

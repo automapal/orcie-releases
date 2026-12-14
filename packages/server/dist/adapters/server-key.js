@@ -12,7 +12,7 @@ export function defaultKeyPath(env = process.env) {
             : join(homedir(), ".config");
     return join(base, "automapal-orcie", "server.key");
 }
-const inside = (child, parent) => { const r = relative(resolve(parent), resolve(child)); return r === "" || (!r.startsWith("..") && !isAbsolute(r)); };
+export const inside = (child, parent) => { const r = relative(resolve(parent), resolve(child)); return r === "" || (!r.startsWith("..") && !isAbsolute(r)); };
 /** Refuses a key path inside the data folder or the repository: a backup of either must not carry the key. */
 export function openServerKey(opts) {
     const path = opts.path ?? defaultKeyPath();
