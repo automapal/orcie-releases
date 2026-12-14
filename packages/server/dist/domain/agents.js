@@ -72,11 +72,15 @@ export function parseCreateAgent(raw, providerIds, host, o2 = {}) {
 }
 /** PATCH /api/agents/:id: closed body, `profile` and/or `web`. */
 export function parseUpdateAgent(raw) {
-    const o = closedObject(raw, ["profile", "web", "org", "browser"]);
+    const o = closedObject(raw, ["profile", "web", "org", "browser", "sharedRooms", "confirmLeave"]);
     if (typeof o === "string")
         return { ok: false, error: o };
-    if (o["profile"] === undefined && o["web"] === undefined && o["org"] === undefined && o["browser"] === undefined)
-        return { ok: false, error: "nothing to change: send profile, org, web or browser" };
+    if (o["profile"] === undefined && o["web"] === undefined && o["org"] === undefined && o["browser"] === undefined && o["sharedRooms"] === undefined)
+        return { ok: false, error: "nothing to change: send profile, org, web, browser or sharedRooms" };
+    if (o["sharedRooms"] !== undefined && typeof o["sharedRooms"] !== "boolean")
+        return { ok: false, error: "sharedRooms must be true or false" };
+    if (o["confirmLeave"] !== undefined && (o["confirmLeave"] !== true || o["sharedRooms"] !== false))
+        return { ok: false, error: "confirmLeave is only true, with sharedRooms false" };
     if (o["browser"] !== undefined && typeof o["browser"] !== "boolean")
         return { ok: false, error: "browser must be true or false" };
     if (o["browser"] === true && o["web"] === false)
@@ -106,7 +110,7 @@ export function parseUpdateAgent(raw) {
     const p = o["profile"] === undefined ? undefined : parseProfile(o["profile"]);
     if (p && !p.ok)
         return p;
-    return { ok: true, value: { ...(p ? { profile: p.value } : {}), ...(org ? { org } : {}), ...(o["web"] !== undefined ? { web: o["web"] } : {}), ...(o["browser"] !== undefined ? { browser: o["browser"] } : {}) } };
+    return { ok: true, value: { ...(p ? { profile: p.value } : {}), ...(org ? { org } : {}), ...(o["web"] !== undefined ? { web: o["web"] } : {}), ...(o["browser"] !== undefined ? { browser: o["browser"] } : {}), ...(o["sharedRooms"] !== undefined ? { sharedRooms: o["sharedRooms"] } : {}), ...(o["confirmLeave"] === true ? { confirmLeave: true } : {}) } };
 }
 const badTitle = (title) => typeof title !== "string" || title.trim().length < 1 || title.length > ROOM_TITLE_MAX || CONTROL_CHARS.test(title);
 const TITLE_ERROR = "title must be 1 to 60 characters, without line breaks or control characters";

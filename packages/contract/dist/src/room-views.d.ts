@@ -57,7 +57,9 @@ export type RoomRouteRefusal =
 /** D105: the host refused the post: over its 20 a minute for this Orcie. Nothing was stored here. */
  | "room_post_rate"
 /** D105: the host refused the post: the room is no longer shared with this Orcie. Nothing was stored here. */
- | "not_shared";
+ | "not_shared"
+/** D119: the agent is set to "Don't add to shared rooms" (or, for POST …/peers, one of the room's agents is); see AgentNotShareable. */
+ | "agent_not_shareable";
 /** Strict body checks: exactly these keys, ids in the contract's id alphabet. Anything else is a 400. */
 export declare function parseSharePeerBody(v: unknown): SharePeerBody | undefined;
 export declare function parseMirrorAddAgentBody(v: unknown): MirrorAddAgentBody | undefined;
