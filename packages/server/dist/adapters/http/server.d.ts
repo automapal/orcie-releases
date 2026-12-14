@@ -47,6 +47,8 @@ export interface ServerOptions {
     readonly dataDir: string;
     /** D97(a): where the instance's TLS key and certificate are (default: beside the server key). Tests set it. */
     readonly instanceTlsDir?: string;
+    /** D97(a) slice 3: this instance orders its own certificate from the cloud and renews it. Off by default; ORCIE_INSTANCE_CERTS=1 turns it on. */
+    readonly instanceCerts?: boolean;
     /** Workspace every stored key carries (D20); one workspace in v1. */
     readonly workspaceId?: string;
     /** When set, each agent runs in its own container and turns go through it; otherwise agents are only what `providers` makes of them. */

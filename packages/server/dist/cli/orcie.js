@@ -16,6 +16,7 @@ import { browserProfileCommand, down, imagesCommand, logFile, namespaceFor, prin
 import { createPrivateKey } from "node:crypto";
 import { openSqliteCloud, readCloudName } from "../adapters/sqlite-cloud.js";
 import { loadPeerIdentity } from "../adapters/peer-identity.js";
+import { readInstanceCert } from "../adapters/instance-tls-order.js";
 import { createCloudSignIn, pinnedCloudRoot } from "../adapters/cloud-client.js";
 import { COLIMA_PROFILE, findCommand } from "./engine.js";
 import { defaultKeyPath } from "../adapters/server-key.js";
@@ -99,6 +100,7 @@ const deps = {
     root, prebuilt: existsSync(join(root, "RELEASE")), testBuild: existsSync(join(root, "TEST-BUILD")), dataDir, workspaceId, credentials, runtime,
     log: (l) => console.log(l),
     cloudName: () => readCloudName(dataDir),
+    cloudCert: () => readInstanceCert(),
     interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
     ask: async (q, fallback) => { const rl = createInterface({ input: process.stdin, output: process.stdout }); try {
         return (await rl.question(`${q} [${fallback}]: `)).trim() || fallback;

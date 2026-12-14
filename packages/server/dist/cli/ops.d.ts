@@ -79,6 +79,11 @@ export interface Deps {
     readonly signInClaude: (paste?: boolean) => Promise<void>;
     /** C1: this Orcie's active name at the Automapal cloud, if it holds one. Only reads: never creates a database (D97 status line). */
     readonly cloudName?: () => string | undefined;
+    /** D97(a): the installed certificate for this Orcie's address, if any (read from the file beside the server key). */
+    readonly cloudCert?: () => {
+        fingerprint: string;
+        notAfter: string;
+    } | undefined;
     /** Which Orcie this is: "<version>+<commit>" for a release (RELEASE), "dev+<commit>" for a clone. Images are labelled with it. */
     readonly buildId?: string;
     /** P1: asks for an OpenAI API key (hidden), checks it with OpenAI and stores it. API keys only (request #7). */

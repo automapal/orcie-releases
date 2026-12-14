@@ -258,7 +258,21 @@ export async function printStatus(d) {
     } // status must print even when the cloud read fails (QA on 9ff24770)
     if (cloud) {
         d.log(`Cloud:     ${cloud}`);
-        d.log(`           ${RELAY_TRUST_LINE}`);
+        let cert;
+        try {
+            cert = d.cloudCert?.();
+        }
+        catch {
+            cert = undefined;
+        }
+        // D97(a): while a certificate for this address is valid, the cloud only carries encrypted traffic it cannot read; otherwise the plain warning stays.
+        if (cert && Date.parse(cert.notAfter) > Date.now()) {
+            d.log("           Your public address is encrypted from your browser to this Orcie; the Automapal cloud passes it on but can't read it.");
+            d.log(`           Certificate until ${cert.notAfter.slice(0, 10)}`);
+            d.log(`Certificate: SPKI sha256 ${cert.fingerprint}`);
+        }
+        else
+            d.log(`           ${RELAY_TRUST_LINE}`);
     }
     const vm = readVmHardening(d.dataDir);
     if (vm?.own && vm.gateway !== "on")

@@ -44,6 +44,8 @@ export const SIGN_REGISTER = "orcie-c0-register\n";
 export const SIGN_EXCHANGE = "orcie-c0-exchange\n";
 export const SIGN_CLAIM = "orcie-c1-claim\n";
 export const SIGN_DELETE = "orcie-c1-delete\n";
+export const SIGN_CERT = "orcie-c1-cert\n";
+export const SIGN_CERT_GET = "orcie-c1-cert-get\n";
 export const SIGN_D84_REGISTER = "orcie-d84-register\n";
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/; // 32 bytes, base64url
@@ -296,6 +298,56 @@ export function createCloudSignIn(o) {
             if (r.status !== 200 || typeof requestId !== "string" || !REQUEST_ID.test(requestId) || !approveUrl || approveUrl.origin !== new URL(base).origin)
                 return { ok: false, code: "refused" };
             return { ok: true, requestId, approveUrl: approveUrl.toString() };
+        },
+        async orderCert(name, csrPem) {
+            const instanceId = api.instanceId();
+            if (!instanceId)
+                return { kind: "refused", code: "not_registered" };
+            const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name, csr: csrPem, nonce: randomBytes(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
+            if (r.status === 0 || r.status >= 500)
+                return { kind: "cloud_unreachable" };
+            const id = r.json?.["order_id"];
+            if (r.status === 202 && typeof id === "string" && /^[0-9a-f-]{36}$/.test(id))
+                return { kind: "accepted", orderId: id };
+            if (r.status === 409 && r.json?.["error"] === "order_in_progress")
+                return { kind: "busy" };
+            if (r.status === 429) {
+                const ra = Number(r.json?.["retry_after"]);
+                return { kind: "rate_limited", retryAfterS: Number.isFinite(ra) && ra > 0 ? Math.min(ra, 8 * 86_400) : 3600 };
+            }
+            return { kind: "refused", code: typeof r.json?.["error"] === "string" ? String(r.json["error"]).slice(0, 40) : `http_${r.status}` };
+        },
+        async pollCert(orderId) {
+            const instanceId = api.instanceId();
+            if (!instanceId || !/^[0-9a-f-]{36}$/.test(orderId))
+                return { kind: "unknown" };
+            const iat = String(o.nowS());
+            try {
+                const r = await doFetch(`${base}/api/v1/certs/${orderId}`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(15_000), headers: {
+                        "orcie-instance-id": instanceId, "orcie-instance-iat": iat,
+                        "orcie-instance-signature": sign(null, Buffer.from(`${SIGN_CERT_GET}${instanceId}\n${orderId}\n${iat}`), o.instanceKey).toString("base64url")
+                    } });
+                const text = await capped(r);
+                let j = {};
+                try {
+                    const v = text ? JSON.parse(text) : {};
+                    if (v && typeof v === "object")
+                        j = v;
+                }
+                catch { /* not json */ }
+                if (r.status === 202)
+                    return { kind: "pending" };
+                if (r.status === 200 && typeof j["chain_pem"] === "string")
+                    return { kind: "done", chainPem: j["chain_pem"] };
+                if (r.status === 404)
+                    return { kind: "unknown" };
+                if (r.status === 502 || r.status === 504)
+                    return { kind: "failed", code: j["error"] === "acme_timeout" ? "acme_timeout" : "acme_failed" };
+                return { kind: r.status >= 500 ? "cloud_unreachable" : "unknown" };
+            }
+            catch {
+                return { kind: "cloud_unreachable" };
+            }
         },
         async deregister(instanceId) {
             if (!/^[A-Za-z0-9_-]{1,64}$/.test(instanceId))

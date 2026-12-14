@@ -83,6 +83,10 @@ export interface CloudSignIn {
         result: "retry";
         reason: DisconnectReason;
     }>;
+    /** D97(a) slice 3: orders a certificate for the active name with this CSR (signed, a fresh time and nonce). */
+    orderCert(name: string, csrPem: string): Promise<CertOrderAnswer>;
+    /** D97(a) slice 3: how an order is going (signed GET). */
+    pollCert(orderId: string): Promise<CertPollAnswer>;
     completeName(requestId: string): Promise<{
         kind: "waiting";
     } | {
@@ -96,6 +100,33 @@ export interface CloudSignIn {
         kind: "cloud_unreachable";
     }>;
 }
+export type CertOrderAnswer = {
+    kind: "accepted";
+    orderId: string;
+} | {
+    kind: "busy";
+} | {
+    kind: "rate_limited";
+    retryAfterS: number;
+} | {
+    kind: "refused";
+    code: string;
+} | {
+    kind: "cloud_unreachable";
+};
+export type CertPollAnswer = {
+    kind: "pending";
+} | {
+    kind: "done";
+    chainPem: string;
+} | {
+    kind: "failed";
+    code: "acme_failed" | "acme_timeout";
+} | {
+    kind: "unknown";
+} | {
+    kind: "cloud_unreachable";
+};
 export type DisconnectReason = "cloud_unreachable" | "request_expired" | "cloud_not_updated" | "cloud_refused";
 export type ConnectPoll = {
     kind: "waiting";
@@ -119,6 +150,8 @@ export declare const SIGN_REGISTER = "orcie-c0-register\n";
 export declare const SIGN_EXCHANGE = "orcie-c0-exchange\n";
 export declare const SIGN_CLAIM = "orcie-c1-claim\n";
 export declare const SIGN_DELETE = "orcie-c1-delete\n";
+export declare const SIGN_CERT = "orcie-c1-cert\n";
+export declare const SIGN_CERT_GET = "orcie-c1-cert-get\n";
 export declare const SIGN_D84_REGISTER = "orcie-d84-register\n";
 export declare function createCloudSignIn(o: {
     store: CloudStore;
