@@ -29,6 +29,8 @@ export interface HostWiringDeps {
     folderRefusal?(folder: string): string | undefined;
     /** The hook decision endpoint's URL on the same listener. */
     hookUrl(): string;
+    /** Slice 2b: Orcie's MCP endpoint on the same listener. Absent: the session gets no Orcie tools. */
+    mcpUrl?(): string;
     audit(kind: string, agentId: string, detail?: string): void;
 }
 export interface HostWiring {

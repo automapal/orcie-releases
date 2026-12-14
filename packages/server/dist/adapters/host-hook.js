@@ -39,8 +39,10 @@ export const HOST_TOOLS = [
 export function createHostTurns() {
     const running = new Map();
     return {
-        begin(agentId, decide) {
-            const entry = { decide };
+        begin(agentId, decide, call) {
+            if (running.has(agentId))
+                return undefined;
+            const entry = { decide, call };
             running.set(agentId, entry);
             return () => { if (running.get(agentId) === entry)
                 running.delete(agentId); };

@@ -262,6 +262,8 @@ export declare const PUBLIC_DENY: string[];
 export declare const HOST_TUNNEL_PREFIX = "/host-model";
 /** D114 slice 2: the PreToolUse hook's decision endpoint, on the same loopback listener as the tunnel. */
 export declare const HOST_HOOK_PATH = "/host-hook/decide";
+/** D114 slice 2b: Orcie's tools for host agents over MCP (HTTP), on the same loopback listener. */
+export declare const HOST_MCP_PATH = "/host-mcp";
 /** 0.0.102: for this long after a name is approved, a tunnel refused with name_unknown is retried every C1_FRESH_RETRY_MS. */
 export declare const C1_FRESH_CLAIM_MS = 60000;
 export declare const C1_FRESH_RETRY_MS = 10000;

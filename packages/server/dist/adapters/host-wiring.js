@@ -9,7 +9,7 @@ import { createHostSessions, createTmuxBridge } from "../domain/host-agents.js";
 import { createHostProvider } from "./host-provider.js";
 import { createHostKeys } from "./host-tunnel.js";
 import { createHostTurns, HOST_PRE_HOOK } from "./host-hook.js";
-import { execRunner, hostAgentDir, hostLaunch, privateTempFiles, readTranscript, seedClaudeConfig, writeHostSettings } from "./host-tmux.js";
+import { execRunner, hostAgentDir, hostLaunch, privateTempFiles, readTranscript, seedClaudeConfig, writeHostMcpConfig, writeHostSettings } from "./host-tmux.js";
 import { anthropicRules, createModelLimiter } from "./model-proxy.js";
 /** The post-hook does nothing yet; the pre-hook asks Orcie (HOST_PRE_HOOK). */
 const NO_OP_POST_HOOK = "process.exit(0);\n";
@@ -45,7 +45,8 @@ export function createHostWiring(d) {
             const key = keys.issue(agentId);
             issued.add(agentId);
             seedClaudeConfig(join(dir, "config"), a.folder, key);
-            const l = hostLaunch({ claude: d.cfg.claude, dir, settingsPath: settings(agentId), baseUrl: d.baseUrl(), sessionKey: key, model: a.model, hookUrl: d.hookUrl() });
+            const mcpConfigPath = d.mcpUrl ? writeHostMcpConfig(dir, { url: d.mcpUrl(), sessionKey: key }) : undefined;
+            const l = hostLaunch({ claude: d.cfg.claude, dir, settingsPath: settings(agentId), baseUrl: d.baseUrl(), sessionKey: key, model: a.model, hookUrl: d.hookUrl(), ...(mcpConfigPath ? { mcpConfigPath } : {}) });
             return { folder: a.folder, command: l.command, env: l.env };
         },
         audit: (kind, agentId) => d.audit(kind, agentId),

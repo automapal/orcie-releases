@@ -20,6 +20,15 @@ export declare function writeHostSettings(dir: string, o: {
     postHook: string;
 }): string;
 /**
+ * D114 slice 2b: the --mcp-config file, naming only Orcie's MCP endpoint with this session's key, written fresh and read-only
+ * (0400) at each start in the agent's own Orcie folder (which the file tools refuse). With --strict-mcp-config no other MCP
+ * server is read (not the folder's .mcp.json, not the user's).
+ */
+export declare function writeHostMcpConfig(dir: string, o: {
+    url: string;
+    sessionKey: string;
+}): string;
+/**
  * The newest transcript of the agent's Claude Code: `<config>/projects/<project>/<session>.jsonl`, read whole, with its path
  * (both "" when none yet). Each new session writes a new file, so a turn keys its offset to the path (commander's walk on eb578929).
  * Only the agent's own config folder is looked at.
@@ -36,7 +45,8 @@ export declare function hostLaunch(o: {
     baseUrl: string;
     sessionKey: string;
     model?: string; /** D114 slice 2: the hook decision endpoint, for the PreToolUse hook. */
-    hookUrl?: string;
+    hookUrl?: string; /** Slice 2b: writeHostMcpConfig's file. */
+    mcpConfigPath?: string;
 }): {
     command: readonly string[];
     env: Readonly<Record<string, string>>;

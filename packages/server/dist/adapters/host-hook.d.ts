@@ -1,4 +1,4 @@
-import type { DecideTool, ToolDecisionResult } from "../ports.js";
+import type { DecideTool, ToolDecisionResult, ToolHandler } from "../ports.js";
 import type { HostKeys } from "./host-tunnel.js";
 /**
  * Claude Code's file tools, allowed only on a path inside the agent's own folder (lead, 2026-12-14): the real path of the target
@@ -22,11 +22,18 @@ export declare const HOST_SEARCH_MAX = 10000;
 export declare const HOST_TOOLS: readonly string[];
 /** The running turn of each host agent: its decision, from the router (taint, guests, the vault lockdown). */
 export interface HostTurns {
-    /** Marks a turn as running; the returned function ends it (only that turn: a later turn's entry is left alone). */
-    begin(agentId: string, decide: DecideTool | undefined): () => void;
-    current(agentId: string): {
-        decide: DecideTool | undefined;
-    } | undefined;
+    /**
+     * Marks a turn as running; the returned function ends it. QA on 025dcd19: the router may run turns of one agent in several
+     * conversations at once, but its one tmux session takes one turn at a time; a second begin while a turn is running returns
+     * undefined and leaves the first turn's entry (its handler and decision) alone, so its calls never run in another's context.
+     */
+    begin(agentId: string, decide: DecideTool | undefined, call?: ToolHandler): (() => void) | undefined;
+    /** `call` is the turn's own tool handler (slice 2b: Orcie's tools over MCP run through it, as a container agent's do). */
+    current(agentId: string): HostTurn | undefined;
+}
+export interface HostTurn {
+    readonly decide: DecideTool | undefined;
+    readonly call: ToolHandler | undefined;
 }
 export declare function createHostTurns(): HostTurns;
 /**
