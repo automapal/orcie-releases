@@ -1,3 +1,4 @@
+import type { UsageCounter } from "../../domain/usage.js";
 import type { AuditLog, Clock, ControlStore, DeliveryStore, Store } from "../../ports.js";
 import type { Router } from "../../domain/conversation-router.js";
 import type { ExternalStore } from "../sqlite-external.js";
@@ -14,6 +15,8 @@ export interface ExternalApiDeps {
     external: ExternalStore;
     audit: AuditLog;
     clock: Clock;
+    /** D120: who used which agent. */
+    usage?: UsageCounter;
 }
 export interface ExternalApi {
     readonly host: string;

@@ -413,6 +413,10 @@ export function createRouter(d) {
             // Usage (spec 06.2): tokens as the runtime reports them, else estimated; one action per tool call, checked as it happens.
             const day = utcDay(d.clock.now());
             let sawUsage = false;
+            // D120: who this turn counts to, and its input and output tokens as the provider reports them.
+            const payer = d.usage?.payer(conversationId, unseen) ?? "system";
+            d.usage?.started(agentId, conversationId, payer);
+            let usageIn = 0, usageOut = 0;
             // A batch is charged once (lead, G4): what earlier attempts charged is on the row, and a retry adds only what goes beyond it.
             const priorT = retry?.chargedTokens ?? 0, priorA = retry?.chargedActions ?? 0;
             let ownT = 0, ownA = 0, paidT = 0, paidA = 0;
@@ -607,6 +611,8 @@ export function createRouter(d) {
                     }
                     else if (ev.type === "usage") {
                         sawUsage = true;
+                        usageIn += ev.inputTokens || 0;
+                        usageOut += ev.outputTokens || 0;
                         charge((ev.inputTokens || 0) + (ev.outputTokens || 0), 0);
                     }
                     else if (ev.type === "tool") {
@@ -662,6 +668,13 @@ export function createRouter(d) {
                     d.audit.record({ kind: "vault.redacted", agentId, conversationId, detail: `${hits.granted}` }, d.clock.now());
                 if (!sawUsage)
                     charge(estimateTokens(prompt.length + text.length), 0);
+                // A batch counts once, as agent_usage charges it (backend on d43bb5eb): max(earlier attempts, this one). A retry only follows a
+                // kill, and a killed attempt never reached this line, so the batch's turn and the tokens it charged are counted here, once.
+                const inT = sawUsage ? usageIn : estimateTokens(prompt.length), outT = sawUsage ? usageOut : estimateTokens(text.length);
+                const total = Math.max(priorT, inT + outT), scale = inT + outT > 0 ? total / (inT + outT) : 0;
+                const inC = inT + outT > 0 ? Math.round(inT * scale) : total;
+                d.usage?.count({ agentId, providerId: agent.providerId, model: agent.model, payer, inputTokens: inC, outputTokens: total - inC, estimated: !sawUsage, turn: true });
+                d.usage?.ended(agentId, conversationId);
                 if (lateTaint)
                     taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 1) - 1);
                 // Stopped or failed while tainted: the provider may have kept part of the turn in the old session, so it stays marked.
@@ -922,6 +935,7 @@ export function createRouter(d) {
         post(agentId, conversationId, text, tainted = false, attachmentIds) {
             if (!d.delivery.members(conversationId).some((a) => a.id === agentId))
                 return false;
+            d.usage?.posted(agentId, conversationId); // D120: a tool's line counts to the turn behind it
             return post(agentId, conversationId, text, tainted, undefined, undefined, true, undefined, attachmentIds);
         },
         idle: () => scheduler.idle(),

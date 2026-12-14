@@ -1,7 +1,3 @@
-// The external agents' listener (spec 07.5, 04.4, 04.7; milestone X). Separate from the UI listener, bound only to loopback or
-// a private-network address, one token per agent. A remote client (for example a Claude Code session on another machine) reads
-// its inbox, says when it is working, replies, reads rooms and sends messages. Adapted under D38 from the earlier Orcie private
-// API (inbox, ack, reply, working, per-address lockout) and its host tools (read_room, send_message).
 import { createServer } from "node:http";
 import { keepAlive } from "./keep-alive.js";
 import { isIP } from "node:net";
@@ -185,6 +181,14 @@ export async function startExternalApi(d) {
                 return out(200, isReply ? { posted: null } : { ok: true });
             const ok = d.router.post(agentId, c, tx, true); // D43: the platform cannot see what a remote client read; its posts are always tainted
             d.control.addUsage(agentId, day, estimateTokens(tx.length + handled.reduce((n, x) => n + x.text.length, 0)), 1);
+            // D120: an external agent's reply is one turn, counted to whoever the batch it answered counts to; its tokens are estimates.
+            if (d.usage) {
+                const payer = d.usage.payer(c, handled);
+                d.usage.started(agentId, c, payer);
+                const ag = d.store.agent(agentId);
+                d.usage.count({ agentId, providerId: ag?.providerId ?? "", model: ag?.model ?? "", payer, inputTokens: estimateTokens(handled.reduce((n, x) => n + x.text.length, 0)), outputTokens: estimateTokens(tx.length), estimated: true, turn: true });
+                d.usage.ended(agentId, c);
+            }
             if (!ok) {
                 refuse(agentId, "reply refused by the router");
                 return out(423, { error: "the reply could not be posted (paused, laid off or removed)", code: "blocked" });

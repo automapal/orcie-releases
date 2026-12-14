@@ -182,6 +182,7 @@ export const M1_ROUTES = [
     { method: "GET", pattern: "/api/external", access: "owner" },
     /** Per-agent pause and daily limits (spec 06.2). */
     { method: "GET", pattern: "/api/agents/:id/limits", access: "owner" },
+    { method: "GET", pattern: "/api/usage", access: "owner" }, // D120
     { method: "PUT", pattern: "/api/agents/:id/limits", access: "owner" },
     { method: "PUT", pattern: "/api/agents/:id/sudo", access: "owner" },
     { method: "POST", pattern: "/api/agents/:id/pause", access: "owner" },

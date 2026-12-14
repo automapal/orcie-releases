@@ -735,7 +735,8 @@ export interface DeliveredMessage {
         readonly name: string;
         readonly size: number;
         readonly contentType?: string;
-    }>;
+    }>; /** C4: the other Orcie's org for a guest's line (D120 counts it to "Guests from <org>"). */
+    readonly senderOrg?: string;
 }
 /** Who is in a conversation, what each agent has seen, and what the loop guard needs (spec 01 sections 3 and 5). */
 export interface DeliveryStore {

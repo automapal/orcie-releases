@@ -1,5 +1,6 @@
 import { type ReminderView } from "@orcie/contract";
 import type { VaultEgress } from "./vault-egress.js";
+import type { UsageCounter } from "./usage.js";
 import type { ActivityLog, AuditLog, Clock, ControlStore, DeliveryStore, MemoryStore, ProviderRegistry, ReminderStore, SessionStore, Store, ToolContext, ToolHandler, TurnLog } from "../ports.js";
 import type { AgentContainers } from "./agent-containers.js";
 import { type Review } from "./review.js";
@@ -83,6 +84,8 @@ export interface RouterDeps {
     reminders?: ReminderStore | undefined;
     /** Pause all (U8): while paused no turn starts and nothing is posted; messages stay unseen until resume. */
     control?: ControlStore | undefined;
+    /** D120: who used which agent (counts only), bumped at the end of each turn beside `control.addUsage`. */
+    usage?: UsageCounter | undefined;
     /** The stored activity feed (U11); every live activity item and its end are also written here. */
     activity?: ActivityLog | undefined;
     /** Turns in flight (G4): a turn a restart interrupted is retried at most twice, told it is a retry (02.7, 09.4). */
