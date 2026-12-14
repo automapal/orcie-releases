@@ -402,6 +402,11 @@ export async function up(d) {
         d.log(`Another Orcie server (pid ${holder}) is already using ${d.dataDir}. Run "orcie down" first.`);
         return 1;
     }
+    const refused = d.mayNotStart?.();
+    if (refused !== undefined) {
+        d.log(refused);
+        return 1;
+    }
     const pid = d.spawnServer(env);
     writeFileSync(pidFile(d), `${pid}\n`, { mode: 0o600 });
     for (let i = 0; i < 100; i++) {

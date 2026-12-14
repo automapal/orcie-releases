@@ -67,6 +67,8 @@ export interface Deps {
         body: unknown;
     } | undefined>;
     readonly spawnServer: (env: Record<string, string>) => number;
+    /** D117: a reason this process may not start the server (a server install lets only its system unit do it). */
+    readonly mayNotStart?: () => string | undefined;
     readonly alive: (pid: number) => boolean;
     readonly signal: (pid: number, sig: "SIGTERM" | "SIGKILL") => void;
     readonly sleep: (ms: number) => Promise<void>;
