@@ -57,6 +57,11 @@ export interface RouterDeps {
      * stored there, including our own agents' replies, wakes nobody here, so two guest agents can't start a local chain.
      */
     wakesFromPeerOnly?: ((conversationId: string) => boolean) | undefined;
+    /**
+     * D114: agents that only the owner's own messages wake (host agents on the Mac). Members', peers' and other agents' posts never
+     * start their turn; their own reminders and wakes still do (those don't come through onMessage).
+     */
+    ownerWakesOnly?: ((agentId: string) => boolean) | undefined;
     /** D111: the names this Orcie goes by (org label, cloud name), so `@name@<one of them>` is a local agent. */
     selfOrgs?: (() => readonly string[]) | undefined;
     /** D111: the other Orcies' agents in a room (name and that Orcie's label), so a post naming one of them names someone. */
@@ -103,7 +108,7 @@ export interface RouterDeps {
      */
     browserForProvider?: ((agentId: string) => boolean) | undefined;
     /** D102: relaxed mode is on (the owner's switch); read when each turn starts. Absent: off. */
-    relaxed?: ((conversationId: string) => boolean) | undefined;
+    relaxed?: ((conversationId: string, agentId: string) => boolean) | undefined;
     /** P0: true while the agent's AI provider isn't signed in (the server keeps this current); shown as `provider_signed_out`. */
     providerSignedOut?: ((agentId: string) => boolean) | undefined;
     /** V 1b (07.3): the workspace's grantable secrets for this agent's turn; read once as each turn starts. None: nothing to redact. */

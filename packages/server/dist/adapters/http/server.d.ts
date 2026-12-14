@@ -1,6 +1,7 @@
 import type { DeviceSignIns } from "../chatgpt-login.js";
 import { type ScriptedReply } from "../fake-provider.js";
 import { type IdentityProvider } from "../google-idp.js";
+import { type HostTunnelDeps } from "../host-tunnel.js";
 import { type HostResources } from "../../domain/resources.js";
 import { type CloudSignIn } from "../cloud-client.js";
 import { type InProcessCloudKeep } from "../test-cloud.js";
@@ -139,6 +140,14 @@ export interface ServerOptions {
      * lists them as `setup: "missing"`, so Settings says how to add them instead of leaving them out.
      */
     readonly notSetUp?: readonly string[];
+    /** D114: the host agents' tmux sessions (main.ts, on a Mac with tmux). Turning the switch off stops each of them. */
+    readonly hostSessions?: import("../../domain/host-agents.js").HostSessions;
+    /** D114: host agents on this Mac (main.ts sets it where tmux and Claude Code are found); builds the sessions, provider and tunnel. */
+    readonly hostAgents?: import("../host-wiring.js").HostAgentsConfig;
+    /** D114: the host agents' model tunnel (at HOST_TUNNEL_PREFIX on loopback); unset, the prefix is 404. */
+    readonly hostTunnel?: HostTunnelDeps;
+    /** D114: the owner's home folder for the host-agent folder rule (default: this process's home). Tests set it. */
+    readonly hostHome?: string;
     readonly clock?: Clock;
     /** Peer listener for direct pairing (C2, D44): same address rules as the external listener; absent means none opens. */
     readonly peer?: {
@@ -247,6 +256,8 @@ export declare const LOCAL_PORT_ONLY = "this is the local port, for 127.0.0.1 an
  * with a one-time setup code that `orcie 2fa setup-code` prints at the machine.
  */
 export declare const PUBLIC_DENY: string[];
+/** D114: where a host agent's ANTHROPIC_BASE_URL points, on the loopback listener. */
+export declare const HOST_TUNNEL_PREFIX = "/host-model";
 /** 0.0.102: for this long after a name is approved, a tunnel refused with name_unknown is retried every C1_FRESH_RETRY_MS. */
 export declare const C1_FRESH_CLAIM_MS = 60000;
 export declare const C1_FRESH_RETRY_MS = 10000;

@@ -16,6 +16,8 @@ export function openSqliteControl(dataDir, workspaceId) {
     CREATE TABLE IF NOT EXISTS agent_pause (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id));
     CREATE TABLE IF NOT EXISTS agent_budget (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, daily_tokens INTEGER, daily_actions INTEGER, PRIMARY KEY (workspace_id, agent_id));
     CREATE TABLE IF NOT EXISTS relaxed_mode (workspace_id TEXT PRIMARY KEY, since TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS host_agents_on (workspace_id TEXT PRIMARY KEY, since TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS host_agent_folders (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, folder TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id));
     CREATE TABLE IF NOT EXISTS room_name (workspace_id TEXT PRIMARY KEY, name TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_usage (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0, actions INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (workspace_id, agent_id, day));
   `);
@@ -25,9 +27,27 @@ export function openSqliteControl(dataDir, workspaceId) {
     const state = () => (since ? { paused: true, since } : { paused: false });
     // D102: read once and kept in memory, like the pause flag: every tool call asks.
     let relaxedSince = q("SELECT since FROM relaxed_mode WHERE workspace_id=?").get(workspaceId)?.since;
+    // D114: the host-agents switch, read once and kept in memory like relaxed mode (every host turn and create checks it).
+    let hostSince = q("SELECT since FROM host_agents_on WHERE workspace_id=?").get(workspaceId)?.since;
     let roomName = q("SELECT name FROM room_name WHERE workspace_id=?").get(workspaceId)?.name;
     return {
         relaxedSince: () => relaxedSince,
+        hostAgentsSince: () => hostSince,
+        hostFolder: (agentId) => q("SELECT folder FROM host_agent_folders WHERE workspace_id=? AND agent_id=?").get(workspaceId, agentId)?.folder,
+        setHostFolder(agentId, folder) { q("INSERT OR REPLACE INTO host_agent_folders (workspace_id, agent_id, folder) VALUES (?,?,?)").run(workspaceId, agentId, folder); },
+        setHostAgents(on, now) {
+            if (on === (hostSince !== undefined))
+                return false;
+            if (on) {
+                hostSince = now.toISOString();
+                q("INSERT OR REPLACE INTO host_agents_on (workspace_id, since) VALUES (?,?)").run(workspaceId, hostSince);
+            }
+            else {
+                hostSince = undefined;
+                q("DELETE FROM host_agents_on WHERE workspace_id=?").run(workspaceId);
+            }
+            return true;
+        },
         roomName: () => roomName,
         setRoomName(name) {
             roomName = name;

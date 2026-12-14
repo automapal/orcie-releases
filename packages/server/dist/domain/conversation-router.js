@@ -14,6 +14,8 @@ import { buildTurnPrompt, capWake, WAKE_MAX_MESSAGES, RESTRICTED_NOTE, MEMBER_DM
 import { createRedactor, redactDeep } from "./redact.js";
 /** The provider id of external agents (spec 07.5): no container and no provider; a remote client drives them. */
 export const EXTERNAL_PROVIDER = "external";
+/** D114: the provider of host agents (adapters/host-provider.ts HOST_PROVIDER); they have no container. */
+const HOST_AGENT_PROVIDER = "host";
 /** Consecutive agent messages without a person before automatic fan-out pauses (spec 01.5). */
 /** Idle wake (QA rules): at most this many wakes in a row without an owner message, and this many a day per agent. */
 export const WAKE_LIMITS = { inARow: 3, perDay: 48, quietMs: 30 * 60_000 };
@@ -317,7 +319,10 @@ export function createRouter(d) {
             d.turns?.begin({ turnKey, agentId, conversationId, upto: unseen[unseen.length - 1].seq, attempt, tainted, ...(orgs.size > 0 ? { taintOrgs: [...orgs] } : {}),
                 startedAt: retry?.startedAt ?? d.clock.now().toISOString(), chargedTokens: retry?.chargedTokens ?? 0, chargedActions: retry?.chargedActions ?? 0 });
             rowKey = turnKey;
-            await d.containers?.ensure(agentId); // recreates a missing or outdated container before the turn (02.4)
+            // recreates a missing or outdated container before the turn (02.4). D114: a host agent runs in tmux on the Mac and has none
+            // (commander's walk on 0683090d: every turn failed "host is not signed in").
+            if (agent.providerId !== HOST_AGENT_PROVIDER)
+                await d.containers?.ensure(agentId);
             // The profile goes into the system instructions (spec 02.3). A session made under another profile is not resumed, so an
             // edited or removed instruction can never linger in an old conversation; the memory block carries continuity instead.
             const browserWanted = rt === undefined && d.browserAvailable === true && agent.browser === true;
@@ -363,7 +368,7 @@ export function createRouter(d) {
             const ctx = { agentId, conversationId, tainted, ownerOnly, turnKey, taintOrgs, ...(memberTurn ? { memberDm: true } : {}),
                 // D102: read at each check, so turning the switch off guards at once. A restricted turn stays guarded. A turn a linked
                 // Orcie stands behind (this turn's or another in-flight turn's peer orgs, D101) is relaxed only by the owner's #103 answer.
-                get relaxed() { return d.relaxed?.(conversationId) === true && rt === undefined && (RELAXED_LINKED_ORCIES || taintOrgs().length === 0); } };
+                get relaxed() { return d.relaxed?.(conversationId, agentId) === true && rt === undefined && (RELAXED_LINKED_ORCIES || taintOrgs().length === 0); } };
             /** D37 rule 1: the server's decision for one call; a refusal is audited with the tool name only, never the input. */
             const decide = (tool, input) => {
                 if (!allowed(tool)) {
@@ -824,13 +829,16 @@ export function createRouter(d) {
             else
                 pairAsker.delete(conversationId);
             for (const x of members)
-                if (x.id !== m.senderId)
+                if (x.id !== m.senderId && d.ownerWakesOnly?.(x.id) !== true)
                     scheduler.wake(x.id, conversationId, m.direct === true || waiting === x.id);
             return;
         }
         const scope = { self: d.selfOrgs?.() ?? [], ...(m.qualifiedOnly ? { qualifiedOnly: m.qualifiedOnly } : {}) };
         const t = wakeTargets({ senderId: m.senderId, senderRole: m.senderRole, text: m.text }, members, { scope });
         let woken = [...t.woken], asked = new Set(t.asked);
+        // D114: a post not from an owner (any owner, owner 2026-12-13: a member, a guest or an agent) never asks a host agent, so it isn't counted for the reply-to-asker rule below either.
+        const hostOnly = m.senderRole !== "owner" && d.ownerWakesOnly ? d.ownerWakesOnly : undefined;
+        const tAsked = hostOnly ? new Set([...t.asked].filter((id) => !hostOnly(id))) : t.asked;
         // D106: in a room, a post from the owner or a member that names nobody wakes only the room's owner-facing agent (set by the
         // owner, else the earliest-joined agent member; a room with no agent member wakes nobody). Named agents, "name:", @here and
         // everyone are unchanged; the others see the post on their next turn. Thread replies keep their own rule below.
@@ -865,7 +873,7 @@ export function createRouter(d) {
             const byAsker = askedBy.get(conversationId) ?? new Map();
             const asker = byAsker.get(m.senderId);
             byAsker.delete(m.senderId);
-            for (const id of t.asked)
+            for (const id of tAsked)
                 if (id !== m.senderId)
                     byAsker.set(id, m.senderId);
             askedBy.set(conversationId, byAsker);
@@ -874,6 +882,11 @@ export function createRouter(d) {
                     woken.push(asker);
                 asked.add(asker);
             }
+        }
+        // D114: a host agent is woken by the owner's own messages only.
+        if (hostOnly) {
+            woken = woken.filter((id) => !hostOnly(id));
+            asked = new Set([...asked].filter((id) => !hostOnly(id)));
         }
         // L2.3: a member may address only the agents the owner granted them. A message naming nobody wakes only those, never the whole room.
         if (m.addressable) {

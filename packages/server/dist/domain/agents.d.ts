@@ -7,7 +7,13 @@ export declare const RESERVED_AGENT_NAMES: readonly string[];
 export declare const agentNameKey: (name: string) => string;
 /** Reserved after trimming and collapsing separators, and also with every separator removed ("U-s_e r" is still "user"). */
 export declare const isReservedAgentName: (name: string) => boolean;
-export declare function parseCreateAgent(raw: unknown, providerIds: readonly string[], host: HostResources): Parsed<CreateAgentBody>;
+/**
+ * `allowHost` (D114): only the owner's own POST /api/agents may send `host` ("Run on this Mac"); HR's hire tool never does, so for
+ * it `host` is an unknown field and refused.
+ */
+export declare function parseCreateAgent(raw: unknown, providerIds: readonly string[], host: HostResources, o2?: {
+    allowHost?: boolean;
+}): Parsed<CreateAgentBody>;
 /** PATCH /api/agents/:id: closed body, `profile` and/or `web`. */
 export declare function parseUpdateAgent(raw: unknown): Parsed<UpdateAgentBody>;
 export declare function parseCreateRoom(raw: unknown): Parsed<CreateRoomBody>;
