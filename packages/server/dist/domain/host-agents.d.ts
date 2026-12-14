@@ -27,8 +27,17 @@ export declare const BUSY_MARK = "esc to interrupt";
 /** Claude Code's first-run questions, which the pre-seeded config answers; one on screen means the seed didn't hold. */
 export declare const FIRST_RUN_DIALOG: RegExp;
 export declare function inputLines(screen: string): string[];
-/** QA on 7a229137: the prompt counts only in the input box, not a "> " quoted in the agent's output above it. */
+/**
+ * QA on 7a229137: the prompt counts only in the input box, not a "> " quoted in the agent's output above it. Ready means the input
+ * line is the bare prompt (commander: "\u276f" and whitespace), so a first-run dialog's "\u276f 1. Yes" choice never counts.
+ */
 export declare const readyPrompt: (screen: string) => boolean;
+/**
+ * QA on 1b7c2b1f: a first-run dialog on screen, never the transcript. With an input box (two rules) only what is below the last
+ * rule is looked at; the transcript is above the box, so a reply that talks about "use this API key" never counts. A fresh
+ * session showing the dialog has no transcript yet, so without a box the whole screen is looked at.
+ */
+export declare function firstRunDialog(screen: string): boolean;
 /** The prompt still holds a paste: Claude Code's placeholder in the input box. */
 export declare const holdsPaste: (screen: string) => boolean;
 export interface TmuxBridge {

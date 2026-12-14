@@ -67,7 +67,8 @@ catch (e) {
  * first rule. Without the rules (an older or narrower screen), the last 6 non-empty lines are looked at instead.
  */
 const RULE = /^\s*\u2500{10,}\s*$/;
-const PROMPT_LINE = /^[\s\u2502|]*[>\u276f](\s|$)/; // \s covers the no-break space
+/** An empty input line: the prompt and nothing after it (a dialog's "\u276f 1. Yes" choice is not one). */
+const EMPTY_PROMPT = /^[\s\u2502|]*[>\u276f]\s*$/;
 export function inputLines(screen) {
     const lines = screen.split("\n");
     const rules = lines.map((l, i) => (RULE.test(l) ? i : -1)).filter((i) => i >= 0);
@@ -77,8 +78,22 @@ export function inputLines(screen) {
     }
     return lines.filter((l) => l.trim()).slice(-6);
 }
-/** QA on 7a229137: the prompt counts only in the input box, not a "> " quoted in the agent's output above it. */
-export const readyPrompt = (screen) => inputLines(screen).some((l) => PROMPT_LINE.test(l));
+/**
+ * QA on 7a229137: the prompt counts only in the input box, not a "> " quoted in the agent's output above it. Ready means the input
+ * line is the bare prompt (commander: "\u276f" and whitespace), so a first-run dialog's "\u276f 1. Yes" choice never counts.
+ */
+export const readyPrompt = (screen) => inputLines(screen).some((l) => EMPTY_PROMPT.test(l));
+/**
+ * QA on 1b7c2b1f: a first-run dialog on screen, never the transcript. With an input box (two rules) only what is below the last
+ * rule is looked at; the transcript is above the box, so a reply that talks about "use this API key" never counts. A fresh
+ * session showing the dialog has no transcript yet, so without a box the whole screen is looked at.
+ */
+export function firstRunDialog(screen) {
+    const lines = screen.split("\n");
+    const rules = lines.map((l, i) => (RULE.test(l) ? i : -1)).filter((i) => i >= 0);
+    const where = rules.length >= 2 ? lines.slice(rules.at(-1) + 1) : lines;
+    return FIRST_RUN_DIALOG.test(where.join("\n"));
+}
 /** The prompt still holds a paste: Claude Code's placeholder in the input box. */
 export const holdsPaste = (screen) => inputLines(screen).some((l) => /\[Pasted text #\d+/.test(l));
 export function createTmuxBridge(d) {
@@ -127,12 +142,12 @@ export function createTmuxBridge(d) {
                     return s;
                 await d.sleep(step);
             } return undefined; };
-            const first = await waitFor((s) => readyPrompt(s) || FIRST_RUN_DIALOG.test(s), d.readyMs ?? 30_000);
+            const first = await waitFor((s) => readyPrompt(s) || firstRunDialog(s), d.readyMs ?? 30_000);
             if (first === undefined)
                 return false;
             // A first-run dialog (a key or a folder Orcie didn't pre-seed) is never typed into: the session ends, and the next turn
             // starts it fresh with a fresh seed (commander's walk on 0553373d).
-            if (FIRST_RUN_DIALOG.test(first)) {
+            if (!readyPrompt(first)) {
                 await bridge.stop(agentId);
                 return false;
             }
