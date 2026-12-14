@@ -7,7 +7,7 @@ export interface RunResult {
 export interface HostRunner {
     run(cmd: string, args: readonly string[]): Promise<RunResult>;
 }
-export type FolderRefusal = "folder_not_absolute" | "folder_missing" | "folder_outside_home" | "folder_is_home" | "folder_in_data";
+export type FolderRefusal = "folder_not_absolute" | "folder_missing" | "folder_outside_home" | "folder_is_home" | "folder_in_data" | "folder_unsafe";
 /**
  * The row's folder rule: inside the owner's home folder, not the home folder itself, and not inside Orcie's data folder.
  * Paths are compared after resolving symlinks (`realpath`), so a link inside home that points elsewhere is judged by its target.
@@ -24,6 +24,13 @@ export declare function hostFolderRefusal(folder: string, o: {
 export declare const sessionName: (agentId: string) => string;
 /** Claude Code prints this while a turn runs; when it is gone and the screen holds still, the session is idle. */
 export declare const BUSY_MARK = "esc to interrupt";
+/** Claude Code's first-run questions, which the pre-seeded config answers; one on screen means the seed didn't hold. */
+export declare const FIRST_RUN_DIALOG: RegExp;
+export declare function inputLines(screen: string): string[];
+/** QA on 7a229137: the prompt counts only in the input box, not a "> " quoted in the agent's output above it. */
+export declare const readyPrompt: (screen: string) => boolean;
+/** The prompt still holds a paste: Claude Code's placeholder in the input box. */
+export declare const holdsPaste: (screen: string) => boolean;
 export interface TmuxBridge {
     alive(agentId: string): Promise<boolean>;
     /** Starts the session in `folder` running `command` (argv), with `env` set in the session only. False: tmux refused. */
@@ -48,6 +55,14 @@ export interface TmuxBridgeDeps {
     sleep(ms: number): Promise<void>;
     /** The tmux program (default "tmux"). */
     tmux?: string;
+    /** Whether a process is still running (default: signal 0), and how to end one (default: process.kill). */
+    pidAlive?(pid: number): boolean;
+    kill?(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
+    /** How long stop() waits for Claude Code to exit before it is killed (default 10 s). */
+    exitMs?: number;
+    /** How long type() waits for the ready prompt (default 30 s), and its polling step (default 100 ms). */
+    readyMs?: number;
+    typeStepMs?: number;
 }
 export declare function createTmuxBridge(d: TmuxBridgeDeps): TmuxBridge;
 export type HostState = "running" | "stopped" | "crashed";

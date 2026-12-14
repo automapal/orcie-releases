@@ -1,5 +1,6 @@
 import { type HostRunner, type HostSessions } from "../domain/host-agents.js";
 import { type HostTunnelDeps } from "./host-tunnel.js";
+import { type HostHookDeps } from "./host-hook.js";
 import type { AiProvider } from "../ports.js";
 export interface HostAgentsConfig {
     /** Absolute paths: the Claude Code CLI and the node that runs the hook scripts. */
@@ -24,13 +25,16 @@ export interface HostWiringDeps {
     credential(): string | undefined;
     /** The tunnel's base URL on the loopback listener (known once the server listens). */
     baseUrl(): string;
+    /** QA on 6077e4a2: the hire folder rule, checked again at every session start (a folder hired before it may break it). */
+    folderRefusal?(folder: string): string | undefined;
+    /** The hook decision endpoint's URL on the same listener. */
+    hookUrl(): string;
     audit(kind: string, agentId: string, detail?: string): void;
 }
 export interface HostWiring {
     sessions: HostSessions;
     provider: AiProvider;
     tunnel: HostTunnelDeps;
+    hook: HostHookDeps;
 }
-/** The interim hooks: the pre-hook refuses every tool (exit 2, Claude Code shows its stderr to the model); the post-hook does nothing. */
-export declare const DENY_ALL_PRE_HOOK = "process.stderr.write(\"Orcie: tools are not available to agents on this Mac yet.\\n\"); process.exit(2);\n";
 export declare function createHostWiring(d: HostWiringDeps): HostWiring;

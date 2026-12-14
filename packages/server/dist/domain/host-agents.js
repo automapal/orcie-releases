@@ -32,6 +32,11 @@ export function hostFolderRefusal(folder, o) {
         return "folder_outside_home";
     if (inside(real, data) || inside(data, real))
         return "folder_in_data"; // nor a folder that holds Orcie's data
+    // QA on 6077e4a2 (lead's rule): a file written there runs as the owner later (LaunchAgents at login, shell and tool config,
+    // ssh keys, git hooks). Any part below home that starts with a dot, ~/Library and ~/Applications; without letter case (a Mac).
+    const parts = relative(home, real).split(sep).map((x) => x.toLowerCase());
+    if (parts.some((x) => x.startsWith(".")) || parts[0] === "library" || parts[0] === "applications")
+        return "folder_unsafe";
     return undefined;
 }
 const AGENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -47,6 +52,35 @@ const target = (agentId) => `=${sessionName(agentId)}`;
 const pane = (agentId) => `${target(agentId)}:`;
 /** Claude Code prints this while a turn runs; when it is gone and the screen holds still, the session is idle. */
 export const BUSY_MARK = "esc to interrupt";
+/** Claude Code's first-run questions, which the pre-seeded config answers; one on screen means the seed didn't hold. */
+export const FIRST_RUN_DIALOG = /Detected a custom API key|use this API key|Do you trust the files|trust this folder/i;
+const defaultPidAlive = (pid) => { try {
+    process.kill(pid, 0);
+    return true;
+}
+catch (e) {
+    return e.code === "EPERM";
+} };
+/**
+ * Claude Code's input line. On a real pane (2.1.346, commander's capture) it is the line between the last two rules of "\u2500":
+ * "\u276f" and a no-break space when empty, "\u276f [Pasted text #1 +16 lines]" while a paste waits; the transcript is above the
+ * first rule. Without the rules (an older or narrower screen), the last 6 non-empty lines are looked at instead.
+ */
+const RULE = /^\s*\u2500{10,}\s*$/;
+const PROMPT_LINE = /^[\s\u2502|]*[>\u276f](\s|$)/; // \s covers the no-break space
+export function inputLines(screen) {
+    const lines = screen.split("\n");
+    const rules = lines.map((l, i) => (RULE.test(l) ? i : -1)).filter((i) => i >= 0);
+    if (rules.length >= 2) {
+        const [a, b] = rules.slice(-2);
+        return lines.slice(a + 1, b);
+    }
+    return lines.filter((l) => l.trim()).slice(-6);
+}
+/** QA on 7a229137: the prompt counts only in the input box, not a "> " quoted in the agent's output above it. */
+export const readyPrompt = (screen) => inputLines(screen).some((l) => PROMPT_LINE.test(l));
+/** The prompt still holds a paste: Claude Code's placeholder in the input box. */
+export const holdsPaste = (screen) => inputLines(screen).some((l) => /\[Pasted text #\d+/.test(l));
 export function createTmuxBridge(d) {
     const tmux = d.tmux ?? "tmux";
     const t = (args) => d.runner.run(tmux, args);
@@ -58,8 +92,51 @@ export function createTmuxBridge(d) {
             const e = Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
             return (await t(["new-session", "-d", "-s", sessionName(agentId), "-c", folder, "-x", "200", "-y", "50", ...e, "--", ...command])).code === 0;
         },
-        async stop(agentId) { await t(["kill-session", "-t", target(agentId)]); },
+        // Commander's walk on 0553373d: Claude Code writes its config (.claude.json) as it exits, so an old session still exiting
+        // after kill-session overwrote the next start's seed (the new key unapproved: a "use this API key?" dialog). stop() waits
+        // for the pane's own process to be gone, and kills it if it is still there after `exitMs`.
+        async stop(agentId) {
+            const r = await t(["display-message", "-p", "-t", pane(agentId), "#{pane_pid}"]);
+            const pid = r.code === 0 && /^\d{1,10}$/.test(r.stdout.trim()) ? Number(r.stdout.trim()) : undefined;
+            await t(["kill-session", "-t", target(agentId)]);
+            if (pid === undefined || pid <= 1)
+                return;
+            const alive = d.pidAlive ?? defaultPidAlive, kill = d.kill ?? ((p, s) => { try {
+                process.kill(p, s);
+            }
+            catch { /* gone */ } });
+            const step = d.typeStepMs ?? 100;
+            for (let i = 0; i * step < (d.exitMs ?? 10_000); i++) {
+                if (!alive(pid))
+                    return;
+                await d.sleep(step);
+            }
+            kill(pid, "SIGKILL");
+            for (let i = 0; i < 20 && alive(pid); i++)
+                await d.sleep(step);
+        },
+        // Commander's walk on 6077e4a2: Enter right after the paste was taken as part of it (a long or multi-line message sat in the
+        // prompt as "[Pasted text #1 +16 lines]" and the turn hung), and a session just restarted wasn't ready for it. So: wait for
+        // the ready prompt, paste, wait until the paste shows, then Enter, and Enter again while the prompt still holds it.
         async type(agentId, text) {
+            const look = (n = 60) => bridge.screen(agentId, n);
+            const step = d.typeStepMs ?? 100;
+            const waitFor = async (ok, ms) => { for (let i = 0; i * step <= ms; i++) {
+                const s = await look();
+                if (ok(s))
+                    return s;
+                await d.sleep(step);
+            } return undefined; };
+            const first = await waitFor((s) => readyPrompt(s) || FIRST_RUN_DIALOG.test(s), d.readyMs ?? 30_000);
+            if (first === undefined)
+                return false;
+            // A first-run dialog (a key or a folder Orcie didn't pre-seed) is never typed into: the session ends, and the next turn
+            // starts it fresh with a fresh seed (commander's walk on 0553373d).
+            if (FIRST_RUN_DIALOG.test(first)) {
+                await bridge.stop(agentId);
+                return false;
+            }
+            const before = await look();
             const buf = `orcie-in-${agentId}`;
             const file = d.tempFile.write(text);
             try {
@@ -67,11 +144,21 @@ export function createTmuxBridge(d) {
                     return false;
                 if ((await t(["paste-buffer", "-d", "-p", "-b", buf, "-t", pane(agentId)])).code !== 0)
                     return false;
-                return (await t(["send-keys", "-t", pane(agentId), "Enter"])).code === 0;
             }
             finally {
                 d.tempFile.remove(file);
             }
+            const pasted = await waitFor((s) => s !== before, 5_000);
+            if (pasted === undefined)
+                return false; // the paste never showed
+            for (let attempt = 0; attempt < 4; attempt++) {
+                if ((await t(["send-keys", "-t", pane(agentId), "Enter"])).code !== 0)
+                    return false;
+                const sent = await waitFor((s) => s.includes(BUSY_MARK) || (s !== pasted && !holdsPaste(s)), 2_000);
+                if (sent !== undefined)
+                    return true;
+            }
+            return false;
         },
         async screen(agentId, lines = 200) {
             const r = await t(["capture-pane", "-p", "-J", "-S", `-${lines}`, "-t", pane(agentId)]);

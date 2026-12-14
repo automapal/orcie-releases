@@ -35,7 +35,8 @@ export declare function hostLaunch(o: {
     settingsPath: string;
     baseUrl: string;
     sessionKey: string;
-    model?: string;
+    model?: string; /** D114 slice 2: the hook decision endpoint, for the PreToolUse hook. */
+    hookUrl?: string;
 }): {
     command: readonly string[];
     env: Readonly<Record<string, string>>;

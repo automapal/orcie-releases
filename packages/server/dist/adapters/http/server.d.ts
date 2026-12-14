@@ -260,6 +260,8 @@ export declare const LOCAL_PORT_ONLY = "this is the local port, for 127.0.0.1 an
 export declare const PUBLIC_DENY: string[];
 /** D114: where a host agent's ANTHROPIC_BASE_URL points, on the loopback listener. */
 export declare const HOST_TUNNEL_PREFIX = "/host-model";
+/** D114 slice 2: the PreToolUse hook's decision endpoint, on the same loopback listener as the tunnel. */
+export declare const HOST_HOOK_PATH = "/host-hook/decide";
 /** 0.0.102: for this long after a name is approved, a tunnel refused with name_unknown is retried every C1_FRESH_RETRY_MS. */
 export declare const C1_FRESH_CLAIM_MS = 60000;
 export declare const C1_FRESH_RETRY_MS = 10000;

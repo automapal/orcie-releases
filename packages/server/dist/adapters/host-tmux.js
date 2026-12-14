@@ -104,6 +104,7 @@ export function hostLaunch(o) {
             ANTHROPIC_API_KEY: o.sessionKey,
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
             DISABLE_AUTOUPDATER: "1",
+            ...(o.hookUrl ? { ORCIE_HOST_HOOK: o.hookUrl } : {}),
         },
     };
 }
