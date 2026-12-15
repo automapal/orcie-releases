@@ -22455,7 +22455,7 @@ function pick(k, v) {
 }
 
 // packages/server/src/adapters/data-dir-lock.ts
-import { closeSync as closeSync2, linkSync, openSync as openSync2, readFileSync as readFileSync11, renameSync as renameSync2, rmSync as rmSync9, statSync as statSync9, writeSync } from "node:fs";
+import { closeSync as closeSync2, linkSync, openSync as openSync2, readFileSync as readFileSync11, rmSync as rmSync9, statSync as statSync9, writeSync } from "node:fs";
 import { uptime } from "node:os";
 import { join as join42 } from "node:path";
 var DataDirLockedError = class extends Error {
@@ -22476,10 +22476,36 @@ var pidAlive = (pid) => {
     return e.code === "EPERM";
   }
 };
+var NO_LINKS = /* @__PURE__ */ new Set(["ENOSYS", "EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "EINVAL"]);
+var pause2 = (ms) => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+var WRITING_MS = 1e3;
 function acquireDataDirLock(dataDir2, opts = {}) {
   const pid = opts.pid ?? process.pid;
   const alive = opts.alive ?? pidAlive;
+  const link = opts.link ?? linkSync, sleep2 = opts.sleep ?? pause2, now = opts.now ?? Date.now;
   const path = lockPath(dataDir2);
+  let noLinks = false;
+  const place = (src, content) => {
+    if (!noLinks) {
+      try {
+        link(src, path);
+        return;
+      } catch (e) {
+        const c = e.code;
+        if (!c || !NO_LINKS.has(c)) throw e;
+        noLinks = true;
+      }
+    }
+    const fd = openSync2(path, "wx", 384);
+    try {
+      writeSync(fd, content);
+    } finally {
+      closeSync2(fd);
+    }
+  };
+  let waited = 0;
   for (let attempt = 0; attempt < 3; attempt++) {
     const tmp = `${path}.new.${pid}.${Math.random().toString(36).slice(2)}`;
     try {
@@ -22490,7 +22516,8 @@ function acquireDataDirLock(dataDir2, opts = {}) {
       } finally {
         closeSync2(fd);
       }
-      linkSync(tmp, path);
+      place(tmp, `${pid}
+`);
       rmSync9(tmp, { force: true });
       return { release: () => {
         try {
@@ -22504,10 +22531,18 @@ function acquireDataDirLock(dataDir2, opts = {}) {
     }
     let other = NaN;
     let mtime = 0;
+    let text4 = "";
     try {
-      other = Number(readFileSync11(path, "utf8").trim());
+      text4 = readFileSync11(path, "utf8").trim();
+      other = Number(text4);
       mtime = statSync9(path).mtimeMs;
     } catch {
+      continue;
+    }
+    if (text4 === "" && now() - mtime < WRITING_MS && waited < WRITING_MS) {
+      sleep2(100);
+      waited += 100;
+      attempt--;
       continue;
     }
     const bootMs = opts.bootMs ?? Date.now() - uptime() * 1e3;
@@ -22516,7 +22551,7 @@ function acquireDataDirLock(dataDir2, opts = {}) {
     opts.betweenReadAndTakeover?.();
     const mine = `${path}.stale.${pid}.${Math.random().toString(36).slice(2)}`;
     try {
-      renameSync2(path, mine);
+      renameWithRetry(path, mine);
     } catch {
       continue;
     }
@@ -22525,12 +22560,20 @@ function acquireDataDirLock(dataDir2, opts = {}) {
       got = readFileSync11(mine, "utf8").trim();
     } catch {
     }
+    if (got === "") {
+      sleep2(100);
+      try {
+        got = readFileSync11(mine, "utf8").trim();
+      } catch {
+      }
+    }
     if (got === String(other) || got === "") {
       rmSync9(mine, { force: true });
       continue;
     }
     try {
-      linkSync(mine, path);
+      place(mine, `${got}
+`);
     } catch {
     }
     rmSync9(mine, { force: true });
