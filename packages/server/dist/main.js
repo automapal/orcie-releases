@@ -846,7 +846,9 @@ var PROVIDERS = {
   claude: { name: "Claude", models: ["sonnet", "opus", "haiku"] },
   // gpt-5.5 is refused for Codex on a ChatGPT login; the ChatGPT /codex/models list for the owner offers gpt-6-luna and
   // gpt-5.6-luna (not gpt-6-sol, the CLI default). The server narrows this list to what the signed-in account offers (D68).
-  openai: { name: "OpenAI", models: ["gpt-6-luna", "gpt-5.6-luna"], retired: ["gpt-5.5", "gpt-6-sol"] },
+  // D123 (owner, 2026-12-15): the picker lists every model the ChatGPT account offers (accountList), as for OpenRouter; only the
+  // ones in `supported` can be hired or switched to, the rest say "not supported yet" (their request shape isn't checked).
+  openai: { name: "OpenAI", models: ["gpt-6-luna", "gpt-5.6-luna"], retired: ["gpt-5.5", "gpt-6-sol"], accountList: true, supported: ["gpt-6-luna", "gpt-5.6-luna"] },
   // D103: runs the Gemini CLI, signed in with the owner's Google account ("Login with Google"). Models the pinned CLI (0.73.0) knows;
   // narrowed to what the account offers when that is known.
   // D112: Claude Code against OpenRouter's Anthropic-compatible API, signed in with the owner's OpenRouter key. OpenRouter's own ids;
@@ -855,6 +857,14 @@ var PROVIDERS = {
   gemini: { name: "Gemini", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"] }
 };
 var defaultModel = (providerId) => PROVIDERS[providerId]?.models[0];
+var modelSupported = (providerId, model) => {
+  const s = PROVIDERS[providerId]?.supported;
+  return !s || s.includes(model);
+};
+var modelNotSupportedText = (providerId, model) => {
+  const p = PROVIDERS[providerId];
+  return `${p?.name ?? providerId}'s ${model} isn't supported in Orcie yet: the platform hasn't checked what its requests look like. Pick ${(p?.supported ?? []).join(" or ")}.`;
+};
 var CLAUDE_TOKEN_PATTERN = /^sk-ant-oat\d{2}-[A-Za-z0-9_-]{20,}$/;
 var CLAUDE_TOKEN_MAX = 2e3;
 var CLAUDE_TOKEN_BODY_MAX = 8192;
@@ -3022,7 +3032,7 @@ var OK_FOR_MS = 10 * 6e4;
 var FAILED_FOR_MS = 6e4;
 var MAX_BYTES = 1024 * 1024;
 var MAX_MODELS = 500;
-var SLUG = /^[A-Za-z0-9._-]{1,100}$/;
+var SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 function parseCodexModels(body) {
   if (typeof body !== "object" || body === null || !Array.isArray(body.models)) return void 0;
   const models = body.models;
@@ -5131,8 +5141,9 @@ function createAgentContainers(opts) {
 // packages/server/src/domain/provider-models.ts
 function checkModelFor(providerId, model, lists = PROVIDERS) {
   const p = lists[providerId];
-  if (!p || p.models.includes(model)) return void 0;
-  return { error: `model must be one of ${p.name}'s: ${p.models.join(", ")}`, code: "model_not_for_provider" };
+  if (p && !p.models.includes(model)) return { error: `model must be one of ${p.name}'s: ${p.models.join(", ")}`, code: "model_not_for_provider" };
+  if (p && !modelSupported(providerId, model)) return { error: modelNotSupportedText(providerId, model), code: "model_not_supported" };
+  return void 0;
 }
 function offeredModels(builtIn, account) {
   if (!account) return builtIn;
@@ -5179,7 +5190,9 @@ function createProviderRegistry() {
     async models(id2) {
       const builtIn = PROVIDERS[id2]?.models ?? [];
       const account = await providers.get(id2)?.accountModels?.().catch(() => void 0);
-      return PROVIDERS[id2]?.accountList && account && account.length > 0 ? account : offeredModels(builtIn, account);
+      const retired = PROVIDERS[id2]?.retired ?? [];
+      const listed = account?.filter((m) => !retired.includes(m));
+      return PROVIDERS[id2]?.accountList && listed && listed.length > 0 ? listed : offeredModels(builtIn, account);
     },
     async resolve(id2) {
       const provider = providers.get(id2);
@@ -10801,6 +10814,10 @@ function createRouter(d) {
       notice(conversationId, `${agent.name} cannot answer: its AI provider is ${found.reason === "unknown-provider" ? "not available" : "not signed in"}.`, "provider_signed_out", false, agent.id);
       return;
     }
+    if (!modelSupported(agent.providerId, agent.model)) {
+      notice(conversationId, `${agent.name} cannot answer: ${modelNotSupportedText(agent.providerId, agent.model)} Change its model under Resources.`, void 0, true, agent.id);
+      return;
+    }
     d.store.publishEvent({ type: "typing", conversationId, agentId, on: true });
     const abort = new AbortController();
     if (!aborts.has(agentId)) aborts.set(agentId, /* @__PURE__ */ new Set());
@@ -15364,7 +15381,7 @@ function createHiring(d) {
         if (!parsed2.ok) return refuse(ctx, name2, parsed2.error);
         const pid = parsed2.value.providerId;
         return (d.models?.(pid) ?? Promise.resolve(void 0)).then((offered) => {
-          const model = parsed2.value.model ?? (pid === caller.providerId ? caller.model : offered?.[0] ?? defaultModel(pid) ?? caller.model);
+          const model = parsed2.value.model ?? (pid === caller.providerId ? caller.model : offered?.find((m) => modelSupported(pid, m)) ?? offered?.[0] ?? defaultModel(pid) ?? caller.model);
           const wrong = checkModelFor(pid, model, offered ? listsWith(pid, offered) : void 0);
           if (wrong) return refuse(ctx, name2, `${wrong.code}: ${wrong.error}`);
           return d.signedIn(pid).then((ok2) => {
@@ -21420,7 +21437,8 @@ data: ${json2}
           const groups = await Promise.all(Object.entries(PROVIDERS).map(async ([pid, p]) => {
             const signedIn = providers.ids().includes(pid) && await providerSignedIn(pid);
             const models = signedIn ? await providers.models(pid) : p.models;
-            return { id: pid, name: p.name, signedIn, models, defaultModel: models[0] };
+            const unsupported = models.filter((m) => !modelSupported(pid, m));
+            return { id: pid, name: p.name, signedIn, models, defaultModel: models.find((m) => modelSupported(pid, m)) ?? models[0] ?? p.models[0], ...unsupported.length ? { unsupported } : {} };
           }));
           return send(res, 200, { providers: groups, models: AGENT_MODELS });
         }
@@ -21519,7 +21537,7 @@ data: ${json2}
           if (parsed.value.host) return hireHostAgent(res, { ...parsed.value, host: parsed.value.host });
           if (parsed.value.browser === true && !browserAvailable) return send(res, 409, BROWSER_HELD);
           const offered = await providers.models(parsed.value.providerId);
-          const hireModel = parsed.value.model ?? offered[0] ?? defaultModel(parsed.value.providerId) ?? parsed.value.providerId;
+          const hireModel = parsed.value.model ?? offered.find((m) => modelSupported(parsed.value.providerId, m)) ?? offered[0] ?? defaultModel(parsed.value.providerId) ?? parsed.value.providerId;
           const wrongModel = checkModelFor(parsed.value.providerId, hireModel, listsWith(parsed.value.providerId, offered));
           if (wrongModel) return send(res, 400, wrongModel);
           if (!await providerSignedIn(parsed.value.providerId)) return send(res, 400, providerNotSignedIn(parsed.value.providerId));
