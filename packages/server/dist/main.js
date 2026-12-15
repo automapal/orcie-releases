@@ -2891,6 +2891,7 @@ var hostPlatform = {
 };
 var isWin = (p = hostPlatform) => p.os === "win32";
 var TRUSTED = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4"]);
+var TRUSTED_OWNERS = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544"]);
 function parseDacl(sddl) {
   const owner = /O:([A-Z]{2}|S-1-[0-9-]+)/.exec(sddl)?.[1];
   const d = sddl.indexOf("D:");
@@ -2907,6 +2908,8 @@ function parseDacl(sddl) {
 function daclIsPrivate(sddl, userSid2) {
   const d = parseDacl(sddl);
   if (!d || /D:[A-Z]*NO_ACCESS_CONTROL/.test(sddl)) return false;
+  const ownerOk = d.owner !== void 0 && (TRUSTED_OWNERS.has(d.owner) || userSid2 !== void 0 && d.owner === userSid2);
+  if (!ownerOk) return false;
   for (const a of d.aces) {
     if (a.type !== "A" && a.type !== "OA") continue;
     if (a.rights === "") continue;

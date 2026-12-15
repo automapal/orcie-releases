@@ -1472,6 +1472,7 @@ var hostPlatform = {
 };
 var isWin = (p = hostPlatform) => p.os === "win32";
 var TRUSTED = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4"]);
+var TRUSTED_OWNERS = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544"]);
 function parseDacl(sddl) {
   const owner = /O:([A-Z]{2}|S-1-[0-9-]+)/.exec(sddl)?.[1];
   const d = sddl.indexOf("D:");
@@ -1488,6 +1489,8 @@ function parseDacl(sddl) {
 function daclIsPrivate(sddl, userSid2) {
   const d = parseDacl(sddl);
   if (!d || /D:[A-Z]*NO_ACCESS_CONTROL/.test(sddl)) return false;
+  const ownerOk = d.owner !== void 0 && (TRUSTED_OWNERS.has(d.owner) || userSid2 !== void 0 && d.owner === userSid2);
+  if (!ownerOk) return false;
   for (const a of d.aces) {
     if (a.type !== "A" && a.type !== "OA") continue;
     if (a.rights === "") continue;
@@ -2386,7 +2389,7 @@ import { basename, join as join6, relative, isAbsolute as isAbsolute2, resolve }
 
 // packages/server/src/cli/engine.ts
 import { chmodSync as chmodSync3, existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync3, realpathSync as realpathSync2, renameSync as renameSync2, rmSync as rmSync4, statSync as statSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { delimiter, dirname, isAbsolute, join as join4 } from "node:path";
+import { delimiter, dirname, isAbsolute, join as join4, win32 } from "node:path";
 var COLIMA_PROFILE = "orcie";
 var DOCKER_CONTEXT = `colima-${COLIMA_PROFILE}`;
 var APP_START_MS = 12e4;
@@ -2397,6 +2400,7 @@ var DOCKER_APPS = [
   { name: "OrbStack", app: "OrbStack.app", cli: "OrbStack.app/Contents/MacOS/xbin" }
 ];
 function findCommand(env, name2, extra = []) {
+  if (env.platform === "win32") return findWindowsCommand(env, name2, extra);
   const dirs = [...env.path.split(delimiter).filter((d) => d !== "" && isAbsolute(d)), ...env.platform === "darwin" ? BREW_BIN_DIRS : [], ...extra];
   for (const d of dirs) {
     const p = join4(d, name2);
@@ -2404,6 +2408,18 @@ function findCommand(env, name2, extra = []) {
   }
   return void 0;
 }
+function findWindowsCommand(env, name2, extra) {
+  const exts = (env.pathext ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
+  const names = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
+  const dirs = [...env.path.split(";").filter((d) => d !== "" && win32.isAbsolute(d) && /^([A-Za-z]:\\|\\\\)/.test(d)), ...extra];
+  for (const d of dirs) for (const n of names) {
+    const p = win32.join(d, n);
+    if (env.exists(p)) return p;
+  }
+  return void 0;
+}
+var winDockerDirs = (env) => env.programFiles ? [win32.join(env.programFiles, "Docker", "Docker", "resources", "bin")] : [];
+var winDockerApp = (env) => env.programFiles ? win32.join(env.programFiles, "Docker", "Docker", "Docker Desktop.exe") : void 0;
 var secs = (ms) => `${Math.max(1, Math.round(ms / 1e3))} s`;
 async function offer(io, question) {
   if (io.yes) return true;
@@ -2413,10 +2429,11 @@ async function offer(io, question) {
 var appCliDirs = (env) => DOCKER_APPS.flatMap((a) => [join4("/Applications", a.cli), join4(env.home, "Applications", a.cli)]);
 async function ensureEngine(io, mode) {
   const { env } = io;
-  let docker = findCommand(env, "docker", appCliDirs(env));
+  let docker = findCommand(env, "docker", env.platform === "win32" ? winDockerDirs(env) : appCliDirs(env));
   const answers = () => probe(io, docker ?? "docker");
   if (await answers()) return { ok: true, how: "running" };
   if (env.platform === "linux") return { ok: false, fix: linuxFix(env.osRelease) };
+  if (env.platform === "win32") return windowsEngine(io, docker, answers);
   if (env.platform !== "darwin") return { ok: false, fix: "Install Docker and start it, then run `orcie setup` again." };
   const colimaAt = findCommand(env, "colima");
   const ownProfile = colimaAt !== void 0 && await hasProfile(io, colimaAt);
@@ -2563,6 +2580,23 @@ ${after}`;
 ${after}`;
   return `Orcie needs Docker. Install Docker Engine for your system (see docs.docker.com/engine/install), start it, and add yourself to the docker group. ${after}`;
 }
+async function windowsEngine(io, docker, answers) {
+  const app = winDockerApp(io.env);
+  if (!app || !io.env.exists(app) || !io.start) {
+    return { ok: false, fix: docker ? "Docker isn't answering. Start Docker Desktop, wait until it says it is running, then run `orcie setup` again." : "Orcie needs Docker Desktop on Windows (with the WSL 2 engine). Install it from docker.com, start it once, then run `orcie setup` again." };
+  }
+  io.log("Starting Docker Desktop\u2026");
+  const t0 = io.now();
+  io.start(app, []);
+  while (io.now() - t0 < APP_START_MS) {
+    if (await answers()) {
+      io.log(`Docker Desktop is running (${secs(io.now() - t0)}).`);
+      return { ok: true, how: "docker-desktop" };
+    }
+    await io.sleep(2e3);
+  }
+  return { ok: false, fix: "Docker Desktop didn't start within 2 minutes. Open it once yourself, then run `orcie setup` again." };
+}
 
 // packages/server/src/cli/vm-harden.ts
 import { createHash as createHash4 } from "node:crypto";
@@ -2686,7 +2720,8 @@ var engineIo = (d, yes) => ({
   log: d.log,
   confirm: d.confirm,
   sleep: d.sleep,
-  now: d.now ?? Date.now
+  now: d.now ?? Date.now,
+  ...d.startDetached ? { start: d.startDetached } : {}
 });
 var DEFAULT_PORT = 8088;
 var DEFAULT_IMAGE = "orcie-agent:1";
@@ -4897,7 +4932,9 @@ async function doctor(d) {
           if (b === d.buildId) add({ name: name2, level: "ok", detail: image });
           else add({ name: name2, level: required ? "fail" : "warn", detail: b ? `${image} is from ${b}` : `${image} is missing`, fix: "Run `orcie up` or `orcie setup`; both rebuild images from another build." });
         }
-        if (browserBuilt) {
+        if (browserBuilt && d.os === "win32") {
+          add({ name: "Browser sandbox", level: "warn", detail: "the agent's browser isn't available on Windows yet: its Windows sandbox checks aren't built", fix: "Agents work without their browser until then." });
+        } else if (browserBuilt) {
           const probe2 = await d.run("docker", ["run", "--rm", "--security-opt", "apparmor=orcie-browser", "--entrypoint", "cat", img.browser, "/proc/self/attr/current"]).catch(() => ({ code: 1, stdout: "", stderr: "" }));
           const attr = probe2.stdout.trim();
           add(probe2.code === 0 && attr === "orcie-browser (enforce)" ? { name: "Browser sandbox", level: "ok", detail: "orcie-browser AppArmor profile in enforce" } : { name: "Browser sandbox", level: "warn", detail: probe2.code === 0 ? `runs as ${attr || "unknown"}, not orcie-browser (enforce)` : "the orcie-browser AppArmor profile is not loaded on the Docker host", fix: await browserFix(d) });
@@ -5055,8 +5092,86 @@ async function autostartLinux(d, a, sub) {
       return 1;
   }
 }
+var taskNameFor = (d) => `Orcie-${readSettings(d)?.dockerNamespace ?? namespaceFor(d.dataDir)}`;
+function taskXml(d, w) {
+  const script = join16(w.root, "packages", "server", "dist", "cli", "login-start.js");
+  const args = [script, d.dataDir, d.workspaceId].map((v) => `"${v}"`).join(" ");
+  return `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>${xml(`Orcie (${d.dataDir})`)}</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>${xml(w.sid)}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>${xml(w.sid)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>${xml(w.node)}</Command><Arguments>${xml(args)}</Arguments><WorkingDirectory>${xml(w.root)}</WorkingDirectory></Exec></Actions>
+</Task>
+`;
+}
+async function autostartWindows(d, a, sub) {
+  const w = a.win;
+  if (!w) {
+    d.log("Autostart on Windows needs this user's account id; nothing changed.");
+    return 1;
+  }
+  const name2 = taskNameFor(d);
+  const exists = async () => (await d.run("schtasks", ["/Query", "/TN", name2])).code === 0;
+  switch (sub) {
+    case "on": {
+      const bad = [d.dataDir, d.workspaceId, w.node, w.root].find((v) => /["\r\n\0]/.test(v));
+      if (bad !== void 0) {
+        d.log(`Not turning autostart on: a path has a character a Windows task can't hold (${JSON.stringify(bad)}). Nothing changed.`);
+        return 1;
+      }
+      const file = join16(w.tmp, `${name2}.xml`);
+      writeFileSync10(file, Buffer.concat([Buffer.from([255, 254]), Buffer.from(taskXml(d, w), "utf16le")]), { mode: 384 });
+      try {
+        const r = await d.run("schtasks", ["/Create", "/TN", name2, "/XML", file, "/F"]);
+        if (r.code !== 0) {
+          d.log(`Windows refused the logon task (${r.stderr.trim() || `schtasks exit ${r.code}`}). Nothing else changed.`);
+          return 1;
+        }
+      } finally {
+        rmSync7(file, { force: true });
+      }
+      d.log(`Autostart is on: Orcie starts when you log in, and the watchdog restarts it if it stops answering. Its log: ${watchLog(d)}`);
+      d.log("Turn it off with `orcie autostart off` (Orcie keeps running).");
+      return 0;
+    }
+    case "off": {
+      if (!await exists()) {
+        d.log("Autostart was not on.");
+        return 0;
+      }
+      const r = await d.run("schtasks", ["/Delete", "/TN", name2, "/F"]);
+      if (r.code !== 0) {
+        d.log(`Windows didn't remove the logon task (${r.stderr.trim() || `schtasks exit ${r.code}`}).`);
+        return 1;
+      }
+      d.log("Autostart is off. Orcie keeps running until `orcie down`.");
+      return 0;
+    }
+    case "status":
+      d.log(await exists() ? "Autostart: on (Orcie starts when you log in)." : "Autostart: off. Run `orcie autostart on` to start Orcie when you log in.");
+      return 0;
+    default:
+      d.log("Usage: orcie autostart on | off | status");
+      return 1;
+  }
+}
 async function autostart(d, a, args) {
   const sub = args[0] ?? "status";
+  if (a.platform === "win32") {
+    if (!readSettings(d)) {
+      d.log("Not set up yet. Run `orcie setup` first.");
+      return 1;
+    }
+    return autostartWindows(d, a, sub);
+  }
   if (a.platform === "linux") {
     if (!readSettings(d)) {
       d.log("Not set up yet. Run `orcie setup` first.");
@@ -5065,7 +5180,7 @@ async function autostart(d, a, args) {
     return autostartLinux(d, a, sub);
   }
   if (a.platform !== "darwin") {
-    d.log("Autostart works on macOS and Linux.");
+    d.log("Autostart works on macOS, Linux and Windows.");
     return 1;
   }
   if (!readSettings(d)) {
@@ -5369,7 +5484,7 @@ async function serverUninstall(io, flags = {}) {
 
 // packages/server/src/cli/orcie.ts
 import { chmodSync as chmodSync8, rmSync as rmSyncFs, statSync as statSync7, writeFileSync as writeFileSync12 } from "node:fs";
-import { cpus, homedir as homedir3, release, totalmem, userInfo } from "node:os";
+import { cpus, homedir as homedir3, release, tmpdir as tmpdir2, totalmem, userInfo } from "node:os";
 import { delimiter as delimiter2 } from "node:path";
 
 // packages/server/src/cli/update.ts
@@ -5735,7 +5850,14 @@ var deps = {
       } catch {
         return "";
       }
-    })() } : {}
+    })() } : {},
+    ...process.platform === "win32" ? { ...process.env["ProgramFiles"] ? { programFiles: process.env["ProgramFiles"] } : {}, ...process.env["PATHEXT"] ? { pathext: process.env["PATHEXT"] } : {} } : {}
+  },
+  startDetached: (cmd2, args) => {
+    try {
+      spawn3(cmd2, [...args], { detached: true, windowsHide: true, stdio: "ignore" }).on("error", () => void 0).unref();
+    } catch {
+    }
   },
   // Request #7, D49: the owner's ChatGPT account, by device code (any browser). The code goes only to this terminal.
   // --browser: the callback flow, in a browser on this machine (for when OpenAI has turned sign-in by code off).
@@ -5955,7 +6077,8 @@ var run = async () => {
         user: userInfo().username,
         tty: process.stdin.isTTY === true,
         launcher: launcherFrom(process.env, root),
-        path: [...new Set(binDirs)].join(":")
+        path: [...new Set(binDirs)].join(":"),
+        ...process.platform === "win32" ? { win: { sid: userSid(hostPlatform), node: process.execPath, root, tmp: tmpdir2() } } : {}
       }, rest);
     }
     case "recreate": {
