@@ -1,389 +1,5946 @@
-// `./orcie setup | up | down | status | signin | provider`: the operator entry point. Thin wiring over ops.ts.
-import { createDeviceSignIns, startChatGPTLogin } from "../adapters/chatgpt-login.js";
-import { createGeminiSignIns } from "../adapters/gemini-login.js";
-import { cleanOpenRouterKey } from "../adapters/openrouter-provider.js";
-import { execFileSync, spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
-import { createServer } from "node:net";
-import { dirname, join, resolve } from "node:path";
-import { createInterface } from "node:readline/promises";
-import { fileURLToPath } from "node:url";
-import { Writable } from "node:stream";
-import { createClaudeProvider } from "../adapters/claude-provider.js";
-import { createDockerRuntime } from "../adapters/docker-runtime.js";
-import { openFileCredentials } from "../adapters/file-credentials.js";
-import { browserProfileCommand, down, imagesCommand, logFile, namespaceFor, printStatus, providerCommand, publicCommand, reset, setup, uninstall, up, validPort } from "./ops.js";
-import { createPrivateKey } from "node:crypto";
-import { openSqliteCloud, readCloudName } from "../adapters/sqlite-cloud.js";
-import { loadPeerIdentity } from "../adapters/peer-identity.js";
-import { readInstanceCert } from "../adapters/instance-tls-order.js";
-import { createCloudSignIn, pinnedCloudRoot } from "../adapters/cloud-client.js";
-import { COLIMA_PROFILE, findCommand } from "./engine.js";
-import { defaultKeyPath } from "../adapters/server-key.js";
-import { vaultLeaks } from "./vault-leaks.js";
-import { doctor, logs, recreate, restart } from "./fleet.js";
-import { autostart, launcherFrom, watch } from "./autostart.js";
-import { serverSetup, serverStartRefusal, serverUninstall } from "./server-install.js";
-import { chmodSync, rmSync as rmSyncFs, statSync, writeFileSync } from "node:fs";
-import { cpus, homedir, release, totalmem, userInfo } from "node:os";
-import { delimiter } from "node:path";
-import { BREW_BIN_DIRS } from "./engine.js";
-// The server always starts from this checkout, whatever folder the shell is in (spec 09.1).
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
-// D79: right after `brew install`, Homebrew's folder may not be on this shell's PATH yet. Orcie, the server it starts and the
-// login watchdog look there too, so `docker` and `colima` are found.
-if (process.platform === "darwin") {
-    const have = (process.env["PATH"] ?? "").split(delimiter);
-    process.env["PATH"] = [...have, ...BREW_BIN_DIRS.filter((d) => !have.includes(d))].filter(Boolean).join(delimiter);
+import { createRequire as __orcieCreateRequire } from "node:module"; const require = __orcieCreateRequire(import.meta.url);
+
+// packages/server/src/adapters/chatgpt-login.ts
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
+
+// packages/server/src/adapters/openai-rules.ts
+var OPENAI_TOOL_TYPES = ["function", "custom"];
+var OPENAI_TOP_TOOL_TYPES = [...OPENAI_TOOL_TYPES, "tool_search"];
+var isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var VISIBLE = /^[\x21-\x7e]{20,8000}$/;
+var ACCOUNT = /^[A-Za-z0-9_-]{1,100}$/;
+function parseOpenAICredential(stored) {
+  let j;
+  try {
+    j = JSON.parse(stored);
+  } catch {
+    return void 0;
+  }
+  if (!isObj(j)) return void 0;
+  if (j["kind"] === "chatgpt" && typeof j["accessToken"] === "string" && VISIBLE.test(j["accessToken"]) && typeof j["accountId"] === "string" && ACCOUNT.test(j["accountId"]))
+    return { kind: "chatgpt", accessToken: j["accessToken"], accountId: j["accountId"], ...typeof j["refreshToken"] === "string" ? { refreshToken: j["refreshToken"] } : {}, ...typeof j["expiresAt"] === "number" ? { expiresAt: j["expiresAt"] } : {} };
+  return void 0;
 }
-const workspaceId = process.env["ORCIE_WORKSPACE"] ?? "default";
-const dataDir = resolve(process.env["ORCIE_DATA_DIR"] ?? join(root, ".data/local"));
-const prefix = process.env["ORCIE_PREFIX"]; // reserved for a second isolated stack (spec 09.1); the workspace id already separates containers
-void prefix;
-const credentials = openFileCredentials(dataDir, workspaceId);
-// D48: this install's Docker namespace, never the shared workspace id, so `down` (stopAll) can't reach another install's
-// containers, not even on the first run after an upgrade (before `up` has written the namespace into the settings).
-const dockerNamespace = (() => {
-    try {
-        const j = JSON.parse(readFileSync(join(dataDir, "settings.json"), "utf8"));
-        if (typeof j.dockerNamespace === "string" && /^[a-z0-9]{1,40}$/.test(j.dockerNamespace))
-            return j.dockerNamespace;
-    }
-    catch { /* none yet */ }
-    return namespaceFor(dataDir);
-})();
-const runtime = createDockerRuntime({ workspaceId: dockerNamespace });
-async function http(method, url, headers = {}, o = {}) {
-    try {
-        const body = o.json === undefined ? {} : { body: JSON.stringify(o.json), headers: { ...headers, "content-type": "application/json" } };
-        const r = await fetch(url, { method, headers, ...body, signal: AbortSignal.timeout(o.timeoutMs ?? 2000) });
-        return { status: r.status, body: await r.json().catch(() => undefined) };
-    }
-    catch {
-        return undefined;
-    }
+
+// packages/server/src/adapters/chatgpt-login.ts
+var OPENAI_PROVIDER = "openai";
+var AUTH_ISSUER = "https://auth.openai.com";
+var CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
+var CALLBACK_PORT = 1455;
+var SCOPE = "openid profile email offline_access";
+var LOGIN_TTL_MS = 10 * 6e4;
+var REFRESH_WINDOW_MS = 5 * 6e4;
+var b64url = (b) => b.toString("base64url");
+function jwtClaims(jwt) {
+  if (typeof jwt !== "string") return void 0;
+  const p = jwt.split(".")[1];
+  if (!p) return void 0;
+  try {
+    const j = JSON.parse(Buffer.from(p, "base64url").toString("utf8"));
+    return typeof j === "object" && j !== null ? j : void 0;
+  } catch {
+    return void 0;
+  }
 }
-/** Reads one line without echoing it (a token is typed or pasted here). */
-async function askHidden(prompt = "Paste the token printed by the Claude tool, then press Enter (it is not shown): ") {
-    if (!process.stdin.isTTY)
-        return undefined; // nothing to ask in a pipe or CI
-    const muted = new Writable({ write(_c, _e, cb) { cb(); } });
-    process.stdout.write(prompt);
-    const rl = createInterface({ input: process.stdin, output: muted, terminal: true });
-    try {
-        return (await rl.question("")).trim() || undefined;
-    }
-    finally {
-        rl.close();
-        process.stdout.write("\n");
-    }
+function accountIdOf(idToken, accessToken) {
+  for (const t of [idToken, accessToken]) {
+    const auth = jwtClaims(t)?.["https://api.openai.com/auth"];
+    const id = typeof auth === "object" && auth !== null ? auth["chatgpt_account_id"] : void 0;
+    if (typeof id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(id)) return id;
+  }
+  return void 0;
 }
-/** "<version>+<commit>" from a release's RELEASE file, or "dev+<commit>" in a clone; images are labelled with it. */
-function buildIdOf(dir) {
-    const rel = join(dir, "RELEASE");
-    if (existsSync(rel)) {
-        const [v, c] = readFileSync(rel, "utf8").split("\n").map((x) => x.trim());
-        // Both lines must be valid: a missing or bad commit would let two releases share one id (QA on 6c26b10), so none is given
-        // and `up` refuses to start a release without one.
-        return /^[0-9A-Za-z.-]{1,40}$/.test(v ?? "") && /^[0-9a-f]{7,40}$/.test(c ?? "") ? `${v}+${c}` : undefined;
-    }
-    try {
-        const c = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-        return /^[0-9a-f]{40}$/.test(c) ? `dev+${c}` : undefined;
-    }
-    catch {
-        return undefined;
-    }
+function expiryOf(accessToken, expiresIn, now) {
+  const exp = jwtClaims(accessToken)?.["exp"];
+  if (typeof exp === "number" && Number.isFinite(exp)) return exp * 1e3;
+  return typeof expiresIn === "number" && expiresIn > 0 ? now + expiresIn * 1e3 : void 0;
 }
-const deps = {
-    buildId: buildIdOf(root),
-    root, prebuilt: existsSync(join(root, "RELEASE")), testBuild: existsSync(join(root, "TEST-BUILD")), dataDir, workspaceId, credentials, runtime,
-    log: (l) => console.log(l),
-    cloudName: () => readCloudName(dataDir),
-    cloudCert: () => readInstanceCert(),
-    interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
-    ask: async (q, fallback) => { const rl = createInterface({ input: process.stdin, output: process.stdout }); try {
-        return (await rl.question(`${q} [${fallback}]: `)).trim() || fallback;
+function credentialFrom(t, now, previous) {
+  if (typeof t.access_token !== "string") return void 0;
+  const accountId = accountIdOf(t.id_token, t.access_token) ?? (previous?.kind === "chatgpt" ? previous.accountId : void 0);
+  if (!accountId) return void 0;
+  const refreshToken = typeof t.refresh_token === "string" ? t.refresh_token : previous?.kind === "chatgpt" ? previous.refreshToken : void 0;
+  const expiresAt = expiryOf(t.access_token, t.expires_in, now);
+  const c = { kind: "chatgpt", accessToken: t.access_token, accountId, ...refreshToken ? { refreshToken } : {}, ...expiresAt ? { expiresAt } : {} };
+  return parseOpenAICredential(JSON.stringify(c)) ? c : void 0;
+}
+var active;
+async function startChatGPTLogin(o) {
+  active?.cancel();
+  const doFetch = o.fetch ?? fetch;
+  const issuer = (o.issuer ?? AUTH_ISSUER).replace(/\/+$/, "");
+  const now = o.now ?? Date.now;
+  const verifier = b64url(randomBytes(64));
+  const challenge = b64url(createHash("sha256").update(verifier).digest());
+  const state = b64url(randomBytes(32));
+  let settle;
+  const done = new Promise((ok, fail) => {
+    settle = { ok, fail: (why) => fail(new Error(why)) };
+  });
+  done.catch(() => void 0);
+  let finished = false;
+  let server;
+  const finish = (why) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    server?.close();
+    if (active === handle) active = void 0;
+    if (why) settle.fail(why);
+    else settle.ok();
+  };
+  const handle = { cancel: () => finish("the ChatGPT sign-in was cancelled") };
+  const timer = setTimeout(() => finish("the ChatGPT sign-in timed out (10 minutes); start it again"), LOGIN_TTL_MS);
+  timer.unref?.();
+  const page = (res, code, text) => {
+    res.writeHead(code, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
+    res.end(`<!doctype html><meta charset="utf-8"><title>Orcie</title><p style="font:16px system-ui;margin:3em">${text}</p>`);
+  };
+  server = createServer((req, res) => {
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (req.method !== "GET" || u.pathname !== "/auth/callback") return page(res, 404, "Not found.");
+    const got = Buffer.from(u.searchParams.get("state") ?? "");
+    const want = Buffer.from(state);
+    if (got.length !== want.length || !timingSafeEqual(got, want)) return page(res, 400, "This sign-in link is not the one Orcie started. Start the sign-in again from Orcie.");
+    const code = u.searchParams.get("code");
+    if (!code) {
+      page(res, 400, "ChatGPT sign-in did not finish. You can close this tab and try again.");
+      return finish("ChatGPT sign-in was not completed");
     }
-    finally {
-        rl.close();
-    } },
-    confirm: async (q, fallback) => { const rl = createInterface({ input: process.stdin, output: process.stdout }); try {
-        const a = (await rl.question(`${q} [${fallback ? "Y/n" : "y/N"}]: `)).trim().toLowerCase();
-        return a === "" ? fallback : a.startsWith("y");
+    void (async () => {
+      const c = await exchange(doFetch, issuer, code, redirectUri, verifier, now());
+      if (!c) {
+        page(res, 502, "OpenAI did not complete the sign-in. You can close this tab and try again.");
+        return finish("OpenAI did not complete the sign-in; nothing was saved");
+      }
+      o.credentials.put("provider", OPENAI_PROVIDER, JSON.stringify(c));
+      page(res, 200, "Signed in to ChatGPT. You can close this tab and go back to Orcie.");
+      finish();
+    })();
+  });
+  await new Promise((ok, fail) => {
+    server.once("error", fail);
+    server.listen(o.port ?? CALLBACK_PORT, "127.0.0.1", () => ok());
+  }).catch((e) => {
+    finish("port in use");
+    throw new Error(e?.code === "EADDRINUSE" ? `port ${o.port ?? CALLBACK_PORT} is in use (another ChatGPT or Codex sign-in running?); close it and try again` : "could not start the sign-in listener");
+  });
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : CALLBACK_PORT;
+  const redirectUri = `http://127.0.0.1:${port}/auth/callback`;
+  const q = new URLSearchParams({
+    response_type: "code",
+    client_id: CODEX_CLIENT_ID,
+    redirect_uri: redirectUri,
+    scope: SCOPE,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    state,
+    id_token_add_organizations: "true",
+    codex_cli_simplified_flow: "true",
+    originator: "codex_cli_rs"
+  });
+  active = handle;
+  return { url: `${issuer}/oauth/authorize?${q.toString()}`, done, cancel: handle.cancel };
+}
+var SIGNIN_HOST = "auth.openai.com";
+var DEVICE_TTL_MS = 15 * 6e4;
+function createDeviceSignIns(o) {
+  const doFetch = o.fetch ?? fetch;
+  const now = o.now ?? Date.now;
+  const issuer = (o.issuer ?? AUTH_ISSUER).replace(/\/+$/, "");
+  const accounts = `${issuer}/api/accounts`;
+  let current;
+  const sameId = (a, b) => {
+    const x = Buffer.from(a), y = Buffer.from(b);
+    return x.length === y.length && timingSafeEqual(x, y);
+  };
+  const mine = (id, session) => current && sameId(current.id, id) && sameId(current.session, session) ? current : void 0;
+  const statusOf = (f) => f.status === "waiting" && now() >= f.expires ? "expired" : f.status;
+  async function start(session) {
+    if (current && statusOf(current) === "waiting") return { ok: false, code: "signin_in_progress" };
+    let uc;
+    try {
+      const r = await doFetch(`${accounts}/deviceauth/usercode`, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(3e4), headers: { "content-type": "application/json" }, body: JSON.stringify({ client_id: CODEX_CLIENT_ID }) });
+      if (r.status === 404) {
+        await r.body?.cancel().catch(() => void 0);
+        return { ok: false, code: "device_code_unavailable" };
+      }
+      if (!r.ok) {
+        await r.body?.cancel().catch(() => void 0);
+        return { ok: false, code: "provider_unreachable" };
+      }
+      uc = await r.json();
+    } catch {
+      return { ok: false, code: "provider_unreachable" };
     }
-    finally {
-        rl.close();
-    } },
-    run: (cmd, args, opts = {}) => new Promise((res) => {
-        const child = spawn(cmd, [...args], { cwd: opts.cwd, stdio: opts.inherit ? "inherit" : ["ignore", "pipe", "pipe"] });
-        let stdout = "", stderr = "";
-        child.stdout?.on("data", (d) => { stdout = (stdout + d.toString()).slice(-20_000); });
-        child.stderr?.on("data", (d) => { stderr = (stderr + d.toString()).slice(-20_000); });
-        // A time limit kills the command; it then reports a failure (124, as timeout(1) does).
-        const timer = opts.timeoutMs !== undefined ? setTimeout(() => { child.kill("SIGKILL"); res({ code: 124, stdout, stderr }); }, opts.timeoutMs) : undefined;
-        child.on("error", () => { clearTimeout(timer); res({ code: 127, stdout, stderr }); });
-        child.on("close", (code) => { clearTimeout(timer); res({ code: code ?? 1, stdout, stderr }); });
-    }),
-    portFree: (port) => new Promise((res) => { const s = createServer(); s.once("error", () => res(false)); s.listen(port, "127.0.0.1", () => s.close(() => res(true))); }),
-    get: (url, headers) => http("GET", url, headers),
-    post: (url, headers, o) => http("POST", url, headers, o),
-    mayNotStart: () => serverStartRefusal(process.env),
-    spawnServer: (env) => {
-        mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-        const fd = openSync(logFile(deps), "a", 0o600);
-        const child = spawn(process.execPath, ["--no-warnings", join(root, "packages/server/dist/main.js")], {
-            cwd: root, detached: true, stdio: ["ignore", fd, fd],
-            // Nothing else from this shell is passed on; the 2FA settings, the config folder (where the server key lives) and the
-            // external agents' listener address (07.5: an IP on loopback or a private network, checked by the server) are.
-            env: {
-                PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "",
-                ...Object.fromEntries(["XDG_CONFIG_HOME", "ORCIE_REQUIRE_2FA", "ORCIE_SERVER_KEY", "ORCIE_OWNER_EMAIL", "ORCIE_EXTERNAL_HOST", "ORCIE_EXTERNAL_PORT", "ORCIE_PEER_HOST", "ORCIE_PEER_PORT", "ORCIE_INSTANCE_NAME", "ORCIE_SERVER_MODE"].flatMap((k) => (process.env[k] ? [[k, process.env[k]]] : []))),
-                ...env,
-            },
-        });
-        child.unref();
-        closeSync(fd);
-        return child.pid ?? -1;
-    },
-    alive: (pid) => {
-        try {
-            process.kill(pid, 0);
-        }
-        catch {
-            return false;
-        }
-        // A process that has exited but was never reaped (no init to collect it) still answers signal 0: count it as gone.
-        try {
-            return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
-        }
-        catch {
-            return true;
-        }
-    },
-    signal: (pid, sig) => { try {
-        process.kill(pid, sig);
+    const deviceAuthId = uc.device_auth_id;
+    const userCode = uc.user_code ?? uc.usercode;
+    if (typeof deviceAuthId !== "string" || !/^[\x21-\x7e]{1,500}$/.test(deviceAuthId) || typeof userCode !== "string" || !/^[A-Za-z0-9-]{4,32}$/.test(userCode)) return { ok: false, code: "provider_unreachable" };
+    const verificationUrl = `${(o.linkIssuer ?? AUTH_ISSUER).replace(/\/+$/, "")}/codex/device`;
+    let vu;
+    try {
+      vu = new URL(verificationUrl);
+    } catch {
+      return { ok: false, code: "provider_unreachable" };
     }
-    catch { /* already gone */ } },
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-    nodeVersion: process.version,
-    now: () => Date.now(),
-    engineEnv: {
-        platform: process.platform,
-        ...(process.platform === "darwin" ? { darwinMajor: Number(release().split(".")[0]) } : {}),
-        host: { cpus: cpus().length, memGiB: totalmem() / 1024 ** 3 },
-        home: homedir(), path: process.env["PATH"] ?? "", exists: existsSync,
-        ...(process.platform === "linux" ? { osRelease: (() => { try {
-                return readFileSync("/etc/os-release", "utf8");
-            }
-            catch {
-                return "";
-            } })() } : {}),
-    },
-    // Request #7, D49: the owner's ChatGPT account, by device code (any browser). The code goes only to this terminal.
-    // --browser: the callback flow, in a browser on this machine (for when OpenAI has turned sign-in by code off).
-    signInOpenAI: async (browser) => {
-        if (browser) {
-            const l = await startChatGPTLogin({ credentials });
-            console.log(`Sign in with your ChatGPT account in a browser on this computer (the link works for 10 minutes):\n${l.url}`);
-            if (process.platform === "darwin")
-                spawn("open", [l.url], { stdio: "ignore", detached: true }).on("error", () => undefined).unref();
-            console.log("Waiting for the sign-in to finish (Ctrl-C to stop)...");
-            await l.done;
-            return;
+    const host = o.signinHost ?? SIGNIN_HOST;
+    if (vu.hostname !== host || vu.protocol !== "https:" && o.signinHost === void 0) return { ok: false, code: "provider_unreachable" };
+    if (current && statusOf(current) === "waiting") return { ok: false, code: "signin_in_progress" };
+    const n = Number(typeof uc.interval === "string" ? uc.interval.trim() : uc.interval);
+    const interval = Math.max(o.minIntervalMs ?? 1e3, (uc.interval !== void 0 && Number.isFinite(n) && n >= 0 ? Math.min(n, 60) : 5) * 1e3);
+    let stopped = false;
+    let timer;
+    const flow = { id: randomBytes(24).toString("base64url"), session, status: "waiting", expires: now() + DEVICE_TTL_MS, stop: () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    } };
+    current = flow;
+    o.onEvent?.("provider.signin_started");
+    const end = (s) => {
+      if (flow.status !== "waiting") return;
+      flow.status = s;
+      flow.stop();
+      o.onEvent?.(s === "done" ? "provider.signed_in" : s === "expired" ? "provider.signin_expired" : "provider.signin_denied");
+    };
+    const poll = async () => {
+      if (stopped) return;
+      if (now() >= flow.expires) return end("expired");
+      let r;
+      try {
+        r = await doFetch(`${accounts}/deviceauth/token`, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(3e4), headers: { "content-type": "application/json" }, body: JSON.stringify({ device_auth_id: deviceAuthId, user_code: userCode }) });
+      } catch {
+        if (!stopped) {
+          timer = setTimeout(() => void poll(), interval);
+          timer.unref?.();
         }
-        let result;
-        const signIns = createDeviceSignIns({ credentials, onEvent: (k) => { if (k === "provider.signed_in")
-                result = "done";
-            else if (k === "provider.signin_expired")
-                result = "expired";
-            else if (k === "provider.signin_denied")
-                result = "denied"; } });
-        const r = await signIns.start("cli");
-        if (!r.ok)
-            throw new Error(r.code === "device_code_unavailable" ? "OpenAI has turned sign-in by code off; run `orcie provider signin openai --browser` instead" : "OpenAI could not be reached; nothing was saved");
-        console.log(`Sign in with your ChatGPT account, in any browser (a phone works too):\n  1. Open ${r.value.verificationUrl}\n  2. Enter this one-time code: ${r.value.userCode}  (it expires in 15 minutes)`);
-        console.log("Waiting for the sign-in to finish (Ctrl-C to stop)...");
-        while (result === undefined) {
-            await new Promise((res) => setTimeout(res, 1000));
-            if (signIns.status(r.value.id, "cli") === "expired")
-                result = "expired";
-        }
-        signIns.close();
-        if (result !== "done")
-            throw new Error(result === "expired" ? "the code expired; run the sign-in again" : "OpenAI did not complete the sign-in; nothing was saved");
+        return;
+      }
+      if (stopped) {
+        await r.body?.cancel().catch(() => void 0);
+        return;
+      }
+      if (r.status === 403 || r.status === 404) {
+        await r.body?.cancel().catch(() => void 0);
+        timer = setTimeout(() => void poll(), interval);
+        timer.unref?.();
+        return;
+      }
+      if (!r.ok) {
+        await r.body?.cancel().catch(() => void 0);
+        return end("denied");
+      }
+      let code;
+      try {
+        code = await r.json();
+      } catch {
+        return end("denied");
+      }
+      if (typeof code.authorization_code !== "string" || typeof code.code_verifier !== "string") return end("denied");
+      const c = await exchange(doFetch, issuer, code.authorization_code, `${issuer}/deviceauth/callback`, code.code_verifier, now());
+      if (stopped) return;
+      if (!c) return end("denied");
+      o.credentials.put("provider", OPENAI_PROVIDER, JSON.stringify(c));
+      end("done");
+    };
+    timer = setTimeout(() => void poll(), interval);
+    timer.unref?.();
+    return { ok: true, value: { id: flow.id, verificationUrl, userCode, expiresAt: new Date(flow.expires).toISOString() } };
+  }
+  return {
+    start,
+    /** The flow's status for the session that started it; undefined (404) for any other id or session. */
+    status(id, session) {
+      const f = mine(id, session);
+      if (!f) return void 0;
+      const s = statusOf(f);
+      if (s === "expired" && f.status === "waiting") {
+        f.status = "expired";
+        f.stop();
+        o.onEvent?.("provider.signin_expired");
+      }
+      return s;
     },
-    // D103: the owner's Google account for Gemini, by pasting the code Google shows (the Gemini CLI's own manual flow).
-    signInGemini: async () => {
-        const signIns = createGeminiSignIns({ credentials });
-        const { url } = signIns.start("cli");
-        console.log(`Sign in with your Google account, in any browser (the link works for 10 minutes):\n${url}\nGoogle then shows a code. Paste it here.`);
-        const code = await askHidden("Code: ");
-        const r = await signIns.complete("cli", code ?? "");
-        if (!r.ok)
-            throw new Error(r.code === "bad_code" ? "that is not a code from Google; run the sign-in again" : r.code === "no_project" ? "Google gave this account no Gemini project; nothing was saved" : "Google did not accept the code; nothing was saved");
+    /** Cancels the session's own flow; false (404) for any other id or session. */
+    cancel(id, session) {
+      const f = mine(id, session);
+      if (!f) return false;
+      f.stop();
+      if (current === f) current = void 0;
+      return true;
     },
-    // D112: the key is asked for with echo off, never taken from the command line (it would sit in the shell history and the process list).
-    signInOpenRouter: async () => {
-        const key = cleanOpenRouterKey((await askHidden("OpenRouter API key (starts with sk-or-v1-): ")) ?? "");
-        if (!key)
-            throw new Error("that is not an OpenRouter key; nothing was saved");
-        credentials.put("provider", "openrouter", key);
+    /** Cancels this session's own waiting flow, without its id (a reloaded page); false (404) if it has none. */
+    cancelMine(session) {
+      const f = current;
+      if (!f || !sameId(f.session, session) || statusOf(f) !== "waiting") return false;
+      f.stop();
+      current = void 0;
+      return true;
     },
-    signInClaude: (paste) => createClaudeProvider({
-        runtime, credentials, agentToken: () => undefined,
-        askToken: () => askHidden(),
-        ...(paste ? { runSignIn: async () => "" } : {}), // --paste: do not run the tool, go straight to the prompt
-    }).signIn(),
+    /** Stops polling (server shutdown). */
+    close() {
+      current?.stop();
+    }
+  };
+}
+async function exchange(doFetch, issuer, code, redirectUri, verifier, now) {
+  try {
+    const r = await doFetch(`${issuer}/oauth/token`, {
+      method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(3e4),
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: CODEX_CLIENT_ID, code_verifier: verifier }).toString()
+    });
+    if (!r.ok) {
+      await r.body?.cancel().catch(() => void 0);
+      return void 0;
+    }
+    return credentialFrom(await r.json(), now);
+  } catch {
+    return void 0;
+  }
+}
+
+// packages/server/src/adapters/gemini-login.ts
+import { createHash as createHash2, randomBytes as randomBytes2 } from "node:crypto";
+
+// packages/contract/src/ids.ts
+var ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+function isValidId(value) {
+  return typeof value === "string" && ID_PATTERN.test(value);
+}
+
+// packages/contract/src/vault.ts
+var CODE_HOST_DEFAULT_ACCOUNT = "x-access-token";
+var CODE_HOST_PATTERN = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+$/;
+var GITHUB_TOKEN_PATTERN = /^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/;
+var codeHostSecretOk = (host, secret) => host !== "github.com" || GITHUB_TOKEN_PATTERN.test(secret);
+var isCodeHost = (v) => typeof v === "string" && v.length <= 253 && CODE_HOST_PATTERN.test(v);
+var isAgentPrefix = (v) => typeof v === "string" && v.trim().length > 0 && v.length <= 64 && !/[\0-\x1f\x7f]/.test(v);
+var VAULT_MIN_GRANTABLE = 8;
+var VAULT_SECRET_MAX = 2e3;
+
+// packages/contract/src/agents.ts
+var ORG_LIMITS = { team: 60, responsibilities: 1e3 };
+var PROFILE_LIMITS = { role: 60, description: 200, instructions: 4e3, skills: 300, startingMemory: 4e3 };
+var HIRE_PLAN_LIMITS = {
+  name: 40,
+  role: PROFILE_LIMITS.role,
+  purpose: ORG_LIMITS.responsibilities,
+  team: ORG_LIMITS.team,
+  reportsTo: 40,
+  providerId: 40,
+  model: 80,
+  skills: PROFILE_LIMITS.skills,
+  startingMemory: PROFILE_LIMITS.startingMemory,
+  notes: 1e3
 };
-const [cmd, ...rest] = process.argv.slice(2);
-const flag = (f) => rest.includes(f);
-const portFlag = rest.find((a) => a.startsWith("--port="));
-const portValue = portFlag ? Number(portFlag.slice(7)) : undefined;
-if (portValue !== undefined && !validPort(portValue)) {
-    console.error("--port must be 1024 to 65535");
-    process.exit(1);
+
+// packages/contract/src/reminders.ts
+var REMINDER_LIMITS = {
+  note: 500,
+  /** Pending reminders per agent; a new one beyond this is refused. */
+  pendingPerAgent: 50,
+  /** How far ahead a reminder may be set: 1 minute to 14 days. */
+  minAheadMs: 6e4,
+  maxAheadMs: 14 * 24 * 36e5
+};
+var ACTIVITY_DETAIL_MAX_BYTES = 16 * 1024;
+
+// packages/contract/src/requests.ts
+var REQUEST_LIMITS = {
+  titleMax: 120,
+  bodyMax: 4e3,
+  optionsMin: 2,
+  optionsMax: 6,
+  optionMax: 40,
+  actionMax: 500,
+  answerTextMax: 2e3,
+  openPerAgent: 10,
+  asksPerHour: 20,
+  snoozeMinMinutes: 5,
+  snoozeMaxMinutes: 7 * 24 * 60,
+  approvalHours: 24,
+  historyMax: 200
+};
+
+// packages/contract/src/files.ts
+var FILE_LIMITS = {
+  maxBytes: 25 * 1024 * 1024,
+  nameMax: 120,
+  attachmentsPerMessage: 10,
+  /** share_file bytes per agent per UTC day; over it: 429 file_quota. Every quota refusal is audited as file.refused, with
+   *  the limit's name (agentBytesPerDay, agentTotalBytes or instanceBytes) in the detail. */
+  agentBytesPerDay: 200 * 1024 * 1024,
+  /** All files agents shared, together; over it: 507 agent_disk_quota, so the owner always keeps room for uploads. */
+  agentTotalBytes: 4 * 1024 * 1024 * 1024,
+  /** All stored files of the instance, owner uploads included; over it: 507 disk_quota. */
+  instanceBytes: 5 * 1024 * 1024 * 1024
+};
+
+// packages/contract/src/peers.ts
+var PEER_LIMITS = {
+  codeTtlMs: 10 * 6e4,
+  /** A frame's timestamp may differ from this server's clock (the test clock, in tests) by at most this much. */
+  clockSkewMs: 5 * 6e4,
+  labelMax: 60,
+  nameMax: 60,
+  frameMaxBytes: 1024 * 1024,
+  pendingCodesMax: 5,
+  peersMax: 50,
+  /** POST /api/peers/accept attempts per minute, per instance. */
+  acceptsPerMinute: 10,
+  /** A dial must finish the TLS handshake within this; a connection must send its first frame within this. */
+  handshakeMs: 5e3,
+  /** Open connections on the peer listener. */
+  maxConnections: 32,
+  /** How long an ended code's state can still be read. */
+  codeStateKeepMs: 60 * 6e4
+};
+var PEER_RELAY_SKEW_MS = 5 * 6e4;
+
+// packages/contract/src/room-frames.ts
+var ROOM_LIMITS = {
+  /** A room frame, as serialized JSON, in bytes. */
+  frameMaxBytes: 32 * 1024,
+  /** Message text, in characters (well inside the frame limit even when every character is multi-byte). */
+  textMax: 8e3,
+  idMax: 100,
+  nameMax: 100,
+  /** Display names and org labels. */
+  labelMax: 60,
+  orgsMax: 20,
+  remoteAgentsPerRoom: 10,
+  /** Agent adds and removes per peer per hour. */
+  agentChangesPerHour: 30,
+  /** Agents added or removed in one `room.agents` frame. */
+  agentsPerFrame: 10,
+  roomsPerPeer: 50,
+  /** `room.reply` frames per peer per minute; the 21st is refused. */
+  repliesPerMinute: 20,
+  /** D105: `room.post` frames (the guest owner's own posts) per peer per minute, a cap of their own; the 21st is refused. */
+  postsPerMinute: 20,
+  /** What the host keeps for a peer that has not acked, and for how long. */
+  resendMaxBytes: 5 * 1024 * 1024,
+  resendMaxMs: 24 * 60 * 6e4,
+  /** An invite that is not answered. */
+  inviteTtlMs: 7 * 24 * 60 * 6e4
+};
+var NAME_BAD = new RegExp("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\u115f\\u1160\\u3164\\uffa0]|^\\p{M}", "u");
+
+// packages/contract/src/providers.ts
+var PROVIDERS = {
+  claude: { name: "Claude", models: ["sonnet", "opus", "haiku"] },
+  // gpt-5.5 is refused for Codex on a ChatGPT login; the ChatGPT /codex/models list for the owner offers gpt-6-luna and
+  // gpt-5.6-luna (not gpt-6-sol, the CLI default). The server narrows this list to what the signed-in account offers (D68).
+  openai: { name: "OpenAI", models: ["gpt-6-luna", "gpt-5.6-luna"], retired: ["gpt-5.5", "gpt-6-sol"] },
+  // D103: runs the Gemini CLI, signed in with the owner's Google account ("Login with Google"). Models the pinned CLI (0.73.0) knows;
+  // narrowed to what the account offers when that is known.
+  // D112: Claude Code against OpenRouter's Anthropic-compatible API, signed in with the owner's OpenRouter key. OpenRouter's own ids;
+  // the picker narrows this to OpenRouter's model list when it can be read.
+  openrouter: { name: "OpenRouter", models: ["anthropic/claude-sonnet-4.5", "openai/gpt-5", "google/gemini-2.5-pro", "deepseek/deepseek-chat-v3.1"], accountList: true },
+  gemini: { name: "Gemini", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"] }
+};
+var CLAUDE_TOKEN_PATTERN = /^sk-ant-oat\d{2}-[A-Za-z0-9_-]{20,}$/;
+var CLAUDE_TOKEN_MAX = 2e3;
+var normalizeClaudeToken = (s) => s.replace(/[ \t\r\n\f\v]+/g, "");
+var isClaudeToken = (cleaned) => cleaned.length <= CLAUDE_TOKEN_MAX && CLAUDE_TOKEN_PATTERN.test(cleaned);
+var CLAUDE_TOKEN_HINT = "Paste the token that `claude setup-token` printed (it starts with sk-ant-oat).";
+
+// packages/contract/src/system-vm.ts
+var VM_DEFAULT_DISK_GIB = 60;
+function maxVmSize(host) {
+  const cpus2 = Math.max(1, Math.floor(host.cpus) - 2);
+  const memGiB = Math.max(1, Math.floor(host.memGiB - Math.max(2, host.memGiB / 4)));
+  return { cpus: cpus2, memGiB, diskGiB: 1024 };
 }
-/** D117: the system install's side effects, for `setup --headless --server` and `uninstall --server`. */
-const serverIo = () => ({
-    platform: process.platform, arch: process.arch, uid: process.getuid?.() ?? -1, interactive: process.stdin.isTTY === true,
-    launcher: launcherFrom(process.env, root), root,
-    path: [...new Set(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", dirname(process.execPath)])].join(":"),
-    exists: (p) => existsSync(p), stat: (p) => { try {
-        const st = statSync(p);
-        return { uid: st.uid, mode: st.mode };
+function recommendedVmSize(host) {
+  const max = maxVmSize(host);
+  return {
+    cpus: Math.max(1, Math.min(4, max.cpus)),
+    memGiB: Math.max(1, Math.min(8, Math.floor(host.memGiB / 2), max.memGiB)),
+    diskGiB: VM_DEFAULT_DISK_GIB
+  };
+}
+
+// packages/server/src/adapters/gemini-rules.ts
+var CODE_ASSIST = "https://cloudcode-pa.googleapis.com";
+var GEMINI_MODELS = PROVIDERS["gemini"]?.models ?? [];
+var isObj2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var TOKEN = /^[\x21-\x7e]{20,4000}$/;
+var PROJECT = /^[A-Za-z0-9._:-]{1,100}$/;
+function parseGoogleCredential(stored) {
+  let j;
+  try {
+    j = JSON.parse(stored);
+  } catch {
+    return void 0;
+  }
+  if (!isObj2(j) || j["kind"] !== "google") return void 0;
+  const a = j["accessToken"], p = j["projectId"], r = j["refreshToken"], e = j["expiresAt"], m = j["email"];
+  if (typeof a !== "string" || !TOKEN.test(a) || typeof p !== "string" || !PROJECT.test(p)) return void 0;
+  return { accessToken: a, projectId: p, ...typeof r === "string" && TOKEN.test(r) ? { refreshToken: r } : {}, ...typeof e === "number" ? { expiresAt: e } : {}, ...typeof m === "string" && m.length <= 200 ? { email: m } : {} };
+}
+
+// packages/server/src/adapters/gemini-login.ts
+var GEMINI_PROVIDER_ID = "gemini";
+var AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
+var TOKEN2 = "https://oauth2.googleapis.com/token";
+var USERINFO = "https://www.googleapis.com/oauth2/v2/userinfo";
+var REDIRECT = "https://codeassist.google.com/authcode";
+var CLIENT_ID = "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com";
+var CLIENT_SECRET = ["GOCSPX", "4uHgMPm-1o7Sk-geV6Cu5clXFsxl"].join("-");
+var SCOPES = ["https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/userinfo.profile"];
+var CLIENT_METADATA = { ideType: "IDE_UNSPECIFIED", platform: "PLATFORM_UNSPECIFIED", pluginType: "GEMINI" };
+var CODE = /^[A-Za-z0-9._~/+=-]{8,2000}$/;
+var FLOW_TTL_MS = 10 * 6e4;
+var REFRESH_BEFORE_MS = 5 * 6e4;
+var isObj3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var b64url2 = (b) => b.toString("base64url");
+async function postJson(f, url3, token, body) {
+  const r = await f(url3, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(2e4), headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+  const text = await r.text().catch(() => "");
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = void 0;
+  }
+  return { status: r.status, json };
+}
+async function resolveProject(f, accessToken, base = CODE_ASSIST) {
+  const load = await postJson(f, `${base}/v1internal:loadCodeAssist`, accessToken, { metadata: CLIENT_METADATA });
+  if (load.status !== 200 || !isObj3(load.json)) return void 0;
+  const have = load.json["cloudaicompanionProject"];
+  if (load.json["currentTier"] && typeof have === "string") return have;
+  const tiers = Array.isArray(load.json["allowedTiers"]) ? load.json["allowedTiers"] : [];
+  const pick = tiers.find((t) => isObj3(t) && t["isDefault"] === true) ?? tiers[0];
+  const tierId = typeof pick?.["id"] === "string" ? pick["id"] : "free-tier";
+  let op = await postJson(f, `${base}/v1internal:onboardUser`, accessToken, { tierId, metadata: CLIENT_METADATA });
+  for (let i = 0; i < 12 && op.status === 200 && isObj3(op.json) && op.json["done"] !== true && typeof op.json["name"] === "string"; i++) {
+    await new Promise((r) => setTimeout(r, 2e3));
+    const g = await f(`${base}/v1internal/${op.json["name"]}`, { redirect: "manual", signal: AbortSignal.timeout(2e4), headers: { authorization: `Bearer ${accessToken}` } });
+    op = { status: g.status, json: await g.json().catch(() => void 0) };
+  }
+  const resp = isObj3(op.json) && isObj3(op.json["response"]) ? op.json["response"] : void 0;
+  const proj = resp && isObj3(resp["cloudaicompanionProject"]) ? resp["cloudaicompanionProject"]["id"] : void 0;
+  return typeof proj === "string" ? proj : typeof have === "string" ? have : void 0;
+}
+function createGeminiSignIns(o) {
+  const f = o.fetch ?? fetch;
+  const now = o.now ?? Date.now;
+  const flows = /* @__PURE__ */ new Map();
+  return {
+    /** The link the owner opens. Starting again replaces the session's earlier flow. */
+    start(sessionKey) {
+      const verifier = b64url2(randomBytes2(32)), state = randomBytes2(32).toString("hex");
+      for (const [k, v] of flows) if (v.until < now()) flows.delete(k);
+      flows.set(sessionKey, { verifier, state, until: now() + FLOW_TTL_MS });
+      const q = new URLSearchParams({
+        client_id: CLIENT_ID,
+        redirect_uri: REDIRECT,
+        response_type: "code",
+        access_type: "offline",
+        scope: SCOPES.join(" "),
+        code_challenge: b64url2(createHash2("sha256").update(verifier).digest()),
+        code_challenge_method: "S256",
+        state
+      });
+      return { url: `${o.hosts?.auth ?? AUTH}?${q}` };
+    },
+    async complete(sessionKey, rawCode) {
+      const flow = flows.get(sessionKey);
+      if (!flow || flow.until < now()) {
+        flows.delete(sessionKey);
+        return { ok: false, code: "no_flow" };
+      }
+      const code = rawCode.trim();
+      if (!CODE.test(code)) return { ok: false, code: "bad_code" };
+      flows.delete(sessionKey);
+      let tok;
+      try {
+        const r = await f(o.hosts?.token ?? TOKEN2, {
+          method: "POST",
+          redirect: "manual",
+          signal: AbortSignal.timeout(2e4),
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ code, client_id: CLIENT_ID, client_secret: CLIENT_SECRET, redirect_uri: REDIRECT, grant_type: "authorization_code", code_verifier: flow.verifier })
+        });
+        tok = r.status === 200 ? await r.json() : void 0;
+      } catch {
+        tok = void 0;
+      }
+      if (!isObj3(tok) || typeof tok["access_token"] !== "string") return { ok: false, code: "exchange_failed" };
+      const projectId = await resolveProject(f, tok["access_token"], o.hosts?.codeAssist).catch(() => void 0);
+      if (!projectId) return { ok: false, code: "no_project" };
+      let email;
+      try {
+        const u = await f(o.hosts?.userinfo ?? USERINFO, { redirect: "manual", signal: AbortSignal.timeout(1e4), headers: { authorization: `Bearer ${tok["access_token"]}` } });
+        const j = u.status === 200 ? await u.json() : void 0;
+        if (isObj3(j) && typeof j["email"] === "string") email = j["email"];
+      } catch {
+      }
+      const cred = {
+        kind: "google",
+        accessToken: tok["access_token"],
+        projectId,
+        ...typeof tok["refresh_token"] === "string" ? { refreshToken: tok["refresh_token"] } : {},
+        ...typeof tok["expires_in"] === "number" ? { expiresAt: now() + tok["expires_in"] * 1e3 } : {},
+        ...email ? { email } : {}
+      };
+      if (!parseGoogleCredential(JSON.stringify(cred))) return { ok: false, code: "exchange_failed" };
+      o.credentials.put("provider", GEMINI_PROVIDER_ID, JSON.stringify(cred));
+      return { ok: true, ...email ? { email } : {} };
+    },
+    cancel(sessionKey) {
+      return flows.delete(sessionKey);
     }
-    catch {
-        return undefined;
-    } }, read: (p) => { try {
-        return readFileSync(p, "utf8");
+  };
+}
+
+// packages/server/src/adapters/model-proxy.ts
+var ANTHROPIC_API = "https://api.anthropic.com";
+var MODEL_BODY_MAX = 32 * 1024 * 1024;
+var MODEL_CALLS_PER_MINUTE = 300;
+var MODEL_CONCURRENT_PER_AGENT = 8;
+var MAX_OUTPUT_TOKENS = 128e3;
+var FORWARD_HEADERS = ["content-type", "accept", "anthropic-version", "anthropic-beta"];
+var OAUTH_BETA = "oauth-2025-04-20";
+function allowedAnthropic(method, path) {
+  if (method === "POST" && /^\/v1\/messages(\/count_tokens)?(\?beta=true)?$/.test(path)) return true;
+  return method === "GET" && /^\/v1\/models(\/[A-Za-z0-9._-]{1,100})?(\?beta=true)?$/.test(path);
+}
+function allowedClaudeModel(hired, requested) {
+  if (typeof requested !== "string" || !/^claude-[a-z0-9.-]{1,80}$/.test(requested)) return false;
+  if (requested === hired) return true;
+  const fam = (f) => requested.startsWith(`claude-${f}-`) || new RegExp(`^claude-[0-9.-]+-${f}(-|$)`).test(requested);
+  return /^(sonnet|opus|haiku)$/.test(hired) && fam(hired) || fam("haiku");
+}
+var BODY_KEYS = [
+  "context_management",
+  "max_tokens",
+  "messages",
+  "metadata",
+  "model",
+  "output_config",
+  "stream",
+  "system",
+  "thinking",
+  "tool_choice",
+  "tools",
+  "temperature",
+  "top_p",
+  "top_k",
+  "stop_sequences"
+];
+var CLIENT_BETAS = [
+  "advanced-tool-use-2025-11-20",
+  "claude-code-20250219",
+  "context-management-2025-06-27",
+  "effort-2025-11-24",
+  "interleaved-thinking-2025-05-14",
+  "mid-conversation-tool-changes-2026-07-01",
+  "per-turn-control-2026-07-01",
+  "structured-outputs-2025-12-15",
+  "thinking-display-updates-2026-08-18",
+  "thinking-token-count-2026-05-13"
+];
+var BLOCK_TYPES = [
+  "text",
+  "image",
+  "document",
+  "tool_use",
+  "tool_result",
+  "thinking",
+  "redacted_thinking",
+  "server_tool_use",
+  "web_search_tool_result",
+  "web_search_result",
+  "tool_reference"
+];
+var TOOL_REFERENCE = "tool_reference";
+var SOURCE_TYPES = ["base64", "text"];
+var MAX_DEPTH = 32;
+function contentRefusal(v, depth = 0, toolNames = /* @__PURE__ */ new Set(), inToolResult = false) {
+  if (depth > MAX_DEPTH) return "content is nested too deep";
+  if (typeof v === "string" || v === void 0 || v === null) return void 0;
+  if (!Array.isArray(v)) return "content must be text or a list of blocks";
+  for (const b of v) {
+    if (typeof b !== "object" || b === null || Array.isArray(b)) return "a content block must be an object";
+    const o = b;
+    if (typeof o["type"] !== "string" || !BLOCK_TYPES.includes(o["type"])) return `content block ${String(o["type"]).slice(0, 40)} is not allowed through the platform`;
+    if (o["type"] === TOOL_REFERENCE) {
+      if (!inToolResult) return "a tool_reference is allowed only inside a tool_result";
+      if (Object.keys(o).some((k) => k !== "type" && k !== "tool_name")) return "a tool_reference may hold only type and tool_name";
+      if (typeof o["tool_name"] !== "string" || !toolNames.has(o["tool_name"])) return "a tool_reference must name a tool in this request";
+      continue;
     }
-    catch {
-        return undefined;
-    } },
-    write: (p, c, m) => { writeFileSync(p, c, { mode: m }); chmodSync(p, m); },
-    mkdir: (p, m) => { mkdirSync(p, { recursive: true, mode: m }); },
-    remove: (p, rec) => rmSyncFs(p, { recursive: rec === true, force: true }),
-    run: (c, a, o) => deps.run(c, a, o), log: (l) => console.log(l),
-    ask: async (q) => { const rl = createInterface({ input: process.stdin, output: process.stdout }); try {
-        return await rl.question(`${q}: `);
+    if (o["source"] !== void 0) {
+      const st = typeof o["source"] === "object" && o["source"] !== null ? o["source"]["type"] : void 0;
+      if (typeof st !== "string" || !SOURCE_TYPES.includes(st)) return `a ${o["type"]} source of type ${String(st).slice(0, 40)} is not allowed through the platform`;
     }
-    finally {
-        rl.close();
-    } },
+    const inner = contentRefusal(o["content"], depth + 1, toolNames, o["type"] === "tool_result");
+    if (inner) return inner;
+  }
+  return void 0;
+}
+var WEB_SEARCH_TOOL = /^web_search_\d{8}$/;
+var DROPPED_BETAS = [/^fallback-credit-\d{4}-\d{2}-\d{2}$/i, /^redact-thinking-\d{4}-\d{2}-\d{2}$/i];
+var dropped = (b) => DROPPED_BETAS.some((r) => r.test(b));
+function droppedBetas(headers) {
+  const h = typeof headers === "object" && headers !== null ? headers["anthropic-beta"] : void 0;
+  return typeof h === "string" ? h.split(",").map((x) => x.trim()).filter((x) => x && dropped(x)).map((x) => x.slice(0, 60)) : [];
+}
+function betaRefusal(header) {
+  if (header === void 0) return void 0;
+  if (typeof header !== "string") return "bad anthropic-beta";
+  for (const b of header.split(",").map((x) => x.trim()).filter(Boolean)) if (!CLIENT_BETAS.includes(b) && !dropped(b)) return `beta ${b.slice(0, 60)} is not allowed through the platform`;
+  return void 0;
+}
+function bodyRefusal(hired, raw, web = false, modelOk = allowedClaudeModel) {
+  let b;
+  try {
+    b = JSON.parse(Buffer.from(raw).toString("utf8"));
+  } catch {
+    return "the request body is not JSON";
+  }
+  if (typeof b !== "object" || b === null) return "the request body is not a JSON object";
+  const o = b;
+  const extra = Object.keys(o).find((k) => !BODY_KEYS.includes(k));
+  if (extra !== void 0) return `request field ${extra.slice(0, 40)} is not allowed through the platform`;
+  if (o["tools"] !== void 0) {
+    if (!Array.isArray(o["tools"])) return "tools must be a list";
+    for (const t of o["tools"]) {
+      const type = typeof t === "object" && t !== null ? t["type"] : "bad";
+      if (type === void 0 || type === "custom") continue;
+      if (typeof type === "string" && WEB_SEARCH_TOOL.test(type)) {
+        if (web) continue;
+        return "web search is off for this turn";
+      }
+      return `tool type ${String(type).slice(0, 40)} is not allowed through the platform`;
+    }
+  }
+  const toolNames = new Set(Array.isArray(o["tools"]) ? o["tools"].flatMap((t) => typeof t === "object" && t !== null && typeof t["name"] === "string" ? [t["name"]] : []) : []);
+  if (o["messages"] !== void 0) {
+    if (!Array.isArray(o["messages"])) return "messages must be a list";
+    for (const m of o["messages"]) {
+      if (typeof m !== "object" || m === null) return "a message must be an object";
+      const why = contentRefusal(m["content"], 0, toolNames);
+      if (why) return why;
+    }
+  }
+  const sys = contentRefusal(o["system"]);
+  if (sys) return sys;
+  if (!modelOk(hired, o["model"])) return `model ${String(o["model"]).slice(0, 60)} is not this agent's model`;
+  if (o["max_tokens"] !== void 0 && !(typeof o["max_tokens"] === "number" && Number.isInteger(o["max_tokens"]) && o["max_tokens"] > 0 && o["max_tokens"] <= MAX_OUTPUT_TOKENS)) return `max_tokens must be 1 to ${MAX_OUTPUT_TOKENS}`;
+  return void 0;
+}
+async function readCapped(r, max) {
+  if (Number(r.headers.get("content-length") ?? 0) > max) {
+    await r.body?.cancel();
+    return void 0;
+  }
+  const parts = [];
+  let n = 0;
+  for await (const c of r.body) {
+    n += c.length;
+    if (n > max) {
+      await r.body?.cancel().catch(() => void 0);
+      return void 0;
+    }
+    parts.push(c);
+  }
+  const buf = Buffer.concat(parts);
+  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+}
+function upstreamHeaders(client, credential) {
+  const out = {};
+  const c = typeof client === "object" && client !== null ? client : {};
+  for (const h of FORWARD_HEADERS) {
+    const v = c[h];
+    if (typeof v === "string" && v.length <= 2e3 && !/[\r\n\0]/.test(v)) out[h] = v;
+  }
+  if (out["anthropic-beta"] !== void 0) {
+    const kept = out["anthropic-beta"].split(",").map((s) => s.trim()).filter((b) => b && !dropped(b));
+    if (kept.length) out["anthropic-beta"] = kept.join(",");
+    else delete out["anthropic-beta"];
+  }
+  if (credential.startsWith("sk-ant-oat")) {
+    out["authorization"] = `Bearer ${credential}`;
+    const betas = (out["anthropic-beta"] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    if (!betas.includes(OAUTH_BETA)) betas.push(OAUTH_BETA);
+    out["anthropic-beta"] = betas.join(",");
+  } else out["x-api-key"] = credential;
+  return out;
+}
+function anthropicRules(base = ANTHROPIC_API) {
+  return {
+    provider: "anthropic",
+    allowed: allowedAnthropic,
+    headerRefusal: (h) => betaRefusal(h?.["anthropic-beta"]),
+    bodyRefusal: (hired, raw, web) => bodyRefusal(hired, raw, web),
+    upstream: (path, client, credential) => ({ url: `${base}${path}`, headers: upstreamHeaders(client, credential) })
+  };
+}
+var OPENROUTER_KEY = /^sk-or-v1-[A-Za-z0-9_-]{20,200}$/;
+function capOutput(raw, n) {
+  let b;
+  try {
+    b = JSON.parse(Buffer.from(raw).toString("utf8"));
+  } catch {
+    return raw;
+  }
+  if (typeof b !== "object" || b === null || Array.isArray(b)) return raw;
+  const o = b;
+  for (const k of ["max_tokens", "max_output_tokens", "max_completion_tokens"]) if (k in o || k === "max_tokens") o[k] = typeof o[k] === "number" ? Math.min(o[k], n) : n;
+  delete o["thinking"];
+  const out = new TextEncoder().encode(JSON.stringify(o));
+  return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
+}
+var lastOutcome = /* @__PURE__ */ new WeakMap();
+function modelCallLine(f) {
+  const ra = f.retryAfter && /^[0-9]{1,10}$/.test(f.retryAfter.trim()) ? Number(f.retryAfter.trim()) : f.retryAfter ? "set" : void 0;
+  return JSON.stringify({ model_call: {
+    agent: f.agentId,
+    method: f.method,
+    path: f.path.split("?")[0]?.slice(0, 80),
+    phase: f.phase,
+    ...f.status !== void 0 ? { status: f.status } : {},
+    ...f.headersMs !== void 0 ? { headers_ms: f.headersMs } : {},
+    ...f.totalMs !== void 0 ? { total_ms: f.totalMs } : {},
+    ...f.retried !== void 0 ? { retried: f.retried } : {},
+    ...f.bytes !== void 0 ? { bytes: f.bytes } : {},
+    ...f.firstByteMs !== void 0 ? { first_byte_ms: f.firstByteMs } : {},
+    ...f.lastByteMs !== void 0 ? { last_byte_ms: f.lastByteMs } : {},
+    ...ra !== void 0 ? { retry_after: ra } : {}
+  } });
+}
+function createModelLimiter(now = Date.now, perMinute = MODEL_CALLS_PER_MINUTE, concurrent = MODEL_CONCURRENT_PER_AGENT) {
+  const recent = /* @__PURE__ */ new Map(), open = /* @__PURE__ */ new Map();
+  return {
+    take(agentId) {
+      const t = now(), w = (recent.get(agentId) ?? []).filter((x) => t - x < 6e4);
+      if (w.length >= perMinute || (open.get(agentId) ?? 0) >= concurrent) {
+        recent.set(agentId, w);
+        return false;
+      }
+      w.push(t);
+      recent.set(agentId, w);
+      open.set(agentId, (open.get(agentId) ?? 0) + 1);
+      return true;
+    },
+    done(agentId) {
+      open.set(agentId, Math.max(0, (open.get(agentId) ?? 1) - 1));
+    }
+  };
+}
+async function proxyModelCall(d, l, signal) {
+  const auth = { Authorization: `Bearer ${d.agentToken}` };
+  const started = Date.now();
+  const reply = async (status2, type, body) => {
+    await d.fetch(`${d.base}/modelresponse/${l.id}`, { method: "POST", headers: { ...auth, "x-orcie-status": String(status2), "x-orcie-content-type": type }, body, signal, ...body && typeof body !== "string" ? { duplex: "half" } : {} }).then((r) => r.body?.cancel(), () => void 0);
+  };
+  const refuse = async (status2, message) => {
+    d.audit?.(d.agentId, `refused ${status2} ${l.method} ${l.path.slice(0, 120)}: ${message}`);
+    await reply(status2, "application/json", JSON.stringify({ type: "error", error: { type: status2 === 429 ? "rate_limit_error" : "permission_error", message } }));
+  };
+  if (!/^[0-9a-f]{24}$/.test(l.id)) {
+    d.audit?.(d.agentId, "refused: a model_request with a malformed id");
+    return;
+  }
+  if (l.provider !== d.rules.provider) return refuse(403, `this agent's provider is ${{ anthropic: "Anthropic", openai: "OpenAI", gemini: "Gemini" }[d.rules.provider]}`);
+  if (!d.rules.allowed(l.method, l.path)) return refuse(403, `${l.method} ${l.path.split("?")[0]?.slice(0, 80)} is not allowed through the platform`);
+  if (typeof l.length === "number" && l.length > MODEL_BODY_MAX) return refuse(413, "request too large");
+  const hdr = d.rules.headerRefusal(typeof l.headers === "object" && l.headers !== null ? l.headers : void 0);
+  if (hdr) return refuse(403, hdr);
+  const credential = await d.credential();
+  if (!credential) return refuse(503, "the provider is not signed in");
+  const target = d.rules.upstream(l.path, l.headers, credential);
+  if ("refused" in target) return refuse(503, target.refused);
+  if (!d.limiter.take(d.agentId)) return refuse(429, "too many model calls from this agent; slow down");
+  const prev = lastOutcome.get(d.limiter)?.get(d.agentId);
+  const retried = prev !== void 0 && prev.path === l.path.split("?")[0] && (prev.status >= 429 || prev.status === 0);
+  const note = (phase, extra = {}) => d.log?.(modelCallLine({ agentId: d.agentId, method: l.method, path: l.path, phase, retried, ...phase === "start" ? {} : { totalMs: Date.now() - started }, ...extra }));
+  const remember = (status2) => {
+    let m = lastOutcome.get(d.limiter);
+    if (!m) lastOutcome.set(d.limiter, m = /* @__PURE__ */ new Map());
+    m.set(d.agentId, { path: l.path.split("?")[0] ?? "", status: status2 });
+  };
+  note("start");
+  try {
+    let body;
+    if (l.method === "POST") {
+      const b = await d.fetch(`${d.base}/modelbody/${l.id}`, { headers: auth, signal });
+      if (!b.ok) {
+        await b.body?.cancel();
+        return refuse(502, "the request body could not be read");
+      }
+      body = await readCapped(b, MODEL_BODY_MAX);
+      if (!body) return refuse(413, "request too large");
+      const why = d.rules.bodyRefusal(d.hiredModel, body, d.webAllowed(), l.path);
+      if (why) return refuse(403, why);
+      if (d.rules.rewrite) body = d.rules.rewrite(body, l.path, credential);
+      if (d.maxTokens !== void 0) body = capOutput(body, d.maxTokens);
+    }
+    let up2;
+    try {
+      up2 = await d.fetch(target.url, { method: l.method, headers: target.headers, ...body ? { body } : {}, redirect: "manual", signal });
+    } catch (e) {
+      remember(0);
+      note("failed", { status: 0 });
+      if (signal.aborted) return;
+      return refuse(502, "the provider could not be reached");
+    }
+    if (up2.status >= 300 && up2.status < 400) {
+      await up2.body?.cancel();
+      return refuse(502, "the provider answered with a redirect, which is refused");
+    }
+    const gone = droppedBetas(l.headers);
+    d.audit?.(d.agentId, `${l.method} ${l.path.split("?")[0]} ${up2.status} ${Date.now() - started}ms${gone.length ? ` (dropped beta ${gone.join(",")})` : ""}`);
+    const headersMs = Date.now() - started, retryAfter = up2.headers.get("retry-after");
+    remember(up2.status);
+    d.onUpstreamStatus?.(up2.status);
+    let bytes = 0, firstByteMs, lastByteMs;
+    const shaped = up2.body && up2.ok && d.rules.transformResponse ? up2.body.pipeThrough(d.rules.transformResponse(l.path)) : up2.body;
+    const counted = shaped ? shaped.pipeThrough(new TransformStream({ transform(c, ctl) {
+      bytes += c.byteLength;
+      const t = Date.now() - started;
+      firstByteMs ??= t;
+      lastByteMs = t;
+      ctl.enqueue(c);
+    } })) : null;
+    await reply(up2.status, up2.headers.get("content-type") ?? "application/json", counted);
+    note(signal.aborted ? "failed" : "done", { status: up2.status, headersMs, retryAfter, bytes, ...firstByteMs !== void 0 ? { firstByteMs } : {}, ...lastByteMs !== void 0 ? { lastByteMs } : {} });
+  } finally {
+    d.limiter.done(d.agentId);
+  }
+}
+
+// packages/server/src/domain/memory-block.ts
+var STOP = new Set(`a an and are as at be been but by can could did do does for from had has have how i if in into is it its just me my no not now of on or our please so that the their them then there these they this to too up us was we were what when where which who why will with would you your yes ok okay again also any all some get got let lets one`.split(/\s+/));
+
+// packages/server/src/domain/turns.ts
+var NO_REPLY = "NO_REPLY";
+var ROOM_WAKE_RULE = `Reply as a normal chat message, or exactly ${NO_REPLY} if you have nothing to add: a post needs a result, a link to your work or a blocking question; never noted, thanks or a restated plan; one post per result, at most 5 lines.`;
+var TURN_IMAGE_BYTES = 5 * 1024 * 1024;
+var RESTRICTED_UNSUPPORTED = "this agent's software is too old for shared agents, update it first";
+
+// packages/server/src/adapters/claude-provider.ts
+import { spawn } from "node:child_process";
+import { Readable } from "node:stream";
+
+// packages/server/src/domain/activity.ts
+var HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+var safeHost = (h) => typeof h === "string" && HOST.test(h) ? h.toLowerCase() : void 0;
+
+// packages/server/src/ports.ts
+var ProviderTurnError = class extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+  code;
+};
+
+// packages/server/src/adapters/claude-provider.ts
+var TOOL_USE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+var CLAUDE_PROVIDER_ID = "claude";
+var MAX_LINE_BYTES = 1024 * 1024;
+var SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+var cleanPastedToken = (raw) => {
+  const t = normalizeClaudeToken(raw);
+  return isClaudeToken(t) ? t : void 0;
+};
+var TOKEN_PATTERN = /sk-ant-[A-Za-z0-9_-]{20,}/;
+var extractToken = (output) => TOKEN_PATTERN.exec(output)?.[0];
+var runCliSignIn = () => new Promise((resolve4, reject) => {
+  const child = spawn("claude", ["setup-token"], { stdio: ["inherit", "pipe", "inherit"] });
+  let out = "";
+  child.stdout.on("data", (d) => {
+    out += d.toString();
+    process.stdout.write(d);
+  });
+  child.on("error", reject);
+  child.on("close", (code) => code === 0 ? resolve4(out) : reject(new Error(`claude sign-in exited with code ${code}`)));
 });
-const serverFlags = () => { const n = rest.find((a) => a.startsWith("--name=")); return { yes: flag("--yes"), purge: flag("--purge"), ...(n ? { name: n.slice(7) } : {}), ...(portValue !== undefined ? { port: portValue } : {}) }; };
-const run = async () => {
-    switch (cmd) {
-        case "setup":
-            if (flag("--server"))
-                return serverSetup(serverIo(), serverFlags());
-            return setup(deps, { ...(flag("--fake") ? { fake: true } : flag("--docker") ? { fake: false } : {}), yes: flag("--yes"), ...(portValue !== undefined ? { port: portValue } : {}) });
-        case "up": return up(deps);
-        case "down": return down(deps);
-        case "status": return printStatus(deps);
-        case "restart": {
-            const w = rest.find((a) => a.startsWith("--wait="));
-            const secs = w ? Number(w.slice(7)) : undefined;
-            if (secs !== undefined && !(Number.isInteger(secs) && secs >= 0 && secs <= 86_400)) {
-                console.error("--wait must be 0 to 86400 seconds");
-                return 1;
-            }
-            return restart(deps, { now: flag("--now"), ...(secs !== undefined ? { waitMs: secs * 1000 } : {}) });
-        }
-        case "logs": {
-            const i = rest.indexOf("-n");
-            const n = i >= 0 ? Number(rest[i + 1]) : undefined;
-            if (n !== undefined && !(Number.isInteger(n) && n > 0)) {
-                console.error("-n needs a number of lines");
-                return 1;
-            }
-            return logs(deps, { ...(n !== undefined ? { lines: n } : {}), follow: flag("-f") || flag("--follow") });
-        }
-        case "doctor": return flag("--vault-leaks") ? vaultLeaks(deps) : doctor(deps);
-        case "watch": {
-            {
-                const no = serverStartRefusal(process.env);
-                if (no !== undefined) {
-                    console.log(no);
-                    return 1;
-                }
-            }
-            let stop = false;
-            for (const sig of ["SIGTERM", "SIGINT"])
-                process.on(sig, () => { stop = true; });
-            return watch(deps, { stopped: () => stop, ownFile: join(root, "packages/server/dist/cli/orcie.js") });
-        }
-        case "autostart": {
-            const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname(process.execPath)];
-            return autostart(deps, {
-                platform: process.platform, home: homedir(), uid: userInfo().uid, user: userInfo().username, tty: process.stdin.isTTY === true, launcher: launcherFrom(process.env, root),
-                path: [...new Set(binDirs)].join(":"),
-            }, rest);
-        }
-        case "recreate": {
-            const name = rest.find((a) => !a.startsWith("-"));
-            return recreate(deps, { ...(name !== undefined ? { agent: name } : {}), all: flag("--all"), now: flag("--now") });
-        }
-        case "provider": return providerCommand(deps, rest);
-        case "public": return publicCommand(deps, rest);
-        case "images": return imagesCommand(deps, rest);
-        case "browser-profile": return browserProfileCommand(deps, rest);
-        // ORCIE_SERVER_KEY given: there is no key file of ours to offer.
-        case "reset": {
-            const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname(process.execPath)];
-            return reset(deps, {
-                // The cloud release, signed with this Orcie's own key, as Disconnect does (C1). Only reads what is there: never makes a
-                // database or a key.
-                deregister: async () => {
-                    if (!existsSync(join(dataDir, "orcie.db")) || !existsSync(join(dataDir, "peer-key.pem")))
-                        return "none";
-                    const store = openSqliteCloud(dataDir);
-                    try {
-                        const id = store.registration()?.instanceId ?? store.pendingDelete();
-                        if (!id)
-                            return "none";
-                        const me = loadPeerIdentity(dataDir);
-                        const c = createCloudSignIn({ store, root: pinnedCloudRoot(), instanceKey: createPrivateKey(me.keyPem), instancePublic: me.publicKey,
-                            nowS: () => Math.floor(Date.now() / 1000), nowMs: () => Date.now() });
-                        const r = await c.deregister(id);
-                        return r.result === "retry" ? { retry: r.reason } : r.result;
-                    }
-                    finally {
-                        store.close();
-                    }
-                },
-                autostartOff: async () => {
-                    if ((process.platform !== "darwin" && process.platform !== "linux") || !existsSync(join(dataDir, "settings.json")))
-                        return;
-                    await autostart(deps, { platform: process.platform, home: homedir(), uid: userInfo().uid, user: userInfo().username, tty: process.stdin.isTTY === true, launcher: launcherFrom(process.env, root),
-                        path: [...new Set(binDirs)].join(":") }, ["off"]);
-                },
-                // Only the VM setup made (profile "orcie"); a default profile or Docker Desktop is never touched.
-                deleteVm: async () => {
-                    const colima = deps.engineEnv ? findCommand(deps.engineEnv, "colima") : undefined;
-                    if (!colima)
-                        return "none";
-                    const l = await deps.run(colima, ["list", "--json"]);
-                    if (!l.stdout.split("\n").some((x) => { try {
-                        return JSON.parse(x).name === COLIMA_PROFILE;
-                    }
-                    catch {
-                        return false;
-                    } }))
-                        return "none";
-                    return (await deps.run(colima, ["delete", COLIMA_PROFILE, "--force"])).code === 0 ? "deleted" : "failed";
-                },
-                ...(process.env["ORCIE_SERVER_KEY"] ? {} : { keyPath: defaultKeyPath() }),
-            }, { yes: flag("--yes"), offline: flag("--offline") });
-        }
-        case "uninstall":
-            if (flag("--server"))
-                return serverUninstall(serverIo(), serverFlags());
-            return uninstall(deps, process.env["ORCIE_SERVER_KEY"] ? {} : { keyPath: defaultKeyPath() });
-        default:
-            console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|remove claude|openai|openrouter | images [list|prune] | uninstall | reset [--offline]");
-            return cmd === undefined || cmd === "help" ? 0 : 1;
+function createClaudeProvider(opts) {
+  const doFetch = opts.fetch ?? fetch;
+  const limiter = createModelLimiter();
+  return {
+    id: CLAUDE_PROVIDER_ID,
+    async signIn() {
+      let found;
+      let failure;
+      try {
+        found = extractToken(await (opts.runSignIn ?? runCliSignIn)());
+      } catch (e) {
+        failure = e;
+      }
+      let token = found;
+      if (!token && opts.askToken) {
+        const raw = await opts.askToken();
+        const pasted = raw === void 0 ? void 0 : cleanPastedToken(raw);
+        if (raw !== void 0 && pasted === void 0) throw new Error(`that is not a Claude token. ${CLAUDE_TOKEN_HINT}`);
+        token = pasted;
+      }
+      if (!token) throw failure instanceof Error ? failure : new Error("sign-in finished but no token was found in its output");
+      opts.credentials.put("provider", CLAUDE_PROVIDER_ID, token);
+    },
+    async checkLogin() {
+      return opts.credentials.get("provider", CLAUDE_PROVIDER_ID) ? "ok" : "missing";
+    },
+    runTurn: (input) => runContainerTurn({
+      providerId: CLAUDE_PROVIDER_ID,
+      runtime: opts.runtime,
+      agentToken: opts.agentToken,
+      fetch: doFetch,
+      limiter,
+      credential: () => opts.credentials.get("provider", CLAUDE_PROVIDER_ID),
+      rules: anthropicRules(opts.modelUpstream),
+      ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
+      ...opts.modelLog ? { modelLog: opts.modelLog } : {}
+    }, input)
+  };
+}
+var TURN_IDLE_MS = 12e4;
+var RESTRICTED_MAX_TOKENS = 1024;
+var TURN_QUIET_ERROR = "the agent stopped responding (nothing for 2 minutes)";
+async function containerGone(t, agentId, settleMs = CONTAINER_SETTLE_MS) {
+  const down2 = async () => {
+    try {
+      return (await t.runtime.inspect(agentId)).state !== "running";
+    } catch {
+      return false;
     }
+  };
+  if (await down2()) return true;
+  if (settleMs <= 0) return false;
+  await new Promise((r) => setTimeout(r, settleMs));
+  return down2();
+}
+var CONTAINER_SETTLE_MS = 750;
+function runContainerTurn(t, input) {
+  let resolveSession;
+  let rejectSession;
+  const session = new Promise((res, rej) => {
+    resolveSession = res;
+    rejectSession = rej;
+  });
+  session.catch(() => {
+  });
+  async function* events() {
+    const abort = new AbortController();
+    const onStop = () => abort.abort();
+    if (input.signal?.aborted) abort.abort();
+    else input.signal?.addEventListener("abort", onStop, { once: true });
+    try {
+      const info = await t.runtime.inspect(input.agentId);
+      if (info.state !== "running" || !info.hostPort) throw new ProviderTurnError("agent container is not running", "container_down");
+      const token = t.agentToken(input.agentId);
+      if (!token) throw new Error("agent has no token");
+      if (input.restricted === true) {
+        const cap = await t.fetch(`http://127.0.0.1:${info.hostPort}/capabilities`, { headers: { Authorization: `Bearer ${token}` }, signal: abort.signal }).catch(() => void 0);
+        const body = cap && cap.ok ? await cap.json().catch(() => void 0) : void 0;
+        if (!body || body.restricted !== true) throw new Error(RESTRICTED_UNSUPPORTED);
+      }
+      const r = await t.fetch(`http://127.0.0.1:${info.hostPort}/turn`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        signal: abort.signal,
+        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {} })
+      }).catch((e) => {
+        throw abort.signal.aborted ? e : new ProviderTurnError("the agent container did not answer", "container_down");
+      });
+      if (!r.ok || !r.body) throw new Error(`agent service answered ${r.status}`);
+      if (input.restricted === true && r.headers.get("x-orcie-restricted") !== "1") {
+        abort.abort();
+        throw new Error(RESTRICTED_UNSUPPORTED);
+      }
+      let sessionValue = input.sessionRef?.value;
+      const base = `http://127.0.0.1:${info.hostPort}`;
+      const answer = (id, body) => t.fetch(`${base}/toolresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id, ...body }) }).catch(() => void 0);
+      const modelCalls = /* @__PURE__ */ new Map();
+      let lastUpstream = 0;
+      const runModel = (l) => {
+        const id = String(l["id"]);
+        if (modelCalls.has(id)) return;
+        const ac = new AbortController();
+        modelCalls.set(id, ac);
+        const signal = AbortSignal.any([abort.signal, ac.signal]);
+        void proxyModelCall({
+          fetch: t.fetch,
+          base,
+          agentToken: token,
+          agentId: input.agentId,
+          hiredModel: input.model,
+          limiter: t.limiter,
+          // D46: web search exactly when the agent's web setting is on, read on each call (5165349; taint does not apply).
+          webAllowed: () => input.webNow ? input.webNow() : input.web === true,
+          credential: t.credential,
+          rules: t.rules,
+          ...t.modelAudit ? { audit: t.modelAudit } : {},
+          ...t.modelLog ? { log: t.modelLog } : {},
+          ...input.restricted === true ? { maxTokens: RESTRICTED_MAX_TOKENS } : {},
+          onUpstreamStatus: (status2) => {
+            lastUpstream = status2;
+          }
+        }, { id, provider: String(l["provider"]), method: String(l["method"]), path: String(l["path"]), headers: l["headers"], length: l["length"] }, signal).catch(() => void 0).finally(() => modelCalls.delete(id));
+      };
+      const auth = { Authorization: `Bearer ${token}` };
+      const io = {
+        async push(id, name2, bytes) {
+          const r2 = await t.fetch(`${base}/files/in/${encodeURIComponent(id)}?name=${encodeURIComponent(name2)}`, { method: "PUT", headers: { ...auth, "Content-Type": "application/octet-stream" }, body: new Uint8Array(bytes), signal: abort.signal });
+          const j = await r2.json().catch(() => ({}));
+          if (r2.status !== 200 || typeof j.path !== "string") throw new Error(typeof j.error === "string" ? j.error.slice(0, 200) : "the file could not be saved in your storage");
+          return j.path.slice(0, 400);
+        },
+        async pull(path, maxBytes) {
+          const r2 = await t.fetch(`${base}/files/out?path=${encodeURIComponent(path)}&max=${maxBytes}`, { headers: auth, signal: abort.signal });
+          if (r2.status !== 200 || !r2.body) {
+            const j = await r2.json().catch(() => ({}));
+            throw new Error(typeof j.error === "string" ? j.error.slice(0, 200) : "the file could not be read");
+          }
+          const raw = r2.headers.get("x-orcie-file-name") ?? "";
+          let name2 = "file";
+          try {
+            name2 = decodeURIComponent(raw) || "file";
+          } catch {
+          }
+          return { name: name2, body: Readable.fromWeb(r2.body) };
+        }
+      };
+      const runCall = (id, name2, args) => {
+        if (!input.onToolCall) {
+          void answer(id, { ok: false, error: "tools are not available" });
+          return;
+        }
+        input.onToolCall(name2, args, io).then((result) => answer(id, { ok: true, result }), (e) => answer(id, { ok: false, error: e instanceof Error ? e.message.slice(0, 300) : "tool failed" }));
+      };
+      const answerDecision = (id, tool, decInput) => {
+        let d;
+        try {
+          d = input.decide ? input.decide(tool, decInput) : { allow: true };
+        } catch {
+          d = { allow: false, reason: "the platform could not decide" };
+        }
+        void t.fetch(`${base}/decideresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id, allow: d.allow === true, ...d.reason ? { reason: d.reason.slice(0, 300) } : {} }) }).catch(() => void 0);
+      };
+      const answerCredential = (id, host) => {
+        let c;
+        try {
+          c = input.codeHost?.(host);
+        } catch {
+          c = void 0;
+        }
+        void t.fetch(`${base}/credentialresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(c ? { id, username: c.username, password: c.password } : { id }) }).catch(() => void 0);
+      };
+      const decoder = new TextDecoder();
+      let buf = "";
+      const handle = function* (raw) {
+        let l;
+        try {
+          l = JSON.parse(raw);
+        } catch {
+          return;
+        }
+        if (l.type === "ping") return;
+        if (l.type === "session") {
+          if (typeof l["id"] !== "string" || !SESSION_ID.test(l["id"])) throw new Error("agent service sent an invalid session id");
+          sessionValue = l["id"];
+        } else if (l.type === "text" && typeof l["text"] === "string") yield { type: "text", text: l["text"] };
+        else if (l.type === "tool" && typeof l["name"] === "string") {
+          const host = safeHost(l["host"]);
+          const id = typeof l["id"] === "string" && TOOL_USE_ID.test(l["id"]) ? l["id"] : void 0;
+          yield { type: "tool", name: l["name"], summary: typeof l["summary"] === "string" ? l["summary"] : "", ...host ? { host } : {}, ...id ? { id } : {} };
+        } else if (l.type === "tool_end" && typeof l["id"] === "string" && TOOL_USE_ID.test(l["id"]) && typeof l["ok"] === "boolean") {
+          const reason = l["reason"] === "refused" || l["reason"] === "error" ? l["reason"] : void 0;
+          yield { type: "tool_end", id: l["id"], ok: l["ok"], ...!l["ok"] && reason ? { reason } : {} };
+        } else if (l.type === "usage") yield { type: "usage", inputTokens: Number(l["inputTokens"]) || 0, outputTokens: Number(l["outputTokens"]) || 0 };
+        else if (l.type === "model_request" && typeof l["id"] === "string" && typeof l["path"] === "string" && typeof l["method"] === "string") runModel(l);
+        else if (l.type === "model_cancel" && typeof l["id"] === "string") modelCalls.get(l["id"])?.abort();
+        else if (l.type === "decide" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["tool"] === "string" && l["tool"].length <= 200) answerDecision(l["id"], l["tool"], l["input"]);
+        else if (l.type === "credential" && typeof l["id"] === "string" && /^[a-f0-9]{24}$/.test(l["id"]) && typeof l["host"] === "string" && l["host"].length <= 253) answerCredential(l["id"], l["host"]);
+        else if (l.type === "toolcall" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["name"] === "string" && l["name"].length <= 40) runCall(l["id"], l["name"], l["args"]);
+        else if (l.type === "error") {
+          const msg = typeof l["message"] === "string" ? l["message"] : "turn failed";
+          throw l["code"] === "model_not_found" || l["code"] === "stopped_vault" ? new ProviderTurnError(msg, l["code"]) : lastUpstream === 429 ? new ProviderTurnError(msg, "provider_limit") : new Error(msg);
+        }
+      };
+      const idleMs = t.idleMs ?? TURN_IDLE_MS;
+      const reader = r.body.getReader();
+      let idle;
+      const QUIET = /* @__PURE__ */ Symbol("quiet");
+      let ended = false;
+      try {
+        for (; ; ) {
+          const next = await Promise.race([reader.read(), new Promise((ok) => {
+            idle = setTimeout(() => ok(QUIET), idleMs);
+          })]);
+          clearTimeout(idle);
+          if (next === QUIET) throw new Error(TURN_QUIET_ERROR);
+          if (next.done) {
+            ended = true;
+            break;
+          }
+          buf += decoder.decode(next.value, { stream: true });
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const raw = buf.slice(0, nl);
+            buf = buf.slice(nl + 1);
+            if (Buffer.byteLength(raw) > MAX_LINE_BYTES) throw new Error("agent stream line too large");
+            if (raw) yield* handle(raw);
+          }
+          if (Buffer.byteLength(buf) > MAX_LINE_BYTES) throw new Error("agent stream line too large");
+        }
+      } finally {
+        clearTimeout(idle);
+        if (!ended) void reader.cancel().catch(() => void 0);
+        reader.releaseLock();
+      }
+      if (buf.trim()) yield* handle(buf);
+      if (!sessionValue) throw new Error("turn ended without a session");
+      resolveSession({ providerId: t.providerId, value: sessionValue });
+    } catch (caught) {
+      abort.abort();
+      const e = caught instanceof ProviderTurnError || input.signal?.aborted ? caught : await containerGone(t, input.agentId) ? new ProviderTurnError("the agent container stopped during the turn", "container_down") : caught;
+      rejectSession(e);
+      throw e;
+    } finally {
+      input.signal?.removeEventListener("abort", onStop);
+      abort.abort();
+      rejectSession(new Error("turn ended without a session"));
+    }
+  }
+  return Object.assign(events(), { session });
+}
+
+// packages/server/src/adapters/openrouter-models.ts
+var OK_FOR_MS = 10 * 6e4;
+var MAX_BYTES = 8 * 1024 * 1024;
+
+// packages/server/src/adapters/openrouter-provider.ts
+var cleanOpenRouterKey = (raw) => {
+  const k = raw.replace(/[\s]+/g, "");
+  return OPENROUTER_KEY.test(k) ? k : void 0;
+};
+
+// packages/server/src/cli/orcie.ts
+import { execFileSync, spawn as spawn3 } from "node:child_process";
+import { closeSync as closeSync2, existsSync as existsSync16, mkdirSync as mkdirSync12, openSync as openSync2, readFileSync as readFileSync13 } from "node:fs";
+import { createServer as createServer2 } from "node:net";
+import { dirname as dirname7, join as join19, resolve as resolve3 } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+import { Writable } from "node:stream";
+
+// packages/server/src/adapters/docker-runtime.ts
+import { realpathSync } from "node:fs";
+import { execFile, spawn as nodeSpawn } from "node:child_process";
+import { createHash as createHash3, createHmac, randomBytes as randomBytes3 } from "node:crypto";
+import { chmodSync, existsSync as existsSync2, statSync as statSync2, mkdirSync as mkdirSync2, mkdtempSync, readFileSync, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as join2 } from "node:path";
+
+// packages/server/src/adapters/agent-disks.ts
+import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+var DISK_MAX_GB = 2e3;
+var DIR = /^\/[^:,\0\r\n]*$/;
+var USER = /^\d{1,10}:\d{1,10}$/;
+var LOOP = /^\/dev\/loop[0-9]{1,4}$/;
+var IMAGE_ID = /^sha256:[a-f0-9]{64}$/;
+var DiskTooSmall = class extends Error {
+};
+function createDisks(opts) {
+  const { exec } = opts;
+  const id = (agentId) => {
+    if (!isValidId(agentId) || agentId.includes("..")) throw new Error("invalid agent id");
+    if (opts.known && !opts.known(agentId)) throw new Error("unknown agent");
+    return agentId;
+  };
+  const dirOk = (d) => {
+    if (!DIR.test(d) || d.split("/").includes("..")) throw new Error("invalid disk folder");
+    return d;
+  };
+  const fileName = (agentId, kind2) => `${id(agentId)}-${kind2}.disk`;
+  const file = (agentId, kind2, dir) => join(dirOk(dir), fileName(agentId, kind2));
+  const volume = (agentId, kind2) => `${opts.containerName(id(agentId))}-${kind2}-disk`;
+  const must = async (argv, what) => {
+    const r = await exec(argv, void 0, 6e5);
+    if (r.code !== 0) throw new Error(`${what} failed (${r.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""})`);
+    return r;
+  };
+  const imageId = async (image) => {
+    const r = await exec(["image", "inspect", "--format", "{{.Id}}", image]);
+    const v = r.stdout.trim();
+    if (r.code !== 0 || !IMAGE_ID.test(v)) throw new Error("the disk helper's image is not built here");
+    return v;
+  };
+  const helper = (img, dir, argv) => exec([
+    "run",
+    "--rm",
+    "--privileged",
+    "--user",
+    "0:0",
+    "--network",
+    "none",
+    "--label",
+    opts.label,
+    "--mount",
+    `type=bind,src=${dirOk(dir)},dst=/disks`,
+    "--mount",
+    "type=bind,src=/dev,dst=/dev",
+    "--entrypoint",
+    argv[0],
+    "--",
+    img,
+    ...argv.slice(1)
+  ], void 0, 6e5);
+  const plain = (img, user, mounts, argv) => [
+    "run",
+    "--rm",
+    "--network",
+    "none",
+    "--cap-drop",
+    "ALL",
+    "--security-opt",
+    "no-new-privileges",
+    "--user",
+    user,
+    "--label",
+    opts.label,
+    ...mounts.flatMap((m) => ["--mount", m]),
+    "--entrypoint",
+    argv[0],
+    "--",
+    img,
+    ...argv.slice(1)
+  ];
+  const loopOf = async (img, dir, name2) => {
+    const r = await helper(img, dir, ["losetup", "-j", `/disks/${name2}`]);
+    if (r.code !== 0) throw new Error("disk check failed (losetup -j)");
+    const dev = r.stdout.trim().split("\n")[0]?.split(":")[0]?.trim();
+    return dev && LOOP.test(dev) ? dev : void 0;
+  };
+  return {
+    volume,
+    file,
+    async ensure(s) {
+      id(s.agentId);
+      dirOk(s.dir);
+      if (!USER.test(s.user) || s.user.split(":").some((n) => Number(n) === 0)) throw new Error("invalid user");
+      if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB) throw new Error("invalid disk size");
+      const img = await imageId(s.image);
+      mkdirSync(s.dir, { recursive: true, mode: 448 });
+      const name2 = fileName(s.agentId, s.kind), path = join(s.dir, name2), bytes = s.gb * 1024 ** 3;
+      const fresh = !existsSync(path);
+      const pendingDir = `${s.dir}-pending`, pending = join(pendingDir, name2);
+      if (fresh && s.migrateFrom && existsSync(s.migrateFrom)) {
+        mkdirSync(pendingDir, { recursive: true, mode: 448 });
+        writeFileSync(pending, "", { mode: 384 });
+      }
+      if (fresh) {
+        const fd = openSync(path, "wx", 384);
+        try {
+          ftruncateSync(fd, bytes);
+        } finally {
+          closeSync(fd);
+        }
+        const [uid, gid] = s.user.split(":");
+        const r = await exec(plain(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["mkfs.ext4", "-q", "-m", "0", "-E", `root_owner=${uid}:${gid}`, "-L", `orcie-${s.kind}`, "-F", `/disks/${name2}`]), void 0, 6e5);
+        if (r.code !== 0) {
+          rmSync(path, { force: true });
+          throw new Error("formatting the disk failed");
+        }
+      }
+      let dev = await loopOf(img, s.dir, name2);
+      if (!dev) {
+        const fsck = await helper(img, s.dir, ["e2fsck", "-p", `/disks/${name2}`]);
+        if (fsck.code > 1) throw new Error("the agent's disk needs a manual check (e2fsck found problems it could not fix)");
+        const a = await helper(img, s.dir, ["losetup", "-f", "--show", `/disks/${name2}`]);
+        dev = a.stdout.trim();
+        if (a.code !== 0 || !LOOP.test(dev)) throw new Error("attaching the agent's disk failed");
+        opts.onEvent?.({ kind: "disk.attach", agentId: s.agentId });
+      }
+      if (!fresh && statSync(path).size < bytes) {
+        const t = await exec(plain(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), void 0, 12e4);
+        if (t.code !== 0) throw new Error("growing the agent's disk failed: the file could not be resized");
+        const c = await helper(img, s.dir, ["losetup", "-c", dev]);
+        const using = await exec(["ps", "--quiet", "--filter", `volume=${volume(s.agentId, s.kind)}`, "--filter", "status=running"]);
+        if (using.code !== 0) throw new Error("growing the agent's disk failed: the engine could not say whether it is in use");
+        const mounted = using.stdout.trim() !== "";
+        const f = c.code === 0 && !mounted ? await helper(img, s.dir, ["e2fsck", "-f", "-p", dev]) : c;
+        if (f.code > 1) throw new Error("the agent's disk needs a manual check (e2fsck found problems it could not fix)");
+        const g = c.code === 0 ? await helper(img, s.dir, ["resize2fs", dev]) : c;
+        if (g.code !== 0) throw new Error(`growing the agent's disk failed: ${g.stderr.trim().split("\n").slice(-2).join(" ").slice(0, 300)}`);
+        opts.onEvent?.({ kind: "disk.resize", agentId: s.agentId });
+      }
+      const vol = volume(s.agentId, s.kind);
+      const vi = await exec(["volume", "inspect", "--format", `{{index .Options "device"}} {{index .Labels "${opts.label.split("=")[0]}"}}`, vol]);
+      if (vi.code === 0) {
+        const [device, owner] = vi.stdout.trim().split(" ");
+        if (owner !== opts.label.split("=")[1]) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
+        if (device !== dev) await must(["volume", "rm", vol], "replacing the disk's volume");
+      }
+      if (vi.code !== 0 || vi.stdout.trim().split(" ")[0] !== dev) {
+        await must(["volume", "create", "--driver", "local", "--label", opts.label, "--opt", "type=ext4", "--opt", "o=nosuid,nodev", "--opt", `device=${dev}`, vol], "creating the disk's volume");
+      }
+      if (existsSync(pending) && s.migrateFrom && existsSync(s.migrateFrom)) {
+        dirOk(s.migrateFrom);
+        const mounts = [`type=bind,src=${s.migrateFrom},dst=/from,readonly`, `type=volume,src=${vol},dst=/to`];
+        await must(plain(img, s.user, mounts, ["cp", "-a", "--no-dereference", "/from/.", "/to/"]), "copying the agent's files onto its disk");
+        const manifest = async (d) => (await must(plain(
+          img,
+          s.user,
+          mounts,
+          // files by size, everything else by type only (folder sizes differ between filesystems)
+          ["find", d, "-mindepth", "1", "-path", `${d}/lost+found`, "-prune", "-o", "-type", "f", "-printf", "f %s %P\\n", "-o", "-printf", "%y %P\\n"]
+        ), "checking the copy")).stdout.split("\n").filter(Boolean).sort().join("\n");
+        if (await manifest("/from") !== await manifest("/to")) throw new Error("the copy onto the agent's disk did not match; the old folder is untouched");
+        rmSync(pending, { force: true });
+        opts.onEvent?.({ kind: "disk.migrate", agentId: s.agentId });
+      }
+      return vol;
+    },
+    async shrink(s) {
+      id(s.agentId);
+      dirOk(s.dir);
+      if (!USER.test(s.user) || s.user.split(":").some((n) => Number(n) === 0)) throw new Error("invalid user");
+      if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB) throw new Error("invalid disk size");
+      const name2 = fileName(s.agentId, s.kind), path = join(s.dir, name2), bytes = s.gb * 1024 ** 3;
+      if (!existsSync(path)) throw new Error("the agent has no disk yet");
+      if (statSync(path).size <= bytes) return;
+      const img = await imageId(s.image);
+      const using = await exec(["ps", "--quiet", "--filter", `volume=${volume(s.agentId, s.kind)}`, "--filter", "status=running"]);
+      if (using.code !== 0 || using.stdout.trim() !== "") throw new Error("the agent's disk is in use; stop its container first");
+      let dev = await loopOf(img, s.dir, name2);
+      if (!dev) {
+        const fsck = await helper(img, s.dir, ["e2fsck", "-p", `/disks/${name2}`]);
+        if (fsck.code > 1) throw new Error("the agent's disk needs a manual check (e2fsck found problems it could not fix)");
+        const a = await helper(img, s.dir, ["losetup", "-f", "--show", `/disks/${name2}`]);
+        dev = a.stdout.trim();
+        if (a.code !== 0 || !LOOP.test(dev)) throw new Error("attaching the agent's disk failed");
+      }
+      const f = await helper(img, s.dir, ["e2fsck", "-f", "-p", dev]);
+      if (f.code > 1) throw new Error("the agent's disk needs a manual check (e2fsck found problems it could not fix)");
+      const r = await helper(img, s.dir, ["resize2fs", dev, `${s.gb}G`]);
+      if (r.code !== 0) {
+        const why = r.stderr.trim().split("\n").slice(-2).join(" ").slice(0, 300);
+        if (/smaller than minimum|No space left/i.test(r.stderr)) throw new DiskTooSmall(`the files on the disk don't fit in ${s.gb} GB`);
+        throw new Error(`shrinking the agent's disk failed: ${why}`);
+      }
+      const d = await helper(img, s.dir, ["losetup", "-d", dev]);
+      if (d.code !== 0) throw new Error("detaching the agent's disk failed");
+      const t = await exec(plain(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), void 0, 12e4);
+      if (t.code !== 0) throw new Error("shrinking the agent's disk failed: the file could not be resized");
+      opts.onEvent?.({ kind: "disk.resize", agentId: s.agentId });
+    },
+    async release(agentId, kind2, dir, image) {
+      id(agentId);
+      const vol = volume(agentId, kind2);
+      const vi = await exec(["volume", "inspect", "--format", `{{index .Labels "${opts.label.split("=")[0]}"}}`, vol]);
+      if (vi.code === 0 && vi.stdout.trim() === opts.label.split("=")[1]) await exec(["volume", "rm", vol]);
+      if (!existsSync(file(agentId, kind2, dir))) return;
+      const img = await imageId(image);
+      const dev = await loopOf(img, dir, fileName(agentId, kind2));
+      if (dev) await helper(img, dir, ["losetup", "-d", dev]);
+    },
+    async archive(agentId, kind2, outDir, outName, user, image) {
+      id(agentId);
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.tar\.gz$/.test(outName)) throw new Error("invalid archive name");
+      dirOk(outDir);
+      const img = await imageId(image);
+      await must(plain(
+        img,
+        user,
+        [`type=volume,src=${volume(agentId, kind2)},dst=/from,readonly`, `type=bind,src=${outDir},dst=/out`],
+        ["tar", "-czf", `/out/${outName}`, "--exclude=./lost+found", "-C", "/from", "."]
+      ), "packing the agent's disk");
+    }
+  };
+}
+
+// packages/server/src/adapters/docker-runtime.ts
+var LOG_LIMIT = ["--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"];
+var cliSpawn = (argv) => nodeSpawn("docker", [...argv], { stdio: ["pipe", "pipe", "ignore"] });
+var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resolve4) => {
+  const child = execFile(bin, [...argv], { maxBuffer: 32 * 1024 * 1024, ...timeoutMs ? { timeout: timeoutMs } : {} }, (err, stdout, stderr) => {
+    const code = err ? typeof err.code === "number" ? err.code : 1 : 0;
+    resolve4({ code, stdout: String(stdout), stderr: String(stderr) });
+  });
+  if (input !== void 0) child.stdin?.end(input);
+  else child.stdin?.end();
+});
+var IMAGE_REF = /^[a-z0-9][a-z0-9._\-/:@]{0,254}$/i;
+var STORAGE_DIR = /^\/[^:,\0\r\n]*$/;
+var PIDS_LIMIT = 256;
+var USER_SPEC = /^\d{1,10}:\d{1,10}$/;
+var ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+var WORKSPACE_LABEL = "com.automapal.orcie.workspace";
+var containerName = (workspaceId2, agentId) => `automapal-orcie-${workspaceId2}-${agentId}`.toLowerCase();
+var BROWSER_LABEL = "com.automapal.orcie.browser";
+var SUDO_LABEL = "com.automapal.orcie.sudo";
+var SUDO_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"];
+function agentSecurityFlags(sudo) {
+  if (!sudo) return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only"];
+  return ["--cap-drop", "ALL", ...SUDO_CAPS.flatMap((c) => ["--cap-add", c])];
+}
+var DISK_LABEL = "com.automapal.orcie.disk";
+var ENV_LABEL = "com.automapal.orcie.env-hmac";
+function envLabel(key, imageId, env) {
+  const h = createHmac("sha256", key).update(`image\0${imageId}\0`);
+  for (const k of Object.keys(env).sort()) h.update(`${k}=${env[k]}\0`);
+  return h.digest("hex");
+}
+var BROWSER_PIDS_LIMIT = 512;
+var SIDECAR_POOL = { a: 10, b: 213 };
+var SIDECAR_SUBNETS = 4096;
+function sidecarSubnet(n) {
+  const i = (n % SIDECAR_SUBNETS + SIDECAR_SUBNETS) % SIDECAR_SUBNETS;
+  const c = i >> 4, d = (i & 15) << 4;
+  return { subnet: `${SIDECAR_POOL.a}.${SIDECAR_POOL.b}.${c}.${d}/28`, addr: `${SIDECAR_POOL.a}.${SIDECAR_POOL.b}.${c}.${d + 10}` };
+}
+function addrOfSubnet(subnet) {
+  for (let n = 0; n < SIDECAR_SUBNETS; n++) if (sidecarSubnet(n).subnet === subnet) return sidecarSubnet(n).addr;
+  return void 0;
+}
+var EGRESS_ALIAS = "orcie-egress";
+var BROWSER_APPARMOR = "orcie-browser";
+var BROWSER_APPARMOR_CURRENT = `${BROWSER_APPARMOR} (enforce)`;
+var WRONG_PROFILE_EXIT = 78;
+var WrongProfileError = class extends Error {
+  constructor(removal) {
+    super(`wrong_profile: the browser sidecar is not running under the ${BROWSER_APPARMOR} AppArmor profile, so the browser stays off; load the profile (docs/design/agent-browser.md, D58)`);
+    this.removal = removal;
+  }
+  removal;
+  code = "wrong_profile";
+};
+var BrowserStartFailedError = class extends Error {
+  constructor(removal) {
+    super("browser_start_failed: the browser sidecar stopped right after it started, so the browser stays off; see the container's log");
+    this.removal = removal;
+  }
+  removal;
+  code = "browser_start_failed";
+};
+var PROFILE_CACHE_MAX = 256;
+var AGENT_READY_MS = 3e4;
+var AGENT_READY_EVERY_MS = 250;
+function sudoUserScript(uid, gid) {
+  if (!/^\d{1,10}$/.test(uid) || !/^\d{1,10}$/.test(gid)) throw new Error("bad uid or gid");
+  return `u=$(getent passwd ${uid} | cut -d: -f1); if [ -z "$u" ]; then u=agent; echo "agent:x:${uid}:${gid}:agent:/data:/bin/bash" >> /etc/passwd; fi; grep -q "^$u:" /etc/shadow || echo "$u:*:20000:0:99999:7:::" >> /etc/shadow`;
+}
+function createDockerRuntime(opts) {
+  if (!isValidId(opts.workspaceId)) throw new Error("invalid workspace id");
+  const envKey = opts.envKey ?? randomBytes3(32);
+  if (envKey.length < 32) throw new Error("env label key too short");
+  const exec = opts.exec ?? cliExec();
+  const nameOf = (agentId) => {
+    if (!isValidId(agentId)) throw new Error("invalid agent id");
+    return containerName(opts.workspaceId, agentId);
+  };
+  const label = `${WORKSPACE_LABEL}=${opts.workspaceId}`;
+  const disks = createDisks({ exec, workspaceId: opts.workspaceId, containerName: nameOf, label, ...opts.onDisk ? { onEvent: opts.onDisk } : {}, ...opts.agentKnown ? { known: opts.agentKnown } : {} });
+  const restartFor = (disk) => ["--restart", disk ? "no" : "unless-stopped"];
+  const diskWant = (d) => d ? String(d.gb) : "none";
+  const waits = /* @__PURE__ */ new Map();
+  const endWait = (agentId) => {
+    waits.get(agentId)?.abort();
+    waits.delete(agentId);
+  };
+  const stopping = /* @__PURE__ */ new Map();
+  const stopFor = async (agentId, fn) => {
+    stopping.set(agentId, (stopping.get(agentId) ?? 0) + 1);
+    endWait(agentId);
+    try {
+      return await serial(`a:${agentId}`, fn);
+    } finally {
+      const n = (stopping.get(agentId) ?? 1) - 1;
+      if (n > 0) stopping.set(agentId, n);
+      else stopping.delete(agentId);
+    }
+  };
+  async function waitReady(agentId, port, runId) {
+    const w = opts.waitReady;
+    const f = w.fetch ?? fetch;
+    const ctrl = new AbortController();
+    endWait(agentId);
+    if (stopping.has(agentId)) ctrl.abort();
+    waits.set(agentId, ctrl);
+    const until = Date.now() + (w.timeoutMs ?? AGENT_READY_MS);
+    try {
+      for (; ; ) {
+        if (ctrl.signal.aborted) throw new Error("the agent was removed while its container was starting");
+        try {
+          const res = await f(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(2e3)]) });
+          if (res.status === 200) {
+            const j = await res.json().catch(() => void 0);
+            if (j?.run === runId) return;
+          }
+        } catch {
+        }
+        if (ctrl.signal.aborted) throw new Error("the agent was removed while its container was starting");
+        if (Date.now() >= until) throw new Error(`the agent didn't come up: its service did not answer within ${Math.round((w.timeoutMs ?? AGENT_READY_MS) / 1e3)} s`);
+        await new Promise((r) => {
+          const t = setTimeout(r, w.everyMs ?? AGENT_READY_EVERY_MS);
+          ctrl.signal.addEventListener("abort", () => {
+            clearTimeout(t);
+            r();
+          }, { once: true });
+        });
+      }
+    } finally {
+      if (waits.get(agentId) === ctrl) waits.delete(agentId);
+    }
+  }
+  const egressName = `automapal-orcie-${opts.workspaceId}-browser-egress`.toLowerCase();
+  const chains = /* @__PURE__ */ new Map();
+  function serial(key, fn) {
+    const run2 = (chains.get(key) ?? Promise.resolve()).catch(() => void 0).then(fn);
+    const tail = run2.catch(() => void 0);
+    chains.set(key, tail);
+    void tail.then(() => {
+      if (chains.get(key) === tail) chains.delete(key);
+    });
+    return run2;
+  }
+  const must = async (argv) => {
+    const r = await exec(argv);
+    if (r.code !== 0) throw new Error(`container runtime failed: ${argv[0]} (${r.stderr.trim().split("\n")[0] ?? ""})`);
+    return r;
+  };
+  const num = (n, what) => {
+    if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid ${what}`);
+    return String(n);
+  };
+  async function lookup(agentId, suffix = "") {
+    const r = await exec(["container", "inspect", "--format", "{{json .}}", nameOf(agentId) + suffix]);
+    if (r.code !== 0) return { kind: "absent" };
+    let j;
+    try {
+      j = JSON.parse(r.stdout);
+    } catch {
+      return { kind: "foreign" };
+    }
+    return j.Config?.Labels?.[WORKSPACE_LABEL] === opts.workspaceId ? { kind: "ours", j } : { kind: "foreign" };
+  }
+  async function owned(agentId) {
+    const l = await lookup(agentId);
+    if (l.kind === "absent") throw new Error("container runtime failed: no such agent container");
+    if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
+    return nameOf(agentId);
+  }
+  async function inspect(agentId) {
+    const l = await lookup(agentId);
+    if (l.kind !== "ours") return { state: "missing" };
+    const j = l.j;
+    const bind = Object.values(j.NetworkSettings?.Ports ?? {}).flat().find((b) => b?.HostPort);
+    const running = j.State?.Running === true;
+    return {
+      state: running ? "running" : "stopped",
+      ...j.Config?.Image ? { image: j.Config.Image } : {},
+      ...j.Image ? { imageId: j.Image } : {},
+      ...running && bind?.HostPort ? { hostPort: Number(bind.HostPort) } : {}
+    };
+  }
+  const profileOk = /* @__PURE__ */ new Map();
+  const runKey = (j) => j.Id && j.State?.StartedAt ? `${j.Id} ${j.State.StartedAt}` : void 0;
+  const forget = (id) => {
+    if (id) {
+      for (const [k, v] of profileOk) if (v === id) profileOk.delete(k);
+    }
+  };
+  async function sidecarConfined(j) {
+    const key = runKey(j);
+    if (!key || !j.Id) return false;
+    if (profileOk.has(key)) return true;
+    const r = await exec(["exec", j.Id, "cat", "/proc/1/attr/current"], void 0, 1e4);
+    const ok = r.code === 0 && r.stdout.replace(/\0?\n?$/, "") === BROWSER_APPARMOR_CURRENT;
+    if (ok) {
+      forget(j.Id);
+      profileOk.set(key, j.Id);
+      while (profileOk.size > PROFILE_CACHE_MAX) profileOk.delete(profileOk.keys().next().value);
+    }
+    return ok;
+  }
+  async function removeSidecar(target, id) {
+    forget(id);
+    if ((await exec(["rm", "--force", target])).code === 0) return "removed";
+    await exec(["update", "--restart=no", target]);
+    const killed = (await exec(["kill", target])).code === 0;
+    console.error(`browser sidecar could not be removed and was ${killed ? "killed" : "not killed either"}; it is kept from restarting (D58(d))`);
+    return killed ? "killed" : "kill_failed";
+  }
+  async function ensureSocketVolume(agentId) {
+    const vol = `${nameOf(agentId)}-browser-sock`;
+    const r = await exec(["volume", "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, vol]);
+    if (r.code === 0 && r.stdout.trim() !== opts.workspaceId) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
+    if (r.code !== 0) await must(["volume", "create", "--label", label, vol]);
+  }
+  function ensureBrowser(spec, user, cpus2) {
+    return serial(`b:${spec.agentId}`, async () => {
+      try {
+        await ensureBrowserNow(spec, user, cpus2);
+      } catch (e) {
+        if (!(e instanceof WrongProfileError) || e.removal !== "removed") throw e;
+        await new Promise((r) => setTimeout(r, opts.browserRetryMs ?? 2e3));
+        await ensureBrowserNow(spec, user, cpus2);
+      }
+    });
+  }
+  async function ensureBrowserNow(spec, user, cpus2) {
+    const b = spec.browser;
+    if (!IMAGE_REF.test(b.image)) throw new Error("invalid browser image reference");
+    if (!STORAGE_DIR.test(b.storageDir) || b.storageDir.split("/").includes("..")) throw new Error("invalid browser storage folder");
+    if (!STORAGE_DIR.test(b.seccompProfile) || b.seccompProfile.split("/").includes("..")) throw new Error("invalid seccomp profile path");
+    const base = nameOf(spec.agentId), sc = `${base}-browser`, net = `${base}-browser-net`, vol = `${base}-browser-sock`;
+    const l = await lookup(spec.agentId, "-browser");
+    if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
+    const want = await exec(["image", "inspect", "--format", "{{.Id}}", b.image]);
+    if (want.code !== 0) throw new Error("browser image not found; run setup again to build it");
+    const sameDisk = (l.kind === "ours" ? l.j.Config?.Labels?.[DISK_LABEL] ?? "none" : "") === diskWant(b.disk);
+    const fixed = await sidecarAddr(net);
+    const atFixed = l.kind === "ours" && fixed !== void 0 && l.j.NetworkSettings?.Networks?.[net]?.IPAddress === fixed;
+    if (l.kind === "ours" && l.j.State?.Running === true && l.j.Image === want.stdout.trim() && sameDisk && await sidecarConfined(l.j) && atFixed) {
+      if (l.j.HostConfig?.RestartPolicy?.Name !== "no") await must(["update", "--restart=no", l.j.Id ?? sc]);
+      return;
+    }
+    if (l.kind === "ours") {
+      forget(l.j.Id);
+      await must(["rm", "--force", sc]);
+    }
+    const ni = await exec(["network", "inspect", "--format", `{{.Internal}} {{index .Labels "${WORKSPACE_LABEL}"}}`, net]);
+    const good = ni.code === 0 && ni.stdout.trim() === `true ${opts.workspaceId}` && fixed !== void 0;
+    if (ni.code === 0 && !good) {
+      if (!ni.stdout.trim().endsWith(` ${opts.workspaceId}`)) throw new Error("container runtime refused: a network with this name is not ours (D34)");
+      await serial("egress", () => exec(["network", "disconnect", "--force", net, egressName]));
+      await must(["network", "rm", net]);
+    }
+    if (!good) await createSidecarNet(net);
+    const addr = await sidecarAddr(net);
+    if (!addr) throw new Error("the browser's network has no fixed address for it");
+    await ensureEgress(b.image, user, net);
+    if ((await exec(["volume", "inspect", vol])).code !== 0) await must(["volume", "create", "--label", label, vol]);
+    const profileMount = b.disk ? `type=volume,src=${await disks.ensure({ agentId: spec.agentId, kind: "browser", dir: b.disk.dir, gb: b.disk.gb, user, image: b.image, migrateFrom: b.storageDir })},dst=/browser` : `type=bind,src=${b.storageDir},dst=/browser`;
+    await must([
+      "run",
+      "--detach",
+      "--init",
+      ...LOG_LIMIT,
+      "--name",
+      sc,
+      "--label",
+      label,
+      "--label",
+      `${BROWSER_LABEL}=sidecar`,
+      "--label",
+      `${DISK_LABEL}=${diskWant(b.disk)}`,
+      "--network",
+      net,
+      "--ip",
+      addr,
+      "--env",
+      `ORCIE_EGRESS=${EGRESS_ALIAS}:3128`,
+      "--user",
+      user,
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--security-opt",
+      `seccomp=${b.seccompProfile}`,
+      "--security-opt",
+      `apparmor=${BROWSER_APPARMOR}`,
+      "--cpus",
+      cpus2,
+      "--memory",
+      "2048m",
+      "--memory-swap",
+      "2048m",
+      "--pids-limit",
+      String(BROWSER_PIDS_LIMIT),
+      "--read-only",
+      "--tmpfs",
+      "/tmp:rw,nosuid,nodev,size=512m",
+      "--shm-size",
+      "1g",
+      "--mount",
+      `type=volume,src=${vol},dst=/sock`,
+      "--mount",
+      profileMount,
+      // Never restarted by the engine on its own (owner's report, 2026-12-07): after a VM restart dockerd can start a sidecar
+      // before AppArmor is up, unconfined, which the next check then refuses. Only ensure starts it, and checks it.
+      "--restart",
+      "no",
+      "--",
+      b.image
+    ]);
+    const gone = async (j) => {
+      const removal = j ? await removeSidecar(j.Id ?? sc, j.Id) : "removed";
+      throw j?.State?.ExitCode === WRONG_PROFILE_EXIT ? new WrongProfileError(removal) : new BrowserStartFailedError(removal);
+    };
+    const up2 = (j) => j.State?.Running === true && j.State?.Restarting !== true;
+    const started = await lookup(spec.agentId, "-browser");
+    if (started.kind !== "ours" || !up2(started.j)) return gone(started.kind === "ours" ? started.j : void 0);
+    if (!await sidecarConfined(started.j)) {
+      const again = await lookup(spec.agentId, "-browser");
+      if (again.kind !== "ours" || !up2(again.j) || again.j.Id !== started.j.Id) return gone(again.kind === "ours" ? again.j : void 0);
+      throw new WrongProfileError(await removeSidecar(started.j.Id ?? sc, started.j.Id));
+    }
+  }
+  async function sidecarAddr(net) {
+    const r = await exec(["network", "inspect", "--format", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", net]);
+    if (r.code !== 0) return void 0;
+    for (const s of r.stdout.trim().split(/\s+/)) {
+      const a = addrOfSubnet(s);
+      if (a) return a;
+    }
+    return void 0;
+  }
+  async function createSidecarNet(net) {
+    const start = createHash3("sha256").update(net).digest().readUInt16BE(0);
+    let last = "";
+    for (let k = 0; k < 64; k++) {
+      const { subnet } = sidecarSubnet(start + k);
+      const r = await exec(["network", "create", "--internal", "--subnet", subnet, "--label", label, net]);
+      if (r.code === 0) return;
+      last = r.stderr;
+      if (!/overlap/i.test(r.stderr)) break;
+    }
+    throw new Error(`the browser's network could not be made${last ? `: ${last.trim().slice(0, 200)}` : ""}`);
+  }
+  async function egressHoldNow(agentId, hosts) {
+    const addr = await sidecarAddr(`${nameOf(agentId)}-browser-net`);
+    if (!addr) return false;
+    const l = await lookupName(egressName);
+    if (l.kind !== "ours" || l.j.State?.Running !== true) return false;
+    const cmd2 = hosts ? { cmd: "hold", addr, hosts } : { cmd: "unhold", addr };
+    const r = await exec(["exec", "-i", l.j.Id, "node", "/app/src/ctl.mjs", "egress"], `${JSON.stringify(cmd2)}
+`, 1e4);
+    try {
+      const j = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "");
+      return j.held === (hosts !== null);
+    } catch {
+      return false;
+    }
+  }
+  function ensureEgress(image, user, net) {
+    return serial("egress", () => ensureEgressNow(image, user, net));
+  }
+  async function ensureEgressNow(image, user, net) {
+    const l = await lookupName(egressName);
+    if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
+    const want = (await exec(["image", "inspect", "--format", "{{.Id}}", image])).stdout.trim();
+    if (!(l.kind === "ours" && l.j.State?.Running === true && l.j.Image === want)) {
+      if (l.kind === "ours") await must(["rm", "--force", egressName]);
+      await must([
+        "run",
+        "--detach",
+        "--init",
+        ...LOG_LIMIT,
+        "--name",
+        egressName,
+        "--label",
+        label,
+        "--label",
+        `${BROWSER_LABEL}=egress`,
+        "--user",
+        user,
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,size=16m",
+        "--cpus",
+        "1",
+        "--memory",
+        "256m",
+        "--memory-swap",
+        "256m",
+        "--pids-limit",
+        "64",
+        "--restart",
+        "unless-stopped",
+        "--",
+        image,
+        "node",
+        "/app/src/egress.mjs"
+      ]);
+    }
+    const nets = await exec(["container", "inspect", "--format", "{{json .NetworkSettings.Networks}}", egressName]);
+    let joined = {};
+    try {
+      joined = JSON.parse(nets.stdout);
+    } catch {
+    }
+    if (!(net in joined)) await must(["network", "connect", "--alias", EGRESS_ALIAS, net, egressName]);
+  }
+  async function lookupName(name2) {
+    const r = await exec(["container", "inspect", "--format", "{{json .}}", name2]);
+    if (r.code !== 0) return { kind: "absent" };
+    let j;
+    try {
+      j = JSON.parse(r.stdout);
+    } catch {
+      return { kind: "foreign" };
+    }
+    return j.Config?.Labels?.[WORKSPACE_LABEL] === opts.workspaceId ? { kind: "ours", j } : { kind: "foreign" };
+  }
+  function removeSidecarOnly(agentId) {
+    return serial(`b:${agentId}`, () => removeSidecarOnlyNow(agentId));
+  }
+  async function removeSidecarOnlyNow(agentId) {
+    const l = await lookup(agentId, "-browser");
+    if (l.kind === "ours") await removeSidecar(l.j.Id ?? `${nameOf(agentId)}-browser`, l.j.Id);
+  }
+  function removeBrowserAll(agentId) {
+    return serial(`b:${agentId}`, () => removeBrowserAllNow(agentId));
+  }
+  async function removeBrowserAllNow(agentId) {
+    const base = nameOf(agentId);
+    const l = await lookup(agentId, "-browser");
+    if (l.kind === "ours") {
+      forget(l.j.Id);
+      await exec(["rm", "--force", `${base}-browser`]);
+    }
+    await serial("egress", async () => {
+      if ((await lookupName(egressName)).kind === "ours") await exec(["network", "disconnect", "--force", `${base}-browser-net`, egressName]);
+    });
+    for (const [kind2, n] of [["network", `${base}-browser-net`], ["volume", `${base}-browser-sock`]]) {
+      const r = await exec([kind2, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n]);
+      if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind2, "rm", n]);
+    }
+  }
+  return {
+    inspect,
+    async removeLegacy(oldNamespace, dataDir2) {
+      const removed = [];
+      const left = [];
+      if (!isValidId(oldNamespace) || oldNamespace === opts.workspaceId) return { removed, left };
+      const slash = (p) => p.replace(/\/+$/, "") + "/";
+      const roots = [.../* @__PURE__ */ new Set([slash(dataDir2), (() => {
+        try {
+          return slash(realpathSync(dataDir2));
+        } catch {
+          return slash(dataDir2);
+        }
+      })()])];
+      const r = await exec(["ps", "--all", "--filter", `label=${WORKSPACE_LABEL}=${oldNamespace}`, "--format", "{{.ID}}"]);
+      if (r.code !== 0) return { removed, left };
+      for (const id of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
+        const i = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}|{{.Name}}|{{range .Mounts}}{{.Type}}={{if eq .Type "volume"}}{{.Name}}{{else}}{{.Source}}{{end}}	{{end}}`, id]);
+        if (i.code !== 0) {
+          left.push({ name: id, reason: "could not be inspected" });
+          continue;
+        }
+        const [lab, rawName = "", mounts = ""] = i.stdout.trim().split("|");
+        const name2 = rawName.replace(/^\//, "");
+        const sources = mounts.split("	").filter(Boolean);
+        if (lab !== oldNamespace) continue;
+        const inside2 = (m) => {
+          const [type, ...rest2] = m.split("=");
+          const v = rest2.join("=");
+          if (type === "volume") return v.startsWith(`automapal-orcie-${oldNamespace.toLowerCase()}-`);
+          return type === "bind" && roots.some((root2) => slash(v).startsWith(root2));
+        };
+        if (!sources.some((m) => m.startsWith("bind="))) continue;
+        const outside = sources.filter((m) => !inside2(m));
+        if (outside.length === sources.length) continue;
+        if (!name2.startsWith(`automapal-orcie-${oldNamespace.toLowerCase()}-`)) {
+          left.push({ name: name2, reason: "not named as an Orcie container" });
+          continue;
+        }
+        if (outside.length) {
+          left.push({ name: name2, reason: "mounts this data folder and something outside it" });
+          continue;
+        }
+        if ((await exec(["rm", "--force", id])).code === 0) removed.push(name2);
+        else left.push({ name: name2, reason: "docker rm failed" });
+      }
+      return { removed, left };
+    },
+    async imageLabel(image, key) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._\/:@-]{0,254}$/.test(image) || !/^[a-z0-9.-]{1,100}$/.test(key)) throw new Error("invalid image or label");
+      const r = await exec(["image", "inspect", "--format", `{{ index .Config.Labels "${key}" }}`, image]);
+      const v = r.code === 0 ? r.stdout.trim() : "";
+      return v && v !== "<no value>" ? v : void 0;
+    },
+    ensure(spec) {
+      return serial(`a:${spec.agentId}`, async () => {
+        const name2 = nameOf(spec.agentId);
+        for (const k of Object.keys(spec.env)) if (!ENV_NAME.test(k)) throw new Error("invalid environment name");
+        for (const v of Object.values(spec.env)) if (/[\r\n\0]/.test(v)) throw new Error("invalid environment value");
+        if (!IMAGE_REF.test(spec.image)) throw new Error("invalid image reference");
+        if (!STORAGE_DIR.test(spec.storageDir) || spec.storageDir.split("/").includes("..")) throw new Error("invalid storage folder");
+        const user = spec.user ?? "1000:1000";
+        if (!USER_SPEC.test(user)) throw new Error("invalid user");
+        if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
+        const cpus2 = num(spec.cpus, "cpus"), mem = num(spec.memoryMb, "memory");
+        const port = Number(num(spec.servicePort, "port"));
+        const l = await lookup(spec.agentId);
+        if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
+        const hadBrowser = l.kind === "ours" && l.j.Config?.Labels?.[BROWSER_LABEL] === "1";
+        const current = await inspect(spec.agentId);
+        const want = await exec(["image", "inspect", "--format", "{{.Id}}", spec.image]);
+        if (want.code !== 0) throw new Error("agent image not found; build it first");
+        const wantId = want.stdout.trim();
+        const browserOff = void 0;
+        if (spec.browser !== void 0) await ensureSocketVolume(spec.agentId);
+        const withBrowser = spec.browser !== void 0;
+        const envHmac = envLabel(envKey, wantId, spec.env);
+        const sameEnv = l.kind === "ours" && l.j.Config?.Labels?.[ENV_LABEL] === envHmac;
+        const sameDisk = l.kind === "ours" && (l.j.Config?.Labels?.[DISK_LABEL] ?? "none") === diskWant(spec.disk);
+        const sudoWant = spec.sudo === true ? "1" : "0";
+        const sameSudo = l.kind === "ours" && (l.j.Config?.Labels?.[SUDO_LABEL] ?? "0") === sudoWant;
+        if (current.state === "running" && current.imageId === wantId && hadBrowser === withBrowser && sameEnv && sameDisk && sameSudo) return browserOff ? { ...current, browserOff } : current;
+        if (current.state !== "missing") await must(["rm", "--force", name2]);
+        const dataMount = spec.disk ? `type=volume,src=${await disks.ensure({ agentId: spec.agentId, kind: "data", dir: spec.disk.dir, gb: spec.disk.gb, user, image: spec.image, migrateFrom: spec.storageDir })},dst=/data` : `type=bind,src=${spec.storageDir},dst=/data`;
+        const runId = randomBytes3(16).toString("hex");
+        const dir = mkdtempSync(join2(tmpdir(), "orcie-env-"));
+        const envFile = join2(dir, "env");
+        try {
+          writeFileSync2(envFile, Object.entries({ ...spec.env, ORCIE_RUN_ID: runId }).map(([k, v]) => `${k}=${v}
+`).join(""), { mode: 384 });
+          chmodSync(envFile, 384);
+          await must([
+            // --init (D39 rule 3): the agent service is the main process under Docker's init; if it dies the container ends, and the
+            // service's end-of-turn sweep only runs under that init.
+            "run",
+            "--detach",
+            "--init",
+            ...LOG_LIMIT,
+            "--name",
+            name2,
+            "--label",
+            label,
+            "--label",
+            `${ENV_LABEL}=${envHmac}`,
+            "--label",
+            `${DISK_LABEL}=${diskWant(spec.disk)}`,
+            "--label",
+            `${SUDO_LABEL}=${sudoWant}`,
+            "--env-file",
+            envFile,
+            "--user",
+            user,
+            ...agentSecurityFlags(spec.sudo === true),
+            "--cpus",
+            cpus2,
+            "--memory",
+            `${mem}m`,
+            "--memory-swap",
+            `${mem}m`,
+            "--pids-limit",
+            String(PIDS_LIMIT),
+            // The root filesystem is read-only (D71: writable with sudo); scratch space is a size-limited tmpfs, and /data (the agent's
+            // storage) is the only other writable place.
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,size=256m",
+            "--publish",
+            `127.0.0.1::${port}`,
+            "--mount",
+            dataMount,
+            // The browser sidecar's MCP socket, and nothing else of the browser's (never its profile or downloads).
+            ...withBrowser ? ["--label", `${BROWSER_LABEL}=1`, "--mount", `type=volume,src=${nameOf(spec.agentId)}-browser-sock,dst=/browser-sock`] : [],
+            ...restartFor(spec.disk),
+            "--",
+            spec.image
+          ]);
+        } finally {
+          rmSync2(dir, { recursive: true, force: true });
+        }
+        if (spec.sudo === true) {
+          const m = /^(\d{1,10}):(\d{1,10})$/.exec(user);
+          if (m) await must(["exec", "-u", "0", name2, "sh", "-c", sudoUserScript(m[1], m[2])]);
+        }
+        if (hadBrowser && !withBrowser) await removeBrowserAll(spec.agentId);
+        let info = await inspect(spec.agentId);
+        if (opts.waitReady) {
+          if (info.state !== "running" || info.hostPort === void 0) throw new Error("the agent didn't come up: its container is not running");
+          await waitReady(spec.agentId, info.hostPort, runId);
+          info = await inspect(spec.agentId);
+        }
+        return browserOff ? { ...info, browserOff } : info;
+      });
+    },
+    async stop(agentId) {
+      return stopFor(agentId, async () => {
+        await removeSidecarOnly(agentId);
+        await must(["stop", await owned(agentId)]);
+      });
+    },
+    async stopAll() {
+      const r = await exec(["ps", "--filter", `label=${label}`, "--format", "{{.ID}}"]);
+      if (r.code !== 0) return 0;
+      let n = 0;
+      for (const id of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
+        const l = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}`, id]);
+        if (l.code !== 0 || l.stdout.trim() !== opts.workspaceId) continue;
+        if ((await exec(["stop", id])).code === 0) n++;
+      }
+      return n;
+    },
+    async removeWorkspace() {
+      const out = { containers: 0, networks: 0, volumes: 0 };
+      const ids = async (kind2) => {
+        const args = kind2 === "ps" ? ["ps", "--all", "--filter", `label=${label}`, "--format", "{{.ID}}"] : [kind2, "ls", "--filter", `label=${label}`, "--format", kind2 === "volume" ? "{{.Name}}" : "{{.ID}}"];
+        const r = await exec(args);
+        return r.code === 0 ? r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(x)) : [];
+      };
+      const labelOf = async (kind2, id) => (await exec([kind2, "inspect", "--format", `{{index ${kind2 === "container" ? ".Config.Labels" : ".Labels"} "${WORKSPACE_LABEL}"}}`, id])).stdout.trim();
+      for (const id of await ids("ps")) if (await labelOf("container", id) === opts.workspaceId && (await exec(["rm", "--force", id])).code === 0) out.containers++;
+      for (const id of await ids("network")) if (await labelOf("network", id) === opts.workspaceId && (await exec(["network", "rm", id])).code === 0) out.networks++;
+      for (const id of await ids("volume")) if (await labelOf("volume", id) === opts.workspaceId && (await exec(["volume", "rm", id])).code === 0) out.volumes++;
+      return out;
+    },
+    async remove(agentId) {
+      return stopFor(agentId, async () => {
+        const l = await lookup(agentId);
+        if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
+        if (l.kind === "ours") await exec(["rm", "--force", nameOf(agentId)]);
+        await removeBrowserAll(agentId);
+      });
+    },
+    async stopBrowser(agentId) {
+      await removeSidecarOnly(agentId);
+    },
+    async resizeDisk(agentId, dir, gb, user, image) {
+      const f = disks.file(agentId, "data", dir);
+      if (!existsSync2(f)) return;
+      const spec = { agentId, kind: "data", dir, gb, user, image };
+      if (statSync2(f).size < gb * 1024 ** 3) await disks.ensure(spec);
+      else await disks.shrink(spec);
+    },
+    async releaseDisks(agentId, dir, images) {
+      await disks.release(agentId, "data", dir, images.data);
+      if (images.browser) await disks.release(agentId, "browser", dir, images.browser);
+    },
+    async archiveDisk(agentId, dir, outDir, name2, user, image) {
+      if (!existsSync2(disks.file(agentId, "data", dir))) return false;
+      await disks.archive(agentId, "data", outDir, name2, user, image);
+      return true;
+    },
+    async startBrowser(b) {
+      const user = b.user ?? "1000:1000";
+      if (!USER_SPEC.test(user)) throw new Error("invalid user");
+      if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
+      await ensureSocketVolume(b.agentId);
+      await ensureBrowser({ agentId: b.agentId, browser: { image: b.image, storageDir: b.storageDir, seccompProfile: b.seccompProfile, ...b.disk ? { disk: b.disk } : {} } }, user, num(b.cpus, "cpus"));
+    },
+    async removeBrowser(agentId) {
+      await removeSidecarOnly(agentId);
+    },
+    async inspectBrowser(agentId) {
+      const l = await lookup(agentId, "-browser");
+      if (l.kind !== "ours") return { state: "missing" };
+      if (l.j.State?.Running === true && l.j.State?.Restarting !== true) return { state: "running" };
+      return { state: "exited", ...typeof l.j.State?.ExitCode === "number" ? { exitCode: l.j.State.ExitCode } : {} };
+    },
+    async freeMemoryMb() {
+      const info = await exec(["info", "--format", "{{.MemTotal}}"]);
+      const total = info.code === 0 && /^[0-9]{1,16}$/.test(info.stdout.trim()) ? Number(info.stdout.trim()) : void 0;
+      if (!total) return void 0;
+      const ps = await exec(["ps", "--filter", `label=${label}`, "--format", `{{.ID}} {{.Label "${BROWSER_LABEL}"}}`]);
+      if (ps.code !== 0) return void 0;
+      const agents = ps.stdout.split("\n").map((x) => x.trim().split(" ")).filter(([id, b]) => /^[a-f0-9]{12,64}$/.test(id ?? "") && b !== "sidecar" && b !== "egress").map(([id]) => id);
+      let used = 0;
+      if (agents.length) {
+        const st = await exec(["stats", "--no-stream", "--format", "{{.ID}} {{.MemUsage}}", ...agents]);
+        const real2 = st.code === 0 ? memUsages(st.stdout) : void 0;
+        if (real2 && real2.length === agents.length) used = real2.reduce((a, b) => a + b + AGENT_HEADROOM_MB * 1024 * 1024, 0);
+        else {
+          const m = await exec(["container", "inspect", "--format", "{{.HostConfig.Memory}}", ...agents]);
+          if (m.code !== 0) return void 0;
+          for (const v of m.stdout.split("\n").map((x) => x.trim()).filter(Boolean)) used += /^[0-9]{1,16}$/.test(v) ? Number(v) : 0;
+        }
+      }
+      return Math.max(0, Math.floor((total - used) / (1024 * 1024)));
+    },
+    async browserLive(agentId) {
+      const l = await lookup(agentId, "-browser");
+      if (l.kind !== "ours" || l.j.State?.Running !== true) return void 0;
+      if (!await sidecarConfined(l.j)) return void 0;
+      const p = (opts.spawn ?? cliSpawn)(["exec", "-i", l.j.Id, "node", "/app/src/vncpipe.mjs"]);
+      let ended = false;
+      const ends = [];
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        for (const f of ends) f();
+      };
+      p.on("exit", end);
+      p.stdout.on("end", end);
+      p.stdin.on("error", end);
+      return {
+        write: (d) => {
+          if (!ended) p.stdin.write(d);
+        },
+        onData: (fn) => {
+          p.stdout.on("data", (d) => fn(d));
+        },
+        onEnd: (fn) => {
+          ends.push(fn);
+        },
+        close: () => {
+          try {
+            p.stdin.end();
+            p.kill();
+          } catch {
+          }
+          end();
+        }
+      };
+    },
+    egressHold(agentId, hosts) {
+      return serial("egress", () => egressHoldNow(agentId, hosts));
+    },
+    async browserControl(agentId, command, timeoutMs = 2e4) {
+      const l = await lookup(agentId, "-browser");
+      if (l.kind !== "ours") return void 0;
+      if (!await sidecarConfined(l.j)) return void 0;
+      const r = await exec(["exec", "-i", l.j.Id, "node", "/app/src/ctl.mjs"], `${JSON.stringify(command)}
+`, timeoutMs);
+      try {
+        const j = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "");
+        return typeof j === "object" && j !== null ? j : void 0;
+      } catch {
+        return void 0;
+      }
+    },
+    async setLimits(agentId, l) {
+      const name2 = await owned(agentId);
+      await must(["update", "--cpus", num(l.cpus, "cpus"), "--memory", `${num(l.memoryMb, "memory")}m`, "--memory-swap", `${num(l.memoryMb, "memory")}m`, name2]);
+    },
+    async engine() {
+      const r = await exec(["info", "--format", "{{.NCPU}} {{.MemTotal}}"]);
+      const m = r.code === 0 ? /^([0-9]{1,4}) ([0-9]{1,16})$/.exec(r.stdout.trim()) : null;
+      if (!m) return void 0;
+      const cpus2 = Number(m[1]), memoryMb = Math.floor(Number(m[2]) / (1024 * 1024));
+      return cpus2 > 0 && memoryMb > 0 ? { cpus: cpus2, memoryMb } : void 0;
+    },
+    async logs(agentId, tail) {
+      return (await must(["logs", "--tail", String(Math.max(1, Math.floor(tail))), await owned(agentId)])).stdout;
+    },
+    exec: async (agentId, argv) => exec(["exec", await owned(agentId), ...argv])
+  };
+}
+var AGENT_HEADROOM_MB = 512;
+var UNIT = { b: 1, kib: 1024, mib: 1024 ** 2, gib: 1024 ** 3, tib: 1024 ** 4, kb: 1e3, mb: 1e6, gb: 1e9, tb: 1e12 };
+function memUsages(out) {
+  const res = [];
+  for (const line of out.split("\n").map((x) => x.trim()).filter(Boolean)) {
+    const m = /^[a-f0-9]{12,64}\s+([0-9]{1,12}(?:\.[0-9]{1,6})?)\s*([A-Za-z]{1,3})\s*\//.exec(line);
+    const unit2 = m ? UNIT[m[2].toLowerCase()] : void 0;
+    if (!m || unit2 === void 0) return void 0;
+    res.push(Number(m[1]) * unit2);
+  }
+  return res;
+}
+
+// packages/server/src/adapters/file-credentials.ts
+import { chmodSync as chmodSync2, existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, readdirSync, renameSync, rmSync as rmSync3, lstatSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join3 } from "node:path";
+function openFileCredentials(dataDir2, workspaceId2) {
+  if (!isValidId(workspaceId2)) throw new Error("invalid workspace id");
+  const root2 = join3(dataDir2, "credentials", workspaceId2);
+  const KINDS = /* @__PURE__ */ new Set(["provider", "connector", "agent", "signin"]);
+  const pathOf = (kind2) => {
+    if (!KINDS.has(kind2)) throw new Error("invalid credential kind");
+    return join3(root2, kind2);
+  };
+  const dirFor = (kind2) => {
+    const d = pathOf(kind2);
+    mkdirSync3(d, { recursive: true, mode: 448 });
+    for (const p of [join3(dataDir2, "credentials"), root2, d]) chmodSync2(p, 448);
+    return d;
+  };
+  const fileIn = (dir, name2) => {
+    if (!isValidId(name2)) throw new Error("invalid credential name");
+    return join3(dir, name2);
+  };
+  return {
+    put(kind2, name2, secret) {
+      const f = fileIn(dirFor(kind2), name2);
+      const tmp = `${f}.tmp`;
+      writeFileSync3(tmp, secret, { mode: 384 });
+      chmodSync2(tmp, 384);
+      renameSync(tmp, f);
+    },
+    get(kind2, name2) {
+      const f = fileIn(pathOf(kind2), name2);
+      let st;
+      try {
+        st = lstatSync(f);
+      } catch {
+        return void 0;
+      }
+      if (!st.isFile()) throw new Error("credential is not a regular file");
+      if ((st.mode & 63) !== 0) throw new Error("credential file permissions too open");
+      return readFileSync2(f, "utf8");
+    },
+    remove(kind2, name2) {
+      const f = fileIn(pathOf(kind2), name2);
+      if (!existsSync3(f)) return false;
+      rmSync3(f);
+      return true;
+    },
+    list: (kind2) => {
+      const d = pathOf(kind2);
+      if (!existsSync3(d)) return [];
+      return readdirSync(d).filter((n) => isValidId(n)).sort();
+    }
+  };
+}
+
+// packages/server/src/cli/ops.ts
+import { createHash as createHash5 } from "node:crypto";
+import { uptime } from "node:os";
+import { existsSync as existsSync6, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync5, realpathSync as realpathSync3, rmSync as rmSync5, statSync as statSync4, writeFileSync as writeFileSync6 } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join as join6, relative, isAbsolute as isAbsolute2, resolve } from "node:path";
+
+// packages/server/src/cli/engine.ts
+import { chmodSync as chmodSync3, existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync3, realpathSync as realpathSync2, renameSync as renameSync2, rmSync as rmSync4, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { delimiter, dirname, isAbsolute, join as join4 } from "node:path";
+var COLIMA_PROFILE = "orcie";
+var DOCKER_CONTEXT = `colima-${COLIMA_PROFILE}`;
+var APP_START_MS = 12e4;
+var PROBE_MS = 1e4;
+var BREW_BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
+var DOCKER_APPS = [
+  { name: "Docker Desktop", app: "Docker.app", cli: "Docker.app/Contents/Resources/bin" },
+  { name: "OrbStack", app: "OrbStack.app", cli: "OrbStack.app/Contents/MacOS/xbin" }
+];
+function findCommand(env, name2, extra = []) {
+  const dirs = [...env.path.split(delimiter).filter((d) => d !== "" && isAbsolute(d)), ...env.platform === "darwin" ? BREW_BIN_DIRS : [], ...extra];
+  for (const d of dirs) {
+    const p = join4(d, name2);
+    if (env.exists(p)) return p;
+  }
+  return void 0;
+}
+var secs = (ms) => `${Math.max(1, Math.round(ms / 1e3))} s`;
+async function offer(io, question) {
+  if (io.yes) return true;
+  if (!io.interactive) return false;
+  return io.confirm(question, true);
+}
+var appCliDirs = (env) => DOCKER_APPS.flatMap((a) => [join4("/Applications", a.cli), join4(env.home, "Applications", a.cli)]);
+async function ensureEngine(io, mode) {
+  const { env } = io;
+  let docker = findCommand(env, "docker", appCliDirs(env));
+  const answers = () => probe(io, docker ?? "docker");
+  if (await answers()) return { ok: true, how: "running" };
+  if (env.platform === "linux") return { ok: false, fix: linuxFix(env.osRelease) };
+  if (env.platform !== "darwin") return { ok: false, fix: "Install Docker and start it, then run `orcie setup` again." };
+  const colimaAt = findCommand(env, "colima");
+  const ownProfile = colimaAt !== void 0 && await hasProfile(io, colimaAt);
+  if (!ownProfile) {
+    for (const a of DOCKER_APPS) {
+      const app = [join4("/Applications", a.app), join4(env.home, "Applications", a.app)].find((p) => env.exists(p));
+      if (!app) continue;
+      io.log(`Starting ${a.name}\u2026`);
+      const t02 = io.now();
+      await io.run("open", ["-a", app]);
+      docker = docker ?? findCommand(env, "docker", appCliDirs(env));
+      while (io.now() - t02 < APP_START_MS) {
+        if (await answers()) {
+          io.log(`${a.name} is running (${secs(io.now() - t02)}).`);
+          return { ok: true, how: a.app === "Docker.app" ? "docker-desktop" : "orbstack" };
+        }
+        await io.sleep(2e3);
+      }
+      return { ok: false, fix: `${a.name} didn't start within 2 minutes. Open it once yourself, then run \`orcie setup\` again.` };
+    }
+  }
+  let colima = colimaAt;
+  if (!colima || !docker) {
+    if (io.cask) return { ok: false, fix: "Part of Orcie is missing from this install. Run `brew reinstall --cask automapal/tap/orcie`, then `orcie setup`." };
+    if (mode === "up") return { ok: false, fix: "Orcie's engine isn't installed. Run `./orcie setup`." };
+    const brew = findCommand(env, "brew");
+    if (!brew) return { ok: false, fix: "Install Homebrew first (see brew.sh: one line in Terminal), then run `./orcie setup` again." };
+    if (!await offer(io, "Install Orcie's engine (Colima and Docker, free, from Homebrew, no admin password) now?")) {
+      return { ok: false, fix: "Orcie needs its engine. Install it with `brew install colima docker docker-buildx`, then run `./orcie setup` again." };
+    }
+    io.log("Installing Orcie's engine with Homebrew (this can take a few minutes)\u2026");
+    const t02 = io.now();
+    const r2 = await io.run(brew, ["install", "colima", "docker", "docker-buildx"], { inherit: true });
+    if (r2.code !== 0) return { ok: false, fix: "Homebrew couldn't install Orcie's engine. Run `brew install colima docker docker-buildx` to see why." };
+    io.log(`Installed (${secs(io.now() - t02)}).`);
+    colima = findCommand(env, "colima");
+    docker = findCommand(env, "docker");
+    if (!colima || !docker) return { ok: false, fix: "Homebrew finished, but Orcie can't find its engine. Open a new Terminal window and run `./orcie setup` again." };
+  }
+  const size = recommendedVmSize(env.host);
+  const args = ownProfile ? ["start", COLIMA_PROFILE] : ["start", COLIMA_PROFILE, "--cpu", String(size.cpus), "--memory", String(size.memGiB), "--disk", String(size.diskGiB), ...(env.darwinMajor ?? 0) >= 22 ? ["--vm-type", "vz"] : []];
+  if (!ownProfile) io.log(`Orcie uses ${size.cpus} CPUs, ${size.memGiB} GB memory and ${size.diskGiB} GB disk; change it any time in Settings \u2192 Docker VM.`);
+  io.log("Starting Orcie's engine\u2026");
+  const t0 = io.now();
+  const r = await io.run(colima, args);
+  if (r.code !== 0) return { ok: false, fix: "Orcie's engine didn't start. Run `colima start orcie` to see why, then run setup again." };
+  await io.run(docker, ["context", "use", DOCKER_CONTEXT]);
+  pluginFolder(io);
+  for (let i = 0; i < 30 && !await answers(); i++) await io.sleep(2e3);
+  if (!await answers()) return { ok: false, fix: "Orcie's engine started but doesn't answer. Run `colima restart orcie`, then run setup again." };
+  io.log(`Orcie's engine is running (${secs(io.now() - t0)}).`);
+  return { ok: true, how: "colima", ...ownProfile ? {} : { size } };
+}
+async function probe(io, docker) {
+  let timer;
+  const late = new Promise((res) => {
+    timer = setTimeout(() => res(false), PROBE_MS + 1e3);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([io.run(docker, ["version", "--format", "{{.Server.Version}}"], { timeoutMs: PROBE_MS }).then((r) => r.code === 0, () => false), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function hasProfile(io, colima) {
+  const r = await io.run(colima, ["list", "--json"]);
+  if (r.code !== 0) return false;
+  return r.stdout.split("\n").some((l) => {
+    try {
+      return JSON.parse(l).name === COLIMA_PROFILE;
+    } catch {
+      return false;
+    }
+  });
+}
+function pluginFolder(io) {
+  const dir = BREW_BIN_DIRS.map((b) => join4(b, "..", "lib/docker/cli-plugins")).find((d) => io.env.exists(join4(d, "docker-buildx")));
+  if (!dir) return;
+  const r = addPluginDir(io.env.home, dir);
+  if (r === "broken") io.log(`~/.docker/config.json isn't valid JSON, so Orcie left it alone. Add "${dir}" to its "cliPluginsExtraDirs" list yourself.`);
+  if (r === "unwritable") io.log(`Orcie couldn't write ~/.docker/config.json. Add "${dir}" to its "cliPluginsExtraDirs" list yourself.`);
+  if (r === "added") io.log("Orcie told Docker where Homebrew keeps its build tool (in ~/.docker/config.json).");
+}
+function addPluginDir(home, dir) {
+  let file = join4(home, ".docker", "config.json");
+  try {
+    file = realpathSync2(file);
+  } catch {
+  }
+  const folder = dirname(file);
+  let cfg = {};
+  let mode = 384;
+  if (existsSync4(file)) {
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync3(file, "utf8"));
+    } catch {
+      return "broken";
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "broken";
+    cfg = parsed;
+    mode = statSync3(file).mode & 511;
+  }
+  const had = cfg["cliPluginsExtraDirs"];
+  if (had !== void 0 && !(Array.isArray(had) && had.every((x) => typeof x === "string"))) return "broken";
+  const list = had ?? [];
+  if (list.includes(dir)) return "present";
+  const tmp = join4(folder, `.config.json.orcie-${process.pid}`);
+  try {
+    mkdirSync4(folder, { recursive: true, mode: 448 });
+    writeFileSync4(tmp, `${JSON.stringify({ ...cfg, cliPluginsExtraDirs: [...list, dir] }, null, 2)}
+`, { mode });
+    chmodSync3(tmp, mode);
+    renameSync2(tmp, file);
+  } catch {
+    try {
+      rmSync4(tmp, { force: true });
+    } catch {
+    }
+    return "unwritable";
+  }
+  return "added";
+}
+function linuxFix(osRelease = "") {
+  const id = (osRelease.match(/^ID="?([a-z0-9._-]+)"?$/m)?.[1] ?? "").toLowerCase();
+  const like = (osRelease.match(/^ID_LIKE="?([^"\n]+)"?$/m)?.[1] ?? "").toLowerCase();
+  const is = (x) => id === x || like.split(/\s+/).includes(x);
+  const after = "Then log out and back in, and run `./orcie setup` again.";
+  if (is("debian") || is("ubuntu")) return `Orcie needs Docker. Run these yourself (they need your password):
+  sudo apt-get update
+  sudo apt-get install -y docker.io
+  sudo usermod -aG docker "$USER"
+${after}`;
+  if (is("fedora") || is("rhel") || is("centos")) return `Orcie needs Docker. Run these yourself (they need your password):
+  sudo dnf install -y moby-engine
+  sudo systemctl enable --now docker
+  sudo usermod -aG docker "$USER"
+${after}`;
+  if (is("arch")) return `Orcie needs Docker. Run these yourself (they need your password):
+  sudo pacman -S --needed docker
+  sudo systemctl enable --now docker
+  sudo usermod -aG docker "$USER"
+${after}`;
+  return `Orcie needs Docker. Install Docker Engine for your system (see docs.docker.com/engine/install), start it, and add yourself to the docker group. ${after}`;
+}
+
+// packages/server/src/cli/vm-harden.ts
+import { createHash as createHash4 } from "node:crypto";
+import { existsSync as existsSync5, readFileSync as readFileSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join5 } from "node:path";
+var BROWSER_PROFILE_SHA256 = "7f2e9f0112136a8d6f6496a3e466829bba5cc7d54c88b2160f104ebef9f05dee";
+var BROWSER_PROFILE_FILE = "packages/browser/apparmor/orcie-browser";
+var GATEWAY_COMMENT = "orcie-host-gateway";
+var vmStateFile = (dataDir2) => join5(dataDir2, "vm-hardening.json");
+var GATEWAY_SCRIPT = [
+  "set -e",
+  "gw=$(getent ahostsv4 host.lima.internal | awk 'NR==1{print $1}')",
+  '[ -n "$gw" ] || exit 3',
+  `for t in iptables ip6tables; do command -v $t >/dev/null || continue; $t -S DOCKER-USER 2>/dev/null | grep -- '--comment ${GATEWAY_COMMENT}' | sed 's/^-A /-D /' | while read -r r; do $t $r; done; done`,
+  `iptables -I DOCKER-USER -d "$gw/32" -m comment --comment ${GATEWAY_COMMENT} -j DROP`,
+  "gw6=$(getent ahostsv6 host.lima.internal | awk '$1 !~ /^::ffff:/ {print $1; exit}')",
+  `if [ -n "$gw6" ] && ip -6 addr show scope global | grep -q inet6 && command -v ip6tables >/dev/null; then ip6tables -I DOCKER-USER -d "$gw6/128" -m comment --comment ${GATEWAY_COMMENT} -j DROP; fi`,
+  `iptables -S DOCKER-USER | grep -c -- '--comment ${GATEWAY_COMMENT}'`
+].join("\n");
+var profileScript = (b64) => `set -e
+echo '${b64}' | base64 -d > /etc/apparmor.d/orcie-browser
+apparmor_parser -r /etc/apparmor.d/orcie-browser`;
+async function currentVm(io) {
+  if (io.env.platform !== "darwin") return { kind: "other" };
+  const colima = findCommand(io.env, "colima");
+  if (!colima) return { kind: "other" };
+  const ctx = await io.run("docker", ["context", "show"], { timeoutMs: 1e4 }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+  const name2 = ctx.code === 0 ? ctx.stdout.trim() : "";
+  if (name2 === DOCKER_CONTEXT) return { kind: "own", colima, profile: COLIMA_PROFILE };
+  const m = /^colima(?:-([A-Za-z0-9._-]{1,64}))?$/.exec(name2);
+  return m ? { kind: "shared", colima, profile: m[1] ?? "default" } : { kind: "other" };
+}
+var consentFile = (dataDir2) => join5(dataDir2, "vm-consent.json");
+function readConsent(dataDir2) {
+  try {
+    const j = JSON.parse(readFileSync4(consentFile(dataDir2), "utf8"));
+    return Object.fromEntries(Object.entries(j).filter((e) => typeof e[1] === "boolean"));
+  } catch {
+    return {};
+  }
+}
+function writeConsent(dataDir2, profile, allowed) {
+  writeFileSync5(consentFile(dataDir2), JSON.stringify({ ...readConsent(dataDir2), [profile]: allowed }), { mode: 384 });
+}
+var consentQuestion = (profile) => `Let Orcie load its browser's security profile (AppArmor) into your Colima VM "${profile}"? Without it, agents work with their browser off. It changes nothing else in that VM.`;
+var sshIn = (io, colima, profile, script) => io.run(colima, ["ssh", "-p", profile, "--", "sudo", "sh", "-c", script], { timeoutMs: 6e4 }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+function verifiedProfile(io, root2) {
+  const file = join5(root2, BROWSER_PROFILE_FILE);
+  if (!existsSync5(file)) return "missing";
+  const bytes = readFileSync4(file);
+  if (createHash4("sha256").update(bytes).digest("hex") !== BROWSER_PROFILE_SHA256) {
+    io.log(`The browser's security profile in this install differs from the one Orcie shipped, so it was not loaded and the browser stays off. Reinstall Orcie (brew reinstall --cask automapal/tap/orcie) to restore it.`);
+    return "refused";
+  }
+  return { b64: bytes.toString("base64") };
+}
+var UNLOAD_SCRIPT = "set -e\nif [ -f /etc/apparmor.d/orcie-browser ]; then apparmor_parser -R /etc/apparmor.d/orcie-browser || true; rm -f /etc/apparmor.d/orcie-browser; fi";
+async function unloadShared(io, dataDir2) {
+  const vm = await currentVm(io);
+  if (vm.kind !== "shared" || readConsent(dataDir2)[vm.profile] !== true) return "skipped";
+  const others = await io.run("docker", ["ps", "-aq", "--filter", "label=com.automapal.orcie.browser"], { timeoutMs: 15e3 }).catch(() => ({ code: 1, stdout: "x", stderr: "" }));
+  if (others.code !== 0 || others.stdout.trim() !== "") return "skipped";
+  return (await sshIn(io, vm.colima, vm.profile, UNLOAD_SCRIPT)).code === 0 ? "unloaded" : "failed";
+}
+async function hardenVm(io, root2, dataDir2, o = {}) {
+  const vm = await currentVm(io);
+  if (vm.kind === "other") {
+    save(dataDir2, { own: false });
+    return { own: false };
+  }
+  const load = async () => {
+    const v = verifiedProfile(io, root2);
+    if (typeof v === "string") return v;
+    const ok = (await sshIn(io, vm.colima, vm.profile, profileScript(v.b64))).code === 0;
+    if (!ok) io.log("Orcie couldn't load the browser's security profile in its VM, so agents answer with their browser off. `orcie doctor` shows the command.");
+    return ok ? "loaded" : "failed";
+  };
+  if (vm.kind === "shared") {
+    let consent = readConsent(dataDir2)[vm.profile];
+    if (consent === void 0 && o.ask && (io.yes || io.interactive)) {
+      consent = io.yes ? true : await io.confirm(consentQuestion(vm.profile), false);
+      writeConsent(dataDir2, vm.profile, consent);
+    }
+    const r2 = { own: false, shared: vm.profile, ...consent === void 0 ? {} : { consent }, ...consent ? { profile: await load() } : {} };
+    save(dataDir2, r2);
+    return r2;
+  }
+  const profile = await load();
+  const g = await sshIn(io, vm.colima, vm.profile, GATEWAY_SCRIPT);
+  const gateway = g.code === 0 && g.stdout.trim().split("\n").at(-1) === "1" ? "on" : "failed";
+  if (gateway === "failed") io.log("Warning: Orcie couldn't block its agents from this computer's localhost (the VM firewall rule). Orcie runs anyway; its own pages still need your sign-in. `orcie doctor` shows more.");
+  const r = { own: true, profile, gateway };
+  save(dataDir2, r);
+  return r;
+}
+function save(dataDir2, r) {
+  try {
+    writeFileSync5(vmStateFile(dataDir2), JSON.stringify({ ...r, at: (/* @__PURE__ */ new Date()).toISOString() }), { mode: 384 });
+  } catch {
+  }
+}
+function readVmHardening(dataDir2) {
+  try {
+    return JSON.parse(readFileSync4(vmStateFile(dataDir2), "utf8"));
+  } catch {
+    return void 0;
+  }
+}
+
+// packages/server/src/domain/agent-containers.ts
+var IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
+
+// packages/server/src/cli/ops.ts
+var NO_ENGINE_ENV = { platform: "other", host: { cpus: 4, memGiB: 16 }, home: "/nonexistent", path: "", exists: () => false };
+var engineIo = (d, yes) => ({
+  env: d.engineEnv ?? NO_ENGINE_ENV,
+  cask: d.prebuilt === true,
+  interactive: d.interactive === true,
+  yes,
+  run: d.run,
+  log: d.log,
+  confirm: d.confirm,
+  sleep: d.sleep,
+  now: d.now ?? Date.now
+});
+var DEFAULT_PORT = 8088;
+var DEFAULT_IMAGE = "orcie-agent:1";
+var CODEX_IMAGE = "orcie-agent-codex:1";
+var GEMINI_IMAGE = "orcie-agent-gemini:1";
+function imageTag(buildId) {
+  if (!buildId) return "1";
+  const t = buildId.replace(/\+/g, "-").replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 128);
+  return /^[A-Za-z0-9_]/.test(t) ? t : `b${t.slice(0, 127)}`;
+}
+var imagesFor = (buildId) => {
+  const t = imageTag(buildId);
+  return { agent: `orcie-agent:${t}`, browser: `orcie-browser:${t}`, codex: `orcie-agent-codex:${t}`, gemini: `orcie-agent-gemini:${t}` };
+};
+var agentImageOf = (s, img) => s.image.startsWith("orcie-agent:") ? img.agent : s.image;
+function namespaceFor(dataDir2) {
+  return createHash5("sha256").update(canonicalPath(dataDir2)).digest("hex").slice(0, 12);
+}
+function canonicalPath(p) {
+  const rest2 = [];
+  let cur = resolve(p);
+  for (; ; ) {
+    try {
+      return join6(realpathSync3(cur), ...rest2.reverse());
+    } catch {
+    }
+    const up2 = resolve(cur, "..");
+    if (up2 === cur) return resolve(p);
+    rest2.push(basename(cur));
+    cur = up2;
+  }
+}
+async function imageBuild(d, image) {
+  const r = await d.run("docker", ["image", "inspect", "--format", `{{ index .Config.Labels "${IMAGE_BUILD_LABEL}" }}`, image]);
+  const v = r.code === 0 ? r.stdout.trim() : "";
+  return v && v !== "<no value>" ? v : void 0;
+}
+async function buildImages(d, hadCodex, hadGemini = false) {
+  const label = d.buildId ? ["--label", `${IMAGE_BUILD_LABEL}=${d.buildId}`] : [];
+  const img = imagesFor(d.buildId);
+  const r = await d.run("docker", ["build", "-f", "packages/agent/Dockerfile", "-t", img.agent, ...label, "."], { cwd: d.root, inherit: true });
+  if (r.code !== 0) {
+    d.log("Building the agent image failed (see above).");
+    return { agent: false, codex: false, gemini: false };
+  }
+  const b = await d.run("docker", ["build", "-f", "packages/browser/Dockerfile", "-t", img.browser, ...label, "."], { cwd: d.root, inherit: true });
+  if (b.code !== 0) d.log("Building the browser image failed (see above). Agents work; an agent's browser will not start until setup builds it.");
+  const c = await d.run("docker", ["build", "-f", "packages/agent/Dockerfile.codex", "-t", img.codex, ...label, "."], { cwd: d.root, inherit: true });
+  if (c.code !== 0) d.log(`Building the Codex (OpenAI) agent image failed (see above). Claude agents work; OpenAI agents are ${hadCodex ? "no longer" : "not"} offered until setup builds it.`);
+  const g = await d.run("docker", ["build", "-f", "packages/agent/Dockerfile.gemini", "-t", img.gemini, ...label, "."], { cwd: d.root, inherit: true });
+  if (g.code !== 0) d.log(`Building the Gemini agent image failed (see above). Other agents work; Gemini agents are ${hadGemini ? "no longer" : "not"} offered until setup builds it.`);
+  return { agent: true, codex: c.code === 0, gemini: g.code === 0 };
+}
+async function addMissingImages(d, s0) {
+  if (s0.mode !== "docker" || !d.buildId) return { s: s0, added: [] };
+  let s = s0;
+  const img = imagesFor(d.buildId);
+  const label = ["--label", `${IMAGE_BUILD_LABEL}=${d.buildId}`];
+  const want = [
+    ...!s.codexImage ? [{ key: "codex", name: "Codex (OpenAI)", file: "packages/agent/Dockerfile.codex", tag: img.codex, record: { codexImage: CODEX_IMAGE } }] : [],
+    ...!s.geminiImage ? [{ key: "gemini", name: "Gemini", file: "packages/agent/Dockerfile.gemini", tag: img.gemini, record: { geminiImage: GEMINI_IMAGE } }] : []
+  ].filter((x) => s.triedImages?.[x.key] !== d.buildId);
+  const added = [];
+  for (const x of want) {
+    d.log(`${x.name} agents aren't set up on this Orcie yet. Building the ${x.name} agent image (this can take a few minutes)...`);
+    const r = await d.run("docker", ["build", "-f", x.file, "-t", x.tag, ...label, "."], { cwd: d.root, inherit: true });
+    if (r.code === 0) {
+      s = { ...s, ...x.record };
+      added.push(x.name);
+      d.log(`${x.name} agents are now available.`);
+    } else {
+      s = { ...s, triedImages: { ...s.triedImages ?? {}, [x.key]: d.buildId } };
+      d.log(`Building the ${x.name} agent image failed (see above). Other agents work; run \`./orcie setup\` to try again.`);
+    }
+    writeSettings(d, s);
+  }
+  return { s, added };
+}
+var settingsFile = (d) => join6(d.dataDir, "settings.json");
+var pidFile = (d) => join6(d.dataDir, "server.pid");
+var lockHolder = (d) => {
+  try {
+    const f = join6(d.dataDir, "server.lock");
+    const n = Number(readFileSync5(f, "utf8").trim());
+    return Number.isInteger(n) && n > 0 && statSync4(f).mtimeMs >= Date.now() - uptime() * 1e3 ? n : void 0;
+  } catch {
+    return void 0;
+  }
+};
+var logFile = (d) => join6(d.dataDir, "server.log");
+var stoppedMark = (d) => join6(d.dataDir, "stopped");
+var url = (port) => `http://127.0.0.1:${port}`;
+function readSettings(d) {
+  try {
+    const j = JSON.parse(readFileSync5(settingsFile(d), "utf8"));
+    if (j.version === 1 && Number.isInteger(j.port) && (j.mode === "docker" || j.mode === "fake") && typeof j.image === "string" && typeof j.model === "string") return j;
+  } catch {
+  }
+  return void 0;
+}
+function writeSettings(d, s) {
+  mkdirSync5(d.dataDir, { recursive: true, mode: 448 });
+  writeFileSync6(settingsFile(d), JSON.stringify(s, null, 2) + "\n", { mode: 384 });
+}
+var readPid = (d) => {
+  try {
+    const n = Number(readFileSync5(pidFile(d), "utf8").trim());
+    return Number.isInteger(n) && n > 0 ? n : void 0;
+  } catch {
+    return void 0;
+  }
+};
+var validPort = (n) => Number.isInteger(n) && n >= 1024 && n <= 65535;
+async function checkPrerequisites(d, mode) {
+  const major = Number(d.nodeVersion.replace(/^v/, "").split(".")[0]);
+  const out = [{ name: "Node.js 22 or newer", ok: major >= 22, detail: d.nodeVersion, fix: "Install Node.js 22 or newer from nodejs.org (or your version manager) and open a new terminal.", required: true }];
+  const probe2 = async (name2, cmd2, args, fix, required) => {
+    const r = await d.run(cmd2, args).catch(() => ({ code: 127, stdout: "", stderr: "" }));
+    out.push({ name: name2, ok: r.code === 0, detail: r.code === 0 ? r.stdout.trim().split("\n")[0] ?? "" : "not found or not running", fix, required });
+  };
+  await probe2("git", "git", ["--version"], "Install git (macOS: `xcode-select --install`; Linux: your package manager).", false);
+  if (mode === "docker") {
+    await probe2("Claude command-line tool", "claude", ["--version"], "Optional: install it with `npm install -g @anthropic-ai/claude-code` to sign in to Claude from this terminal, or sign in later on the page.", false);
+  }
+  return out;
+}
+async function cloneOffers(d, checks, mode, yes) {
+  const io = engineIo(d, yes);
+  const mac = io.env.platform === "darwin";
+  const brew = mac ? findCommand(io.env, "brew") : void 0;
+  const missing = (name2) => checks.some((c) => c.name === name2 && !c.ok);
+  if (missing("Node.js 22 or newer") && brew && await offer(io, "Install Node.js 22 with Homebrew now? (free, no admin password)")) {
+    const r = await d.run(brew, ["install", "node@22"], { inherit: true });
+    d.log(r.code === 0 ? "Node.js 22 is installed. Open a new Terminal window and run `./orcie setup` again." : "Homebrew couldn't install Node.js 22. Run `brew install node@22` to see why.");
+    return 1;
+  }
+  if (missing("git") && mac && await offer(io, "Install git (Apple's free command line tools) now? A window opens; follow it.")) {
+    await d.run("xcode-select", ["--install"]);
+    d.log("When that window has finished, git is ready. Setup carries on without it.");
+  }
+  if (mode === "docker" && missing("Claude command-line tool") && !missing("Node.js 22 or newer") && await offer(io, "Install the Claude command-line tool (free, with npm)? You can also sign in on the page instead.")) {
+    const r = await d.run("npm", ["install", "-g", "@anthropic-ai/claude-code"], { inherit: true });
+    if (r.code !== 0) d.log("The Claude command-line tool didn't install. Setup carries on; sign in to Claude on the page instead.");
+  }
+  return void 0;
+}
+async function status(d) {
+  const s = readSettings(d);
+  const providers = d.credentials.list("provider");
+  if (!s) return { setUp: false, running: false, providers };
+  const pid = readPid(d);
+  const health = await d.get(`${url(s.port)}/api/health`);
+  const running = health?.status === 200 && pid !== void 0 && d.alive(pid);
+  let version2, build;
+  if (running) {
+    const token = (() => {
+      try {
+        return readFileSync5(join6(d.dataDir, "service-token"), "utf8").trim();
+      } catch {
+        return "";
+      }
+    })();
+    const st = await d.get(`${url(s.port)}/api/status`, token ? { authorization: `Bearer ${token}` } : {});
+    const b = st?.status === 200 ? st.body : void 0;
+    version2 = b?.version;
+    build = b?.build;
+  }
+  return { setUp: true, running, ...running && pid !== void 0 ? { pid } : {}, port: s.port, ...running ? { url: url(s.port) } : {}, mode: s.mode, ...version2 ? { version: version2 } : {}, ...build ? { build } : {}, providers };
+}
+var RELAY_TRUST_LINE = "Your public address goes through the Automapal cloud, which could read or change this traffic. 127.0.0.1 does not.";
+async function printStatus(d) {
+  const st = await status(d);
+  if (!st.setUp) {
+    d.log(`Not set up yet in ${d.dataDir}. Run \`./orcie setup\`.`);
+    return 1;
+  }
+  d.log(`Data:      ${d.dataDir}`);
+  d.log(`Stack:     ${st.running ? "running" : "stopped"}${st.pid ? ` (pid ${st.pid})` : ""}`);
+  d.log(`Address:   ${st.url ?? `http://127.0.0.1:${st.port} (not running)`}`);
+  d.log(`Mode:      ${st.mode === "fake" ? "fake provider (no Docker, no AI account)" : "real agents in containers"}`);
+  if (st.version) d.log(`Release:   ${st.version}${st.build ? ` (${st.build})` : ""}`);
+  d.log(`Providers: ${st.providers.length ? st.providers.join(", ") : "none signed in"}`);
+  let cloud;
+  try {
+    cloud = d.cloudName?.();
+  } catch {
+    cloud = void 0;
+  }
+  if (cloud) {
+    d.log(`Cloud:     ${cloud}`);
+    let cert;
+    try {
+      cert = d.cloudCert?.();
+    } catch {
+      cert = void 0;
+    }
+    if (cert && Date.parse(cert.notAfter) > Date.now()) {
+      d.log("           Your public address is encrypted from your browser to this Orcie; the Automapal cloud passes it on but can't read it.");
+      d.log(`           Certificate until ${cert.notAfter.slice(0, 10)}`);
+      d.log(`Certificate: SPKI sha256 ${cert.fingerprint}`);
+    } else d.log(`           ${RELAY_TRUST_LINE}`);
+  }
+  const vm = readVmHardening(d.dataDir);
+  if (vm?.own && vm.gateway !== "on") d.log("Warning:   agents can reach this computer's localhost (Orcie's VM firewall rule isn't set). Run `orcie doctor`.");
+  if (vm?.own && vm.profile !== "loaded") d.log("Warning:   the agents' browser is off (its security profile isn't loaded in Orcie's VM). Run `orcie doctor`.");
+  if (vm?.shared && vm.consent !== true) d.log("Warning:   the agents' browser is off: Orcie may not load its security profile into your Colima VM. Run `orcie browser-profile on` to allow it.");
+  if (vm?.shared && vm.consent === true && vm.profile !== "loaded") d.log("Warning:   the agents' browser is off (its security profile isn't loaded in your Colima VM). Run `orcie doctor`.");
+  return st.running ? 0 : 1;
+}
+async function up(d) {
+  const s0 = readSettings(d);
+  if (!s0) {
+    d.log("Not set up yet. Run `./orcie setup` first.");
+    return 1;
+  }
+  if (s0.mode === "docker" && !d.buildId) {
+    if (d.prebuilt) {
+      d.log("This Orcie install is damaged: its RELEASE file doesn't name a valid version and commit, so the agent images can't be checked. Reinstall Orcie (brew reinstall --cask automapal/tap/orcie).");
+      return 1;
+    }
+    d.log("Warning: can't tell which build this checkout is (no git?), so the agent images aren't checked against it.");
+  }
+  const st = await status(d);
+  if (st.running) {
+    if (!d.buildId || st.build === d.buildId) {
+      if (s0.mode === "docker") await hardenVm(engineIo(d, false), d.root, d.dataDir, { ask: true });
+      const m = await addMissingImages(d, s0);
+      if (m.added.length === 0) {
+        d.log(`Already running at ${url(s0.port)}`);
+        return 0;
+      }
+      d.log(`Restarting Orcie so it offers ${m.added.join(" and ")} agents. Any agent turn running now is stopped; the agents and their storage are kept.`);
+      const stopped0 = await down(d);
+      if (stopped0 !== 0) return stopped0;
+      return up(d);
+    }
+    d.log(`Restarting Orcie because this is a new build (${d.buildId}; running ${st.build ?? "an unknown build"}). Any agent turn running now is stopped; the agents and their storage are kept.`);
+    const stopped = await down(d);
+    if (stopped !== 0) return stopped;
+  }
+  if (s0.mode === "docker" && await d.credentials.get("provider", "claude") === void 0) d.log("Claude is not signed in: agents on Claude wait until you sign in (on the page under Settings \u2192 AI providers, or `./orcie provider signin claude`).");
+  if (s0.mode === "docker") {
+    const e = await ensureEngine(engineIo(d, false), "up");
+    if (!e.ok) {
+      d.log(e.fix);
+      return 1;
+    }
+    await hardenVm(engineIo(d, false), d.root, d.dataDir, { ask: true });
+  }
+  if (!await d.portFree(s0.port)) {
+    d.log(`Port ${s0.port} is in use by something else. Run \`./orcie setup\` to choose another port.`);
+    return 1;
+  }
+  if (!existsSync6(join6(d.root, "packages/server/dist/main.js"))) {
+    d.log("The server is not built. Run `./orcie setup`.");
+    return 1;
+  }
+  let s = s0;
+  if (s.mode === "docker" && !s.dockerNamespace) {
+    s = { ...s, dockerNamespace: namespaceFor(d.dataDir) };
+    writeSettings(d, s);
+  }
+  const img = imagesFor(d.buildId);
+  if (s.mode === "docker" && d.buildId) {
+    const stale = [...s.image.startsWith("orcie-agent:") ? [img.agent] : [], img.browser, ...s.codexImage ? [img.codex] : [], ...s.geminiImage ? [img.gemini] : []];
+    const old = [];
+    for (const i of stale) if (await imageBuild(d, i) !== d.buildId) old.push(i);
+    if (old.length) {
+      d.log(`The agent images are not from this Orcie (${d.buildId}): ${old.join(", ")}. Rebuilding them (this can take a few minutes)...`);
+      const built = await buildImages(d, s.codexImage !== void 0, s.geminiImage !== void 0);
+      if (!built.agent) {
+        d.log("Agents can't start on an image from another build. Run `./orcie setup`.");
+        return 1;
+      }
+      if (s.codexImage && !built.codex) {
+        const { codexImage: _dropped, ...rest2 } = s;
+        s = rest2;
+        writeSettings(d, s);
+      }
+      if (s.geminiImage && !built.gemini) {
+        const { geminiImage: _dropped, ...rest2 } = s;
+        s = rest2;
+        writeSettings(d, s);
+      }
+      if (!built.codex || !built.gemini) {
+        s = { ...s, triedImages: { ...s.triedImages ?? {}, ...!built.codex ? { codex: d.buildId } : {}, ...!built.gemini ? { gemini: d.buildId } : {} } };
+        writeSettings(d, s);
+      }
+      if (!s.codexImage && built.codex) {
+        s = { ...s, codexImage: CODEX_IMAGE };
+        writeSettings(d, s);
+      }
+      if (!s.geminiImage && built.gemini) {
+        s = { ...s, geminiImage: GEMINI_IMAGE };
+        writeSettings(d, s);
+      }
+    }
+    s = (await addMissingImages(d, s)).s;
+  }
+  mkdirSync5(d.dataDir, { recursive: true, mode: 448 });
+  rmSync5(stoppedMark(d), { force: true });
+  const env = {
+    ORCIE_PORT: String(s.port),
+    ORCIE_HOST: "127.0.0.1",
+    ORCIE_DATA_DIR: d.dataDir,
+    ORCIE_WORKSPACE: d.workspaceId,
+    ORCIE_WEB_DIR: join6(d.root, "apps/web/dist"),
+    ORCIE_MODEL: s.model,
+    ORCIE_HR: "1",
+    ...s.mode === "docker" ? {
+      ORCIE_AGENT_IMAGE: agentImageOf(s, img),
+      ORCIE_BROWSER_IMAGE: img.browser,
+      ...s.codexImage ? { ORCIE_CODEX_IMAGE: img.codex } : {},
+      ...s.geminiImage ? { ORCIE_GEMINI_IMAGE: img.gemini } : {},
+      ...s.dockerNamespace ? { ORCIE_DOCKER_NAMESPACE: s.dockerNamespace } : {}
+    } : {},
+    ...s.publicHost && s.publicPort ? { ORCIE_PUBLIC_HOST: s.publicHost, ORCIE_PUBLIC_PORT: String(s.publicPort) } : {},
+    // The server reports these in /api/status and refuses to start an agent from an image labelled with another build.
+    ...d.buildId ? { ORCIE_BUILD: d.buildId, ORCIE_VERSION: d.buildId.split("+")[0] } : {}
+  };
+  const holder = lockHolder(d);
+  if (holder !== void 0 && d.alive(holder)) {
+    d.log(`Another Orcie server (pid ${holder}) is already using ${d.dataDir}. Run "orcie down" first.`);
+    return 1;
+  }
+  const refused = d.mayNotStart?.();
+  if (refused !== void 0) {
+    d.log(refused);
+    return 1;
+  }
+  const pid = d.spawnServer(env);
+  writeFileSync6(pidFile(d), `${pid}
+`, { mode: 384 });
+  for (let i = 0; i < 100; i++) {
+    if ((await d.get(`${url(s.port)}/api/health`))?.status === 200) {
+      d.log(`Running at ${url(s.port)}`);
+      return 0;
+    }
+    if (!d.alive(pid)) {
+      d.log(`The server stopped right after starting. See ${logFile(d)}`);
+      rmSync5(pidFile(d), { force: true });
+      return 1;
+    }
+    await d.sleep(300);
+  }
+  d.log(`The server did not answer in time. See ${logFile(d)}`);
+  return 1;
+}
+async function down(d, graceMs = 15e3) {
+  const s = readSettings(d);
+  const where = `${d.dataDir}${s ? `, port ${s.port}` : ""}`;
+  const pid = readPid(d);
+  const serverRan = pid !== void 0 && d.alive(pid);
+  if (serverRan) {
+    d.signal(pid, "SIGTERM");
+    let waited = 0;
+    while (d.alive(pid) && waited < graceMs) {
+      await d.sleep(200);
+      waited += 200;
+    }
+    if (d.alive(pid)) {
+      d.signal(pid, "SIGKILL");
+      d.log("The server did not stop in time and was killed.");
+    }
+  }
+  rmSync5(pidFile(d), { force: true });
+  if (s) {
+    try {
+      writeFileSync6(stoppedMark(d), `${(/* @__PURE__ */ new Date()).toISOString()}
+`, { mode: 384 });
+    } catch {
+    }
+  }
+  let stopped = 0;
+  if (s?.mode === "docker") stopped = await d.runtime.stopAll().catch(() => 0);
+  if (!serverRan && stopped === 0) {
+    d.log(`Nothing was running for ${where}.`);
+    return 1;
+  }
+  d.log(`Stopped (${where}).${stopped ? ` ${stopped} agent container${stopped === 1 ? "" : "s"} stopped; their storage is kept.` : ""}`);
+  return 0;
+}
+async function setup(d, flags = {}) {
+  const prior = readSettings(d);
+  const mode = flags.fake === true ? "fake" : flags.fake === false ? "docker" : prior?.mode ?? "docker";
+  if (mode === "fake" && d.prebuilt && !d.testBuild) {
+    d.log("Fake mode is for development and tests; this is a release install, so it isn't available. Run `orcie setup` without --fake. Nothing changed.");
+    return 1;
+  }
+  d.log(mode === "fake" ? "Setup (fake mode: no Docker, no AI account; for trying things out and CI)." : "Setup: this checks your machine, signs you in to your AI provider, builds the agent image and starts Orcie.");
+  d.log("Nothing is installed with sudo and nothing is deleted.\n");
+  let checks = await checkPrerequisites(d, mode);
+  if (!d.prebuilt) {
+    const r = await cloneOffers(d, checks, mode, flags.yes === true);
+    if (r !== void 0) return r;
+    checks = await checkPrerequisites(d, mode);
+  }
+  for (const c of checks) d.log(`${c.ok ? "ok     " : c.required ? "MISSING" : "missing"} ${c.name}${c.ok && c.detail ? ` (${c.detail})` : ""}`);
+  const blocked = checks.filter((c) => !c.ok && c.required);
+  if (blocked.length) {
+    d.log("");
+    for (const c of blocked) d.log(`${c.name}: ${c.fix}`);
+    return 1;
+  }
+  if (mode === "docker") {
+    const e = await ensureEngine(engineIo(d, flags.yes === true), "setup");
+    if (!e.ok) {
+      d.log("");
+      d.log(e.fix);
+      return 1;
+    }
+    await hardenVm(engineIo(d, flags.yes === true), d.root, d.dataDir, { ask: true });
+  }
+  const before = prior ? await status(d) : void 0;
+  const current = before?.running ?? false;
+  let port = flags.port ?? prior?.port ?? DEFAULT_PORT;
+  for (let tries = 0; ; tries++) {
+    if (flags.yes && tries > 0) {
+      d.log("Run setup with --port=N to choose a free port.");
+      return 1;
+    }
+    if (!flags.yes && tries > 0) port = Number(await d.ask("Local web port (the interface is only reachable from this machine)", String(port)));
+    if (!validPort(port)) {
+      d.log("Choose a port from 1024 to 65535.");
+    } else if (!(current && port === prior?.port) && !await d.portFree(port)) {
+      d.log(`Port ${port} is already in use. Choose another.`);
+    } else break;
+    if (tries >= 4) {
+      d.log("No usable port chosen.");
+      return 1;
+    }
+  }
+  if (mode === "docker" && d.prebuilt && !d.buildId) {
+    d.log("This Orcie install is damaged: its RELEASE file doesn't name a valid version and commit. Reinstall Orcie (brew reinstall --cask automapal/tap/orcie).");
+    return 1;
+  }
+  if (mode === "docker") {
+    const have = d.credentials.get("provider", "claude") !== void 0;
+    const offer2 = have ? !flags.yes && await d.confirm("Claude is already signed in. Sign in again?", false) : !flags.yes && await d.confirm("Sign in to Claude now? (You can also do it later on the page.)", true);
+    if (offer2) {
+      d.log("\nSigning in to Claude. Follow the instructions of the Claude tool below (it uses your own subscription).");
+      try {
+        await d.signInClaude();
+      } catch (e) {
+        d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
+      }
+    }
+    if (d.credentials.get("provider", "claude") === void 0) d.log("Claude is not signed in yet. Setup carries on: HR waits until you sign in on the page (Settings \u2192 AI providers) or with `./orcie provider signin claude`.");
+  }
+  d.log("\nBuilding (this can take a few minutes the first time)...");
+  let codexBuilt = false;
+  let geminiBuilt = false;
+  for (const w of d.prebuilt ? [] : ["@orcie/contract", "@orcie/relay", "@orcie/web", "@orcie/server", ...mode === "docker" ? ["@orcie/agent"] : []]) {
+    const r = await d.run("npm", ["run", "build", "-w", w], { cwd: d.root });
+    if (r.code !== 0) {
+      d.log(`Build failed for ${w}:
+${r.stderr.trim().split("\n").slice(-8).join("\n")}`);
+      return 1;
+    }
+  }
+  if (mode === "docker") {
+    const built = await buildImages(d, prior?.codexImage !== void 0, prior?.geminiImage !== void 0);
+    if (!built.agent) return 1;
+    codexBuilt = built.codex;
+    geminiBuilt = built.gemini;
+    if (geminiBuilt && d.credentials.get("provider", "gemini") === void 0) d.log("Gemini agents are available. Sign in with your Google account in Settings \u2192 AI providers, or with `./orcie provider signin gemini`.");
+    if (codexBuilt && d.signInOpenAI) {
+      const signedIn = d.credentials.get("provider", "openai") !== void 0;
+      const want = signedIn ? !flags.yes && await d.confirm("OpenAI is already signed in. Sign in with a different ChatGPT account?", false) : !flags.yes && await d.confirm("Also use OpenAI (Codex) agents? You sign in with your ChatGPT account and a one-time code, in any browser; you can also do it later in Settings.", false);
+      if (want) {
+        try {
+          await d.signInOpenAI();
+          d.log("OpenAI is signed in with your ChatGPT account.");
+        } catch (e) {
+          d.log(`OpenAI sign-in failed: ${e instanceof Error ? e.message : "unknown error"}. Claude agents work; sign in later in Settings \u2192 AI providers.`);
+        }
+      }
+    }
+  }
+  const next = {
+    version: 1,
+    port,
+    mode,
+    image: prior?.image ?? DEFAULT_IMAGE,
+    model: prior?.model ?? "sonnet",
+    ...codexBuilt ? { codexImage: CODEX_IMAGE } : {},
+    ...geminiBuilt ? { geminiImage: GEMINI_IMAGE } : {},
+    ...mode === "docker" ? { dockerNamespace: prior?.dockerNamespace ?? namespaceFor(d.dataDir) } : {}
+  };
+  const otherBuild = d.buildId !== void 0 && before?.build !== d.buildId;
+  if (current && (JSON.stringify(next) !== JSON.stringify(prior) || otherBuild)) {
+    const why = [
+      otherBuild ? `this is a new build (${d.buildId}; running ${before?.build ?? "an unknown build"})` : "",
+      next.codexImage !== prior?.codexImage ? next.codexImage ? "OpenAI (Codex) agents are now available" : "OpenAI (Codex) agents are no longer available" : "",
+      next.geminiImage !== prior?.geminiImage ? next.geminiImage ? "Gemini agents are now available" : "Gemini agents are no longer available" : "",
+      next.port !== prior?.port ? `the port changes to ${next.port}` : "",
+      next.mode !== prior?.mode ? `the mode changes to ${next.mode}` : ""
+    ].filter(Boolean).join("; ") || "the settings changed";
+    d.log(`
+Restarting Orcie because ${why}. Any agent turn running now is stopped; the agents and their storage are kept.`);
+    const stopped = await down(d);
+    if (stopped !== 0) return stopped;
+  }
+  writeSettings(d, next);
+  const code = await up(d);
+  if (code !== 0) return code;
+  const link = await signInLink(d);
+  d.log(`
+Orcie is running: ${url(port)}`);
+  if (link) d.log(`Sign in with this one-time link (works once, within 10 minutes, on this machine only):
+${link}`);
+  d.log("Later: `./orcie status`, `./orcie down`, `./orcie up`, `./orcie signin`.");
+  return 0;
+}
+async function signInLink(d) {
+  const s = readSettings(d);
+  if (!s) return void 0;
+  let token = "";
+  try {
+    token = readFileSync5(join6(d.dataDir, "service-token"), "utf8").trim();
+  } catch {
+    return void 0;
+  }
+  const r = await d.post(`${url(s.port)}/api/local-signin/new`, { authorization: `Bearer ${token}` });
+  const link = r?.status === 200 ? r.body.link : void 0;
+  return typeof link === "string" ? link : void 0;
+}
+async function imagesCommand(d, args) {
+  const sub = args.find((a) => !a.startsWith("--"));
+  const keep = new Set(Object.values(imagesFor(d.buildId)));
+  const ls = await d.run("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]);
+  if (ls.code !== 0) {
+    d.log("Docker isn't reachable.");
+    return 1;
+  }
+  const ours = ls.stdout.split("\n").map((x) => x.trim()).filter((x) => /^orcie-(agent|agent-codex|agent-gemini|browser):[A-Za-z0-9_.-]+$/.test(x));
+  if (sub === "list" || sub === void 0) {
+    for (const i of ours) d.log(`${keep.has(i) ? "this build " : "other      "} ${i}`);
+    if (!ours.length) d.log("No Orcie images.");
+    return 0;
+  }
+  if (sub !== "prune") {
+    d.log("Usage: images [list] | images prune");
+    return 1;
+  }
+  const others = ours.filter((i) => !keep.has(i));
+  if (!others.length) {
+    d.log("Nothing to remove: only this build's images are here.");
+    return 0;
+  }
+  if (!await d.confirm(`Remove ${others.length} Orcie image tag(s) of other builds? Images a container still uses are kept.`, false)) {
+    d.log("Nothing changed.");
+    return 0;
+  }
+  let removed = 0;
+  for (const i of others) {
+    const r = await d.run("docker", ["image", "rm", i]);
+    if (r.code === 0) {
+      removed++;
+      d.log(`removed  ${i}`);
+    } else d.log(`kept     ${i} (in use by a container, or Docker refused)`);
+  }
+  d.log(`${removed} removed, ${others.length - removed} kept.`);
+  return 0;
+}
+var DATA_MARKERS = ["orcie.db", "service-token"];
+var within = (child, parent) => {
+  const r = relative(parent, child);
+  return r === "" || !r.startsWith("..") && !isAbsolute2(r);
+};
+var real = (p) => {
+  try {
+    return realpathSync3(p);
+  } catch {
+    return resolve(p);
+  }
+};
+function dataFolderRefusal(dataDir2, o) {
+  const p = real(dataDir2), home = real(o.home), root2 = real(o.root);
+  if (p === "/" || p === resolve("/")) return "it is the root of the disk";
+  if (within(home, p)) return p === home ? "it is your home folder" : "it holds your home folder";
+  if (within(root2, p)) return "it holds this Orcie install";
+  if (!DATA_MARKERS.some((f) => existsSync6(join6(p, f)))) return `it has none of Orcie's files (${DATA_MARKERS.join(", ")})`;
+  return void 0;
+}
+async function uninstall(d, o = {}) {
+  if (!d.interactive) {
+    d.log("orcie uninstall asks before every step, so it only runs in a terminal. Nothing changed.");
+    return 1;
+  }
+  const s = readSettings(d);
+  const done = [];
+  const kept = [];
+  d.log("This removes Orcie from this machine, one step at a time. Each step asks first; answer no to keep that part.");
+  d.log(`  install: ${d.root}`);
+  d.log(`  data folder: ${d.dataDir}${s ? ` (port ${s.port})` : ""}`);
+  if (await d.confirm("1/4 Stop Orcie and remove this install's agent containers, with their networks and volumes? Other Orcie installs and other containers are not touched.", false)) {
+    await down(d).catch(() => 1);
+    const r = await d.runtime.removeWorkspace?.().catch(() => void 0);
+    const legacy = await d.runtime.removeLegacy?.(d.workspaceId, d.dataDir).catch(() => void 0);
+    for (const l of legacy?.left ?? []) d.log(`  left ${l.name} in place: ${l.reason}`);
+    if (await unloadShared(engineIo(d, false), d.dataDir) === "unloaded") done.push("the browser's profile removed from your Colima VM");
+    done.push(`${r ? `server stopped; ${r.containers} container(s), ${r.networks} network(s), ${r.volumes} volume(s) removed` : "server stopped"}${legacy?.removed.length ? `; ${legacy.removed.length} older container(s) removed` : ""}`);
+  } else kept.push("the server and its containers");
+  const pid = readPid(d);
+  const running = pid !== void 0 && d.alive(pid) || s !== void 0 && (await d.get(`http://127.0.0.1:${s.port}/api/health`))?.status === 200;
+  const ls = await d.run("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}	{{.Size}}"]);
+  const images = ls.code === 0 ? ls.stdout.split("\n").map((x) => x.trim().split("	")).filter(([n]) => /^orcie-(agent|agent-codex|agent-gemini|browser):[A-Za-z0-9_.-]+$/.test(n ?? "")) : [];
+  if (images.length) {
+    d.log("2/4 Orcie images on this machine:");
+    for (const [n, size] of images) {
+      const b = await imageBuild(d, n);
+      d.log(`  ${n}  ${size ?? ""}  ${b === void 0 ? "build unknown" : b === d.buildId ? `this install (${b})` : `other build (${b})`}`);
+    }
+    if (await d.confirm(`2/4 Remove all ${images.length} Orcie image(s) above, other builds' included? Docker keeps any image a container still uses; another install rebuilds what it needs on its next up.`, false)) {
+      let removed = 0;
+      for (const [n] of images) if ((await d.run("docker", ["image", "rm", n])).code === 0) removed++;
+      else d.log(`  kept ${n} (in use, or Docker refused)`);
+      done.push(`${removed} image(s) removed`);
+      if (removed < images.length) kept.push(`${images.length - removed} image(s) still in use`);
+    } else kept.push("the images");
+  } else d.log(ls.code === 0 ? "2/4 No Orcie images here." : "2/4 Docker isn't reachable, so images are left as they are.");
+  if (existsSync6(d.dataDir)) {
+    const refusal = dataFolderRefusal(d.dataDir, { home: d.home ?? homedir(), root: d.root });
+    const target = real(d.dataDir);
+    const link = lstatSync2(d.dataDir).isSymbolicLink();
+    if (refusal) {
+      d.log(`3/4 Not offered: ${d.dataDir} won't be deleted, because ${refusal}. Delete Orcie's files there yourself if you mean to.`);
+      kept.push(`the data folder (${d.dataDir})`);
+    } else if (running) {
+      d.log(`3/4 Skipped: Orcie is still running${s ? ` (something answers on port ${s.port})` : ""}, so its data folder stays. Stop it (step 1) first.`);
+      kept.push("the data folder");
+    } else {
+      d.log(`3/4 The data folder ${target}${link ? ` (linked from ${d.dataDir})` : ""} holds every conversation, the agents' files and memory, your AI sign-ins and two-step sign-in. Deleting it can't be undone.`);
+      const name2 = basename(target);
+      const typed = (await d.ask(`    To delete it, type its name (${name2}); anything else keeps it`, "")).trim();
+      if (typed === name2) {
+        rmSync5(target, { recursive: true, force: true });
+        if (link) rmSync5(d.dataDir, { force: true });
+        done.push(`data folder deleted (${target}${link ? `, and the link ${d.dataDir}` : ""})`);
+      } else {
+        kept.push(`the data folder (${target})`);
+        d.log("    Kept.");
+      }
+    }
+  }
+  if (o.keyPath && existsSync6(o.keyPath)) {
+    d.log(`4/4 Kept the server key: ${o.keyPath}. Every Orcie on this machine shares it (a clone, a second install, a test stack),`);
+    d.log("    and deleting it would sign each of them out of two-step sign-in (orcie 2fa-reset). If no other Orcie is left here,");
+    d.log("    you can delete that file yourself.");
+    kept.push(`the server key (${o.keyPath})`);
+  }
+  d.log("");
+  d.log(done.length ? `Removed: ${done.join("; ")}.` : "Nothing was removed.");
+  if (kept.length) d.log(`Kept: ${kept.join("; ")}.`);
+  d.log(d.prebuilt ? "To remove the orcie command itself: brew uninstall --cask automapal/tap/orcie" : `To remove the orcie command itself, delete this folder: ${d.root}`);
+  return 0;
+}
+async function reset(d, r, o = {}) {
+  const s = readSettings(d);
+  d.log("orcie reset removes this Orcie from this machine completely, so you can install it again from the start:");
+  d.log("  - every agent, with its container, files and memory, and every conversation");
+  d.log("  - the vault (passwords), your AI sign-ins, two-step sign-in and every browser sign-in");
+  d.log("  - its cloud name and registration (the name is released), and the login item");
+  d.log(`  - Orcie's images, the server key${d.prebuilt ? `, and Orcie's Docker VM (Colima profile "orcie")` : ""}`);
+  d.log(`  data folder: ${d.dataDir}${s ? ` (port ${s.port})` : ""}`);
+  const refusal = existsSync6(d.dataDir) ? dataFolderRefusal(d.dataDir, { home: d.home ?? homedir(), root: d.root }) : void 0;
+  if (refusal) {
+    d.log(`Not resetting: ${d.dataDir} won't be deleted, because ${refusal}. Nothing changed.`);
+    return 1;
+  }
+  if (!o.yes) {
+    if (!d.interactive) {
+      d.log("orcie reset asks you to type `reset` first, so it only runs in a terminal (or with --yes). Nothing changed.");
+      return 1;
+    }
+    const typed = (await d.ask("This can't be undone. Type reset to go on; anything else stops", "")).trim();
+    if (typed !== "reset") {
+      d.log("Stopped. Nothing changed.");
+      return 1;
+    }
+  }
+  const done = [];
+  await r.autostartOff().catch(() => void 0);
+  await down(d).catch(() => 1);
+  const pid = readPid(d);
+  if (pid !== void 0 && d.alive(pid) || s !== void 0 && (await d.get(`http://127.0.0.1:${s.port}/api/health`))?.status === 200) {
+    d.log(`Orcie is still running${s ? ` on port ${s.port}` : ""}, so nothing was removed (the login item was turned off; orcie autostart on turns it back on). Stop it, then run orcie reset again.`);
+    return 1;
+  }
+  const cloud = existsSync6(d.dataDir) ? await r.deregister().catch((e) => ({ retry: String(e) })) : "none";
+  if (typeof cloud === "object") {
+    if (!o.offline) {
+      d.log(`The cloud didn't confirm the release of this Orcie's name (${cloud.retry}). The server was stopped (and the login item turned off) and nothing was removed:`);
+      d.log("run orcie reset again when this machine is online. Or run orcie reset --offline to delete everything anyway; the name then stays held until the cloud lets it go.");
+      return 1;
+    }
+    done.push("cloud not reached (--offline): the name stays held");
+  } else if (cloud !== "none") done.push(cloud === "deleted" ? "cloud name released" : "the cloud had no record of it");
+  const ws = await d.runtime.removeWorkspace?.().catch(() => void 0);
+  await unloadShared(engineIo(d, false), d.dataDir).catch(() => "failed");
+  await d.runtime.removeLegacy?.(d.workspaceId, d.dataDir).catch(() => void 0);
+  done.unshift(ws ? `server stopped; ${ws.containers} container(s), ${ws.networks} network(s), ${ws.volumes} volume(s) removed` : "server stopped");
+  const ls = await d.run("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]);
+  const images = ls.code === 0 ? ls.stdout.split("\n").map((x) => x.trim()).filter((n) => /^orcie-(agent|agent-codex|agent-gemini|browser)[^\s]*:/.test(n)) : [];
+  let removed = 0;
+  for (const n of images) if ((await d.run("docker", ["image", "rm", n])).code === 0) removed++;
+  if (images.length) done.push(`${removed} of ${images.length} image(s) removed`);
+  if (existsSync6(d.dataDir)) {
+    const target = real(d.dataDir);
+    const link = lstatSync2(d.dataDir).isSymbolicLink();
+    rmSync5(target, { recursive: true, force: true });
+    if (link) rmSync5(d.dataDir, { force: true });
+    done.push("data folder deleted (agents, conversations, vault, sign-ins, two-step)");
+  }
+  if (r.keyPath && existsSync6(r.keyPath)) {
+    rmSync5(r.keyPath, { force: true });
+    done.push("server key deleted");
+  }
+  if (d.prebuilt) {
+    const vm = await r.deleteVm().catch(() => "failed");
+    if (vm === "deleted") done.push("Orcie's Docker VM deleted");
+    else if (vm === "failed") done.push("Orcie's Docker VM could not be deleted (run: colima delete orcie)");
+  }
+  d.log("");
+  d.log(`Reset: ${done.join("; ")}.`);
+  d.log("To start again: orcie setup");
+  return 0;
+}
+async function providerCommand(d, args) {
+  const [sub, name2] = args.filter((a) => !a.startsWith("--"));
+  if (sub === "list" || sub === void 0) {
+    const have = d.credentials.list("provider");
+    d.log(have.length ? `Signed in: ${have.join(", ")}` : "No provider is signed in.");
+    return 0;
+  }
+  if (name2 === "openai") {
+    if (sub === "signin") {
+      if (!d.signInOpenAI) {
+        d.log("OpenAI sign-in is not available here.");
+        return 1;
+      }
+      try {
+        await d.signInOpenAI(args.includes("--browser"));
+      } catch (e) {
+        d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
+        return 1;
+      }
+      d.log("OpenAI is signed in. Agents can use it once setup has built the Codex image.");
+      return 0;
+    }
+    if (sub === "remove") {
+      if (!await d.confirm("Sign out of ChatGPT? Agents on OpenAI will stop answering until you sign in again.", false)) {
+        d.log("Nothing changed.");
+        return 0;
+      }
+      d.credentials.remove("provider", "openai");
+      d.log("Removed.");
+      return 0;
+    }
+  }
+  if (name2 === "gemini") {
+    if (sub === "signin") {
+      if (!d.signInGemini) {
+        d.log("Gemini sign-in is not available here.");
+        return 1;
+      }
+      try {
+        await d.signInGemini();
+      } catch (e) {
+        d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
+        return 1;
+      }
+      d.log("Gemini is signed in with your Google account. Agents can use it once setup has built the Gemini image.");
+      return 0;
+    }
+    if (sub === "remove") {
+      if (!await d.confirm("Sign out of Google for Gemini? Agents on Gemini will stop answering until you sign in again.", false)) {
+        d.log("Nothing changed.");
+        return 0;
+      }
+      d.credentials.remove("provider", "gemini");
+      d.log("Removed.");
+      return 0;
+    }
+  }
+  if (name2 === "openrouter") {
+    if (sub === "signin") {
+      if (!d.signInOpenRouter) {
+        d.log("OpenRouter sign-in is not available here.");
+        return 1;
+      }
+      try {
+        await d.signInOpenRouter();
+      } catch (e) {
+        d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
+        return 1;
+      }
+      d.log("OpenRouter is signed in. Agents can use it now (they run Claude Code in the Claude image).");
+      return 0;
+    }
+    if (sub === "remove") {
+      if (!await d.confirm("Remove the OpenRouter key? Agents on OpenRouter will stop answering until you add one again.", false)) {
+        d.log("Nothing changed.");
+        return 0;
+      }
+      d.credentials.remove("provider", "openrouter");
+      d.log("Removed.");
+      return 0;
+    }
+  }
+  if (name2 !== "claude" && name2 !== "openai" && name2 !== "gemini") {
+    d.log("Known providers: claude, openai, gemini, openrouter.");
+    return 1;
+  }
+  if (sub === "signin") {
+    try {
+      await d.signInClaude(args.includes("--paste"));
+    } catch (e) {
+      d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
+      return 1;
+    }
+    d.log("Claude is signed in.");
+    return 0;
+  }
+  if (sub === "remove") {
+    if (!await d.confirm("Remove the Claude login? Agents on Claude will stop answering until you sign in again.", false)) {
+      d.log("Nothing changed.");
+      return 0;
+    }
+    d.credentials.remove("provider", "claude");
+    d.log("Removed.");
+    return 0;
+  }
+  d.log("Usage: provider list | provider signin claude [--paste] | provider signin openai | provider signin gemini | provider signin openrouter | provider remove claude|openai|gemini|openrouter");
+  return 1;
+}
+var PUBLIC_HOST_PATTERN = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+async function publicCommand(d, args) {
+  const s = readSettings(d);
+  if (!s) {
+    d.log("Not set up yet. Run `orcie setup` first.");
+    return 1;
+  }
+  const sub = args[0] ?? "status";
+  switch (sub) {
+    case "on": {
+      const host = (args[1] ?? "").toLowerCase();
+      if (!PUBLIC_HOST_PATTERN.test(host)) {
+        d.log("Usage: orcie public on <name> [--port=N], with one DNS name such as app.example.com.");
+        return 1;
+      }
+      const pf = args.find((a) => a.startsWith("--port="));
+      const port = pf ? Number(pf.slice(7)) : s.port + 1;
+      if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === s.port) {
+        d.log("--port must be 1024 to 65535 and not Orcie's own port.");
+        return 1;
+      }
+      writeSettings(d, { ...s, publicHost: host, publicPort: port });
+      d.log(`Public address set: https://${host}, served on 127.0.0.1:${port} for the tunnel (point it there and nowhere else).`);
+      d.log("Two-step sign-in is required there: set it up on this computer's page first. Run `orcie restart` to apply it.");
+      return 0;
+    }
+    case "off": {
+      const { publicHost: _h, publicPort: _p, ...rest2 } = s;
+      writeSettings(d, rest2);
+      d.log(s.publicHost ? "Public address removed. Run `orcie restart` to close it." : "The public address was not on.");
+      return 0;
+    }
+    case "status":
+      d.log(s.publicHost ? `Public address: https://${s.publicHost} (tunnel target 127.0.0.1:${s.publicPort}).` : "Public address: off. `orcie public on <name>` turns it on.");
+      return 0;
+    case "link": {
+      if (!s.publicHost) {
+        d.log("The public address is off.");
+        return 1;
+      }
+      let token = "";
+      try {
+        token = readFileSync5(join6(d.dataDir, "service-token"), "utf8").trim();
+      } catch {
+        d.log("No service token: is Orcie set up here?");
+        return 1;
+      }
+      const r = await d.post(`${url(s.port)}/api/local-signin/new?public=1`, { authorization: `Bearer ${token}` });
+      const link = r?.status === 200 ? r.body.link : void 0;
+      if (typeof link !== "string") {
+        d.log(r?.status === 409 ? "The running server has no public address yet: run `orcie restart`." : "Could not get a link: is Orcie running? (`orcie up`)");
+        return 1;
+      }
+      d.log(`One-time link for the public address (10 minutes, works once; your two-step code is asked next):
+${link}`);
+      return 0;
+    }
+    default:
+      d.log("Usage: orcie public on <name> [--port=N] | off | status | link");
+      return 1;
+  }
+}
+async function browserProfileCommand(d, args) {
+  const sub = args[0] ?? "status", io = engineIo(d, false);
+  const vm = await currentVm(io);
+  if (vm.kind === "own") {
+    d.log("Docker here is Orcie's own VM: the browser's profile is loaded at every `orcie up`, nothing to allow.");
+    return 0;
+  }
+  if (vm.kind === "other") {
+    d.log("The agents' browser needs Colima. Docker Desktop and OrbStack can't run it safely, so it stays off there.");
+    return sub === "status" ? 0 : 1;
+  }
+  const was = readConsent(d.dataDir)[vm.profile];
+  switch (sub) {
+    case "on": {
+      if (was !== true && !await d.confirm(consentQuestion(vm.profile), true)) {
+        d.log("Nothing changed.");
+        return 1;
+      }
+      writeConsent(d.dataDir, vm.profile, true);
+      const r = await hardenVm(io, d.root, d.dataDir);
+      d.log(r.profile === "loaded" ? `Allowed for your Colima VM "${vm.profile}", and loaded. Agents get their browser at their next start.` : "Allowed, but the profile didn't load. Run `orcie doctor`.");
+      return r.profile === "loaded" ? 0 : 1;
+    }
+    case "off":
+      writeConsent(d.dataDir, vm.profile, false);
+      d.log(`Orcie won't load its browser's profile into your Colima VM "${vm.profile}" any more; agents' browsers stay off. A profile already loaded stays until the VM restarts.`);
+      return 0;
+    case "status":
+      d.log(was === true ? `Allowed for your Colima VM "${vm.profile}".` : was === false ? `Not allowed for your Colima VM "${vm.profile}" (agents' browsers are off). Run \`orcie browser-profile on\` to allow it.` : `Not asked yet for your Colima VM "${vm.profile}". Run \`orcie browser-profile on\`.`);
+      return 0;
+    default:
+      d.log("Usage: orcie browser-profile on | off | status");
+      return 1;
+  }
+}
+
+// packages/server/src/cli/orcie.ts
+import { createPrivateKey as createPrivateKey3 } from "node:crypto";
+
+// packages/server/src/adapters/sqlite-cloud.ts
+import { createRequire } from "node:module";
+import { existsSync as existsSync7, mkdirSync as mkdirSync6 } from "node:fs";
+import { join as join7 } from "node:path";
+import { pathToFileURL } from "node:url";
+var { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
+function openSqliteCloud(dataDir2) {
+  mkdirSync6(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync(join7(dataDir2, "orcie.db"));
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS cloud_state (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS cloud_jti (jti TEXT PRIMARY KEY, exp INTEGER NOT NULL);
+  `);
+  const get = (k) => db.prepare("SELECT v FROM cloud_state WHERE k = ?").get(k)?.v;
+  const put = (k, v) => db.prepare("INSERT INTO cloud_state (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").run(k, v);
+  const del = (k) => db.prepare("DELETE FROM cloud_state WHERE k = ?").run(k);
+  return {
+    registration() {
+      const id = get("instance_id"), at = get("registered_at");
+      return id && at ? { instanceId: id, registeredAt: at } : void 0;
+    },
+    setRegistration(r) {
+      if (!r) {
+        del("instance_id");
+        del("registered_at");
+        return;
+      }
+      put("instance_id", r.instanceId);
+      put("registered_at", r.registeredAt);
+    },
+    keyList() {
+      const t = get("key_list"), v = get("key_list_version");
+      return t && v ? { version: Number(v), token: t } : void 0;
+    },
+    highestVersion: () => Number(get("key_list_highest") ?? "0"),
+    setKeyList(l) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const high = Number(get("key_list_highest") ?? "0");
+        if (l.version < high) throw new Error("a key list older than one already accepted");
+        put("key_list", l.token);
+        put("key_list_version", String(l.version));
+        put("key_list_highest", String(l.version));
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    useJti(jti, expS, nowS) {
+      db.prepare("DELETE FROM cloud_jti WHERE exp <= ?").run(nowS);
+      return Number(db.prepare("INSERT OR IGNORE INTO cloud_jti (jti, exp) VALUES (?, ?)").run(jti, expS).changes) === 1;
+    },
+    nameState() {
+      try {
+        const v = JSON.parse(get("c1_name") ?? "{}");
+        return typeof v === "object" && v !== null ? v : {};
+      } catch {
+        return {};
+      }
+    },
+    setNameState(n) {
+      put("c1_name", JSON.stringify(n));
+    },
+    pendingDelete() {
+      const v = get("pending_delete");
+      return v !== void 0 && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : void 0;
+    },
+    setPendingDelete(id) {
+      if (id === void 0) del("pending_delete");
+      else put("pending_delete", id);
+    },
+    accountEmail: () => get("account_email"),
+    setAccountEmail(e) {
+      if (e === void 0) del("account_email");
+      else put("account_email", e);
+    },
+    close: () => db.close()
+  };
+}
+function readCloudName(dataDir2) {
+  const path = join7(dataDir2, "orcie.db");
+  if (!existsSync7(path)) return void 0;
+  let db;
+  try {
+    const target = existsSync7(`${path}-wal`) ? path : `${pathToFileURL(path).href}?immutable=1`;
+    db = new DatabaseSync(target, { readOnly: true });
+    const row = db.prepare("SELECT v FROM cloud_state WHERE k = 'c1_name'").get();
+    const v = row ? JSON.parse(row.v) : void 0;
+    return typeof v?.active === "string" && v.active ? v.active : void 0;
+  } catch {
+    return void 0;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+    }
+  }
+}
+
+// packages/server/src/adapters/peer-identity.ts
+import { createHash as createHash6, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { chmodSync as chmodSync4, existsSync as existsSync8, mkdirSync as mkdirSync7, readFileSync as readFileSync6, writeFileSync as writeFileSync7 } from "node:fs";
+import { join as join8 } from "node:path";
+var len = (n) => n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([129, n]) : Buffer.from([130, n >> 8, n & 255]);
+var tlv = (tag, ...parts) => {
+  const b = Buffer.concat(parts);
+  return Buffer.concat([Buffer.from([tag]), len(b.length), b]);
+};
+var seq = (...p) => tlv(48, ...p);
+var oid = (bytes) => tlv(6, Buffer.from(bytes));
+var ED25519 = seq(oid([43, 101, 112]));
+var name = (cn) => seq(tlv(49, seq(oid([85, 4, 3]), tlv(12, Buffer.from(cn, "utf8")))));
+var gtime = (d) => tlv(24, Buffer.from(`${d.toISOString().replace(/[-:T]/g, "").slice(0, 14)}Z`));
+function selfSignedCert(priv, pub) {
+  const tbs = seq(
+    tlv(160, tlv(2, Buffer.from([2]))),
+    tlv(2, Buffer.from([1])),
+    ED25519,
+    name("orcie"),
+    seq(gtime(/* @__PURE__ */ new Date("2026-01-01T00:00:00Z")), gtime(/* @__PURE__ */ new Date("2126-01-01T00:00:00Z"))),
+    name("orcie"),
+    pub.export({ type: "spki", format: "der" })
+  );
+  const der = seq(tbs, ED25519, tlv(3, Buffer.from([0]), sign(null, tbs, priv)));
+  return `-----BEGIN CERTIFICATE-----
+${der.toString("base64").match(/.{1,64}/g).join("\n")}
+-----END CERTIFICATE-----
+`;
+}
+var rawEd25519 = (k) => k.export({ type: "spki", format: "der" }).subarray(12);
+var instanceIdOf = (raw) => createHash6("sha256").update(raw).digest().subarray(0, 16).toString("hex");
+function loadPeerIdentity(dataDir2) {
+  mkdirSync7(dataDir2, { recursive: true, mode: 448 });
+  const file = join8(dataDir2, "peer-key.pem");
+  if (!existsSync8(file)) {
+    const { privateKey } = generateKeyPairSync("ed25519");
+    writeFileSync7(file, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
+  }
+  chmodSync4(file, 384);
+  const keyPem = readFileSync6(file, "utf8");
+  const priv = createPrivateKey(keyPem), pub = createPublicKey(priv);
+  const raw = rawEd25519(pub);
+  return { instanceId: instanceIdOf(raw), publicKey: raw, keyPem, certPem: selfSignedCert(priv, pub) };
+}
+
+// packages/server/src/adapters/instance-tls-order.ts
+import { X509Certificate, createHash as createHash8, createPrivateKey as createPrivateKey2, createPublicKey as createPublicKey2 } from "node:crypto";
+import { chmodSync as chmodSync6, existsSync as existsSync10, readFileSync as readFileSync8, renameSync as renameSync3, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
+import { join as join11 } from "node:path";
+
+// packages/server/src/adapters/server-key.ts
+import { chmodSync as chmodSync5, existsSync as existsSync9, mkdirSync as mkdirSync8, readFileSync as readFileSync7, writeFileSync as writeFileSync8 } from "node:fs";
+import { homedir as homedir2, platform } from "node:os";
+import { dirname as dirname2, join as join9, relative as relative2, resolve as resolve2, isAbsolute as isAbsolute3 } from "node:path";
+import { createHash as createHash7, createHmac as createHmac2, randomBytes as randomBytes4 } from "node:crypto";
+function defaultKeyPath(env = process.env) {
+  const xdg = env["XDG_CONFIG_HOME"];
+  const base = xdg && isAbsolute3(xdg) ? xdg : platform() === "darwin" ? join9(homedir2(), "Library", "Application Support") : join9(homedir2(), ".config");
+  return join9(base, "automapal-orcie", "server.key");
+}
+var inside = (child, parent) => {
+  const r = relative2(resolve2(parent), resolve2(child));
+  return r === "" || !r.startsWith("..") && !isAbsolute3(r);
+};
+function openServerKey(opts) {
+  const path = opts.path ?? defaultKeyPath();
+  for (const [dir, what] of [[opts.dataDir, "data"], [opts.repoDir, "repository"]]) {
+    if (dir && inside(path, dir)) throw new Error(`refusing to start: the server key file must be outside the ${what} folder`);
+  }
+  let cached;
+  return {
+    load(create) {
+      if (cached) return cached;
+      if (opts.envKey) {
+        const k2 = Buffer.from(opts.envKey, "base64");
+        if (k2.length !== 32) throw new Error("ORCIE_SERVER_KEY must be 32 bytes, base64");
+        return cached = k2;
+      }
+      if (existsSync9(path)) {
+        chmodSync5(path, 384);
+        const k2 = Buffer.from(readFileSync7(path, "utf8").trim(), "base64");
+        if (k2.length !== 32) return void 0;
+        return cached = k2;
+      }
+      if (!create) return void 0;
+      mkdirSync8(dirname2(path), { recursive: true, mode: 448 });
+      chmodSync5(dirname2(path), 448);
+      const k = randomBytes4(32);
+      writeFileSync8(path, k.toString("base64") + "\n", { mode: 384, flag: "wx" });
+      return cached = k;
+    }
+  };
+}
+var derive = (key, purpose) => createHmac2("sha256", key).update(`orcie/${purpose}`).digest();
+var keyFingerprint = (key) => createHash7("sha256").update(derive(key, "fingerprint")).digest("hex").slice(0, 32);
+
+// packages/server/src/adapters/instance-tls-cert.ts
+import { dirname as dirname3, join as join10 } from "node:path";
+var TLS_CERT_FILE = "instance-tls.crt";
+var defaultTlsDir = (env = process.env) => dirname3(defaultKeyPath(env));
+
+// packages/server/src/adapters/instance-tls-order.ts
+var GIVE_UP_MS = 20 * 6e4;
+var spkiFingerprint = (certPem) => createHash8("sha256").update(new X509Certificate(certPem).publicKey.export({ type: "spki", format: "der" })).digest("hex");
+function readInstanceCert(dir = defaultTlsDir()) {
+  try {
+    const pem = readFileSync8(join11(dir, TLS_CERT_FILE), "utf8");
+    return { fingerprint: spkiFingerprint(pem), notAfter: new Date(new X509Certificate(pem).validTo).toISOString() };
+  } catch {
+    return void 0;
+  }
+}
+
+// packages/server/src/adapters/cloud-client.ts
+import { createPublicKey as createPublicKey4, randomBytes as randomBytes5, sign as sign2 } from "node:crypto";
+
+// packages/server/src/domain/cloud-signin.ts
+import { createPublicKey as createPublicKey3, verify } from "node:crypto";
+var CLOUD_ISSUER = "https://orcie.automapal.com";
+var KEY_MAX_LIFETIME_S = 8 * 24 * 3600;
+var ASSERTION_MAX_LIFETIME_S = 120;
+var DRIFT_S = 30;
+var KEY_LIST_MAX_AGE_S = 48 * 3600;
+var KEY_LIST_MIN_VERSION = 17960832e4;
+var KID = /^[A-Za-z0-9_-]{1,64}$/;
+var JTI = /^[A-Za-z0-9_-]{16,128}$/;
+var SUB = /^[A-Za-z0-9_-]{1,255}$/;
+var INSTANCE = /^[A-Za-z0-9_-]{1,64}$/;
+var B64U = /^[A-Za-z0-9_-]*$/;
+var no = (reason) => ({ ok: false, reason });
+var isObj4 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var int = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+function ed25519Key(x) {
+  if (!B64U.test(x)) return void 0;
+  const raw = Buffer.from(x, "base64url");
+  if (raw.length !== 32) return void 0;
+  try {
+    return createPublicKey3({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" });
+  } catch {
+    return void 0;
+  }
+}
+function parseJws(token, typ) {
+  if (typeof token !== "string" || token.length > 16384) return no("malformed");
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts.every((p) => p.length > 0 && B64U.test(p))) return no("malformed");
+  let header, payload;
+  try {
+    header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
+    payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+  } catch {
+    return no("malformed");
+  }
+  if (!isObj4(header) || !isObj4(payload)) return no("malformed");
+  if (header["alg"] !== "EdDSA") return no("alg");
+  if (header["typ"] !== typ) return no("typ");
+  if ("crit" in header) return no("crit");
+  const sig = Buffer.from(parts[2], "base64url");
+  if (sig.length !== 64) return no("signature");
+  return { ok: true, value: { header, payload, signed: Buffer.from(`${parts[0]}.${parts[1]}`), sig } };
+}
+function verifyKeyList(token, root2, nowS, minVersion = KEY_LIST_MIN_VERSION) {
+  const p = parseJws(token, "orcie-keys+jwt");
+  if (!p.ok) return p;
+  if (!verify(null, p.value.signed, root2, p.value.sig)) return no("signature");
+  const b = p.value.payload;
+  if (b["iss"] !== CLOUD_ISSUER) return no("iss");
+  if (!int(b["version"]) || b["version"] < 1) return no("version");
+  if (b["version"] < minVersion) return no("version_min");
+  if (!int(b["iat"]) || b["iat"] > nowS + DRIFT_S) return no("iat");
+  if (b["iat"] < nowS - KEY_LIST_MAX_AGE_S) return no("stale");
+  const raw = b["keys"];
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 10) return no("keys");
+  const keys = [];
+  for (const k of raw) {
+    if (!isObj4(k) || typeof k["kid"] !== "string" || !KID.test(k["kid"]) || typeof k["x"] !== "string") return no("key");
+    if (!int(k["exp"])) return no("key_exp");
+    if (k["exp"] > b["iat"] + KEY_MAX_LIFETIME_S) return no("key_lifetime");
+    if (keys.some((x) => x.kid === k["kid"])) return no("key_duplicate");
+    const key = ed25519Key(k["x"]);
+    if (!key) return no("key");
+    keys.push({ kid: k["kid"], key, exp: k["exp"] });
+  }
+  return { ok: true, value: { version: b["version"], iat: b["iat"], keys } };
+}
+function acceptsKeyList(held, next) {
+  if (!held) return true;
+  return next.version > held.version || next.version === held.version && next.token === held.token;
+}
+var liveKeys = (list, nowS, minVersion = KEY_LIST_MIN_VERSION) => {
+  if (!list || list.version < minVersion || list.iat > nowS + DRIFT_S || list.iat < nowS - KEY_LIST_MAX_AGE_S) return [];
+  return list.keys.filter((k) => k.exp > nowS);
+};
+function verifyAssertion(token, o) {
+  const p = parseJws(token, "orcie-signin+jwt");
+  if (!p.ok) return p;
+  const kid = p.value.header["kid"];
+  if (typeof kid !== "string" || !KID.test(kid)) return no("kid");
+  const key = o.keys.find((k) => k.kid === kid && k.exp > o.nowS);
+  if (!key) return no("unknown_kid");
+  if (!verify(null, p.value.signed, key.key, p.value.sig)) return no("signature");
+  const b = p.value.payload;
+  if (b["iss"] !== CLOUD_ISSUER) return no("iss");
+  if (!INSTANCE.test(o.instanceId) || b["aud"] !== o.instanceId) return no("aud");
+  if (b["purpose"] !== o.purpose) return no("purpose");
+  if (typeof b["nonce"] !== "string" || o.nonce.length < 16 || b["nonce"] !== o.nonce) return no("nonce");
+  const { iat, nbf, exp } = b;
+  if (!int(iat) || !int(nbf) || !int(exp)) return no("time");
+  if (exp <= iat || exp - iat > ASSERTION_MAX_LIFETIME_S || nbf > exp) return no("lifetime");
+  if (iat > o.nowS + DRIFT_S || nbf > o.nowS + DRIFT_S) return no("not_yet_valid");
+  if (exp + DRIFT_S <= o.nowS) return no("expired");
+  if (typeof b["jti"] !== "string" || !JTI.test(b["jti"])) return no("jti");
+  if (typeof b["sub"] !== "string" || !SUB.test(b["sub"])) return no("sub");
+  const email = b["email"];
+  if (typeof email !== "string" || email.length > 320 || !/^[^@\s]+@[^@\s]+$/.test(email)) return no("email");
+  if (typeof b["email_verified"] !== "boolean") return no("email_verified");
+  const name2 = typeof b["name"] === "string" && b["name"].trim() ? b["name"].trim().slice(0, 80) : email.split("@")[0];
+  if (!o.useJti(b["jti"], exp + DRIFT_S)) return no("replay");
+  return { ok: true, value: { sub: b["sub"], email: email.toLowerCase(), emailVerified: b["email_verified"], name: name2, jti: b["jti"], exp } };
+}
+
+// packages/server/src/adapters/cloud-client.ts
+var CLOUD_URL = "https://orcie.automapal.com";
+var CLOUD_ROOT_PUBLIC = "EZK7a6Alm5uyYTnx7QaXgef-U-WwC_27TSKfWjqaEbk";
+function pinnedCloudRoot() {
+  return createPublicKey4({ key: { kty: "OKP", crv: "Ed25519", x: CLOUD_ROOT_PUBLIC }, format: "jwk" });
+}
+var REFRESH_MS = 5 * 6e4;
+var MAX_BYTES2 = 64 * 1024;
+async function capped(r) {
+  if (Number(r.headers.get("content-length") ?? "0") > MAX_BYTES2 || !r.body) {
+    await r.body?.cancel().catch(() => void 0);
+    return r.body ? void 0 : "";
+  }
+  const reader = r.body.getReader();
+  const parts = [];
+  let n = 0;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > MAX_BYTES2) {
+      await reader.cancel().catch(() => void 0);
+      return void 0;
+    }
+    parts.push(value);
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+var SIGN_REGISTER = "orcie-c0-register\n";
+var SIGN_EXCHANGE = "orcie-c0-exchange\n";
+var SIGN_CLAIM = "orcie-c1-claim\n";
+var SIGN_DELETE = "orcie-c1-delete\n";
+var SIGN_CERT = "orcie-c1-cert\n";
+var SIGN_CERT_GET = "orcie-c1-cert-get\n";
+var SIGN_D84_REGISTER = "orcie-d84-register\n";
+var REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
+var CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
+function createCloudSignIn(o) {
+  const base = (o.base ?? CLOUD_URL).replace(/\/+$/, "");
+  const doFetch = o.fetch ?? fetch;
+  let parsed;
+  let lastTry = -Infinity;
+  let pending;
+  const held = () => {
+    const h = o.store.keyList();
+    if (!h) return void 0;
+    if (parsed?.token === h.token) return parsed.list;
+    const r = verifyKeyList(h.token, o.root, o.nowS());
+    if (!r.ok || r.value.version !== h.version) return void 0;
+    parsed = { token: h.token, list: r.value };
+    return r.value;
+  };
+  const refresh = async () => {
+    lastTry = o.nowMs();
+    let token;
+    try {
+      const r = await doFetch(`${base}/api/v1/keys`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(1e4), headers: { accept: "application/jose" } });
+      if (r.status !== 200) {
+        await r.body?.cancel().catch(() => void 0);
+        return;
+      }
+      token = (await capped(r))?.trim();
+    } catch {
+      return;
+    }
+    if (!token) return;
+    const v = verifyKeyList(token, o.root, o.nowS());
+    if (!v.ok) {
+      o.onKeyListRefused?.(v.reason);
+      return;
+    }
+    const h = o.store.keyList();
+    const highest = Math.max(o.store.highestVersion(), h?.version ?? 0);
+    if (!acceptsKeyList(h ? { version: highest, token: h.token } : highest > 0 ? { version: highest, token: "" } : void 0, { version: v.value.version, token })) {
+      o.onKeyListRefused?.("rollback");
+      return;
+    }
+    if (h?.token === token) return;
+    o.store.setKeyList({ version: v.value.version, token });
+    parsed = { token, list: v.value };
+  };
+  const signedPost = async (path, body, label = SIGN_CLAIM) => {
+    const raw = JSON.stringify(body);
+    try {
+      const r = await doFetch(`${base}${path}`, {
+        method: "POST",
+        redirect: "manual",
+        signal: AbortSignal.timeout(15e3),
+        headers: { "content-type": "application/json", "orcie-instance-signature": sign2(null, Buffer.from(label + raw), o.instanceKey).toString("base64url") },
+        body: raw
+      });
+      const text = await capped(r);
+      let json;
+      try {
+        json = text ? JSON.parse(text) : void 0;
+      } catch {
+        json = void 0;
+      }
+      return { status: r.status, ...typeof json === "object" && json !== null && !Array.isArray(json) ? { json } : {} };
+    } catch {
+      return { status: 0 };
+    }
+  };
+  const api = {
+    instanceId: () => o.store.registration()?.instanceId,
+    async nameAvailable(name2, opts) {
+      const q = new URLSearchParams(opts?.anonymous ? { name: name2 } : { name: name2, key: o.instancePublic.toString("base64url") });
+      try {
+        const r = await doFetch(`${base}/api/v1/name-check?${q}`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(5e3) });
+        const text = await capped(r);
+        if (r.status !== 200 || !text) return void 0;
+        const j = JSON.parse(text);
+        if (j["name"] !== name2 || typeof j["available"] !== "boolean") return void 0;
+        if (j["available"]) return { available: true };
+        const reason = j["reason"];
+        return reason === "taken" || reason === "held" || reason === "reserved" || reason === "invalid" ? { available: false, reason } : void 0;
+      } catch {
+        return void 0;
+      }
+    },
+    available: () => api.instanceId() !== void 0 && liveKeys(held(), o.nowS()).length > 0,
+    authorizeUrl(p) {
+      const q = new URLSearchParams({ instance: api.instanceId() ?? "", purpose: p.purpose, state: p.state, nonce: p.nonce, redirect_uri: p.redirectUri });
+      return `${base}/signin?${q}`;
+    },
+    async refreshKeys() {
+      if (pending) return pending;
+      if (o.nowMs() - lastTry < REFRESH_MS) return;
+      pending = refresh().finally(() => {
+        pending = void 0;
+      });
+      return pending;
+    },
+    async register(name2) {
+      const post = async (path, body) => {
+        const r = await doFetch(`${base}${path}`, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15e3), headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        if (r.status !== 200) {
+          await r.body?.cancel().catch(() => void 0);
+          return { status: r.status };
+        }
+        const text = await capped(r);
+        let json;
+        try {
+          json = text === void 0 ? void 0 : JSON.parse(text);
+        } catch {
+          json = void 0;
+        }
+        return { status: 200, ...typeof json === "object" && json !== null && !Array.isArray(json) ? { json } : {} };
+      };
+      let start;
+      try {
+        start = await post("/api/v1/instances", { public_key: o.instancePublic.toString("base64url"), ...name2 ? { name: name2 } : {} });
+      } catch {
+        return { ok: false, reason: "cloud_unreachable" };
+      }
+      if (start.status >= 500) return { ok: false, reason: "cloud_unreachable" };
+      const requestId = start.json?.["request_id"], challenge = start.json?.["challenge"], approve = start.json?.["approve_url"];
+      let approveUrl;
+      try {
+        approveUrl = typeof approve === "string" ? new URL(approve) : void 0;
+      } catch {
+        approveUrl = void 0;
+      }
+      if (typeof requestId !== "string" || !REQUEST_ID.test(requestId) || typeof challenge !== "string" || !CHALLENGE.test(challenge) || !approveUrl || approveUrl.origin !== new URL(base).origin) return { ok: false, reason: "refused" };
+      const signature = sign2(null, Buffer.from(SIGN_REGISTER + challenge), o.instanceKey).toString("base64url");
+      return {
+        ok: true,
+        approveUrl: approveUrl.toString(),
+        async finish() {
+          let r;
+          try {
+            r = await post(`/api/v1/instances/${requestId}/complete`, { signature });
+          } catch {
+            return "cloud_unreachable";
+          }
+          if (r.status === 202 || r.status === 409 || r.status === 425) return "waiting";
+          if (r.status >= 500) return "cloud_unreachable";
+          const id = r.json?.["instance_id"];
+          if (r.status !== 200 || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return "refused";
+          o.store.setRegistration({ instanceId: id, registeredAt: new Date(o.nowMs()).toISOString() });
+          lastTry = -Infinity;
+          await api.refreshKeys();
+          return "registered";
+        }
+      };
+    },
+    async connect(name2, nonce) {
+      const pk = o.instancePublic.toString("base64url"), iat = o.nowS();
+      const sig = sign2(null, Buffer.from(`${SIGN_D84_REGISTER}${pk}
+${name2}
+${nonce}
+${iat}`), o.instanceKey).toString("base64url");
+      const post = async (path, body) => {
+        try {
+          const r = await doFetch(`${base}${path}`, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15e3), headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+          const text = await capped(r);
+          let json;
+          try {
+            json = text ? JSON.parse(text) : void 0;
+          } catch {
+            json = void 0;
+          }
+          return { status: r.status, ...typeof json === "object" && json !== null && !Array.isArray(json) ? { json } : {} };
+        } catch {
+          return { status: 0 };
+        }
+      };
+      const start = await post("/api/v1/instances", { public_key: pk, name: name2, nonce, iat, sig });
+      if (start.status === 0 || start.status >= 500) return { ok: false, reason: "cloud_unreachable" };
+      if (start.status === 429) return { ok: false, reason: "rate_limited" };
+      const requestId = start.json?.["request_id"], challenge = start.json?.["challenge"], approve = start.json?.["approve_url"];
+      let approveUrl;
+      try {
+        approveUrl = typeof approve === "string" ? new URL(approve) : void 0;
+      } catch {
+        approveUrl = void 0;
+      }
+      if (start.status !== 200 || typeof requestId !== "string" || !REQUEST_ID.test(requestId) || typeof challenge !== "string" || !CHALLENGE.test(challenge) || !approveUrl || approveUrl.origin !== new URL(base).origin || !approveUrl.searchParams.get("t")) return { ok: false, reason: "refused" };
+      const signature = sign2(null, Buffer.from(SIGN_REGISTER + challenge), o.instanceKey).toString("base64url");
+      return {
+        ok: true,
+        approveUrl: approveUrl.toString(),
+        async finish() {
+          const r = await post(`/api/v1/instances/${requestId}/complete`, { signature });
+          if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
+          if (r.status === 202 || r.status === 429) return { kind: "waiting" };
+          if (r.status === 409) return { kind: "name_taken" };
+          if (r.status === 410) return { kind: "expired" };
+          const id = r.json?.["instance_id"], got = r.json?.["name"], tok = r.json?.["id_token"];
+          if (r.status !== 200 || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || got !== name2 || typeof tok !== "string" || tok.length > 8192) return { kind: "refused" };
+          return { kind: "registered", instanceId: id, name: name2, idToken: tok };
+        }
+      };
+    },
+    async claimName(name2) {
+      const instanceId = api.instanceId();
+      if (!instanceId) return { ok: false, code: "not_registered" };
+      const r = await signedPost("/api/v1/names", { instance_id: instanceId, name: name2, nonce: randomBytes5(18).toString("base64url"), iat: o.nowS() });
+      if (r.status === 0 || r.status >= 500) return { ok: false, code: "cloud_unreachable" };
+      const err = r.json?.["error"];
+      if (r.status === 409) return { ok: false, code: err === "name_held" ? "name_held" : "name_taken" };
+      if (r.status === 400 && (err === "name_reserved" || err === "name_invalid")) return { ok: false, code: err };
+      const requestId = r.json?.["request_id"], approve = r.json?.["approve_url"];
+      let approveUrl;
+      try {
+        approveUrl = typeof approve === "string" ? new URL(approve) : void 0;
+      } catch {
+        approveUrl = void 0;
+      }
+      if (r.status !== 200 || typeof requestId !== "string" || !REQUEST_ID.test(requestId) || !approveUrl || approveUrl.origin !== new URL(base).origin) return { ok: false, code: "refused" };
+      return { ok: true, requestId, approveUrl: approveUrl.toString() };
+    },
+    async orderCert(name2, csrPem) {
+      const instanceId = api.instanceId();
+      if (!instanceId) return { kind: "refused", code: "not_registered" };
+      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, nonce: randomBytes5(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
+      if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
+      const id = r.json?.["order_id"];
+      if (r.status === 202 && typeof id === "string" && /^[0-9a-f-]{36}$/.test(id)) return { kind: "accepted", orderId: id };
+      if (r.status === 409 && r.json?.["error"] === "order_in_progress") return { kind: "busy" };
+      if (r.status === 429) {
+        const ra = Number(r.json?.["retry_after"]);
+        return { kind: "rate_limited", retryAfterS: Number.isFinite(ra) && ra > 0 ? Math.min(ra, 8 * 86400) : 3600 };
+      }
+      return { kind: "refused", code: typeof r.json?.["error"] === "string" ? String(r.json["error"]).slice(0, 40) : `http_${r.status}` };
+    },
+    async pollCert(orderId) {
+      const instanceId = api.instanceId();
+      if (!instanceId || !/^[0-9a-f-]{36}$/.test(orderId)) return { kind: "unknown" };
+      const iat = String(o.nowS());
+      try {
+        const r = await doFetch(`${base}/api/v1/certs/${orderId}`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(15e3), headers: {
+          "orcie-instance-id": instanceId,
+          "orcie-instance-iat": iat,
+          "orcie-instance-signature": sign2(null, Buffer.from(`${SIGN_CERT_GET}${instanceId}
+${orderId}
+${iat}`), o.instanceKey).toString("base64url")
+        } });
+        const text = await capped(r);
+        let j = {};
+        try {
+          const v = text ? JSON.parse(text) : {};
+          if (v && typeof v === "object") j = v;
+        } catch {
+        }
+        if (r.status === 202) return { kind: "pending" };
+        if (r.status === 200 && typeof j["chain_pem"] === "string") return { kind: "done", chainPem: j["chain_pem"] };
+        if (r.status === 404) return { kind: "unknown" };
+        if (r.status === 502 || r.status === 504) return { kind: "failed", code: j["error"] === "acme_timeout" ? "acme_timeout" : "acme_failed" };
+        return { kind: r.status >= 500 ? "cloud_unreachable" : "unknown" };
+      } catch {
+        return { kind: "cloud_unreachable" };
+      }
+    },
+    async deregister(instanceId) {
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(instanceId)) return { result: "unknown" };
+      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes5(18).toString("base64url"), iat: o.nowS() }, SIGN_DELETE);
+      if (r.status === 200 && r.json?.["deleted"] === true) return { result: "deleted" };
+      const err = r.json?.["error"];
+      if (r.status === 404 && err === "unknown_instance") return { result: "unknown" };
+      if (r.status === 0 || r.status >= 500) return { result: "retry", reason: "cloud_unreachable" };
+      if (r.status === 400 && err === "request_expired") return { result: "retry", reason: "request_expired" };
+      return { result: "retry", reason: r.status === 404 ? "cloud_not_updated" : "cloud_refused" };
+    },
+    async completeName(requestId) {
+      const instanceId = api.instanceId();
+      if (!instanceId || !REQUEST_ID.test(requestId)) return { kind: "refused", code: "not_registered" };
+      const r = await signedPost(`/api/v1/names/${requestId}/complete`, { instance_id: instanceId, request_id: requestId, nonce: randomBytes5(18).toString("base64url"), iat: o.nowS() });
+      if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
+      if (r.status === 202) return { kind: "waiting" };
+      const name2 = r.json?.["name"];
+      if (r.status === 200 && typeof name2 === "string") return { kind: "approved", name: name2, changed: r.json?.["name_changed"] === true };
+      const err = r.json?.["error"];
+      return { kind: "refused", code: typeof err === "string" && /^[a-z_]{1,32}$/.test(err) ? err : r.status === 403 ? "refused" : "not_found" };
+    },
+    async exchange(p) {
+      const instanceId = api.instanceId();
+      if (!instanceId) return { ok: false, reason: "not_registered" };
+      const body = JSON.stringify({ instance_id: instanceId, code: p.code, nonce: p.nonce, iat: o.nowS() });
+      let assertion, idToken;
+      try {
+        const r2 = await doFetch(`${base}/api/v1/signin/exchange`, {
+          method: "POST",
+          redirect: "manual",
+          signal: AbortSignal.timeout(15e3),
+          headers: { "content-type": "application/json", "orcie-instance-signature": sign2(null, Buffer.from(SIGN_EXCHANGE + body), o.instanceKey).toString("base64url") },
+          body
+        });
+        if (r2.status !== 200) {
+          await r2.body?.cancel().catch(() => void 0);
+          return { ok: false, reason: r2.status >= 500 ? "cloud_unreachable" : "exchange_refused" };
+        }
+        const text = await capped(r2);
+        const j = text === void 0 ? void 0 : JSON.parse(text);
+        assertion = j?.assertion;
+        idToken = j?.id_token;
+      } catch (e) {
+        return { ok: false, reason: e instanceof SyntaxError ? "exchange_refused" : "cloud_unreachable" };
+      }
+      if (typeof assertion !== "string") return { ok: false, reason: "exchange_refused" };
+      const check = (keys) => verifyAssertion(assertion, { keys: liveKeys(keys, o.nowS()), instanceId, purpose: p.purpose, nonce: p.nonce, nowS: o.nowS(), useJti: (j, exp) => o.store.useJti(j, exp, o.nowS()) });
+      let r = check(held());
+      if (!r.ok && r.reason === "unknown_kid") {
+        await api.refreshKeys();
+        r = check(held());
+      }
+      return r.ok && typeof idToken === "string" && idToken.length <= 8192 ? { ok: true, value: { ...r.value, idToken } } : r;
+    }
+  };
+  return api;
+}
+
+// packages/server/src/cli/vault-leaks.ts
+import { readdirSync as readdirSync2, readFileSync as readFileSync9, lstatSync as lstatSync3 } from "node:fs";
+import { join as join13, relative as relative3, sep } from "node:path";
+
+// packages/server/src/adapters/sqlite-vault.ts
+import { createRequire as createRequire2 } from "node:module";
+import { chmodSync as chmodSync7, existsSync as existsSync11, mkdirSync as mkdirSync9 } from "node:fs";
+import { join as join12 } from "node:path";
+import { createCipheriv, createDecipheriv, randomBytes as randomBytes6 } from "node:crypto";
+var { DatabaseSync: DatabaseSync2 } = createRequire2(import.meta.url)("node:sqlite");
+var VaultRefused = class extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+    this.name = "VaultRefused";
+  }
+  code;
+};
+var VaultUnavailable = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "VaultUnavailable";
+  }
+};
+var VAULT_ID_MISSING = "vault id missing while entries exist; restore the data folder";
+var VAULT_FP_MISSING = "vault key fingerprint missing while entries exist; restore the data folder";
+var VAULT_KEY_CHANGED = "the server key is not the one the vault was sealed with; restore the server key";
+var VAULT_ENTRY_UNREADABLE = "a vault entry could not be decrypted";
+var SERVICE = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,63}$/;
+var URL_RE = /^https:\/\/[^\s/@?#]{1,253}(\/.*)?$/;
+var SEAL_VERSION = "v1";
+var aad = (vaultId, entryId) => Buffer.from(`orcie/vault/${SEAL_VERSION}\0${vaultId}\0${entryId}`, "utf8");
+function sealSecret(key, vaultId, entryId, secret) {
+  const iv = randomBytes6(12);
+  const c = createCipheriv("aes-256-gcm", key, iv);
+  c.setAAD(aad(vaultId, entryId));
+  const body = Buffer.concat([c.update(secret, "utf8"), c.final()]);
+  return [SEAL_VERSION, iv.toString("base64"), c.getAuthTag().toString("base64"), body.toString("base64")].join(".");
+}
+function openSecret(key, vaultId, entryId, sealed) {
+  try {
+    const parts = sealed.split(".");
+    if (parts.length !== 4 || parts[0] !== SEAL_VERSION) throw new Error();
+    const [iv, tag, body] = parts.slice(1).map((p) => Buffer.from(p, "base64"));
+    if (iv.length !== 12 || tag.length !== 16) throw new Error();
+    const d = createDecipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
+    d.setAAD(aad(vaultId, entryId));
+    d.setAuthTag(tag);
+    return Buffer.concat([d.update(body), d.final()]).toString("utf8");
+  } catch {
+    throw new VaultUnavailable(VAULT_ENTRY_UNREADABLE);
+  }
+}
+var newEntryId = () => "v_" + randomBytes6(12).toString("base64url");
+var serviceKey = (service) => service.toLowerCase();
+function plusTagBase(requested) {
+  const m = /^([^@+\s]+)\+([^@+\s]+)@([^@\s]+)$/.exec(requested);
+  return m ? `${m[1]}@${m[3]}` : void 0;
+}
+var vaultDbPath = (dataDir2) => join12(dataDir2, "vault.db");
+function lockDown(dataDir2) {
+  for (const f of [vaultDbPath(dataDir2), `${vaultDbPath(dataDir2)}-wal`, `${vaultDbPath(dataDir2)}-shm`, `${vaultDbPath(dataDir2)}-journal`]) {
+    if (existsSync11(f)) chmodSync7(f, 384);
+  }
+}
+var prefixList = (raw) => {
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter(isAgentPrefix) : [];
+  } catch {
+    return [];
+  }
+};
+var cleanPrefixes = (v) => {
+  if (v === void 0) return [];
+  if (!Array.isArray(v) || v.length > 100 || !v.every(isAgentPrefix)) return void 0;
+  return [...new Set(v.map((p) => p.trim()))];
+};
+function openSqliteVault(opts) {
+  const { dataDir: dataDir2, workspaceId: workspaceId2 } = opts;
+  const now = () => (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString();
+  mkdirSync9(dataDir2, { recursive: true, mode: 448 });
+  const path = vaultDbPath(dataDir2);
+  const oldUmask = process.umask(63);
+  let db;
+  try {
+    db = new DatabaseSync2(path);
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA secure_delete = ON;
+      CREATE TABLE IF NOT EXISTS vault_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS vault_entries (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, service TEXT NOT NULL, service_lc TEXT NOT NULL, account TEXT NOT NULL,
+        url TEXT, secret_enc TEXT NOT NULL, short INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        UNIQUE (workspace_id, service_lc));
+      CREATE TABLE IF NOT EXISTS vault_grants (
+        entry_id TEXT NOT NULL REFERENCES vault_entries(id) ON DELETE CASCADE, agent_id TEXT NOT NULL, PRIMARY KEY (entry_id, agent_id));
+      PRAGMA foreign_keys = ON;
+    `);
+    const cols = new Set(db.prepare("PRAGMA table_info(vault_entries)").all().map((c) => c.name));
+    if (!cols.has("kind")) db.exec("ALTER TABLE vault_entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'login'");
+    if (!cols.has("host")) db.exec("ALTER TABLE vault_entries ADD COLUMN host TEXT");
+    if (!cols.has("access")) db.exec("ALTER TABLE vault_entries ADD COLUMN access TEXT");
+    if (!cols.has("grant_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN grant_prefixes TEXT NOT NULL DEFAULT '[]'");
+    if (!cols.has("exclude_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN exclude_prefixes TEXT NOT NULL DEFAULT '[]'");
+  } finally {
+    process.umask(oldUmask);
+  }
+  lockDown(dataDir2);
+  const q = (sql) => db.prepare(sql);
+  const tx = (f) => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const r = f();
+      db.exec("COMMIT");
+      return r;
+    } catch (e) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+      }
+      throw e;
+    }
+  };
+  const meta = (k) => q("SELECT v FROM vault_meta WHERE k=?").get(k)?.v;
+  const entryCount = () => Number(q("SELECT COUNT(*) AS n FROM vault_entries").get().n);
+  let vaultId = meta("vault_id");
+  if (!vaultId) {
+    if (entryCount() > 0) {
+      db.close();
+      throw new VaultUnavailable(VAULT_ID_MISSING);
+    }
+    vaultId = randomBytes6(16).toString("hex");
+    q("INSERT INTO vault_meta (k, v) VALUES ('vault_id', ?)").run(vaultId);
+  }
+  let sealKey;
+  const key = () => {
+    if (sealKey) return sealKey;
+    const k = opts.serverKey.load(true);
+    if (!k) throw new VaultUnavailable(VAULT_KEY_CHANGED);
+    const fp = keyFingerprint(k), stored = meta("key_fp");
+    if (stored && stored !== fp) throw new VaultUnavailable(VAULT_KEY_CHANGED);
+    if (!stored) q("INSERT INTO vault_meta (k, v) VALUES ('key_fp', ?)").run(fp);
+    return sealKey = derive(k, "vault");
+  };
+  if (entryCount() > 0 && !meta("key_fp")) {
+    db.close();
+    throw new VaultUnavailable(VAULT_FP_MISSING);
+  }
+  if (entryCount() > 0) {
+    try {
+      key();
+    } catch (e) {
+      db.close();
+      throw e;
+    }
+  }
+  lockDown(dataDir2);
+  const grantsOf = (id) => q("SELECT agent_id FROM vault_grants WHERE entry_id=? ORDER BY agent_id").all(id).map((r) => r.agent_id);
+  const view = (r) => {
+    const code = r.kind === "code_host";
+    return {
+      id: r.id,
+      service: r.service,
+      account: r.account,
+      ...r.url ? { url: r.url } : {},
+      grantedTo: grantsOf(r.id),
+      short: Number(r.short) === 1,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      kind: code ? "code_host" : "login",
+      ...code && r.host ? { host: r.host } : {},
+      ...code ? { access: r.access === "write" ? "write" : "read" } : {},
+      grantPrefixes: code ? prefixList(r.grant_prefixes) : [],
+      excludePrefixes: code ? prefixList(r.exclude_prefixes) : []
+    };
+  };
+  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes";
+  const row = (id) => q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND id=?`).get(workspaceId2, id);
+  const must = (id) => {
+    const r = row(id);
+    if (!r) throw new VaultRefused("not_found");
+    return r;
+  };
+  const text = (v, max = 512) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\0\r\n]/.test(v);
+  return {
+    list() {
+      return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? ORDER BY service_lc`).all(workspaceId2).map(view);
+    },
+    get(id) {
+      const r = row(id);
+      return r ? view(r) : void 0;
+    },
+    create(e) {
+      const code = e?.kind === "code_host";
+      if (e && e.kind !== void 0 && e.kind !== "login" && !code) throw new VaultRefused("bad_request");
+      if (e && code && (!isCodeHost(e.host) || e.url !== void 0 || e.access !== void 0 && e.access !== "read" && e.access !== "write")) throw new VaultRefused("bad_request");
+      if (e && !code && (e.host !== void 0 || e.access !== void 0)) throw new VaultRefused("bad_request");
+      if (e && code && (e.account === void 0 || e.account === "")) e = { ...e, account: CODE_HOST_DEFAULT_ACCOUNT };
+      if (e && code && typeof e.secret === "string" && e.secret.length > 0 && !codeHostSecretOk(e.host, e.secret)) throw new VaultRefused("not_a_token");
+      if (!e || !SERVICE.test(e.service ?? "") || !text(e.account) || typeof e.secret !== "string" || e.secret.length === 0 || e.secret.length > VAULT_SECRET_MAX || e.url !== void 0 && !URL_RE.test(e.url)) throw new VaultRefused("bad_request");
+      const k = key();
+      return tx(() => {
+        if (q("SELECT 1 FROM vault_entries WHERE workspace_id=? AND service_lc=?").get(workspaceId2, serviceKey(e.service))) throw new VaultRefused("duplicate_service");
+        const id = newEntryId(), at = now();
+        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+          id,
+          workspaceId2,
+          e.service,
+          serviceKey(e.service),
+          e.account,
+          e.url ?? null,
+          sealSecret(k, vaultId, id, e.secret),
+          e.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0,
+          at,
+          at,
+          code ? "code_host" : "login",
+          code ? e.host : null,
+          code ? e.access ?? "read" : null
+        );
+        lockDown(dataDir2);
+        return view(must(id));
+      });
+    },
+    update(id, p) {
+      if (!p || p.account !== void 0 && !text(p.account) || p.secret !== void 0 && (typeof p.secret !== "string" || p.secret.length === 0 || p.secret.length > VAULT_SECRET_MAX) || p.url !== void 0 && p.url !== "" && !URL_RE.test(p.url)) throw new VaultRefused("bad_request");
+      if (p.access !== void 0 && p.access !== "read" && p.access !== "write") throw new VaultRefused("bad_request");
+      const k = p.secret !== void 0 ? key() : void 0;
+      return tx(() => {
+        const r = must(id);
+        if (p.access !== void 0 && r.kind !== "code_host") throw new VaultRefused("bad_request");
+        if (p.url !== void 0 && p.url !== "" && r.kind === "code_host") throw new VaultRefused("bad_request");
+        if (p.secret !== void 0 && r.kind === "code_host" && !codeHostSecretOk(r.host ?? "", p.secret)) throw new VaultRefused("not_a_token");
+        if (p.secret !== void 0 && p.secret.length < VAULT_MIN_GRANTABLE && (grantsOf(id).length > 0 || prefixList(r.grant_prefixes).length > 0)) throw new VaultRefused("secret_too_short");
+        const at = now();
+        if (p.account !== void 0) q("UPDATE vault_entries SET account=? WHERE id=?").run(p.account, id);
+        if (p.url !== void 0) q("UPDATE vault_entries SET url=? WHERE id=?").run(p.url === "" ? null : p.url, id);
+        if (p.access !== void 0) q("UPDATE vault_entries SET access=? WHERE id=?").run(p.access, id);
+        if (p.secret !== void 0) q("UPDATE vault_entries SET secret_enc=?, short=? WHERE id=?").run(sealSecret(k, vaultId, id, p.secret), p.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0, id);
+        q("UPDATE vault_entries SET updated_at=? WHERE id=?").run(at, r.id);
+        return view(must(id));
+      });
+    },
+    remove(id) {
+      tx(() => {
+        must(id);
+        q("DELETE FROM vault_grants WHERE entry_id=?").run(id);
+        q("DELETE FROM vault_entries WHERE id=?").run(id);
+      });
+    },
+    setGrants(id, agentIds, prefixes) {
+      if (!Array.isArray(agentIds) || agentIds.some((a) => !text(a, 128))) throw new VaultRefused("bad_request");
+      const grantP = cleanPrefixes(prefixes?.grantPrefixes), excludeP = cleanPrefixes(prefixes?.excludePrefixes);
+      if (grantP === void 0 || excludeP === void 0) throw new VaultRefused("bad_request");
+      return tx(() => {
+        const r = must(id);
+        const ids = [...new Set(agentIds)];
+        if (r.kind !== "code_host" && (grantP.length > 0 || excludeP.length > 0)) throw new VaultRefused("bad_request");
+        if ((ids.length > 0 || grantP.length > 0) && Number(r.short) === 1) throw new VaultRefused("secret_too_short");
+        q("DELETE FROM vault_grants WHERE entry_id=?").run(id);
+        for (const a of ids) q("INSERT INTO vault_grants (entry_id, agent_id) VALUES (?, ?)").run(id, a);
+        if (r.kind === "code_host") q("UPDATE vault_entries SET grant_prefixes=?, exclude_prefixes=? WHERE id=?").run(JSON.stringify(grantP), JSON.stringify(excludeP), id);
+        return view(must(id));
+      });
+    },
+    removeAgentGrants(agentId) {
+      return Number(q("DELETE FROM vault_grants WHERE agent_id=? AND entry_id IN (SELECT id FROM vault_entries WHERE workspace_id=?)").run(agentId, workspaceId2).changes);
+    },
+    grantedTo(agentId) {
+      return q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' ORDER BY e.service_lc`).all(workspaceId2, agentId).map(view);
+    },
+    grantedEntry(agentId, service) {
+      if (typeof service !== "string" || service.length === 0 || service.length > 256) return void 0;
+      const find = (name2) => q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' AND e.service_lc=?`).all(workspaceId2, agentId, serviceKey(name2));
+      let rows = find(service);
+      if (rows.length === 0) {
+        const base = plusTagBase(service);
+        if (base !== void 0) rows = find(base);
+      }
+      return rows.length === 1 ? view(rows[0]) : void 0;
+    },
+    codeHostEntries(host) {
+      if (!isCodeHost(host)) return [];
+      return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND kind='code_host' AND host=? ORDER BY service_lc`).all(workspaceId2, host).map(view);
+    },
+    secretFor(id) {
+      const r = q("SELECT secret_enc FROM vault_entries WHERE workspace_id=? AND id=?").get(workspaceId2, id);
+      if (!r) throw new VaultRefused("not_found");
+      return openSecret(key(), vaultId, id, r.secret_enc);
+    },
+    redactionSecrets(agentId) {
+      const rows = q("SELECT e.id, e.service, e.secret_enc, EXISTS (SELECT 1 FROM vault_grants g WHERE g.entry_id=e.id AND g.agent_id=?) AS granted FROM vault_entries e WHERE e.workspace_id=? AND e.short=0").all(agentId, workspaceId2);
+      const out = [];
+      for (const r of rows) {
+        try {
+          out.push({ service: r.service, secret: openSecret(key(), vaultId, r.id, r.secret_enc), granted: Number(r.granted) === 1 });
+        } catch {
+        }
+      }
+      return out;
+    },
+    close() {
+      db.close();
+    }
+  };
+}
+
+// packages/server/src/cli/vault-leaks.ts
+var MAX_FILE = 256 * 1024 * 1024;
+var inBrowserProfile = (rel) => rel.split(sep)[0] === "browser";
+function scanForSecrets(dir, secrets) {
+  const needles = secrets.filter((s) => s.length >= 8).flatMap((s, i) => [{ i, b: Buffer.from(s, "utf8") }, { i, b: Buffer.from(s, "utf16le") }]);
+  let files = 0, skipped = 0;
+  const hits = [], profileHits = [];
+  const walk = (d) => {
+    let names;
+    try {
+      names = readdirSync2(d);
+    } catch {
+      skipped++;
+      return;
+    }
+    for (const n of names) {
+      const p = join13(d, n);
+      let st;
+      try {
+        st = lstatSync3(p);
+      } catch {
+        skipped++;
+        continue;
+      }
+      if (st.isDirectory()) {
+        walk(p);
+        continue;
+      }
+      if (!st.isFile()) continue;
+      if (st.size > MAX_FILE) {
+        skipped++;
+        continue;
+      }
+      let buf;
+      try {
+        buf = readFileSync9(p);
+      } catch {
+        skipped++;
+        continue;
+      }
+      const rel = relative3(dir, p);
+      const found = /* @__PURE__ */ new Set();
+      for (const { i, b } of needles) if (!found.has(i) && buf.includes(b)) found.add(i);
+      if (inBrowserProfile(rel)) {
+        if (found.size) profileHits.push({ path: rel, secrets: found.size });
+      } else {
+        files++;
+        if (found.size) hits.push({ path: rel, secrets: found.size });
+      }
+    }
+  };
+  walk(dir);
+  return { files, hits, profileHits, skipped };
+}
+function vaultLeaks(d, env = process.env) {
+  let secrets;
+  try {
+    const key = openServerKey({ dataDir: d.dataDir, ...env["ORCIE_SERVER_KEY"] ? { envKey: env["ORCIE_SERVER_KEY"] } : {} });
+    const vault = openSqliteVault({ dataDir: d.dataDir, workspaceId: d.workspaceId, serverKey: key });
+    try {
+      secrets = [];
+      for (const e of vault.list()) {
+        try {
+          secrets.push(vault.secretFor(e.id));
+        } catch {
+        }
+      }
+    } finally {
+      vault.close();
+    }
+  } catch (e) {
+    d.log(`Vault leak check: could not open the vault (${e instanceof Error ? e.message : "error"}).`);
+    return 2;
+  }
+  const usable = secrets.filter((s) => s.length >= 8).length;
+  if (usable === 0) {
+    d.log("Vault leak check: no vault password of 8 or more characters to look for.");
+    return 0;
+  }
+  const r = scanForSecrets(d.dataDir, secrets);
+  d.log(`Vault leak check: ${usable} password(s) searched for in ${r.files} file(s) of ${d.dataDir}${r.skipped ? ` (${r.skipped} skipped: too big or unreadable)` : ""}.`);
+  if (r.hits.length === 0) d.log("  Outside the browser profiles: none found.");
+  else for (const h of r.hits) d.log(`  FOUND: ${h.path} holds ${h.secrets} vault password(s) in plain text.`);
+  d.log(r.profileHits.length === 0 ? "  Browser profiles: none found." : `  Browser profiles: ${r.profileHits.length} file(s) hold a vault password (Chrome's own password store may keep one after a sign-in).`);
+  return r.hits.length ? 1 : 0;
+}
+
+// packages/server/src/cli/fleet.ts
+import { existsSync as existsSync13, readFileSync as readFileSync10, statSync as statSync5 } from "node:fs";
+import { join as join15 } from "node:path";
+
+// packages/server/src/cli/member-reach.ts
+import { existsSync as existsSync12 } from "node:fs";
+import { createRequire as createRequire3 } from "node:module";
+import { join as join14 } from "node:path";
+var { DatabaseSync: DatabaseSync3 } = createRequire3(import.meta.url)("node:sqlite");
+function memberReach(dataDir2, workspaceId2) {
+  const file = join14(dataDir2, "orcie.db");
+  if (!existsSync12(file)) return void 0;
+  let db;
+  try {
+    db = new DatabaseSync3(file, { readOnly: true });
+    const rows = db.prepare(`
+      SELECT g.target_id AS room, p.id AS person FROM people p
+      JOIN people_grants g ON g.workspace_id = p.workspace_id AND g.person_id = p.id AND g.kind = 'room'
+      JOIN room_members m ON m.workspace_id = p.workspace_id AND m.room_id = g.target_id
+      WHERE p.workspace_id = ? AND p.role = 'member' AND p.state = 'approved' AND p.can_send = 1
+        AND NOT EXISTS (SELECT 1 FROM people_grants a WHERE a.workspace_id = p.workspace_id AND a.person_id = p.id AND a.kind = 'agent' AND a.target_id = m.agent_id)
+    `).all(workspaceId2);
+    return { rooms: new Set(rows.map((r) => r.room)).size, members: new Set(rows.map((r) => r.person)).size };
+  } catch {
+    return void 0;
+  } finally {
+    db?.close();
+  }
+}
+function memberReachLine(r) {
+  if (r.rooms === 0) return { name: "Member reach", level: "ok", detail: "no member reaches an agent they weren't given" };
+  return {
+    name: "Member reach",
+    level: "warn",
+    detail: `in ${r.rooms} room${r.rooms === 1 ? "" : "s"}, ${r.members} member${r.members === 1 ? "" : "s"} can now ask agents they weren't given (every agent in a member's rooms answers them)`,
+    fix: "Check who can send in those rooms on the People page; take a room away or turn off sending if they shouldn't reach its agents."
+  };
+}
+
+// packages/server/src/cli/fleet.ts
+var url2 = (port) => `http://127.0.0.1:${port}`;
+var serviceToken = (d) => {
+  try {
+    return readFileSync10(join15(d.dataDir, "service-token"), "utf8").trim();
+  } catch {
+    return "";
+  }
+};
+var BUSY_STATUSES = ["working", "browsing", "queued"];
+async function logs(d, o = {}) {
+  const f = logFile(d);
+  if (!existsSync13(f)) {
+    d.log(`No server log yet in ${d.dataDir}. Start Orcie with \`orcie up\`.`);
+    return 1;
+  }
+  const n = String(Math.max(1, Math.min(1e4, Math.floor(o.lines ?? 100))));
+  const r = await d.run("tail", [...o.follow ? ["-F"] : [], "-n", n, f], { inherit: true });
+  return r.code === 0 ? 0 : 1;
+}
+async function fleet(d, port) {
+  const token = serviceToken(d);
+  if (!token) return void 0;
+  const r = await d.get(`${url2(port)}/api/fleet`, { authorization: `Bearer ${token}` });
+  if (r?.status !== 200) return void 0;
+  const agents = r.body.agents;
+  return Array.isArray(agents) ? agents : void 0;
+}
+async function restart(d, o = {}) {
+  const s = readSettings(d);
+  if (!s) {
+    d.log("Not set up yet. Run `orcie setup` first.");
+    return 1;
+  }
+  const st = await status(d);
+  if (st.running && !o.now) {
+    const waitMs = o.waitMs ?? 10 * 6e4, pollMs = o.pollMs ?? 2e3;
+    let waited = 0, said = -1;
+    for (; ; ) {
+      const agents = await fleet(d, s.port);
+      if (!agents) {
+        d.log("Couldn't ask the server which agents are working; restarting anyway.");
+        break;
+      }
+      const busy = agents.filter((a) => BUSY_STATUSES.includes(a.status));
+      if (busy.length === 0) break;
+      const names = busy.map((a) => a.name).join(", ");
+      if (waited >= waitMs) {
+        d.log(`Still working after ${Math.round(waitMs / 1e3)} s: ${names}. Nothing was restarted. Run \`orcie restart --now\` to stop their turns.`);
+        return 1;
+      }
+      if (said < 0 || waited - said >= 15e3) {
+        d.log(`Waiting for ${names} to finish (up to ${Math.round((waitMs - waited) / 1e3)} s more)...`);
+        said = waited;
+      }
+      await d.sleep(pollMs);
+      waited += pollMs;
+    }
+  }
+  if (st.running) {
+    const r = await down(d);
+    if (r !== 0) return r;
+  }
+  return up(d);
+}
+async function recreate(d, o) {
+  const s = readSettings(d);
+  if (!s) {
+    d.log("Not set up yet. Run `orcie setup` first.");
+    return 1;
+  }
+  if (o.agent === void 0 === (o.all !== true)) {
+    d.log("Name one agent, or give --all.");
+    return 1;
+  }
+  if (!(await status(d)).running) {
+    d.log(`Orcie is not running on port ${s.port}. Run \`orcie up\` first.`);
+    return 1;
+  }
+  const token = serviceToken(d);
+  if (!o.now) {
+    const agents = await fleet(d, s.port);
+    if (!agents) {
+      d.log("Couldn't ask the server which agents are working.");
+      return 1;
+    }
+    const want = o.agent?.trim().toLowerCase();
+    const busy = agents.filter((a) => (want === void 0 || a.name.toLowerCase() === want) && BUSY_STATUSES.includes(a.status));
+    if (busy.length) {
+      d.log(`${busy.map((a) => a.name).join(", ")} ${busy.length === 1 ? "is" : "are"} working. Try again when idle, or add --now to stop the turn.`);
+      return 1;
+    }
+  }
+  const r = await d.post(`${url2(s.port)}/api/fleet/recreate`, { authorization: `Bearer ${token}` }, { json: o.all ? { all: true } : { agent: o.agent }, timeoutMs: 6e5 });
+  if (!r) {
+    d.log("The server did not answer.");
+    return 1;
+  }
+  if (r.status === 404) {
+    d.log(`No agent named "${o.agent}" has a container.`);
+    return 1;
+  }
+  const b = r.body;
+  if (r.status !== 200 && r.status !== 503) {
+    d.log(`The server refused (${r.status}).`);
+    return 1;
+  }
+  if (b?.recreated?.length) d.log(`Recreated on the same storage: ${b.recreated.join(", ")}.`);
+  else if (!b?.failed?.length) d.log("No agent has a container to recreate.");
+  if (b?.failed?.length) {
+    d.log(`Could not recreate: ${b.failed.join(", ")}. See \`orcie logs\`.`);
+    return 1;
+  }
+  return 0;
+}
+async function doctor(d) {
+  const out = [];
+  const add = (c) => out.push(c);
+  const s = readSettings(d);
+  if (!s) {
+    add({ name: "Set up", level: "fail", detail: `no settings in ${d.dataDir}`, fix: "Run `orcie setup`." });
+  } else {
+    add({ name: "Set up", level: "ok", detail: `${s.mode === "fake" ? "fake provider" : "real agents in containers"}, port ${s.port}` });
+    for (const c of await checkPrerequisites(d, s.mode)) {
+      add({ name: c.name, level: c.ok ? "ok" : c.required ? "fail" : "warn", detail: c.detail, ...c.ok ? {} : { fix: c.fix } });
+    }
+    const st = await status(d);
+    if (!st.running) add({ name: "Server", level: "fail", detail: `not running on port ${s.port}`, fix: "Run `orcie up`." });
+    else {
+      add({ name: "Server", level: "ok", detail: `running at ${url2(s.port)}${st.pid ? ` (pid ${st.pid})` : ""}` });
+      if (d.buildId && st.build !== d.buildId) {
+        add({ name: "Server build", level: "fail", detail: `running ${st.build ?? "an unknown build"}, installed ${d.buildId}`, fix: "Run `orcie up` (it restarts on the new build)." });
+      }
+      const agents = await fleet(d, s.port);
+      if (agents) {
+        const bad = agents.filter((a) => a.status === "unhealthy" || a.status === "provider_signed_out");
+        add(bad.length ? { name: "Agents", level: "warn", detail: bad.map((a) => `${a.name}: ${a.status === "unhealthy" ? "not starting" : "its AI provider is not signed in"}`).join("; "), fix: "See `orcie logs` for why an agent doesn't start; sign in under Settings \u2192 AI providers." } : { name: "Agents", level: "ok", detail: `${agents.length} agent${agents.length === 1 ? "" : "s"}, none stuck` });
+      }
+    }
+    const reach = memberReach(d.dataDir, d.workspaceId);
+    if (reach) add(memberReachLine(reach));
+    if (s.mode === "docker") {
+      const providers = d.credentials.list("provider");
+      add(providers.length ? { name: "AI providers", level: "ok", detail: providers.join(", ") } : { name: "AI providers", level: "fail", detail: "none signed in, so no agent can answer", fix: "Sign in on the page under Settings \u2192 AI providers, or run `orcie provider signin claude`." });
+      if (d.buildId) {
+        const img = imagesFor(d.buildId);
+        let browserBuilt = false;
+        for (const [name2, image, required] of [["Agent image", img.agent, true], ["Browser image", img.browser, false], ...s.geminiImage ? [["Gemini image", img.gemini, false]] : [], ...s.codexImage ? [["Codex (OpenAI) image", img.codex, false]] : []]) {
+          const b = await imageBuild(d, image);
+          if (image === img.browser) browserBuilt = b !== void 0;
+          if (b === d.buildId) add({ name: name2, level: "ok", detail: image });
+          else add({ name: name2, level: required ? "fail" : "warn", detail: b ? `${image} is from ${b}` : `${image} is missing`, fix: "Run `orcie up` or `orcie setup`; both rebuild images from another build." });
+        }
+        if (browserBuilt) {
+          const probe2 = await d.run("docker", ["run", "--rm", "--security-opt", "apparmor=orcie-browser", "--entrypoint", "cat", img.browser, "/proc/self/attr/current"]).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+          const attr = probe2.stdout.trim();
+          add(probe2.code === 0 && attr === "orcie-browser (enforce)" ? { name: "Browser sandbox", level: "ok", detail: "orcie-browser AppArmor profile in enforce" } : { name: "Browser sandbox", level: "warn", detail: probe2.code === 0 ? `runs as ${attr || "unknown"}, not orcie-browser (enforce)` : "the orcie-browser AppArmor profile is not loaded on the Docker host", fix: await browserFix(d) });
+        }
+        const vm = await currentVm(engineIo(d, false));
+        if (vm.kind === "own") {
+          const colima = vm.colima;
+          const r = await d.run(colima, ["ssh", "-p", COLIMA_PROFILE, "--", "sudo", "iptables", "-S", "DOCKER-USER"], { timeoutMs: 3e4 }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+          const n = r.stdout.split("\n").filter((l) => l.includes(`--comment ${GATEWAY_COMMENT}`) && l.includes("-j DROP")).length;
+          add(r.code === 0 && n === 1 ? { name: "Agents and localhost", level: "ok", detail: "Orcie's VM blocks agents from this computer's localhost" } : { name: "Agents and localhost", level: "warn", detail: "the VM firewall rule isn't set, so agents can reach this computer's localhost", fix: "Run `orcie up` to set it again. Orcie's own pages still need your sign-in." });
+        } else {
+          if (vm.kind === "shared") {
+            const c = readConsent(d.dataDir)[vm.profile];
+            add(c === true ? { name: "Browser profile consent", level: "ok", detail: `allowed for your Colima VM "${vm.profile}" (withdraw with \`orcie browser-profile off\`)` } : { name: "Browser profile consent", level: "warn", detail: `${c === false ? "not allowed" : "not asked yet"} for your Colima VM "${vm.profile}", so agents' browsers are off`, fix: "Run `orcie browser-profile on` to allow it." });
+          }
+          if (readVmHardening(d.dataDir)) add({ name: "Agents and localhost", level: "warn", detail: "Docker here isn't Orcie's own VM, so agents can reach this computer's localhost (their browser can't: its proxy refuses private addresses)", fix: "Orcie's own pages still need your sign-in; keep other local services behind a password." });
+        }
+      }
+    }
+    try {
+      const df = await d.run("df", ["-Pk", d.dataDir]);
+      const free = Number(df.stdout.trim().split("\n").pop()?.split(/\s+/)[3]);
+      if (Number.isFinite(free)) {
+        const gb = free / 1024 / 1024;
+        add({ name: "Disk", level: gb < 2 ? "fail" : gb < 10 ? "warn" : "ok", detail: `${gb.toFixed(1)} GB free for ${d.dataDir}`, ...gb < 10 ? { fix: "Free some disk space; agents and their browsers write under the data folder." } : {} });
+      }
+    } catch {
+    }
+    try {
+      const size = statSync5(logFile(d)).size;
+      if (size > 200 * 1024 * 1024) add({ name: "Server log", level: "warn", detail: `${Math.round(size / 1024 / 1024)} MB`, fix: `It is safe to empty ${logFile(d)} while Orcie is stopped.` });
+    } catch {
+    }
+  }
+  const mark = { ok: "ok  ", warn: "warn", fail: "FAIL" };
+  for (const c of out) {
+    d.log(`${mark[c.level]}  ${c.name}: ${c.detail}`);
+    if (c.fix) d.log(`      \u2192 ${c.fix}`);
+  }
+  const fails = out.filter((c) => c.level === "fail").length, warns = out.filter((c) => c.level === "warn").length;
+  d.log(fails ? `${fails} problem${fails === 1 ? "" : "s"} to fix${warns ? `, ${warns} warning${warns === 1 ? "" : "s"}` : ""}.` : warns ? `No problems; ${warns} warning${warns === 1 ? "" : "s"}.` : "Everything looks fine.");
+  return fails ? 1 : 0;
+}
+async function browserFix(d) {
+  const vm = await currentVm(engineIo(d, false));
+  if (vm.kind === "own") return "Agents still answer, with their browser off. Run `orcie up`: it loads the profile in Orcie's VM.";
+  if (vm.kind === "shared") return readConsent(d.dataDir)[vm.profile] === true ? "Agents still answer, with their browser off. Run `orcie up`: it loads the profile in your Colima VM." : "Agents still answer, with their browser off. Run `orcie browser-profile on` to let Orcie load it into your Colima VM (it asks first).";
+  return "Agents still answer, with their browser off. The browser needs Colima; Docker Desktop and OrbStack can't run it safely.";
+}
+
+// packages/server/src/cli/autostart.ts
+import { chmodSync as chmodSync8, existsSync as existsSync14, mkdirSync as mkdirSync10, readFileSync as readFileSync11, rmSync as rmSync7, writeFileSync as writeFileSync10 } from "node:fs";
+import { join as join16 } from "node:path";
+var labelFor = (d) => `com.automapal.orcie.${readSettings(d)?.dockerNamespace ?? namespaceFor(d.dataDir)}`;
+var plistFor = (a, label) => join16(a.home, "Library/LaunchAgents", `${label}.plist`);
+var watchLog = (d) => join16(d.dataDir, "watch.log");
+var xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function plist(d, a, label) {
+  const env = { ORCIE_DATA_DIR: d.dataDir, ORCIE_WORKSPACE: d.workspaceId, PATH: a.path, HOME: a.home };
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${xml(label)}</string>
+  <key>ProgramArguments</key>
+  <array><string>${xml(a.launcher)}</string><string>watch</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</string>`).join("\n")}
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>${xml(watchLog(d))}</string>
+  <key>StandardErrorPath</key><string>${xml(watchLog(d))}</string>
+</dict>
+</plist>
+`;
+}
+var unitNameFor = (d) => `orcie-${readSettings(d)?.dockerNamespace ?? namespaceFor(d.dataDir)}.service`;
+var unitFileFor = (a, name2) => join16(a.home, ".config/systemd/user", name2);
+var unsafeForUnit = (v) => /["\\$%`\s]/.test(v);
+function unit(d, a) {
+  const env = { ORCIE_DATA_DIR: d.dataDir, ORCIE_WORKSPACE: d.workspaceId, PATH: a.path, HOME: a.home };
+  return `[Unit]
+Description=Orcie (${d.dataDir})
+After=network-online.target
+
+[Service]
+ExecStart="${a.launcher}" watch
+${Object.entries(env).map(([k, v]) => `Environment="${k}=${v}"`).join("\n")}
+Restart=always
+RestartSec=30
+UMask=0077
+StandardOutput=append:${watchLog(d)}
+StandardError=append:${watchLog(d)}
+
+[Install]
+WantedBy=default.target
+`;
+}
+async function autostartLinux(d, a, sub) {
+  const name2 = unitNameFor(d), file = unitFileFor(a, name2);
+  const sc = (...args) => d.run("systemctl", ["--user", ...args]);
+  switch (sub) {
+    case "on": {
+      const bad = [d.dataDir, d.workspaceId, a.path, a.home, a.launcher, watchLog(d)].find(unsafeForUnit);
+      if (bad !== void 0) {
+        d.log(`Not turning autostart on: a path has a character a systemd unit can't hold safely (${JSON.stringify(bad)}). Nothing changed.`);
+        return 1;
+      }
+      chmodSync8(d.dataDir, 448);
+      if (existsSync14(join16(d.dataDir, "service-token"))) chmodSync8(join16(d.dataDir, "service-token"), 384);
+      mkdirSync10(join16(a.home, ".config/systemd/user"), { recursive: true });
+      writeFileSync10(file, unit(d, a), { mode: 420 });
+      await sc("daemon-reload");
+      const r = await sc("enable", "--now", name2);
+      if (r.code !== 0) {
+        rmSync7(file, { force: true });
+        await sc("daemon-reload");
+        d.log(`systemd refused the user service (${r.stderr.trim() || `systemctl exit ${r.code}`}). Nothing else changed.`);
+        return 1;
+      }
+      d.log(`Autostart is on: the watchdog runs as your user (${name2}) and restarts Orcie if it stops answering. Its log: ${watchLog(d)}`);
+      const user = a.user ?? "";
+      const linger = user ? (await d.run("loginctl", ["show-user", user, "--property=Linger"])).stdout.trim() : "";
+      if (user && linger !== "Linger=yes") {
+        d.log(`So it also starts after a reboot with nobody logged in, ${user} needs "linger": loginctl enable-linger ${user}`);
+        let ok = (await d.run("loginctl", ["enable-linger", user])).code === 0;
+        if (!ok) {
+          d.log(`That needs an administrator. Running: sudo${a.tty ? "" : " -n"} loginctl enable-linger ${user}`);
+          ok = (await d.run("sudo", [...a.tty ? [] : ["-n"], "loginctl", "enable-linger", user])).code === 0;
+        }
+        d.log(ok ? "Linger is on: Orcie starts at boot." : `Linger is still off: Orcie starts when ${user} logs in. Run sudo loginctl enable-linger ${user} to start it at boot.`);
+      }
+      d.log("Turn it off with `orcie autostart off` (Orcie keeps running).");
+      return 0;
+    }
+    case "off": {
+      const had = existsSync14(file);
+      if (had) await sc("disable", "--now", name2);
+      rmSync7(file, { force: true });
+      if (had) await sc("daemon-reload");
+      d.log(had ? "Autostart is off. Orcie keeps running until `orcie down`. (Linger, if on, is left as it was.)" : "Autostart was not on.");
+      return 0;
+    }
+    case "status": {
+      const on = existsSync14(file), live = on && (await sc("is-active", "--quiet", name2)).code === 0;
+      d.log(on ? `Autostart: on${live ? ", watchdog running" : ", watchdog not running (run `orcie autostart on`)"}.` : "Autostart: off. Run `orcie autostart on` to start Orcie at boot and keep it running.");
+      return 0;
+    }
+    default:
+      d.log("Usage: orcie autostart on | off | status");
+      return 1;
+  }
+}
+async function autostart(d, a, args) {
+  const sub = args[0] ?? "status";
+  if (a.platform === "linux") {
+    if (!readSettings(d)) {
+      d.log("Not set up yet. Run `orcie setup` first.");
+      return 1;
+    }
+    return autostartLinux(d, a, sub);
+  }
+  if (a.platform !== "darwin") {
+    d.log("Autostart works on macOS and Linux.");
+    return 1;
+  }
+  if (!readSettings(d)) {
+    d.log("Not set up yet. Run `orcie setup` first.");
+    return 1;
+  }
+  const label = labelFor(d), file = plistFor(a, label), domain = `gui/${a.uid}`;
+  const loaded = async () => (await d.run("launchctl", ["print", `${domain}/${label}`])).code === 0;
+  switch (sub) {
+    case "on": {
+      if (await loaded()) await d.run("launchctl", ["bootout", `${domain}/${label}`]);
+      mkdirSync10(join16(a.home, "Library/LaunchAgents"), { recursive: true });
+      writeFileSync10(file, plist(d, a, label), { mode: 420 });
+      const r = await d.run("launchctl", ["bootstrap", domain, file]);
+      if (r.code !== 0) {
+        d.log(`macOS refused the login item (${r.stderr.trim() || `launchctl exit ${r.code}`}). Nothing else changed.`);
+        return 1;
+      }
+      d.log(`Autostart is on: Orcie starts when you log in, and the watchdog restarts it if it stops answering. Its log: ${watchLog(d)}`);
+      d.log("Turn it off with `orcie autostart off` (Orcie keeps running).");
+      return 0;
+    }
+    case "off": {
+      const was = await loaded();
+      if (was) await d.run("launchctl", ["bootout", `${domain}/${label}`]);
+      const had = existsSync14(file);
+      rmSync7(file, { force: true });
+      d.log(was || had ? "Autostart is off. Orcie keeps running until `orcie down`." : "Autostart was not on.");
+      return 0;
+    }
+    case "status": {
+      const on = existsSync14(file), live = await loaded();
+      d.log(on ? `Autostart: on${live ? ", watchdog running" : ", watchdog not running (it starts at the next login, or run `orcie autostart on`)"}.` : "Autostart: off. Run `orcie autostart on` to start Orcie when you log in.");
+      return 0;
+    }
+    default:
+      d.log("Usage: orcie autostart on | off | status");
+      return 1;
+  }
+}
+async function watch(d, o = {}) {
+  const s = readSettings(d);
+  if (!s) {
+    d.log("Not set up yet. Run `orcie setup` first.");
+    return 1;
+  }
+  const interval = o.intervalMs ?? 2e4, limit = o.failLimit ?? 3;
+  const stamp = (l) => d.log(`${(/* @__PURE__ */ new Date()).toISOString()} ${l}`);
+  const healthy = async () => (await d.get(`http://127.0.0.1:${s.port}/api/health`))?.status === 200;
+  stamp(`watchdog started for ${d.dataDir} (port ${s.port})`);
+  const ownerStopped = () => existsSync14(stoppedMark(d));
+  if (ownerStopped()) {
+    if (!await healthy()) stamp("Orcie was stopped with `orcie down`: not starting it (`orcie up` starts it, and the watchdog keeps it up again)");
+  } else {
+    stamp("making sure Orcie is running on this build");
+    await up(d).catch(() => 1);
+  }
+  let fails = 0, checks = 0;
+  while (!(o.stopped?.() ?? false) && (o.maxChecks === void 0 || checks < o.maxChecks)) {
+    await d.sleep(interval);
+    if (o.stopped?.()) break;
+    if (o.ownFile && !existsSync14(o.ownFile)) {
+      stamp("this Orcie was upgraded or removed: the watchdog exits (launchd starts the new one)");
+      return 0;
+    }
+    checks++;
+    if (await healthy()) {
+      fails = 0;
+      continue;
+    }
+    if (ownerStopped()) {
+      fails = 0;
+      continue;
+    }
+    fails++;
+    if (fails < limit) continue;
+    stamp(`Orcie did not answer ${limit} times in a row: restarting it`);
+    await down(d).catch(() => 1);
+    rmSync7(stoppedMark(d), { force: true });
+    const r = await up(d).catch(() => 1);
+    stamp(r === 0 ? "restarted" : "the restart failed; trying again on the next checks");
+    fails = 0;
+  }
+  stamp("watchdog stopped");
+  return 0;
+}
+function launcherFrom(env, root2) {
+  const l = env["ORCIE_LAUNCHER"];
+  if (l && existsSync14(l)) {
+    try {
+      if (readFileSync11(l, "utf8").startsWith("#!")) return l;
+    } catch {
+    }
+  }
+  return join16(root2, "orcie");
+}
+
+// packages/server/src/cli/server-install.ts
+import { dirname as dirname4 } from "node:path";
+var SERVER_USER = "orcie";
+var SERVER_HOME = "/var/lib/orcie";
+var SERVER_DATA = `${SERVER_HOME}/data`;
+var SERVER_CONFIG = `${SERVER_HOME}/config`;
+var SERVER_ENV_FILE = "/etc/orcie/orcie.env";
+var SERVER_UNIT_FILE = "/etc/systemd/system/orcie.service";
+var DEFAULT_PORT2 = 8088;
+function serverStartRefusal(env) {
+  if (env["ORCIE_SERVER_MODE"] !== "1" || env["INVOCATION_ID"] || env["ORCIE_FIRST_RUN"] === "1") return void 0;
+  return "This Orcie runs as a system service, and only the service starts it: use `sudo orcie up` (or `sudo orcie restart`). Nothing was started.";
+}
+var HARDENING = ["NoNewPrivileges=yes", "ProtectSystem=strict", `ReadWritePaths=${SERVER_HOME}`, "ProtectHome=yes", "PrivateTmp=yes"];
+var unsafeForUnit2 = (v) => /["\\$%`\s]/.test(v);
+function serverEnvFile(port, workspace = "default") {
+  return `ORCIE_DATA_DIR=${SERVER_DATA}
+ORCIE_WORKSPACE=${workspace}
+ORCIE_PORT=${port}
+ORCIE_SERVER_MODE=1
+`;
+}
+function serverUnit(launcher, path) {
+  return `[Unit]
+Description=Orcie (team server)
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+User=${SERVER_USER}
+Group=${SERVER_USER}
+EnvironmentFile=${SERVER_ENV_FILE}
+Environment="HOME=${SERVER_HOME}"
+Environment="XDG_CONFIG_HOME=${SERVER_CONFIG}"
+Environment="PATH=${path}"
+ExecStart="${launcher}" watch
+Restart=always
+RestartSec=10
+UMask=0077
+${HARDENING.join("\n")}
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+`;
+}
+function supportedOs(osRelease) {
+  const f = (k) => new RegExp(`^${k}="?([^"\\n]*)"?$`, "m").exec(osRelease)?.[1];
+  const id = f("ID"), v = f("VERSION_ID");
+  return id === "ubuntu" && (v === "22.04" || v === "24.04") || id === "debian" && v === "12";
+}
+async function serverSetup(io, flags = {}) {
+  const say = io.log;
+  if (io.platform === "darwin") {
+    say("--server is for a Linux box. On a Mac, run `orcie setup`. Nothing changed.");
+    return 1;
+  }
+  if (io.platform !== "linux") {
+    say("--server works on Ubuntu 22.04/24.04 and Debian 12. Nothing changed.");
+    return 1;
+  }
+  if (io.uid !== 0) {
+    say("This installs a system service: run `sudo orcie setup --headless --server`. Nothing changed.");
+    return 1;
+  }
+  if (!supportedOs(io.read("/etc/os-release") ?? "") || !["x64", "arm64"].includes(io.arch)) {
+    say("--server supports Ubuntu 22.04/24.04 and Debian 12 on x86_64 or arm64. Nothing changed.");
+    return 1;
+  }
+  if (!io.interactive && flags.yes !== true) {
+    say("There is no terminal to ask on: run it again with --yes to go ahead. Nothing changed.");
+    return 1;
+  }
+  if (!io.exists("/run/systemd/system")) {
+    say("This box does not run systemd, which the service needs. Nothing changed.");
+    return 1;
+  }
+  if (/^\/(home|root)(\/|$)/.test(io.root) || /^\/(home|root)(\/|$)/.test(io.launcher)) {
+    say(`Orcie is installed under ${io.root}, which the service can't read (it runs with home folders hidden). Install it system-wide and run setup again: ORCIE_INSTALL_DIR=/opt/orcie ORCIE_BIN_DIR=/usr/local/bin sh install.sh. Nothing changed.`);
+    return 1;
+  }
+  const prog = io.stat(io.root);
+  if (prog === void 0 || prog.uid !== 0 || (prog.mode & 18) !== 0) {
+    say(`The program folder ${io.root} must be owned by root and not writable by anyone else, so the service user can't change the code it runs. Install it as root (ORCIE_INSTALL_DIR=/opt/orcie ORCIE_BIN_DIR=/usr/local/bin sh install.sh). Nothing changed.`);
+    return 1;
+  }
+  const bad = [io.launcher, io.path].find(unsafeForUnit2);
+  if (bad !== void 0) {
+    say(`A path has a character a systemd unit can't hold safely (${JSON.stringify(bad)}). Nothing changed.`);
+    return 1;
+  }
+  if (flags.port !== void 0 && !(Number.isInteger(flags.port) && flags.port >= 1024 && flags.port <= 65535)) {
+    say("--port must be 1024 to 65535. Nothing changed.");
+    return 1;
+  }
+  if ((await io.run("docker", ["--version"])).code !== 0) {
+    say("Docker is not installed. Install it from the distro's packages (apt install docker.io) and run setup again. Nothing changed.");
+    return 1;
+  }
+  const step = async (label, work) => {
+    const r = await work();
+    if (r === false) {
+      say(`FAILED ${label}`);
+      return false;
+    }
+    say(`${typeof r === "string" ? r : "done  "} ${label}`);
+    return true;
+  };
+  const sh = async (cmd2, args) => (await io.run(cmd2, args)).code === 0;
+  if (!await step(`system user ${SERVER_USER}`, async () => {
+    if ((await io.run("id", ["-u", SERVER_USER])).code === 0) return "kept  ";
+    return sh("useradd", ["--system", "--user-group", "--home-dir", SERVER_HOME, "--no-create-home", "--shell", "/usr/sbin/nologin", SERVER_USER]);
+  })) return 1;
+  if (!await step(`${SERVER_USER} in the docker group`, async () => {
+    if ((await io.run("getent", ["group", "docker"])).code !== 0) return false;
+    const groups = (await io.run("id", ["-nG", SERVER_USER])).stdout.split(/\s+/);
+    if (groups.includes("docker")) return "kept  ";
+    return sh("usermod", ["-aG", "docker", SERVER_USER]);
+  })) return 1;
+  say(`Note: the docker group is root-equivalent on this box, so ${SERVER_USER} can do anything root can through Docker. That is accepted for v1; rootless Docker is a later option.`);
+  const port = flags.port ?? Number(/^ORCIE_PORT=(\d+)$/m.exec(io.read(SERVER_ENV_FILE) ?? "")?.[1] ?? DEFAULT_PORT2);
+  if (!await step(`data folder ${SERVER_DATA} and config folder ${SERVER_CONFIG} (0700, ${SERVER_USER})`, async () => {
+    for (const d of [SERVER_HOME, SERVER_DATA, SERVER_CONFIG]) {
+      io.mkdir(d, 448);
+      if (!await sh("chown", [`${SERVER_USER}:${SERVER_USER}`, d]) || !await sh("chmod", ["700", d])) return false;
+    }
+    return true;
+  })) return 1;
+  const env = serverEnvFile(port);
+  if (!await step(`env file ${SERVER_ENV_FILE} (0600, ${SERVER_USER})`, async () => {
+    if (io.read(SERVER_ENV_FILE) === env) return "kept  ";
+    io.mkdir(dirname4(SERVER_ENV_FILE), 493);
+    io.write(SERVER_ENV_FILE, env, 384);
+    return await sh("chown", [`${SERVER_USER}:${SERVER_USER}`, SERVER_ENV_FILE]) && await sh("chmod", ["600", SERVER_ENV_FILE]);
+  })) return 1;
+  const unitText = serverUnit(io.launcher, io.path);
+  const unitChanged = io.read(SERVER_UNIT_FILE) !== unitText;
+  if (!await step(`unit ${SERVER_UNIT_FILE}`, async () => {
+    if (!unitChanged) return "kept  ";
+    io.write(SERVER_UNIT_FILE, unitText, 420);
+    return sh("systemctl", ["daemon-reload"]);
+  })) return 1;
+  const asUser = (args) => io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, ...args], { inherit: true });
+  await io.run("systemctl", ["stop", "orcie.service"]);
+  say("\nNow the first-run steps, as the orcie user (AI sign-in, then the name and two-step)...");
+  if ((await asUser(["setup", "--docker", `--port=${port}`, ...flags.yes ? ["--yes"] : []])).code !== 0) {
+    say("Setup as orcie did not finish. The service is not started; fix the message above and run this command again.");
+    return 1;
+  }
+  if (flags.name !== void 0 && (await asUser(["public", "on", flags.name])).code !== 0) {
+    say(`Could not set the name ${flags.name}. Run \`sudo orcie public on <name>\` later.`);
+  }
+  await asUser(["down"]);
+  io.remove(`${SERVER_DATA}/stopped`);
+  if (!await step("service enabled and started", async () => await sh("systemctl", ["enable", "--now", "orcie.service"]))) return 1;
+  say(`
+Orcie runs as a system service on 127.0.0.1:${port} only. Next: \`sudo orcie status\`, \`sudo orcie signin\`, \`sudo orcie provider signin claude --paste\`.`);
+  say("Run later commands with `sudo orcie <command>`; they re-run as the orcie user.");
+  return 0;
+}
+async function serverUninstall(io, flags = {}) {
+  const say = io.log;
+  if (io.platform !== "linux") {
+    say("--server is for a Linux box. Nothing changed.");
+    return 1;
+  }
+  if (io.uid !== 0) {
+    say("Run `sudo orcie uninstall --server`. Nothing changed.");
+    return 1;
+  }
+  if (!io.exists(SERVER_ENV_FILE) && !io.exists(SERVER_UNIT_FILE)) {
+    say("There is no server install here. Nothing changed.");
+    return 1;
+  }
+  if (flags.purge === true) {
+    if (!io.interactive) {
+      say("--purge asks you to type the user name, and there is no terminal. Nothing changed.");
+      return 1;
+    }
+    if ((await io.ask(`This deletes ${SERVER_HOME} (every agent, memory and key) and the ${SERVER_USER} user. Type ${SERVER_USER} to go on`)).trim() !== SERVER_USER) {
+      say("Not confirmed. Nothing changed.");
+      return 1;
+    }
+  }
+  if (io.exists(SERVER_UNIT_FILE)) {
+    await io.run("systemctl", ["disable", "--now", "orcie.service"]);
+    io.remove(SERVER_UNIT_FILE);
+    say(`removed ${SERVER_UNIT_FILE}`);
+    await io.run("systemctl", ["daemon-reload"]);
+  }
+  if (io.exists(SERVER_ENV_FILE)) {
+    io.remove(SERVER_ENV_FILE);
+    say(`removed ${SERVER_ENV_FILE}`);
+  }
+  if (flags.purge === true) {
+    io.remove(SERVER_HOME, true);
+    say(`removed ${SERVER_HOME}`);
+    if ((await io.run("userdel", [SERVER_USER])).code === 0) say(`removed user ${SERVER_USER}`);
+  } else say(`kept ${SERVER_HOME} and the ${SERVER_USER} user (add --purge to remove them).`);
+  return 0;
+}
+
+// packages/server/src/cli/orcie.ts
+import { chmodSync as chmodSync9, rmSync as rmSyncFs, statSync as statSync6, writeFileSync as writeFileSync12 } from "node:fs";
+import { cpus, homedir as homedir3, release, totalmem, userInfo } from "node:os";
+import { delimiter as delimiter2 } from "node:path";
+
+// packages/server/src/cli/update.ts
+import { basename as basename2, dirname as dirname5, join as join17 } from "node:path";
+var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
+var validVersion = (v) => typeof v === "string" && VERSION.test(v);
+function newer(a, b) {
+  const x = a.split(".").map(Number), y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
+}
+function installKind(p) {
+  if (p.exists(p.serverEnv)) return "server";
+  if (!p.exists(join17(p.root, "RELEASE"))) return "clone";
+  try {
+    if (JSON.parse(p.read(join17(p.root, "package.json")) ?? "").name === "orcie") return "npm";
+  } catch {
+  }
+  if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
+  return "release";
+}
+function npmPrefixOf(root2, platform2) {
+  if (basename2(root2) !== "orcie" || basename2(dirname5(root2)) !== "node_modules") return void 0;
+  const above = dirname5(dirname5(root2));
+  if (platform2 === "win32") return above;
+  return basename2(above) === "lib" ? dirname5(above) : void 0;
+}
+function currentVersion(read, root2) {
+  const v = (read(join17(root2, "RELEASE")) ?? "").split("\n")[0]?.trim();
+  return validVersion(v) ? v : void 0;
+}
+var OTHER = {
+  server: "This is a server install. Update it with: sudo orcie upgrade",
+  release: "Run the install command again to update this Orcie.",
+  clone: "This Orcie runs from a source checkout. Update it with: git pull && ./orcie up"
+};
+async function update(d, o = {}) {
+  if (d.kind === "brew") {
+    if (o.check) {
+      d.log("This Orcie was installed with Homebrew; `orcie update` runs: brew upgrade --cask orcie");
+      return 0;
+    }
+    return d.brewUpgrade();
+  }
+  if (d.kind !== "npm") {
+    d.log(OTHER[d.kind]);
+    return o.check ? 0 : 1;
+  }
+  const prefix2 = npmPrefixOf(d.root, d.platform);
+  if (!prefix2) {
+    d.log("This npm copy of Orcie is not a global install (npm i -g orcie), so it can't update itself.");
+    return 1;
+  }
+  const latest = await d.latest();
+  if (!latest) {
+    d.log("Could not read the newest version from the npm registry. Check the connection and try again.");
+    return 1;
+  }
+  d.writeCache({ checkedAt: d.now(), latest });
+  const current = d.current ?? "0.0.0";
+  if (!newer(latest, current)) {
+    d.log(`Orcie ${current} is the newest version.`);
+    return 0;
+  }
+  if (o.check) {
+    d.log(`Orcie ${latest} is available (this is ${current}). Update with: orcie update`);
+    return 0;
+  }
+  d.log(`Updating Orcie ${current} to ${latest} ...`);
+  const rc = await d.install(prefix2, latest);
+  if (rc !== 0) {
+    d.log(`npm could not install orcie@${latest} (exit ${rc}); Orcie ${current} is unchanged.`);
+    return rc;
+  }
+  d.log(`Orcie ${latest} is installed. Your data is kept.`);
+  if (!await d.running()) return 0;
+  d.log("Restarting Orcie on the new version once no agent is working ...");
+  const restarted = await d.restart();
+  if (await d.healthy()) {
+    if (restarted === 0) {
+      d.log(`Orcie ${latest} is running.`);
+      return 0;
+    }
+    d.log(`Orcie ${latest} is installed but the server was not restarted yet. Run \`orcie restart\` when the agents are done.`);
+    return restarted;
+  }
+  if (!d.current) {
+    d.log(`Orcie ${latest} did not start, and the previous version isn't known, so it can't be put back. See: orcie logs`);
+    return 1;
+  }
+  d.log(`Orcie ${latest} did not start. Putting ${current} back ...`);
+  if (await d.install(prefix2, current) !== 0) {
+    d.log(`npm could not reinstall orcie@${current}. Install it with: npm i -g orcie@${current}`);
+    return 1;
+  }
+  if (await d.restart() === 0 && await d.healthy()) {
+    d.log(`Orcie ${current} is running again. ${latest} is not installed; see: orcie logs`);
+    return 1;
+  }
+  d.log(`Orcie ${current} is reinstalled but did not start either. See: orcie doctor`);
+  return 1;
+}
+var CHECK_EVERY_MS = 24 * 36e5;
+var cacheFile = (dataDir2) => join17(dataDir2, "update-check.json");
+function parseCache(text) {
+  try {
+    const j = JSON.parse(text ?? "");
+    if (typeof j.checkedAt === "number" && Number.isFinite(j.checkedAt) && validVersion(j.latest)) return { checkedAt: j.checkedAt, latest: j.latest };
+  } catch {
+  }
+  return void 0;
+}
+function updateNotice(d) {
+  if (d.kind !== "npm" || d.disabled || !d.current) return;
+  const c = d.cache;
+  if (!c || d.now() - c.checkedAt >= CHECK_EVERY_MS || c.checkedAt > d.now()) d.refresh();
+  if (c && newer(c.latest, d.current)) d.log(`Orcie ${c.latest} is available (this is ${d.current}). Update with: orcie update`);
+}
+async function waitHealthy(probe2, sleep, o = {}) {
+  const tries = o.tries ?? 30, stable = o.stable ?? 3, every = o.everyMs ?? 2e3;
+  let ok = 0;
+  for (let i = 0; i < tries; i++) {
+    ok = await probe2() ? ok + 1 : 0;
+    if (ok >= stable) return true;
+    await sleep(every);
+  }
+  return false;
+}
+
+// packages/server/src/cli/update-npm.ts
+import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
+import { existsSync as existsSync15, mkdirSync as mkdirSync11, readFileSync as readFileSync12, renameSync as renameSync4, writeFileSync as writeFileSync11 } from "node:fs";
+import { dirname as dirname6, join as join18 } from "node:path";
+import { fileURLToPath } from "node:url";
+function npmCommand(execPath = process.execPath, platform2 = process.platform, exists = existsSync15) {
+  if (platform2 === "win32") {
+    const local2 = join18(dirname6(execPath), "npm.cmd");
+    return { cmd: exists(local2) ? `"${local2}"` : "npm.cmd", shell: true };
+  }
+  const local = join18(dirname6(execPath), "npm");
+  return { cmd: exists(local) ? local : "npm", shell: false };
+}
+function npmLatest(timeoutMs = 15e3) {
+  const { cmd: cmd2, shell } = npmCommand();
+  return new Promise((done) => {
+    execFile2(cmd2, ["view", "orcie@latest", "version", "--json"], { shell, timeout: timeoutMs, maxBuffer: 64 * 1024, windowsHide: true }, (err, stdout) => {
+      if (err) return done(void 0);
+      try {
+        const v = JSON.parse(String(stdout));
+        done(validVersion(v) ? v : void 0);
+      } catch {
+        done(void 0);
+      }
+    });
+  });
+}
+function npmInstall(prefix2, version2) {
+  if (!validVersion(version2)) return Promise.resolve(2);
+  const { cmd: cmd2, shell } = npmCommand();
+  if (shell && /["%&|<>^!\r\n]/.test(prefix2)) return Promise.resolve(2);
+  const args = ["install", "--global", "--prefix", shell ? `"${prefix2}"` : prefix2, `orcie@${version2}`, "--no-audit", "--no-fund"];
+  return new Promise((done) => {
+    const p = spawn2(cmd2, args, { shell, stdio: "inherit", windowsHide: true });
+    p.on("error", () => done(1));
+    p.on("exit", (code) => done(code ?? 1));
+  });
+}
+function readCacheText(dataDir2) {
+  try {
+    return readFileSync12(cacheFile(dataDir2), "utf8");
+  } catch {
+    return void 0;
+  }
+}
+function writeCache(dataDir2, c) {
+  try {
+    mkdirSync11(dataDir2, { recursive: true });
+    const tmp = `${cacheFile(dataDir2)}.${process.pid}.tmp`;
+    writeFileSync11(tmp, JSON.stringify(c), { mode: 384 });
+    renameSync4(tmp, cacheFile(dataDir2));
+  } catch {
+  }
+}
+function refreshInBackground(dataDir2) {
+  try {
+    const p = spawn2(process.execPath, ["--no-warnings", join18(dirname6(fileURLToPath(import.meta.url)), "update-check.js"), dataDir2], { detached: true, stdio: "ignore", windowsHide: true });
+    p.on("error", () => {
+    });
+    p.unref();
+  } catch {
+  }
+}
+
+// packages/server/src/cli/orcie.ts
+var root = resolve3(dirname7(fileURLToPath2(import.meta.url)), "../../../..");
+if (process.platform === "darwin") {
+  const have = (process.env["PATH"] ?? "").split(delimiter2);
+  process.env["PATH"] = [...have, ...BREW_BIN_DIRS.filter((d) => !have.includes(d))].filter(Boolean).join(delimiter2);
+}
+var workspaceId = process.env["ORCIE_WORKSPACE"] ?? "default";
+var dataDir = resolve3(process.env["ORCIE_DATA_DIR"] ?? join19(root, ".data/local"));
+var prefix = process.env["ORCIE_PREFIX"];
+var credentials = openFileCredentials(dataDir, workspaceId);
+var dockerNamespace = (() => {
+  try {
+    const j = JSON.parse(readFileSync13(join19(dataDir, "settings.json"), "utf8"));
+    if (typeof j.dockerNamespace === "string" && /^[a-z0-9]{1,40}$/.test(j.dockerNamespace)) return j.dockerNamespace;
+  } catch {
+  }
+  return namespaceFor(dataDir);
+})();
+var runtime = createDockerRuntime({ workspaceId: dockerNamespace });
+async function http(method, url3, headers = {}, o = {}) {
+  try {
+    const body = o.json === void 0 ? {} : { body: JSON.stringify(o.json), headers: { ...headers, "content-type": "application/json" } };
+    const r = await fetch(url3, { method, headers, ...body, signal: AbortSignal.timeout(o.timeoutMs ?? 2e3) });
+    return { status: r.status, body: await r.json().catch(() => void 0) };
+  } catch {
+    return void 0;
+  }
+}
+async function askHidden(prompt = "Paste the token printed by the Claude tool, then press Enter (it is not shown): ") {
+  if (!process.stdin.isTTY) return void 0;
+  const muted = new Writable({ write(_c, _e, cb) {
+    cb();
+  } });
+  process.stdout.write(prompt);
+  const rl = createInterface({ input: process.stdin, output: muted, terminal: true });
+  try {
+    return (await rl.question("")).trim() || void 0;
+  } finally {
+    rl.close();
+    process.stdout.write("\n");
+  }
+}
+function buildIdOf(dir) {
+  const rel = join19(dir, "RELEASE");
+  if (existsSync16(rel)) {
+    const [v, c] = readFileSync13(rel, "utf8").split("\n").map((x) => x.trim());
+    return /^[0-9A-Za-z.-]{1,40}$/.test(v ?? "") && /^[0-9a-f]{7,40}$/.test(c ?? "") ? `${v}+${c}` : void 0;
+  }
+  try {
+    const c = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return /^[0-9a-f]{40}$/.test(c) ? `dev+${c}` : void 0;
+  } catch {
+    return void 0;
+  }
+}
+var deps = {
+  buildId: buildIdOf(root),
+  root,
+  prebuilt: existsSync16(join19(root, "RELEASE")),
+  testBuild: existsSync16(join19(root, "TEST-BUILD")),
+  dataDir,
+  workspaceId,
+  credentials,
+  runtime,
+  log: (l) => console.log(l),
+  cloudName: () => readCloudName(dataDir),
+  cloudCert: () => readInstanceCert(),
+  interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
+  ask: async (q, fallback) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return (await rl.question(`${q} [${fallback}]: `)).trim() || fallback;
+    } finally {
+      rl.close();
+    }
+  },
+  confirm: async (q, fallback) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const a = (await rl.question(`${q} [${fallback ? "Y/n" : "y/N"}]: `)).trim().toLowerCase();
+      return a === "" ? fallback : a.startsWith("y");
+    } finally {
+      rl.close();
+    }
+  },
+  run: (cmd2, args, opts = {}) => new Promise((res) => {
+    const child = spawn3(cmd2, [...args], { cwd: opts.cwd, stdio: opts.inherit ? "inherit" : ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout?.on("data", (d) => {
+      stdout = (stdout + d.toString()).slice(-2e4);
+    });
+    child.stderr?.on("data", (d) => {
+      stderr = (stderr + d.toString()).slice(-2e4);
+    });
+    const timer = opts.timeoutMs !== void 0 ? setTimeout(() => {
+      child.kill("SIGKILL");
+      res({ code: 124, stdout, stderr });
+    }, opts.timeoutMs) : void 0;
+    child.on("error", () => {
+      clearTimeout(timer);
+      res({ code: 127, stdout, stderr });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      res({ code: code ?? 1, stdout, stderr });
+    });
+  }),
+  portFree: (port) => new Promise((res) => {
+    const s = createServer2();
+    s.once("error", () => res(false));
+    s.listen(port, "127.0.0.1", () => s.close(() => res(true)));
+  }),
+  get: (url3, headers) => http("GET", url3, headers),
+  post: (url3, headers, o) => http("POST", url3, headers, o),
+  mayNotStart: () => serverStartRefusal(process.env),
+  spawnServer: (env) => {
+    mkdirSync12(dataDir, { recursive: true, mode: 448 });
+    const fd = openSync2(logFile(deps), "a", 384);
+    const child = spawn3(process.execPath, ["--no-warnings", join19(root, "packages/server/dist/main.js")], {
+      cwd: root,
+      detached: true,
+      stdio: ["ignore", fd, fd],
+      // Nothing else from this shell is passed on; the 2FA settings, the config folder (where the server key lives) and the
+      // external agents' listener address (07.5: an IP on loopback or a private network, checked by the server) are.
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        HOME: process.env["HOME"] ?? "",
+        ...Object.fromEntries(["XDG_CONFIG_HOME", "ORCIE_REQUIRE_2FA", "ORCIE_SERVER_KEY", "ORCIE_OWNER_EMAIL", "ORCIE_EXTERNAL_HOST", "ORCIE_EXTERNAL_PORT", "ORCIE_PEER_HOST", "ORCIE_PEER_PORT", "ORCIE_INSTANCE_NAME", "ORCIE_SERVER_MODE"].flatMap((k) => process.env[k] ? [[k, process.env[k]]] : [])),
+        ...env
+      }
+    });
+    child.unref();
+    closeSync2(fd);
+    return child.pid ?? -1;
+  },
+  alive: (pid) => {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+    try {
+      return !/^\d+ \(.*\) Z/.test(readFileSync13(`/proc/${pid}/stat`, "utf8"));
+    } catch {
+      return true;
+    }
+  },
+  signal: (pid, sig) => {
+    try {
+      process.kill(pid, sig);
+    } catch {
+    }
+  },
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  nodeVersion: process.version,
+  now: () => Date.now(),
+  engineEnv: {
+    platform: process.platform,
+    ...process.platform === "darwin" ? { darwinMajor: Number(release().split(".")[0]) } : {},
+    host: { cpus: cpus().length, memGiB: totalmem() / 1024 ** 3 },
+    home: homedir3(),
+    path: process.env["PATH"] ?? "",
+    exists: existsSync16,
+    ...process.platform === "linux" ? { osRelease: (() => {
+      try {
+        return readFileSync13("/etc/os-release", "utf8");
+      } catch {
+        return "";
+      }
+    })() } : {}
+  },
+  // Request #7, D49: the owner's ChatGPT account, by device code (any browser). The code goes only to this terminal.
+  // --browser: the callback flow, in a browser on this machine (for when OpenAI has turned sign-in by code off).
+  signInOpenAI: async (browser) => {
+    if (browser) {
+      const l = await startChatGPTLogin({ credentials });
+      console.log(`Sign in with your ChatGPT account in a browser on this computer (the link works for 10 minutes):
+${l.url}`);
+      if (process.platform === "darwin") spawn3("open", [l.url], { stdio: "ignore", detached: true }).on("error", () => void 0).unref();
+      console.log("Waiting for the sign-in to finish (Ctrl-C to stop)...");
+      await l.done;
+      return;
+    }
+    let result;
+    const signIns = createDeviceSignIns({ credentials, onEvent: (k) => {
+      if (k === "provider.signed_in") result = "done";
+      else if (k === "provider.signin_expired") result = "expired";
+      else if (k === "provider.signin_denied") result = "denied";
+    } });
+    const r = await signIns.start("cli");
+    if (!r.ok) throw new Error(r.code === "device_code_unavailable" ? "OpenAI has turned sign-in by code off; run `orcie provider signin openai --browser` instead" : "OpenAI could not be reached; nothing was saved");
+    console.log(`Sign in with your ChatGPT account, in any browser (a phone works too):
+  1. Open ${r.value.verificationUrl}
+  2. Enter this one-time code: ${r.value.userCode}  (it expires in 15 minutes)`);
+    console.log("Waiting for the sign-in to finish (Ctrl-C to stop)...");
+    while (result === void 0) {
+      await new Promise((res) => setTimeout(res, 1e3));
+      if (signIns.status(r.value.id, "cli") === "expired") result = "expired";
+    }
+    signIns.close();
+    if (result !== "done") throw new Error(result === "expired" ? "the code expired; run the sign-in again" : "OpenAI did not complete the sign-in; nothing was saved");
+  },
+  // D103: the owner's Google account for Gemini, by pasting the code Google shows (the Gemini CLI's own manual flow).
+  signInGemini: async () => {
+    const signIns = createGeminiSignIns({ credentials });
+    const { url: url3 } = signIns.start("cli");
+    console.log(`Sign in with your Google account, in any browser (the link works for 10 minutes):
+${url3}
+Google then shows a code. Paste it here.`);
+    const code = await askHidden("Code: ");
+    const r = await signIns.complete("cli", code ?? "");
+    if (!r.ok) throw new Error(r.code === "bad_code" ? "that is not a code from Google; run the sign-in again" : r.code === "no_project" ? "Google gave this account no Gemini project; nothing was saved" : "Google did not accept the code; nothing was saved");
+  },
+  // D112: the key is asked for with echo off, never taken from the command line (it would sit in the shell history and the process list).
+  signInOpenRouter: async () => {
+    const key = cleanOpenRouterKey(await askHidden("OpenRouter API key (starts with sk-or-v1-): ") ?? "");
+    if (!key) throw new Error("that is not an OpenRouter key; nothing was saved");
+    credentials.put("provider", "openrouter", key);
+  },
+  signInClaude: (paste) => createClaudeProvider({
+    runtime,
+    credentials,
+    agentToken: () => void 0,
+    askToken: () => askHidden(),
+    ...paste ? { runSignIn: async () => "" } : {}
+    // --paste: do not run the tool, go straight to the prompt
+  }).signIn()
+};
+var [cmd, ...rest] = process.argv.slice(2);
+var flag = (f) => rest.includes(f);
+var portFlag = rest.find((a) => a.startsWith("--port="));
+var portValue = portFlag ? Number(portFlag.slice(7)) : void 0;
+if (portValue !== void 0 && !validPort(portValue)) {
+  console.error("--port must be 1024 to 65535");
+  process.exit(1);
+}
+var serverIo = () => ({
+  platform: process.platform,
+  arch: process.arch,
+  uid: process.getuid?.() ?? -1,
+  interactive: process.stdin.isTTY === true,
+  launcher: launcherFrom(process.env, root),
+  root,
+  path: [.../* @__PURE__ */ new Set(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", dirname7(process.execPath)])].join(":"),
+  exists: (p) => existsSync16(p),
+  stat: (p) => {
+    try {
+      const st = statSync6(p);
+      return { uid: st.uid, mode: st.mode };
+    } catch {
+      return void 0;
+    }
+  },
+  read: (p) => {
+    try {
+      return readFileSync13(p, "utf8");
+    } catch {
+      return void 0;
+    }
+  },
+  write: (p, c, m) => {
+    writeFileSync12(p, c, { mode: m });
+    chmodSync9(p, m);
+  },
+  mkdir: (p, m) => {
+    mkdirSync12(p, { recursive: true, mode: m });
+  },
+  remove: (p, rec) => rmSyncFs(p, { recursive: rec === true, force: true }),
+  run: (c, a, o) => deps.run(c, a, o),
+  log: (l) => console.log(l),
+  ask: async (q) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return await rl.question(`${q}: `);
+    } finally {
+      rl.close();
+    }
+  }
+});
+var serverFlags = () => {
+  const n = rest.find((a) => a.startsWith("--name="));
+  return { yes: flag("--yes"), purge: flag("--purge"), ...n ? { name: n.slice(7) } : {}, ...portValue !== void 0 ? { port: portValue } : {} };
+};
+var readText = (p) => {
+  try {
+    return readFileSync13(p, "utf8");
+  } catch {
+    return void 0;
+  }
+};
+var kind = installKind({ root, exists: existsSync16, read: readText, serverEnv: process.env["ORCIE_SERVER_ENV_FILE"] ?? "/etc/orcie/orcie.env" });
+var version = currentVersion(readText, root);
+var notice = () => updateNotice({
+  kind,
+  current: version,
+  disabled: process.env["ORCIE_NO_UPDATE_CHECK"] === "1",
+  cache: parseCache(readCacheText(dataDir)),
+  now: Date.now,
+  refresh: () => refreshInBackground(dataDir),
+  log: (l) => console.log(l)
+});
+var withNotice = async (rc) => {
+  const r = await rc;
+  notice();
+  return r;
+};
+var run = async () => {
+  switch (cmd) {
+    case "update":
+      return update({
+        kind,
+        root,
+        platform: process.platform,
+        current: version,
+        latest: () => npmLatest(),
+        install: npmInstall,
+        running: async () => (await status(deps)).running,
+        restart: () => new Promise((done) => {
+          const p = spawn3(launcherFrom(process.env, root), ["restart"], { stdio: "inherit" });
+          p.on("error", () => done(1));
+          p.on("exit", (c) => done(c ?? 1));
+        }),
+        // status() is running only when /api/health answers 200 and the server's pid is alive; three answers in a row.
+        healthy: () => waitHealthy(async () => (await status(deps)).running, (ms) => new Promise((r) => setTimeout(r, ms))),
+        brewUpgrade: () => new Promise((done) => {
+          const brew = (deps.engineEnv ? findCommand(deps.engineEnv, "brew") : void 0) ?? "brew";
+          const p = spawn3(brew, ["upgrade", "--cask", "orcie"], { stdio: "inherit" });
+          p.on("error", () => {
+            console.log("Homebrew was not found. Update with: brew upgrade --cask orcie");
+            done(1);
+          });
+          p.on("exit", (c) => done(c ?? 1));
+        }),
+        writeCache: (c) => writeCache(dataDir, c),
+        now: Date.now,
+        log: (l) => console.log(l)
+      }, { check: flag("--check") });
+    case "setup":
+      if (flag("--server")) return serverSetup(serverIo(), serverFlags());
+      return setup(deps, { ...flag("--fake") ? { fake: true } : flag("--docker") ? { fake: false } : {}, yes: flag("--yes"), ...portValue !== void 0 ? { port: portValue } : {} });
+    case "up":
+      return withNotice(up(deps));
+    case "down":
+      return down(deps);
+    case "status":
+      return withNotice(printStatus(deps));
+    case "restart": {
+      const w = rest.find((a) => a.startsWith("--wait="));
+      const secs2 = w ? Number(w.slice(7)) : void 0;
+      if (secs2 !== void 0 && !(Number.isInteger(secs2) && secs2 >= 0 && secs2 <= 86400)) {
+        console.error("--wait must be 0 to 86400 seconds");
+        return 1;
+      }
+      return restart(deps, { now: flag("--now"), ...secs2 !== void 0 ? { waitMs: secs2 * 1e3 } : {} });
+    }
+    case "logs": {
+      const i = rest.indexOf("-n");
+      const n = i >= 0 ? Number(rest[i + 1]) : void 0;
+      if (n !== void 0 && !(Number.isInteger(n) && n > 0)) {
+        console.error("-n needs a number of lines");
+        return 1;
+      }
+      return logs(deps, { ...n !== void 0 ? { lines: n } : {}, follow: flag("-f") || flag("--follow") });
+    }
+    case "doctor":
+      return flag("--vault-leaks") ? vaultLeaks(deps) : doctor(deps);
+    case "watch": {
+      {
+        const no2 = serverStartRefusal(process.env);
+        if (no2 !== void 0) {
+          console.log(no2);
+          return 1;
+        }
+      }
+      let stop = false;
+      for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => {
+        stop = true;
+      });
+      return watch(deps, { stopped: () => stop, ownFile: join19(root, "packages/server/dist/cli/orcie.js") });
+    }
+    case "autostart": {
+      const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname7(process.execPath)];
+      return autostart(deps, {
+        platform: process.platform,
+        home: homedir3(),
+        uid: userInfo().uid,
+        user: userInfo().username,
+        tty: process.stdin.isTTY === true,
+        launcher: launcherFrom(process.env, root),
+        path: [...new Set(binDirs)].join(":")
+      }, rest);
+    }
+    case "recreate": {
+      const name2 = rest.find((a) => !a.startsWith("-"));
+      return recreate(deps, { ...name2 !== void 0 ? { agent: name2 } : {}, all: flag("--all"), now: flag("--now") });
+    }
+    case "provider":
+      return providerCommand(deps, rest);
+    case "public":
+      return publicCommand(deps, rest);
+    case "images":
+      return imagesCommand(deps, rest);
+    case "browser-profile":
+      return browserProfileCommand(deps, rest);
+    // ORCIE_SERVER_KEY given: there is no key file of ours to offer.
+    case "reset": {
+      const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname7(process.execPath)];
+      return reset(deps, {
+        // The cloud release, signed with this Orcie's own key, as Disconnect does (C1). Only reads what is there: never makes a
+        // database or a key.
+        deregister: async () => {
+          if (!existsSync16(join19(dataDir, "orcie.db")) || !existsSync16(join19(dataDir, "peer-key.pem"))) return "none";
+          const store = openSqliteCloud(dataDir);
+          try {
+            const id = store.registration()?.instanceId ?? store.pendingDelete();
+            if (!id) return "none";
+            const me = loadPeerIdentity(dataDir);
+            const c = createCloudSignIn({
+              store,
+              root: pinnedCloudRoot(),
+              instanceKey: createPrivateKey3(me.keyPem),
+              instancePublic: me.publicKey,
+              nowS: () => Math.floor(Date.now() / 1e3),
+              nowMs: () => Date.now()
+            });
+            const r = await c.deregister(id);
+            return r.result === "retry" ? { retry: r.reason } : r.result;
+          } finally {
+            store.close();
+          }
+        },
+        autostartOff: async () => {
+          if (process.platform !== "darwin" && process.platform !== "linux" || !existsSync16(join19(dataDir, "settings.json"))) return;
+          await autostart(deps, {
+            platform: process.platform,
+            home: homedir3(),
+            uid: userInfo().uid,
+            user: userInfo().username,
+            tty: process.stdin.isTTY === true,
+            launcher: launcherFrom(process.env, root),
+            path: [...new Set(binDirs)].join(":")
+          }, ["off"]);
+        },
+        // Only the VM setup made (profile "orcie"); a default profile or Docker Desktop is never touched.
+        deleteVm: async () => {
+          const colima = deps.engineEnv ? findCommand(deps.engineEnv, "colima") : void 0;
+          if (!colima) return "none";
+          const l = await deps.run(colima, ["list", "--json"]);
+          if (!l.stdout.split("\n").some((x) => {
+            try {
+              return JSON.parse(x).name === COLIMA_PROFILE;
+            } catch {
+              return false;
+            }
+          })) return "none";
+          return (await deps.run(colima, ["delete", COLIMA_PROFILE, "--force"])).code === 0 ? "deleted" : "failed";
+        },
+        ...process.env["ORCIE_SERVER_KEY"] ? {} : { keyPath: defaultKeyPath() }
+      }, { yes: flag("--yes"), offline: flag("--offline") });
+    }
+    case "uninstall":
+      if (flag("--server")) return serverUninstall(serverIo(), serverFlags());
+      return uninstall(deps, process.env["ORCIE_SERVER_KEY"] ? {} : { keyPath: defaultKeyPath() });
+    default:
+      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|remove claude|openai|openrouter | images [list|prune] | uninstall | reset [--offline]");
+      return cmd === void 0 || cmd === "help" ? 0 : 1;
+  }
 };
 process.exit(await run());
+//# sourceMappingURL=orcie.js.map
