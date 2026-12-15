@@ -3958,6 +3958,22 @@ var WrongProfileError = class extends Error {
   removal;
   code = "wrong_profile";
 };
+function sidecarStatusOk(status) {
+  const field = (k) => new RegExp(`^${k}:\\s*(\\S+)\\s*$`, "m").exec(status)?.[1];
+  return field("Seccomp") === "2" && field("NoNewPrivs") === "1" && /^0+$/.test(field("CapEff") ?? "x");
+}
+function sidecarInspectOk(j, net) {
+  const h = j.HostConfig;
+  if (!h || h.ReadonlyRootfs !== true || h.Privileged !== false || (h.CapAdd ?? []).length !== 0) return false;
+  const opt = h.SecurityOpt ?? [];
+  if (!opt.includes("no-new-privileges") || !opt.some((o) => o.startsWith("seccomp=")) || opt.some((o) => /^seccomp[=:]unconfined$/.test(o))) return false;
+  const nets = Object.keys(j.NetworkSettings?.Networks ?? {});
+  if (nets.length !== 1 || nets[0] !== net || h.NetworkMode !== void 0 && h.NetworkMode !== net) return false;
+  const mounts = j.Mounts ?? [];
+  if (mounts.length !== 2) return false;
+  const sock = mounts.find((m) => m.Destination === "/sock"), prof = mounts.find((m) => m.Destination === "/browser");
+  return sock?.Type === "volume" && (prof?.Type === "volume" || prof?.Type === "bind");
+}
 var BrowserStartFailedError = class extends Error {
   constructor(removal) {
     super("browser_start_failed: the browser sidecar stopped right after it started, so the browser stays off; see the container's log");
@@ -3975,6 +3991,7 @@ function sudoUserScript(uid, gid) {
 }
 function createDockerRuntime(opts) {
   const platform2 = opts.platform ?? hostPlatform;
+  const appArmor = opts.browserAppArmor ?? true;
   if (!isValidId(opts.workspaceId)) throw new Error("invalid workspace id");
   const envKey = opts.envKey ?? randomBytes3(32);
   if (envKey.length < 32) throw new Error("env label key too short");
@@ -4094,12 +4111,18 @@ function createDockerRuntime(opts) {
       for (const [k, v] of profileOk) if (v === id2) profileOk.delete(k);
     }
   };
-  async function sidecarConfined(j) {
+  async function sidecarConfined(j, agentId) {
     const key2 = runKey(j);
     if (!key2 || !j.Id) return false;
     if (profileOk.has(key2)) return true;
-    const r = await exec(["exec", j.Id, "cat", "/proc/1/attr/current"], void 0, 1e4);
-    const ok2 = r.code === 0 && r.stdout.replace(/\0?\n?$/, "") === BROWSER_APPARMOR_CURRENT;
+    if (!sidecarInspectOk(j, `${nameOf(agentId)}-browser-net`)) return false;
+    const st = await exec(["exec", j.Id, "cat", "/proc/1/status"], void 0, 1e4);
+    if (st.code !== 0 || !sidecarStatusOk(st.stdout)) return false;
+    let ok2 = true;
+    if (appArmor) {
+      const r = await exec(["exec", j.Id, "cat", "/proc/1/attr/current"], void 0, 1e4);
+      ok2 = r.code === 0 && r.stdout.replace(/\0?\n?$/, "") === BROWSER_APPARMOR_CURRENT;
+    }
     if (ok2) {
       forget(j.Id);
       profileOk.set(key2, j.Id);
@@ -4145,7 +4168,7 @@ function createDockerRuntime(opts) {
     const sameDisk = (l.kind === "ours" ? l.j.Config?.Labels?.[DISK_LABEL] ?? "none" : "") === diskWant(b.disk);
     const fixed = await sidecarAddr(net);
     const atFixed = l.kind === "ours" && fixed !== void 0 && l.j.NetworkSettings?.Networks?.[net]?.IPAddress === fixed;
-    if (l.kind === "ours" && l.j.State?.Running === true && l.j.Image === want.stdout.trim() && sameDisk && await sidecarConfined(l.j) && atFixed) {
+    if (l.kind === "ours" && l.j.State?.Running === true && l.j.Image === want.stdout.trim() && sameDisk && await sidecarConfined(l.j, spec.agentId) && atFixed) {
       if (l.j.HostConfig?.RestartPolicy?.Name !== "no") await must(["update", "--restart=no", l.j.Id ?? sc]);
       return;
     }
@@ -4193,8 +4216,8 @@ function createDockerRuntime(opts) {
       "no-new-privileges",
       "--security-opt",
       `seccomp=${b.seccompProfile}`,
-      "--security-opt",
-      `apparmor=${BROWSER_APPARMOR}`,
+      // Without AppArmor (Windows) the entrypoint is told so, and checks its own seccomp, no-new-privileges and capabilities instead.
+      ...appArmor ? ["--security-opt", `apparmor=${BROWSER_APPARMOR}`] : ["--env", "ORCIE_BROWSER_APPARMOR=0"],
       "--cpus",
       cpus2,
       "--memory",
@@ -4226,7 +4249,7 @@ function createDockerRuntime(opts) {
     const up = (j) => j.State?.Running === true && j.State?.Restarting !== true;
     const started = await lookup(spec.agentId, "-browser");
     if (started.kind !== "ours" || !up(started.j)) return gone(started.kind === "ours" ? started.j : void 0);
-    if (!await sidecarConfined(started.j)) {
+    if (!await sidecarConfined(started.j, spec.agentId)) {
       const again = await lookup(spec.agentId, "-browser");
       if (again.kind !== "ours" || !up(again.j) || again.j.Id !== started.j.Id) return gone(again.kind === "ours" ? again.j : void 0);
       throw new WrongProfileError(await removeSidecar(started.j.Id ?? sc, started.j.Id));
@@ -4605,7 +4628,7 @@ function createDockerRuntime(opts) {
     async browserLive(agentId) {
       const l = await lookup(agentId, "-browser");
       if (l.kind !== "ours" || l.j.State?.Running !== true) return void 0;
-      if (!await sidecarConfined(l.j)) return void 0;
+      if (!await sidecarConfined(l.j, agentId)) return void 0;
       const p = (opts.spawn ?? cliSpawn)(["exec", "-i", l.j.Id, "node", "/app/src/vncpipe.mjs"]);
       let ended = false;
       const ends = [];
@@ -4643,7 +4666,7 @@ function createDockerRuntime(opts) {
     async browserControl(agentId, command, timeoutMs = 2e4) {
       const l = await lookup(agentId, "-browser");
       if (l.kind !== "ours") return void 0;
-      if (!await sidecarConfined(l.j)) return void 0;
+      if (!await sidecarConfined(l.j, agentId)) return void 0;
       const r = await exec(["exec", "-i", l.j.Id, "node", "/app/src/ctl.mjs"], `${JSON.stringify(command)}
 `, timeoutMs);
       try {
@@ -22742,7 +22765,7 @@ if (image) {
   const dockerNamespace = env["ORCIE_DOCKER_NAMESPACE"] ?? workspaceId;
   let diskAudit = () => void 0;
   let agentKnown = () => false;
-  const runtime = createDockerRuntime({ workspaceId: dockerNamespace, envKey: loadEnvLabelKey(dataDir), waitReady: {}, onDisk: (e) => diskAudit(e), agentKnown: (id2) => agentKnown(id2) });
+  const runtime = createDockerRuntime({ workspaceId: dockerNamespace, envKey: loadEnvLabelKey(dataDir), waitReady: {}, onDisk: (e) => diskAudit(e), agentKnown: (id2) => agentKnown(id2), browserAppArmor: process.platform !== "win32" });
   if (dockerNamespace !== workspaceId && runtime.removeLegacy) {
     const { removed, left } = await runtime.removeLegacy(workspaceId, dataDir);
     if (removed.length) console.log(`orcie: moved to this install's own container names (D48); removed old containers ${removed.join(", ")} (storage kept)`);
