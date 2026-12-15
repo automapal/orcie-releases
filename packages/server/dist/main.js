@@ -1,5 +1,107 @@
 import { createRequire as __orcieCreateRequire } from "node:module"; const require = __orcieCreateRequire(import.meta.url);
 
+// packages/server/src/adapters/platform.ts
+import { chmodSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { posix, win32 } from "node:path";
+var hostPlatform = {
+  os: process.platform,
+  run: (cmd, args, env2) => execFileSync(cmd, [...args], { encoding: "utf8", windowsHide: true, timeout: 15e3, maxBuffer: 1 << 20, ...env2 ? { env: { ...process.env, ...env2 } } : {} }),
+  env: process.env
+};
+var isWin = (p = hostPlatform) => p.os === "win32";
+var TRUSTED = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4"]);
+var TRUSTED_OWNERS = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544"]);
+function parseDacl(sddl) {
+  const owner = /O:([A-Z]{2}|S-1-[0-9-]+)/.exec(sddl)?.[1];
+  const d = sddl.indexOf("D:");
+  if (d < 0) return void 0;
+  const dacl = sddl.slice(d + 2).replace(/S:.*$/, "");
+  const aces = [];
+  for (const m of dacl.matchAll(/\(([^)]*)\)/g)) {
+    const f = m[1].split(";");
+    if (f.length < 6) return void 0;
+    aces.push({ type: f[0], rights: f[2], sid: f[5] });
+  }
+  return { ...owner ? { owner } : {}, aces };
+}
+function daclIsPrivate(sddl, userSid2) {
+  const d = parseDacl(sddl);
+  if (!d || /D:[A-Z]*NO_ACCESS_CONTROL/.test(sddl)) return false;
+  const ownerOk = d.owner !== void 0 && (TRUSTED_OWNERS.has(d.owner) || userSid2 !== void 0 && d.owner === userSid2);
+  if (!ownerOk) return false;
+  for (const a of d.aces) {
+    if (a.type !== "A" && a.type !== "OA") continue;
+    if (a.rights === "") continue;
+    if (TRUSTED.has(a.sid) || a.sid === d.owner || userSid2 !== void 0 && a.sid === userSid2) continue;
+    return false;
+  }
+  return true;
+}
+var sidCache = /* @__PURE__ */ new WeakMap();
+function userSid(p) {
+  const hit = sidCache.get(p);
+  if (hit) return hit;
+  const sid = /"(S-1-5-[0-9-]+)"\s*$/m.exec(p.run("whoami", ["/user", "/fo", "csv", "/nh"]))?.[1];
+  if (!sid) throw new Error("could not read this Windows user's SID");
+  sidCache.set(p, sid);
+  return sid;
+}
+function readSddl(path, p) {
+  return p.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:ORCIE_ACL_PATH).Sddl"], { ORCIE_ACL_PATH: path }).trim();
+}
+var aclCache = /* @__PURE__ */ new Map();
+var ACL_TTL_MS = 6e4;
+function isPrivate(path, p = hostPlatform, st = statSync(path)) {
+  if (!isWin(p)) return (st.mode & 63) === 0;
+  const key2 = `${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
+  const hit = aclCache.get(path);
+  if (hit && hit.key === key2 && Date.now() - hit.at < ACL_TTL_MS) return hit.ok;
+  let ok2 = false;
+  try {
+    ok2 = daclIsPrivate(readSddl(path, p), userSid(p));
+  } catch {
+    ok2 = false;
+  }
+  aclCache.set(path, { key: key2, ok: ok2, at: Date.now() });
+  return ok2;
+}
+function makePrivate(path, p = hostPlatform, o = {}) {
+  if (!isWin(p)) {
+    chmodSync(path, o.dir ? 448 : 384);
+    return;
+  }
+  const grant = o.dir ? `*${userSid(p)}:(OI)(CI)F` : `*${userSid(p)}:F`;
+  p.run("icacls", [path, "/inheritance:r", "/grant:r", grant, "/Q"]);
+  p.run("icacls", [path, "/remove:g", "*S-1-1-0", "*S-1-5-32-545", "*S-1-5-11", "/Q"]);
+  aclCache.delete(path);
+}
+var POSIX_HOST_PATH = /^\/[^:,\0\r\n]*$/;
+var WIN_HOST_PATH = /^[A-Za-z]:[\\/][^:,\0\r\n]*$/;
+function hostPathOk(path, p = hostPlatform) {
+  if (POSIX_HOST_PATH.test(path)) return !path.split("/").includes("..");
+  if (isWin(p) && WIN_HOST_PATH.test(path)) return !path.split(/[\\/]/).includes("..");
+  return false;
+}
+function findOnPath(name2, l, extra = []) {
+  if (l.os === "win32") {
+    const exts = (l.pathext ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
+    const names = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
+    const dirs2 = [...l.path.split(";").filter((d) => d !== "" && win32.isAbsolute(d) && /^([A-Za-z]:\\|\\\\)/.test(d)), ...extra];
+    for (const d of dirs2) for (const n of names) {
+      const p = win32.join(d, n);
+      if (l.exists(p)) return p;
+    }
+    return void 0;
+  }
+  const dirs = [...l.path.split(posix.delimiter).filter((d) => d !== "" && posix.isAbsolute(d)), ...extra];
+  for (const d of dirs) {
+    const p = posix.join(d, name2);
+    if (l.exists(p)) return p;
+  }
+  return void 0;
+}
+
 // packages/server/src/adapters/sqlite-audit.ts
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
@@ -2880,91 +2982,6 @@ var FakeRuntime = class {
 
 // packages/server/src/adapters/file-credentials.ts
 import { existsSync, mkdirSync as mkdirSync2, readFileSync, readdirSync, renameSync, rmSync, lstatSync, writeFileSync } from "node:fs";
-
-// packages/server/src/adapters/platform.ts
-import { chmodSync, statSync } from "node:fs";
-import { execFileSync } from "node:child_process";
-var hostPlatform = {
-  os: process.platform,
-  run: (cmd, args, env2) => execFileSync(cmd, [...args], { encoding: "utf8", windowsHide: true, timeout: 15e3, maxBuffer: 1 << 20, ...env2 ? { env: { ...process.env, ...env2 } } : {} }),
-  env: process.env
-};
-var isWin = (p = hostPlatform) => p.os === "win32";
-var TRUSTED = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4"]);
-var TRUSTED_OWNERS = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544"]);
-function parseDacl(sddl) {
-  const owner = /O:([A-Z]{2}|S-1-[0-9-]+)/.exec(sddl)?.[1];
-  const d = sddl.indexOf("D:");
-  if (d < 0) return void 0;
-  const dacl = sddl.slice(d + 2).replace(/S:.*$/, "");
-  const aces = [];
-  for (const m of dacl.matchAll(/\(([^)]*)\)/g)) {
-    const f = m[1].split(";");
-    if (f.length < 6) return void 0;
-    aces.push({ type: f[0], rights: f[2], sid: f[5] });
-  }
-  return { ...owner ? { owner } : {}, aces };
-}
-function daclIsPrivate(sddl, userSid2) {
-  const d = parseDacl(sddl);
-  if (!d || /D:[A-Z]*NO_ACCESS_CONTROL/.test(sddl)) return false;
-  const ownerOk = d.owner !== void 0 && (TRUSTED_OWNERS.has(d.owner) || userSid2 !== void 0 && d.owner === userSid2);
-  if (!ownerOk) return false;
-  for (const a of d.aces) {
-    if (a.type !== "A" && a.type !== "OA") continue;
-    if (a.rights === "") continue;
-    if (TRUSTED.has(a.sid) || a.sid === d.owner || userSid2 !== void 0 && a.sid === userSid2) continue;
-    return false;
-  }
-  return true;
-}
-var sidCache = /* @__PURE__ */ new WeakMap();
-function userSid(p) {
-  const hit = sidCache.get(p);
-  if (hit) return hit;
-  const sid = /"(S-1-5-[0-9-]+)"\s*$/m.exec(p.run("whoami", ["/user", "/fo", "csv", "/nh"]))?.[1];
-  if (!sid) throw new Error("could not read this Windows user's SID");
-  sidCache.set(p, sid);
-  return sid;
-}
-function readSddl(path, p) {
-  return p.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:ORCIE_ACL_PATH).Sddl"], { ORCIE_ACL_PATH: path }).trim();
-}
-var aclCache = /* @__PURE__ */ new Map();
-var ACL_TTL_MS = 6e4;
-function isPrivate(path, p = hostPlatform, st = statSync(path)) {
-  if (!isWin(p)) return (st.mode & 63) === 0;
-  const key2 = `${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
-  const hit = aclCache.get(path);
-  if (hit && hit.key === key2 && Date.now() - hit.at < ACL_TTL_MS) return hit.ok;
-  let ok2 = false;
-  try {
-    ok2 = daclIsPrivate(readSddl(path, p), userSid(p));
-  } catch {
-    ok2 = false;
-  }
-  aclCache.set(path, { key: key2, ok: ok2, at: Date.now() });
-  return ok2;
-}
-function makePrivate(path, p = hostPlatform, o = {}) {
-  if (!isWin(p)) {
-    chmodSync(path, o.dir ? 448 : 384);
-    return;
-  }
-  const grant = o.dir ? `*${userSid(p)}:(OI)(CI)F` : `*${userSid(p)}:F`;
-  p.run("icacls", [path, "/inheritance:r", "/grant:r", grant, "/Q"]);
-  p.run("icacls", [path, "/remove:g", "*S-1-1-0", "*S-1-5-32-545", "*S-1-5-11", "/Q"]);
-  aclCache.delete(path);
-}
-var POSIX_HOST_PATH = /^\/[^:,\0\r\n]*$/;
-var WIN_HOST_PATH = /^[A-Za-z]:[\\/][^:,\0\r\n]*$/;
-function hostPathOk(path, p = hostPlatform) {
-  if (POSIX_HOST_PATH.test(path)) return !path.split("/").includes("..");
-  if (isWin(p) && WIN_HOST_PATH.test(path)) return !path.split(/[\\/]/).includes("..");
-  return false;
-}
-
-// packages/server/src/adapters/file-credentials.ts
 import { join as join2 } from "node:path";
 function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
   if (!isValidId(workspaceId2)) throw new Error("invalid workspace id");
@@ -6928,11 +6945,11 @@ function dropMemberTwoFactor(dataDir2, workspaceId2) {
 // packages/server/src/adapters/server-key.ts
 import { existsSync as existsSync5, mkdirSync as mkdirSync12, readFileSync as readFileSync4, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir, platform } from "node:os";
-import { dirname as dirname2, join as join11, relative, resolve, isAbsolute, win32 } from "node:path";
+import { dirname as dirname2, join as join11, relative, resolve, isAbsolute, win32 as win322 } from "node:path";
 import { createHash as createHash5, createHmac as createHmac2, randomBytes as randomBytes6 } from "node:crypto";
 function defaultKeyPath(env2 = process.env, os = platform()) {
   const local = env2["LOCALAPPDATA"];
-  if (os === "win32" && !env2["XDG_CONFIG_HOME"] && local && win32.isAbsolute(local)) return win32.join(local, "Orcie", "config", "server.key");
+  if (os === "win32" && !env2["XDG_CONFIG_HOME"] && local && win322.isAbsolute(local)) return win322.join(local, "Orcie", "config", "server.key");
   const xdg = env2["XDG_CONFIG_HOME"];
   const base = xdg && isAbsolute(xdg) ? xdg : os === "darwin" ? join11(homedir(), "Library", "Application Support") : join11(homedir(), ".config");
   return join11(base, "automapal-orcie", "server.key");
@@ -13747,7 +13764,7 @@ ${iat}`), key2, Buffer.from(sig, "base64url"))) return Response.json({ error: "b
       if (!r || typeof sig !== "string") return new Response("", { status: 400 });
       const key2 = createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: r.pk }, format: "jwk" });
       if (!verify6(null, Buffer.from(`orcie-c0-register
-${r.challenge}`), key2, Buffer.from(sig, "base64url"))) return new Response("", { status: 403 });
+${r.challenge}`), key2, Buffer.from(sig, "base64url"))) return new Response("", { status: 404 });
       if (r.d94) {
         if (r.d94.taken) {
           requests.delete(m[1]);
@@ -13781,6 +13798,7 @@ ${raw}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format:
     if (u.pathname === "/api/v1/name-check" && (init?.method ?? "GET") === "GET") {
       if (keep?.nameCheckDelayMs) await new Promise((r) => setTimeout(r, keep.nameCheckDelayMs));
       const name2 = u.searchParams.get("name") ?? "", key2 = u.searchParams.get("key") ?? "";
+      if (name2.length > 64 || u.searchParams.has("key") && !/^[A-Za-z0-9_-]{43}$/.test(key2)) return Response.json({ error: "malformed" }, { status: 400 });
       const c = checkName(name2);
       if (c !== "ok") return Response.json({ name: name2, available: false, reason: c === "name_reserved" ? "reserved" : "invalid" });
       const owner = [...names].find(([, v]) => v.name === name2);
@@ -13833,6 +13851,7 @@ ${raw}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format:
       names.set(r.instanceId, { name: r.name, revoked: false });
       return Response.json({ name: r.name, name_changed: !!old && old.name !== r.name });
     }
+    if (/^\/api\/v1\/(instances|names|name-check|keys|instances\/delete)$/.test(u.pathname)) return Response.json({ error: "method" }, { status: 405 });
     return new Response("", { status: 404 });
   });
   return {
@@ -22581,18 +22600,19 @@ if (env["ORCIE_TEST_BLOCK_FIRST_TURN"] !== void 0 && (env["ORCIE_TEST_LOGIN"] !=
 var posInt = (v, max) => v !== void 0 && /^[0-9]{1,4}$/.test(v) && Number(v) >= 1 && Number(v) <= max ? Number(v) : void 0;
 var browserIdleMin = posInt(env["ORCIE_BROWSER_IDLE_MIN"], 1440);
 var browserMax = posInt(env["ORCIE_BROWSER_MAX"], 64);
-var onPath = (name2) => {
-  for (const d of (env["PATH"] ?? "").split(":")) {
-    if (!d.startsWith("/")) continue;
-    const p = join45(d, name2);
+var onPath = (name2) => findOnPath(name2, {
+  os: process.platform,
+  path: env["PATH"] ?? "",
+  pathext: env["PATHEXT"],
+  exists: (p) => {
     try {
-      accessSync(p, fsConstants.X_OK);
-      return p;
+      accessSync(p, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
+      return true;
     } catch {
+      return false;
     }
   }
-  return void 0;
-};
+});
 var hostTmux = env["ORCIE_TMUX"] ?? onPath("tmux");
 var hostClaude = env["ORCIE_CLAUDE_BIN"] ?? onPath("claude");
 var hostAgents = real && process.platform === "darwin" && env["ORCIE_SERVER_MODE"] !== "1" && hostTmux && hostClaude ? { tmux: hostTmux, claude: hostClaude, node: process.execPath } : void 0;

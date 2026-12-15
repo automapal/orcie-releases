@@ -1465,6 +1465,7 @@ function createDisks(opts) {
 // packages/server/src/adapters/platform.ts
 import { chmodSync, statSync as statSync2 } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { posix, win32 } from "node:path";
 var hostPlatform = {
   os: process.platform,
   run: (cmd2, args, env) => execFileSync(cmd2, [...args], { encoding: "utf8", windowsHide: true, timeout: 15e3, maxBuffer: 1 << 20, ...env ? { env: { ...process.env, ...env } } : {} }),
@@ -1543,6 +1544,65 @@ function hostPathOk(path, p = hostPlatform) {
   if (POSIX_HOST_PATH.test(path)) return !path.split("/").includes("..");
   if (isWin(p) && WIN_HOST_PATH.test(path)) return !path.split(/[\\/]/).includes("..");
   return false;
+}
+function findOnPath(name2, l, extra = []) {
+  if (l.os === "win32") {
+    const exts = (l.pathext ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
+    const names = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
+    const dirs2 = [...l.path.split(";").filter((d) => d !== "" && win32.isAbsolute(d) && /^([A-Za-z]:\\|\\\\)/.test(d)), ...extra];
+    for (const d of dirs2) for (const n of names) {
+      const p = win32.join(d, n);
+      if (l.exists(p)) return p;
+    }
+    return void 0;
+  }
+  const dirs = [...l.path.split(posix.delimiter).filter((d) => d !== "" && posix.isAbsolute(d)), ...extra];
+  for (const d of dirs) {
+    const p = posix.join(d, name2);
+    if (l.exists(p)) return p;
+  }
+  return void 0;
+}
+var CMD_SAFE_ARG = /^[A-Za-z0-9@._\/:=+,-]+$/;
+function spawnPlan(cmd2, args, os, resolve4) {
+  if (os !== "win32") return { cmd: cmd2, args, shell: false };
+  const full = win32.isAbsolute(cmd2) ? cmd2 : resolve4(cmd2) ?? cmd2;
+  if (!/\.(cmd|bat)$/i.test(full)) return { cmd: full, args, shell: false };
+  if (/["%!^&|<>\r\n]/.test(full) || !args.every((a) => CMD_SAFE_ARG.test(a))) return void 0;
+  return { cmd: `"${full}"`, args, shell: true };
+}
+var WIN_CHILD_ENV = [
+  "SystemRoot",
+  "SystemDrive",
+  "windir",
+  "ComSpec",
+  "PATHEXT",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "TEMP",
+  "TMP",
+  "ProgramFiles",
+  "ProgramFiles(x86)",
+  "ProgramData"
+];
+function childEnv(src, os = hostPlatform.os) {
+  const keys = ["PATH", "HOME", ...os === "win32" ? WIN_CHILD_ENV : []];
+  const out = {};
+  for (const k of keys) {
+    const v = src[k] ?? (os === "win32" ? lookupCaseless(src, k) : void 0);
+    if (v !== void 0 && v !== "") out[k] = v;
+  }
+  if (out["PATH"] === void 0) out["PATH"] = "";
+  return out;
+}
+var lookupCaseless = (src, k) => {
+  const u = k.toUpperCase();
+  for (const [n, v] of Object.entries(src)) if (n.toUpperCase() === u) return v;
+  return void 0;
+};
+function launcherSpawn(launcher, args, os = hostPlatform.os, execPath = process.execPath) {
+  return os === "win32" ? { cmd: execPath, args: ["--no-warnings", launcher, ...args] } : { cmd: launcher, args: [...args] };
 }
 
 // packages/server/src/adapters/docker-runtime.ts
@@ -2385,11 +2445,11 @@ import { createHash as createHash5 } from "node:crypto";
 import { uptime } from "node:os";
 import { existsSync as existsSync6, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync5, realpathSync as realpathSync3, rmSync as rmSync5, statSync as statSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join as join6, relative, isAbsolute as isAbsolute2, resolve } from "node:path";
+import { basename, join as join6, relative, isAbsolute, resolve } from "node:path";
 
 // packages/server/src/cli/engine.ts
 import { chmodSync as chmodSync3, existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync3, realpathSync as realpathSync2, renameSync as renameSync2, rmSync as rmSync4, statSync as statSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { delimiter, dirname, isAbsolute, join as join4, win32 } from "node:path";
+import { dirname, join as join4, win32 as win322 } from "node:path";
 var COLIMA_PROFILE = "orcie";
 var DOCKER_CONTEXT = `colima-${COLIMA_PROFILE}`;
 var APP_START_MS = 12e4;
@@ -2400,26 +2460,10 @@ var DOCKER_APPS = [
   { name: "OrbStack", app: "OrbStack.app", cli: "OrbStack.app/Contents/MacOS/xbin" }
 ];
 function findCommand(env, name2, extra = []) {
-  if (env.platform === "win32") return findWindowsCommand(env, name2, extra);
-  const dirs = [...env.path.split(delimiter).filter((d) => d !== "" && isAbsolute(d)), ...env.platform === "darwin" ? BREW_BIN_DIRS : [], ...extra];
-  for (const d of dirs) {
-    const p = join4(d, name2);
-    if (env.exists(p)) return p;
-  }
-  return void 0;
+  return findOnPath(name2, { os: env.platform, path: env.path, pathext: env.pathext, exists: env.exists }, [...env.platform === "darwin" ? BREW_BIN_DIRS : [], ...extra]);
 }
-function findWindowsCommand(env, name2, extra) {
-  const exts = (env.pathext ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
-  const names = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
-  const dirs = [...env.path.split(";").filter((d) => d !== "" && win32.isAbsolute(d) && /^([A-Za-z]:\\|\\\\)/.test(d)), ...extra];
-  for (const d of dirs) for (const n of names) {
-    const p = win32.join(d, n);
-    if (env.exists(p)) return p;
-  }
-  return void 0;
-}
-var winDockerDirs = (env) => env.programFiles ? [win32.join(env.programFiles, "Docker", "Docker", "resources", "bin")] : [];
-var winDockerApp = (env) => env.programFiles ? win32.join(env.programFiles, "Docker", "Docker", "Docker Desktop.exe") : void 0;
+var winDockerDirs = (env) => env.programFiles ? [win322.join(env.programFiles, "Docker", "Docker", "resources", "bin")] : [];
+var winDockerApp = (env) => env.programFiles ? win322.join(env.programFiles, "Docker", "Docker", "Docker Desktop.exe") : void 0;
 var secs = (ms) => `${Math.max(1, Math.round(ms / 1e3))} s`;
 async function offer(io, question) {
   if (io.yes) return true;
@@ -3298,7 +3342,7 @@ async function imagesCommand(d, args) {
 var DATA_MARKERS = ["orcie.db", "service-token"];
 var within = (child, parent) => {
   const r = relative(parent, child);
-  return r === "" || !r.startsWith("..") && !isAbsolute2(r);
+  return r === "" || !r.startsWith("..") && !isAbsolute(r);
 };
 var real = (p) => {
   try {
@@ -3824,18 +3868,18 @@ import { join as join11 } from "node:path";
 // packages/server/src/adapters/server-key.ts
 import { existsSync as existsSync9, mkdirSync as mkdirSync8, readFileSync as readFileSync7, writeFileSync as writeFileSync8 } from "node:fs";
 import { homedir as homedir2, platform } from "node:os";
-import { dirname as dirname2, join as join9, relative as relative2, resolve as resolve2, isAbsolute as isAbsolute3, win32 as win322 } from "node:path";
+import { dirname as dirname2, join as join9, relative as relative2, resolve as resolve2, isAbsolute as isAbsolute2, win32 as win323 } from "node:path";
 import { createHash as createHash7, createHmac as createHmac2, randomBytes as randomBytes4 } from "node:crypto";
 function defaultKeyPath(env = process.env, os = platform()) {
   const local = env["LOCALAPPDATA"];
-  if (os === "win32" && !env["XDG_CONFIG_HOME"] && local && win322.isAbsolute(local)) return win322.join(local, "Orcie", "config", "server.key");
+  if (os === "win32" && !env["XDG_CONFIG_HOME"] && local && win323.isAbsolute(local)) return win323.join(local, "Orcie", "config", "server.key");
   const xdg = env["XDG_CONFIG_HOME"];
-  const base = xdg && isAbsolute3(xdg) ? xdg : os === "darwin" ? join9(homedir2(), "Library", "Application Support") : join9(homedir2(), ".config");
+  const base = xdg && isAbsolute2(xdg) ? xdg : os === "darwin" ? join9(homedir2(), "Library", "Application Support") : join9(homedir2(), ".config");
   return join9(base, "automapal-orcie", "server.key");
 }
 var inside = (child, parent) => {
   const r = relative2(resolve2(parent), resolve2(child));
-  return r === "" || !r.startsWith("..") && !isAbsolute3(r);
+  return r === "" || !r.startsWith("..") && !isAbsolute2(r);
 };
 function openServerKey(opts) {
   const path = opts.path ?? defaultKeyPath();
@@ -5298,7 +5342,7 @@ async function watch(d, o = {}) {
   stamp("watchdog stopped");
   return 0;
 }
-function launcherFrom(env, root2) {
+function launcherFrom(env, root2, os = process.platform) {
   const l = env["ORCIE_LAUNCHER"];
   if (l && existsSync14(l)) {
     try {
@@ -5306,7 +5350,7 @@ function launcherFrom(env, root2) {
     } catch {
     }
   }
-  return join16(root2, "orcie");
+  return os === "win32" ? join16(root2, "bin", "orcie.cjs") : join16(root2, "orcie");
 }
 
 // packages/server/src/cli/server-install.ts
@@ -5516,7 +5560,7 @@ async function serverUninstall(io, flags = {}) {
 // packages/server/src/cli/orcie.ts
 import { chmodSync as chmodSync8, rmSync as rmSyncFs, statSync as statSync7, writeFileSync as writeFileSync12 } from "node:fs";
 import { cpus, homedir as homedir3, release, tmpdir as tmpdir2, totalmem, userInfo } from "node:os";
-import { delimiter as delimiter2 } from "node:path";
+import { delimiter } from "node:path";
 
 // packages/server/src/cli/update.ts
 import { basename as basename2, dirname as dirname5, join as join17 } from "node:path";
@@ -5712,8 +5756,8 @@ function refreshInBackground(dataDir2, script = join18(dirname6(fileURLToPath(im
 // packages/server/src/cli/orcie.ts
 var root = resolve3(dirname7(fileURLToPath2(import.meta.url)), "../../../..");
 if (process.platform === "darwin") {
-  const have = (process.env["PATH"] ?? "").split(delimiter2);
-  process.env["PATH"] = [...have, ...BREW_BIN_DIRS.filter((d) => !have.includes(d))].filter(Boolean).join(delimiter2);
+  const have = (process.env["PATH"] ?? "").split(delimiter);
+  process.env["PATH"] = [...have, ...BREW_BIN_DIRS.filter((d) => !have.includes(d))].filter(Boolean).join(delimiter);
 }
 var workspaceId = process.env["ORCIE_WORKSPACE"] ?? "default";
 var dataDir = resolve3(process.env["ORCIE_DATA_DIR"] ?? join19(root, ".data/local"));
@@ -5795,7 +5839,13 @@ var deps = {
     }
   },
   run: (cmd2, args, opts = {}) => new Promise((res) => {
-    const child = spawn3(cmd2, [...args], { cwd: opts.cwd, stdio: opts.inherit ? "inherit" : ["ignore", "pipe", "pipe"] });
+    const plan = spawnPlan(cmd2, args, process.platform, (n) => findOnPath(n, { os: process.platform, path: process.env["PATH"] ?? "", pathext: process.env["PATHEXT"], exists: existsSync16 }));
+    if (!plan) {
+      res({ code: 126, stdout: "", stderr: `${cmd2}: refused, an argument has characters the Windows command shell would read
+` });
+      return;
+    }
+    const child = spawn3(plan.cmd, [...plan.args], { cwd: opts.cwd, shell: plan.shell, windowsHide: true, stdio: opts.inherit ? "inherit" : ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     child.stdout?.on("data", (d) => {
       stdout = (stdout + d.toString()).slice(-2e4);
@@ -5836,8 +5886,8 @@ var deps = {
       // Nothing else from this shell is passed on; the 2FA settings, the config folder (where the server key lives) and the
       // external agents' listener address (07.5: an IP on loopback or a private network, checked by the server) are.
       env: {
-        PATH: process.env["PATH"] ?? "",
-        HOME: process.env["HOME"] ?? "",
+        // PATH and HOME, and on Windows what a child needs to run at all (SystemRoot, USERPROFILE, TEMP, ...: audit N3).
+        ...childEnv(process.env),
         ...Object.fromEntries(["XDG_CONFIG_HOME", "ORCIE_REQUIRE_2FA", "ORCIE_SERVER_KEY", "ORCIE_OWNER_EMAIL", "ORCIE_EXTERNAL_HOST", "ORCIE_EXTERNAL_PORT", "ORCIE_PEER_HOST", "ORCIE_PEER_PORT", "ORCIE_INSTANCE_NAME", "ORCIE_SERVER_MODE"].flatMap((k) => process.env[k] ? [[k, process.env[k]]] : [])),
         ...env
       }
@@ -6037,7 +6087,8 @@ var run = async () => {
         install: npmInstall,
         running: async () => (await status(deps)).running,
         restart: () => new Promise((done) => {
-          const p = spawn3(launcherFrom(process.env, root), ["restart"], { stdio: "inherit" });
+          const l = launcherSpawn(launcherFrom(process.env, root, process.platform), ["restart"]);
+          const p = spawn3(l.cmd, l.args, { stdio: "inherit" });
           p.on("error", () => done(1));
           p.on("exit", (c) => done(c ?? 1));
         }),
