@@ -3989,6 +3989,67 @@ function sudoUserScript(uid, gid) {
   if (!/^\d{1,10}$/.test(uid) || !/^\d{1,10}$/.test(gid)) throw new Error("bad uid or gid");
   return `u=$(getent passwd ${uid} | cut -d: -f1); if [ -z "$u" ]; then u=agent; echo "agent:x:${uid}:${gid}:agent:/data:/bin/bash" >> /etc/passwd; fi; grep -q "^$u:" /etc/shadow || echo "$u:*:20000:0:99999:7:::" >> /etc/shadow`;
 }
+var HOST_BLOCK_CHAIN = "ORCIE-HOSTBLOCK";
+var HOST_BLOCK_LABEL = "com.automapal.orcie.hostblock";
+var HOST_BLOCK_DIR = "/run/orcie-hostblock";
+var HostBlockError = class extends Error {
+  code = "host_block_failed";
+  constructor() {
+    super("host_block_failed: Orcie couldn't block this agent from the host (Docker Desktop), so the agent doesn't start; see orcie doctor");
+  }
+};
+var DOCKER_DESKTOP_VM_RANGE = "192.168.65.0/24";
+var HOST_BLOCK_SCRIPT = String.raw`
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const dns = require("node:dns").promises;
+const run = (t, a) => execFileSync(t, a, { stdio: ["ignore", "pipe", "pipe"] }).toString();
+const hex4 = (h) => [3, 2, 1, 0].map((i) => parseInt(h.slice(i * 2, i * 2 + 2), 16)).join(".");
+const hex6 = (h) => h.match(/.{4}/g).join(":");
+(async () => {
+  const ns = fs.readlinkSync("/proc/self/ns/net");
+  fs.rmSync("/out/ready", { force: true });
+  const stamp = process.env.ORCIE_HOSTBLOCK_STAMP || "";
+  if (!/^net:\[\d+\] [0-9a-f-]{36} \d{1,20}$/.test(stamp) || stamp.split(" ")[0] !== ns) throw new Error("bad stamp");
+  const v4 = new Set(["${DOCKER_DESKTOP_VM_RANGE}"]), v6 = new Set();
+  for (const h of ["host.docker.internal", "gateway.docker.internal"]) {
+    try { for (const a of await dns.lookup(h, { all: true })) (a.family === 4 ? v4 : v6).add(a.family === 4 ? a.address + "/32" : a.address + "/128"); } catch {}
+  }
+  for (const l of fs.readFileSync("/proc/net/route", "utf8").split("\n").slice(1)) {
+    const f = l.trim().split(/\s+/); if (f[1] === "00000000" && f[2] && f[2] !== "00000000") v4.add(hex4(f[2]) + "/32");
+  }
+  try {
+    for (const l of fs.readFileSync("/proc/net/ipv6_route", "utf8").split("\n")) {
+      const f = l.trim().split(/\s+/); if (f[0] === "0".repeat(32) && f[1] === "00" && f[4] && !/^0+$/.test(f[4])) v6.add(hex6(f[4]) + "/128");
+    }
+  } catch {}
+  const dnsServers = fs.readFileSync("/etc/resolv.conf", "utf8").split("\n").map((l) => /^nameserver\s+(\S+)/.exec(l)?.[1]).filter(Boolean);
+  let hasV6 = false;
+  try { hasV6 = fs.readFileSync("/proc/net/if_inet6", "utf8").split("\n").some((l) => l.trim() && !/\slo$/.test(l.trim())); } catch {}
+  // QA on 965202d7: the chain's rules are swapped in one step (iptables-restore --noflush: declaring the chain empties it and
+  // the new rules go in within the same commit), so a running agent never sees an empty chain between two turns. The jump
+  // from OUTPUT is only ever added before an old one is removed, so there is always one.
+  const apply = (t, dsts, nsv) => {
+    const lines = ["*filter", ":${HOST_BLOCK_CHAIN} - [0:0]"];
+    for (const d of nsv) for (const p of ["udp", "tcp"]) lines.push("-A ${HOST_BLOCK_CHAIN} -d " + d + " -p " + p + " --dport 53 -j RETURN");
+    for (const d of dsts) lines.push("-A ${HOST_BLOCK_CHAIN} -d " + d + " -j DROP");
+    lines.push("COMMIT", "");
+    execFileSync(t + "-restore", ["--noflush"], { input: lines.join("\n"), stdio: ["pipe", "pipe", "pipe"] });
+    const jump = (l) => l === "-A OUTPUT -j ${HOST_BLOCK_CHAIN}";
+    const out = () => run(t, ["-S", "OUTPUT"]).split("\n").filter((l) => l.startsWith("-A OUTPUT"));
+    if (!out().length || !jump(out()[0])) run(t, ["-I", "OUTPUT", "1", "-j", "${HOST_BLOCK_CHAIN}"]);
+    // Extra jumps after the first (from an earlier run) go, last first; the first stays throughout.
+    for (let k = out().length - 1; k > 0; k--) if (jump(out()[k])) run(t, ["-D", "OUTPUT", String(k + 1)]);
+    const n = run(t, ["-S", "${HOST_BLOCK_CHAIN}"]).split("\n").filter((l) => / -j DROP$/.test(l)).length;
+    if (n !== dsts.size || !jump(out()[0])) throw new Error(t + ": " + n + " of " + dsts.size + " rules");
+  };
+  apply("iptables", v4, dnsServers.filter((d) => !d.includes(":")));
+  // IPv6 too (host.docker.internal can resolve to an IPv6 address): required whenever the container has an IPv6 address.
+  if (hasV6 || v6.size) apply("ip6tables", v6, dnsServers.filter((d) => d.includes(":")));
+  fs.writeFileSync("/out/ready", stamp + "\n");
+  console.log("blocked " + v4.size + " " + v6.size);
+})().catch((e) => { console.error(String(e && e.message || e)); process.exit(1); });
+`;
 function createDockerRuntime(opts) {
   const platform2 = opts.platform ?? hostPlatform;
   const appArmor = opts.browserAppArmor ?? true;
@@ -4002,7 +4063,7 @@ function createDockerRuntime(opts) {
   };
   const label2 = `${WORKSPACE_LABEL}=${opts.workspaceId}`;
   const disks = createDisks({ exec, workspaceId: opts.workspaceId, containerName: nameOf, label: label2, ...opts.onDisk ? { onEvent: opts.onDisk } : {}, ...opts.agentKnown ? { known: opts.agentKnown } : {} });
-  const restartFor = (disk) => ["--restart", disk ? "no" : "unless-stopped"];
+  const restartFor = (disk) => ["--restart", disk || opts.hostBlock ? "no" : "unless-stopped"];
   const diskWant = (d) => d ? String(d.gb) : "none";
   const waits = /* @__PURE__ */ new Map();
   const endWait = (agentId) => {
@@ -4111,6 +4172,71 @@ function createDockerRuntime(opts) {
       for (const [k, v] of profileOk) if (v === id2) profileOk.delete(k);
     }
   };
+  async function ensureHostBlockVolume(agentId, fresh = false) {
+    const vol = `${nameOf(agentId)}-hostblock`;
+    const r = await exec(["volume", "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, vol]);
+    if (r.code === 0) {
+      if (r.stdout.trim() !== opts.workspaceId) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
+      if (!fresh) return vol;
+      await must(["volume", "rm", vol]);
+    }
+    await must(["volume", "create", "--label", label2, vol]);
+    return vol;
+  }
+  async function runStampOf(id2) {
+    const r = await exec(["exec", id2, "sh", "-c", "readlink /proc/1/ns/net; cat /proc/sys/kernel/random/boot_id; cat /proc/1/stat"], void 0, 1e4);
+    if (r.code !== 0) return void 0;
+    const [ns = "", boot = "", ...rest] = r.stdout.split("\n");
+    const stat2 = rest.join("\n");
+    const start = stat2.slice(stat2.lastIndexOf(")") + 2).split(" ")[19];
+    if (!/^net:\[\d+\]$/.test(ns.trim()) || !/^[0-9a-f-]{36}$/.test(boot.trim()) || !start || !/^\d{1,20}$/.test(start)) return void 0;
+    return `${ns.trim()} ${boot.trim()} ${start}`;
+  }
+  async function hostBlockNow(agentId) {
+    const hb = opts.hostBlock;
+    const l = await lookup(agentId);
+    if (l.kind !== "ours" || !l.j.Id) throw new HostBlockError();
+    const id2 = l.j.Id;
+    const stamp = await runStampOf(id2);
+    if (!stamp) throw new HostBlockError();
+    const vol = await ensureHostBlockVolume(agentId);
+    const r = await exec([
+      "run",
+      "--rm",
+      "--label",
+      label2,
+      "--network",
+      `container:${id2}`,
+      "--user",
+      "0",
+      "--cap-drop",
+      "ALL",
+      "--cap-add",
+      "NET_ADMIN",
+      "--cap-add",
+      "NET_RAW",
+      "--security-opt",
+      "no-new-privileges",
+      "--read-only",
+      // The stamp is the helper's only input, checked by its pattern here and again in the script.
+      "--env",
+      `ORCIE_HOSTBLOCK_STAMP=${stamp}`,
+      "--mount",
+      `type=volume,src=${vol},dst=/out`,
+      "--entrypoint",
+      "node",
+      "--",
+      hb.image,
+      "-e",
+      HOST_BLOCK_SCRIPT
+    ], void 0, 6e4);
+    if (r.code !== 0) {
+      console.error(`host block failed for an agent: ${r.stderr.trim().slice(0, 300)}`);
+      throw new HostBlockError();
+    }
+    const again = await exec(["exec", id2, "cat", `${HOST_BLOCK_DIR}/ready`], void 0, 1e4);
+    if (again.code !== 0 || again.stdout.trim() !== stamp || await runStampOf(id2) !== stamp) throw new HostBlockError();
+  }
   async function sidecarConfined(j, agentId) {
     const key2 = runKey(j);
     if (!key2 || !j.Id) return false;
@@ -4461,7 +4587,12 @@ function createDockerRuntime(opts) {
         const sameDisk = l.kind === "ours" && (l.j.Config?.Labels?.[DISK_LABEL] ?? "none") === diskWant(spec.disk);
         const sudoWant = spec.sudo === true ? "1" : "0";
         const sameSudo = l.kind === "ours" && (l.j.Config?.Labels?.[SUDO_LABEL] ?? "0") === sudoWant;
-        if (current.state === "running" && current.imageId === wantId && hadBrowser === withBrowser && sameEnv && sameDisk && sameSudo) return browserOff ? { ...current, browserOff } : current;
+        const blockWant = opts.hostBlock ? "1" : "0";
+        const sameBlock = l.kind === "ours" && (l.j.Config?.Labels?.[HOST_BLOCK_LABEL] ?? "0") === blockWant;
+        if (current.state === "running" && current.imageId === wantId && hadBrowser === withBrowser && sameEnv && sameDisk && sameSudo && sameBlock) {
+          if (opts.hostBlock) await hostBlockNow(spec.agentId);
+          return browserOff ? { ...current, browserOff } : current;
+        }
         if (current.state !== "missing") await must(["rm", "--force", name2]);
         const dataMount = spec.disk ? `type=volume,src=${await disks.ensure({ agentId: spec.agentId, kind: "data", dir: spec.disk.dir, gb: spec.disk.gb, user, image: spec.image, migrateFrom: spec.storageDir })},dst=/data` : `type=bind,src=${spec.storageDir},dst=/data`;
         const runId = randomBytes3(16).toString("hex");
@@ -4511,6 +4642,10 @@ function createDockerRuntime(opts) {
             dataMount,
             // The browser sidecar's MCP socket, and nothing else of the browser's (never its profile or downloads).
             ...withBrowser ? ["--label", `${BROWSER_LABEL}=1`, "--mount", `type=volume,src=${nameOf(spec.agentId)}-browser-sock,dst=/browser-sock`] : [],
+            // D121: the host block's marker, read-only here; the service waits for it (ORCIE_HOST_BLOCK=1).
+            "--label",
+            `${HOST_BLOCK_LABEL}=${blockWant}`,
+            ...opts.hostBlock ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [],
             ...restartFor(spec.disk),
             "--",
             spec.image
@@ -4523,6 +4658,7 @@ function createDockerRuntime(opts) {
           if (m) await must(["exec", "-u", "0", name2, "sh", "-c", sudoUserScript(m[1], m[2])]);
         }
         if (hadBrowser && !withBrowser) await removeBrowserAll(spec.agentId);
+        if (opts.hostBlock) await hostBlockNow(spec.agentId);
         let info = await inspect(spec.agentId);
         if (opts.waitReady) {
           if (info.state !== "running" || info.hostPort === void 0) throw new Error("the agent didn't come up: its container is not running");
@@ -22765,7 +22901,16 @@ if (image) {
   const dockerNamespace = env["ORCIE_DOCKER_NAMESPACE"] ?? workspaceId;
   let diskAudit = () => void 0;
   let agentKnown = () => false;
-  const runtime = createDockerRuntime({ workspaceId: dockerNamespace, envKey: loadEnvLabelKey(dataDir), waitReady: {}, onDisk: (e) => diskAudit(e), agentKnown: (id2) => agentKnown(id2), browserAppArmor: process.platform !== "win32" });
+  const runtime = createDockerRuntime({
+    workspaceId: dockerNamespace,
+    envKey: loadEnvLabelKey(dataDir),
+    waitReady: {},
+    onDisk: (e) => diskAudit(e),
+    agentKnown: (id2) => agentKnown(id2),
+    browserAppArmor: process.platform !== "win32",
+    // D121: on Docker Desktop for Windows, every agent is blocked from the host (its 127.0.0.1 is where Orcie listens).
+    ...process.platform === "win32" && image ? { hostBlock: { image } } : {}
+  });
   if (dockerNamespace !== workspaceId && runtime.removeLegacy) {
     const { removed, left } = await runtime.removeLegacy(workspaceId, dataDir);
     if (removed.length) console.log(`orcie: moved to this install's own container names (D48); removed old containers ${removed.join(", ")} (storage kept)`);
