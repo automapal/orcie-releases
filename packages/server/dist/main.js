@@ -1,5 +1,8 @@
 import { createRequire as __orcieCreateRequire } from "node:module"; const require = __orcieCreateRequire(import.meta.url);
 
+// packages/server/src/main.ts
+import { execFile as execFile6 } from "node:child_process";
+
 // packages/server/src/adapters/platform.ts
 import { chmodSync as chmodSync2, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -4009,6 +4012,17 @@ var hostProbePorts = (ports) => {
   const ok2 = [...new Set(ports)].filter((p) => Number.isInteger(p) && p > 0 && p < 65536).slice(0, 8);
   return ok2.join(",");
 };
+function isDockerDesktop(os, operatingSystem) {
+  if (os === "win32") return true;
+  return os === "darwin" && /^Docker Desktop$/.test((operatingSystem ?? "").trim());
+}
+function enginePlan(os, answer) {
+  if (os === "win32") return { browserAppArmor: false, hostBlock: true, unknown: false };
+  if (os !== "darwin") return { browserAppArmor: true, hostBlock: false, unknown: false };
+  if (answer === void 0) return { browserAppArmor: true, hostBlock: true, unknown: true };
+  const desktop = isDockerDesktop(os, answer);
+  return { browserAppArmor: !desktop, hostBlock: desktop, unknown: false };
+}
 var DOCKER_DESKTOP_VM_RANGE = "192.168.65.0/24";
 var HOST_BLOCK_SCRIPT = String.raw`
 const { execFileSync } = require("node:child_process");
@@ -5900,6 +5914,21 @@ function doctorChecks(f) {
       action: "restart-agents",
       agentIds: f.startFailed.map((a) => a.id)
     } : { id: "agents", name: "Agents", level: "ok", detail: `${f.agentCount} agent${f.agentCount === 1 ? "" : "s"}, none stuck` });
+    if (f.hostBlock) {
+      const h = f.hostBlock;
+      const parts = [
+        ...h.reachable.length ? [`${list(h.reachable)} could still reach this computer after the host block, so ${h.reachable.length === 1 ? "it doesn't" : "they don't"} start`] : [],
+        ...h.failed.length ? [`the host block couldn't be set for ${list(h.failed)}, so ${h.failed.length === 1 ? "it doesn't" : "they don't"} start`] : [],
+        ...h.waiting.length ? [`waiting for host block: ${list(h.waiting)}`] : []
+      ];
+      out.push(parts.length === 0 ? { id: "agents-localhost", name: "Agents and localhost", level: "ok", detail: "every agent is blocked from this computer before it starts" } : {
+        id: "agents-localhost",
+        name: "Agents and localhost",
+        level: h.reachable.length || h.failed.length ? "fail" : "warn",
+        detail: parts.join("; "),
+        fix: h.reachable.length || h.failed.length ? "Update Docker Desktop, then restart the agent. If it still doesn't start, see `orcie logs`." : "This takes a few seconds per agent; run doctor again."
+      });
+    }
     if (f.browserOff.length > 0) {
       const profile = f.browserOff.filter((b) => b.why === "wrong_profile").map((b) => b.name);
       const failed = f.browserOff.filter((b) => b.why === "start_failed").map((b) => b.name);
@@ -5933,15 +5962,33 @@ function doctorChecks(f) {
 }
 
 // packages/server/src/domain/start-tracking.ts
+var codeOf = (e) => e && typeof e === "object" ? e.code : void 0;
 function trackStarts(inner) {
   const failed = /* @__PURE__ */ new Set();
-  const watch = (agentId, p) => p.then((v) => {
-    failed.delete(agentId);
-    return v;
-  }, (e) => {
-    failed.add(agentId);
-    throw e;
-  });
+  const why = /* @__PURE__ */ new Map();
+  const running = /* @__PURE__ */ new Map();
+  const done = (agentId) => {
+    const n = (running.get(agentId) ?? 1) - 1;
+    if (n > 0) running.set(agentId, n);
+    else running.delete(agentId);
+  };
+  const watch = (agentId, p) => {
+    running.set(agentId, (running.get(agentId) ?? 0) + 1);
+    return p.then((v) => {
+      done(agentId);
+      failed.delete(agentId);
+      why.delete(agentId);
+      return v;
+    }, (e) => {
+      done(agentId);
+      failed.add(agentId);
+      const c = codeOf(e);
+      if (c === "host_reachable") why.set(agentId, "reachable");
+      else if (c === "host_block_failed") why.set(agentId, "failed");
+      else why.delete(agentId);
+      throw e;
+    });
+  };
   const containers = new Proxy(inner, {
     get(target2, prop, receiver) {
       if (prop === "ensure") return (agentId) => watch(agentId, target2.ensure(agentId));
@@ -5949,6 +5996,7 @@ function trackStarts(inner) {
       if (prop === "retire" || prop === "halt") {
         return (agentId) => {
           failed.delete(agentId);
+          why.delete(agentId);
           return target2[prop](agentId);
         };
       }
@@ -5956,7 +6004,11 @@ function trackStarts(inner) {
       return typeof v === "function" ? v.bind(target2) : v;
     }
   });
-  return { containers, failed: () => [...failed] };
+  return {
+    containers,
+    failed: () => [...failed],
+    hostBlock: (agentId) => why.get(agentId) ?? (running.has(agentId) ? "waiting" : void 0)
+  };
 }
 
 // packages/server/src/route-registry.ts
@@ -18295,6 +18347,11 @@ async function startServer(given) {
         const why = browserKeptOff.get(a.id);
         return why ? [{ name: a.name, why }] : [];
       }),
+      ...opts.hostBlock && starts2 ? { hostBlock: {
+        waiting: agents.filter((a) => starts2.hostBlock(a.id) === "waiting").map((a) => a.name),
+        failed: agents.filter((a) => starts2.hostBlock(a.id) === "failed").map((a) => a.name),
+        reachable: agents.filter((a) => starts2.hostBlock(a.id) === "reachable").map((a) => a.name)
+      } } : {},
       diskFreeBytes,
       logBytes
     };
@@ -19355,7 +19412,10 @@ data: ${json2}
           const auth = req.headers.authorization ?? "";
           const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
           if (!local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
-          return send(res, 200, { agents: store.agents().map((a) => ({ id: a.id, name: a.name, status: router.status(a.id) })) });
+          return send(res, 200, { hostBlock: !!opts.hostBlock && !!starts2, agents: store.agents().map((a) => {
+            const hb = opts.hostBlock ? starts2?.hostBlock(a.id) : void 0;
+            return { id: a.id, name: a.name, status: router.status(a.id), ...hb ? { hostBlock: hb } : {} };
+          }) });
         }
         case "POST /api/fleet/recreate": {
           const auth = req.headers.authorization ?? "";
@@ -22927,6 +22987,18 @@ try {
 }
 process.on("exit", () => dataLock.release());
 var image = env["ORCIE_AGENT_IMAGE"];
+var dockerOperatingSystemOnce = () => new Promise((done) => {
+  execFile6("docker", ["info", "--format", "{{.OperatingSystem}}"], { timeout: 2e4, env: process.env }, (err2, stdout) => done(err2 ? void 0 : String(stdout).trim()));
+});
+var dockerOperatingSystem = async () => {
+  for (let i = 0; i < 6; i++) {
+    const a = await dockerOperatingSystemOnce();
+    if (a !== void 0 && a !== "") return a;
+    await new Promise((r) => setTimeout(r, 5e3));
+  }
+  return void 0;
+};
+var hostBlockOn = false;
 var openaiIssuer = testOpenAIIssuer(env);
 var issuerOpt = openaiIssuer ? { issuer: openaiIssuer } : {};
 var diskGb = (v, dflt) => v !== void 0 && /^[0-9]{1,4}$/.test(v) && Number(v) >= 1 && Number(v) <= 2e3 ? Number(v) : dflt;
@@ -22942,16 +23014,20 @@ if (image) {
   const dockerNamespace = env["ORCIE_DOCKER_NAMESPACE"] ?? workspaceId;
   let diskAudit = () => void 0;
   let agentKnown = () => false;
+  const plan = enginePlan(process.platform, process.platform === "darwin" ? await dockerOperatingSystem() : void 0);
+  hostBlockOn = plan.hostBlock;
+  if (process.platform === "darwin" && plan.unknown) console.log("orcie: Docker didn't say which engine it is; every agent is blocked from this computer before it starts, and agents' browsers need the AppArmor profile");
+  else if (process.platform === "darwin" && plan.hostBlock) console.log("orcie: Docker Desktop: agents' browsers run without AppArmor, and every agent is blocked from this computer before it starts");
   const runtime = createDockerRuntime({
     workspaceId: dockerNamespace,
     envKey: loadEnvLabelKey(dataDir),
     waitReady: {},
     onDisk: (e) => diskAudit(e),
     agentKnown: (id2) => agentKnown(id2),
-    browserAppArmor: process.platform !== "win32",
-    // D121: on Docker Desktop for Windows, every agent is blocked from the host (its 127.0.0.1 is where Orcie listens).
+    browserAppArmor: plan.browserAppArmor,
+    // D121: on Docker Desktop, every agent is blocked from the host (its 127.0.0.1 is where Orcie listens).
     // Head 3: after the rules, the helper checks that none of Orcie's ports answers from the agent's network.
-    ...process.platform === "win32" && image ? { hostBlock: { image, ports: [env["ORCIE_PORT"] ?? 8088, env["ORCIE_PUBLIC_PORT"], env["ORCIE_PEER_PORT"] ?? 7792, env["ORCIE_EXTERNAL_PORT"] ?? 7790].filter((p) => p !== void 0).map(Number) } } : {}
+    ...plan.hostBlock ? { hostBlock: { image, ports: [env["ORCIE_PORT"] ?? 8088, env["ORCIE_PUBLIC_PORT"], env["ORCIE_PEER_PORT"] ?? 7792, env["ORCIE_EXTERNAL_PORT"] ?? 7790].filter((p) => p !== void 0).map(Number) } } : {}
   });
   if (dockerNamespace !== workspaceId && runtime.removeLegacy) {
     const { removed, left } = await runtime.removeLegacy(workspaceId, dataDir);
@@ -23073,6 +23149,8 @@ var stopUpdateChecks = startUpdateChecks({
 });
 var server = await startServer({
   onStopRequest: () => stop(),
+  // D121 head 4: the same condition that turns the runtime's host block on, so doctor reports it.
+  ...hostBlockOn && image ? { hostBlock: true } : {},
   updateInfo: () => updateInfo(updateKind, updateCurrent, parseCache(readCacheText(dataDir)), updateOff),
   ...hostAgents ? { hostAgents } : {},
   ...env["ORCIE_SERVER_MODE"] === "1" ? { serverMode: true } : {},

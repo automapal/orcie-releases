@@ -1778,6 +1778,10 @@ var hostProbePorts = (ports) => {
   const ok = [...new Set(ports)].filter((p) => Number.isInteger(p) && p > 0 && p < 65536).slice(0, 8);
   return ok.join(",");
 };
+function isDockerDesktop(os, operatingSystem) {
+  if (os === "win32") return true;
+  return os === "darwin" && /^Docker Desktop$/.test((operatingSystem ?? "").trim());
+}
 var DOCKER_DESKTOP_VM_RANGE = "192.168.65.0/24";
 var HOST_BLOCK_SCRIPT = String.raw`
 const { execFileSync } = require("node:child_process");
@@ -5116,6 +5120,8 @@ function memberReachLine(r) {
 }
 
 // packages/server/src/cli/fleet.ts
+var DOCKER_DESKTOP_ISOLATION_NOTE = "With Docker Desktop the agent's browser runs in its own locked-down container. Orcie's own VM (Colima) adds one more system security layer (AppArmor) that Docker Desktop doesn't have.";
+var WINDOWS_ISOLATION_NOTE = "On Windows the agent's browser runs in its own locked-down container. macOS and Linux add one more system security layer (AppArmor) that Windows doesn't have.";
 var url2 = (port) => `http://127.0.0.1:${port}`;
 var serviceToken = (d) => {
   try {
@@ -5136,12 +5142,15 @@ async function logs(d, o = {}) {
   return r.code === 0 ? 0 : 1;
 }
 async function fleet(d, port) {
+  return (await fleetOf(d, port))?.agents;
+}
+async function fleetOf(d, port) {
   const token = serviceToken(d);
   if (!token) return void 0;
   const r = await d.get(`${url2(port)}/api/fleet`, { authorization: `Bearer ${token}` });
   if (r?.status !== 200) return void 0;
-  const agents = r.body.agents;
-  return Array.isArray(agents) ? agents : void 0;
+  const b = r.body;
+  return Array.isArray(b.agents) ? { hostBlock: b.hostBlock === true, agents: b.agents } : void 0;
 }
 async function restart(d, o = {}) {
   const s = readSettings(d);
@@ -5234,6 +5243,9 @@ async function doctor(d) {
   const out = [];
   const add = (c) => out.push(c);
   const s = readSettings(d);
+  const os = d.os ?? process.platform;
+  let serverBlock = false;
+  const desktop = s?.mode === "docker" && isDockerDesktop(os, os === "darwin" ? (await d.run("docker", ["info", "--format", "{{.OperatingSystem}}"]).catch(() => ({ code: 1, stdout: "", stderr: "" }))).stdout : void 0);
   if (!s) {
     add({ name: "Set up", level: "fail", detail: `no settings in ${d.dataDir}`, fix: "Run `orcie setup`." });
   } else {
@@ -5248,10 +5260,34 @@ async function doctor(d) {
       if (d.buildId && st.build !== d.buildId) {
         add({ name: "Server build", level: "fail", detail: `running ${st.build ?? "an unknown build"}, installed ${d.buildId}`, fix: "Run `orcie up` (it restarts on the new build)." });
       }
-      const agents = await fleet(d, s.port);
+      const f = await fleetOf(d, s.port);
+      const agents = f?.agents;
+      serverBlock = f?.hostBlock === true;
       if (agents) {
         const bad = agents.filter((a) => a.status === "unhealthy" || a.status === "provider_signed_out");
         add(bad.length ? { name: "Agents", level: "warn", detail: bad.map((a) => `${a.name}: ${a.status === "unhealthy" ? "not starting" : "its AI provider is not signed in"}`).join("; "), fix: "See `orcie logs` for why an agent doesn't start; sign in under Settings \u2192 AI providers." } : { name: "Agents", level: "ok", detail: `${agents.length} agent${agents.length === 1 ? "" : "s"}, none stuck` });
+        if (!serverBlock && desktop) {
+          add({
+            name: "Agents and localhost",
+            level: "fail",
+            detail: "Docker Desktop is running, but the running Orcie isn't blocking agents from this computer (it started before Docker answered, or it's an older build), so agents can reach this computer's localhost",
+            fix: "Restart Orcie (`orcie restart`) so every agent is blocked from this computer again."
+          });
+        } else if (serverBlock) {
+          const of = (k) => agents.filter((a) => a.hostBlock === k).map((a) => a.name);
+          const [waiting, failed, reachable] = [of("waiting"), of("failed"), of("reachable")];
+          const parts = [
+            ...reachable.length ? [`could still reach this computer after the host block, so not started: ${reachable.join(", ")}`] : [],
+            ...failed.length ? [`the host block couldn't be set, so not started: ${failed.join(", ")}`] : [],
+            ...waiting.length ? [`waiting for host block: ${waiting.join(", ")}`] : []
+          ];
+          add(parts.length === 0 ? { name: "Agents and localhost", level: "ok", detail: "every agent is blocked from this computer before it starts" } : {
+            name: "Agents and localhost",
+            level: reachable.length || failed.length ? "fail" : "warn",
+            detail: parts.join("; "),
+            fix: reachable.length || failed.length ? "Update Docker Desktop, then `orcie recreate <agent>`. If it still doesn't start, see `orcie logs`." : "This takes a few seconds per agent; run `orcie doctor` again."
+          });
+        }
       }
     }
     const reach = memberReach(d.dataDir, d.workspaceId);
@@ -5268,8 +5304,9 @@ async function doctor(d) {
           if (b === d.buildId) add({ name: name2, level: "ok", detail: image });
           else add({ name: name2, level: required ? "fail" : "warn", detail: b ? `${image} is from ${b}` : `${image} is missing`, fix: "Run `orcie up` or `orcie setup`; both rebuild images from another build." });
         }
-        if (browserBuilt && d.os === "win32") {
-          add({ name: "Browser sandbox", level: "warn", detail: "the agent's browser isn't available on Windows yet: its Windows sandbox checks aren't built", fix: "Agents work without their browser until then." });
+        if (browserBuilt && desktop) {
+          const probe2 = await d.run("docker", ["run", "--rm", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--network", "none", "--entrypoint", "cat", img.browser, "/proc/self/status"]).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+          add(probe2.code === 0 && sidecarStatusOk(probe2.stdout) ? { name: "Browser sandbox", level: "ok", detail: os === "win32" ? WINDOWS_ISOLATION_NOTE : DOCKER_DESKTOP_ISOLATION_NOTE } : { name: "Browser sandbox", level: "warn", detail: "Docker didn't confine a test container (seccomp, no-new-privileges, no capabilities), so the agent's browser stays off", fix: os === "win32" ? "Update Docker Desktop and check it uses the WSL 2 engine; then run `orcie doctor` again." : "Update Docker Desktop, then run `orcie doctor` again." });
         } else if (browserBuilt) {
           const probe2 = await d.run("docker", ["run", "--rm", "--security-opt", "apparmor=orcie-browser", "--entrypoint", "cat", img.browser, "/proc/self/attr/current"]).catch(() => ({ code: 1, stdout: "", stderr: "" }));
           const attr = probe2.stdout.trim();
@@ -5286,7 +5323,7 @@ async function doctor(d) {
             const c = readConsent(d.dataDir)[vm.profile];
             add(c === true ? { name: "Browser profile consent", level: "ok", detail: `allowed for your Colima VM "${vm.profile}" (withdraw with \`orcie browser-profile off\`)` } : { name: "Browser profile consent", level: "warn", detail: `${c === false ? "not allowed" : "not asked yet"} for your Colima VM "${vm.profile}", so agents' browsers are off`, fix: "Run `orcie browser-profile on` to allow it." });
           }
-          if (readVmHardening(d.dataDir)) add({ name: "Agents and localhost", level: "warn", detail: "Docker here isn't Orcie's own VM, so agents can reach this computer's localhost (their browser can't: its proxy refuses private addresses)", fix: "Orcie's own pages still need your sign-in; keep other local services behind a password." });
+          if (!serverBlock && !desktop && readVmHardening(d.dataDir)) add({ name: "Agents and localhost", level: "warn", detail: "Docker here isn't Orcie's own VM, so agents can reach this computer's localhost (their browser can't: its proxy refuses private addresses)", fix: "Orcie's own pages still need your sign-in; keep other local services behind a password." });
         }
       }
     }
