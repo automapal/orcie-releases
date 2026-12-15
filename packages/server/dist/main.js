@@ -391,11 +391,12 @@ var PROMISE_LIMITS = { text: 500, openPerAgent: 100 };
 var ACTIVITY_RETENTION_DAYS = 30;
 var ACTIVITY_DETAIL_MAX_BYTES = 16 * 1024;
 var ACTIVITY_DETAIL_WITHHELD = "[withheld: vault output is never stored]";
-var VAULT_DETAIL_WITHHELD = ["vault_list", "vault_get", "vault_fill"];
+var VAULT_DETAIL_WITHHELD = ["vault_list", "vault_get", "vault_fill", "vault_request"];
 var ACTIVITY_MAX_ROWS = 2e4;
 
 // packages/contract/src/requests.ts
-var REQUEST_KINDS = ["decision", "approval", "input", "fyi"];
+var ASK_KINDS = ["decision", "approval", "input", "fyi"];
+var VAULT_REQUEST_REASON_MAX = 300;
 var REQUEST_URGENCIES = ["low", "normal", "high"];
 var REQUEST_LIMITS = {
   titleMax: 120,
@@ -5442,6 +5443,8 @@ var GATED = /* @__PURE__ */ new Set([
   // The vault (D37): never in a tainted turn. vault-tools.ts refuses it again on its own.
   "vault_list",
   "vault_get",
+  // D122: a web page or a member could have an agent ask for a lookalike site's login (phishing the owner), so never then.
+  "vault_request",
   // Spec 04 (taint) and scenario 13: no approval is redeemed while handling untrusted input. Asking and checking stay open.
   "use_approval",
   // D63: a file goes out to people from share_file, so never from a tainted turn. fetch_file is not gated: it only brings a
@@ -5604,6 +5607,7 @@ ${msgs.map((m) => `#${m.seq} ${line(m)}`).join("\n")}` : "no messages";
       case "ask_owner":
       case "check_request":
       case "use_approval":
+      case "vault_request":
         if (!requests) throw new Error("unknown tool");
         return requests.call(ctx, name2, args);
       case "hire_agent":
@@ -10405,13 +10409,16 @@ var signRules = (agentName) => {
 var platformRules = (agentName) => `${ROOM_RULES}
 
 ${signRules(agentName)}`;
+var VAULT_REQUEST_LINE = "If the login you need isn't in vault_list, ask the owner for it with vault_request (the sign-in page's https address and why), before any browser step; never ask anyone to type or paste a password into a message.";
 var VAULT_SIGNIN_LINES = (fill) => fill ? [
   "To sign in with a vault login, open the sign-in page and call vault_fill with the entry's name: the platform fills the form without",
   "showing you the password, then you press the sign-in button. If you need the password itself, call vault_get first, before any",
-  "browser step in that turn. Either way the entry's site must be the sign-in page's own host (for Google, accounts.google.com)."
+  "browser step in that turn. Either way the entry's site must be the sign-in page's own host (for Google, accounts.google.com).",
+  VAULT_REQUEST_LINE
 ] : [
   "To sign in with a password from the vault, call vault_get first, before any browser step in that turn, then open the site; the vault",
-  "entry's site must be the sign-in page's own host (for Google that is accounts.google.com)."
+  "entry's site must be the sign-in page's own host (for Google that is accounts.google.com).",
+  VAULT_REQUEST_LINE
 ];
 var BROWSER_NOTE = [
   "<browser>",
@@ -16309,7 +16316,7 @@ function parseAsk(v) {
   const o = v;
   const bad = Object.keys(o).find((k) => !ASK_KEYS.includes(k));
   if (bad !== void 0) return `unexpected argument: ${bad.slice(0, 40)} (the server sets the agent, state, taint, times and id)`;
-  if (!REQUEST_KINDS.includes(o["kind"])) return `kind must be one of ${REQUEST_KINDS.join(", ")}`;
+  if (!ASK_KINDS.includes(o["kind"])) return `kind must be one of ${ASK_KINDS.join(", ")}${o["kind"] === "password" ? " (to ask for a login, use vault_request)" : ""}`;
   const kind = o["kind"];
   if (!plain(o["title"], REQUEST_LIMITS.titleMax) || o["title"].trim() === "") return `title must be 1 to ${REQUEST_LIMITS.titleMax} characters of plain text on one line`;
   if (o["body"] !== void 0 && !plain(o["body"], REQUEST_LIMITS.bodyMax, true)) return `body must be at most ${REQUEST_LIMITS.bodyMax} characters of plain text`;
@@ -16344,7 +16351,30 @@ function parseAsk(v) {
     ...typeof o["conversationId"] === "string" ? { conversationId: o["conversationId"] } : {}
   };
 }
+function parseVaultRequest(v, agentName) {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return "arguments must be an object";
+  const o = v;
+  const bad = Object.keys(o).find((k) => k !== "site" && k !== "reason");
+  if (bad !== void 0) return `unexpected argument: ${bad.slice(0, 40)}`;
+  const site = siteOrigin(o["site"]);
+  if (!site) return "site must be the https address of the sign-in page, for example https://github.com/login";
+  if (!plain(o["reason"], VAULT_REQUEST_REASON_MAX) || o["reason"].trim() === "") return `reason must be 1 to ${VAULT_REQUEST_REASON_MAX} characters of plain text on one line`;
+  const host = new URL(site).host;
+  return { kind: "password", title: `Add a password for ${host} for ${agentName}`.slice(0, REQUEST_LIMITS.titleMax), body: o["reason"].trim(), urgency: "normal", site };
+}
+function siteOrigin(v) {
+  if (typeof v !== "string" || v.length > 2048 || CTRL.test(v) || /\s/.test(v)) return void 0;
+  let u;
+  try {
+    u = new URL(v);
+  } catch {
+    return void 0;
+  }
+  if (u.protocol !== "https:" || !u.hostname || u.username || u.password) return void 0;
+  return u.origin;
+}
 function parseAnswer(v, r) {
+  if (r.kind === "password") return "a password request is answered by saving the login in Passwords, never with text";
   if (typeof v !== "object" || v === null || Array.isArray(v)) return "send exactly one of {option} or {text}";
   const keys = Object.keys(v);
   if (keys.length !== 1 || keys[0] !== "option" && keys[0] !== "text") return "send exactly one of {option} or {text}";
@@ -16372,6 +16402,7 @@ var urgencyRank = (u) => u === "high" ? 0 : u === "normal" ? 1 : 2;
 var openOrder = (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency) || a.id - b.id;
 function answerMessage(r, a) {
   const head = `[Answer to request #${r.id}`;
+  if (r.kind === "password") return `${head}: a login for ${r.site ? new URL(r.site).host : "that site"} is in your vault; see vault_list]`;
   if ("option" in a) return `${head}: ${r.kind === "approval" ? a.option === 0 ? "approved" : "denied" : `option ${a.option}`}]`;
   return `${head}]
 ${a.text}`;
@@ -16379,6 +16410,7 @@ ${a.text}`;
 
 // packages/server/src/adapters/sqlite-requests.ts
 var { DatabaseSync: DatabaseSync21 } = createRequire20(import.meta.url)("node:sqlite");
+var PASSWORD_SAVED_ANSWER = "login saved in Passwords";
 var HOUR = 36e5;
 function openSqliteRequests(dataDir2, workspaceId2) {
   mkdirSync32(dataDir2, { recursive: true, mode: 448 });
@@ -16393,6 +16425,7 @@ function openSqliteRequests(dataDir2, workspaceId2) {
     CREATE INDEX IF NOT EXISTS requests_state ON requests (workspace_id, state);
     CREATE INDEX IF NOT EXISTS requests_agent ON requests (workspace_id, agent_id, created_at);
   `);
+  if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "site")) db.exec("ALTER TABLE requests ADD COLUMN site TEXT");
   const q = (sql) => db.prepare(sql);
   const view = (r) => {
     const answer = r.answer ? JSON.parse(r.answer) : void 0;
@@ -16407,6 +16440,7 @@ function openSqliteRequests(dataDir2, workspaceId2) {
       ...r.body !== null ? { body: r.body } : {},
       ...r.kind === "approval" ? { options: [...APPROVAL_OPTIONS] } : r.options !== null ? { options: JSON.parse(r.options) } : {},
       ...r.action !== null ? { action: r.action } : {},
+      ...r.kind === "password" && r.site ? { site: r.site } : {},
       ...r.tainted ? { tainted: true } : {},
       createdAt: r.created_at,
       ...r.expires_at !== null ? { expiresAt: r.expires_at } : {},
@@ -16441,7 +16475,7 @@ function openSqliteRequests(dataDir2, workspaceId2) {
           if (same) {
             const hash2 = a.action !== void 0 ? actionHash(a.action) : null;
             const opts = a.options ? JSON.stringify(a.options) : null;
-            if (same.kind !== a.kind || (same.action_hash ?? null) !== hash2 || (same.options ?? null) !== opts) return { refused: "conflict", error: `an open request with that title (#${same.id}) asks something different; wait for its answer or use another title` };
+            if (same.kind !== a.kind || (same.action_hash ?? null) !== hash2 || (same.options ?? null) !== opts || (same.site ?? null) !== (a.site ?? null)) return { refused: "conflict", error: `an open request with that title (#${same.id}) asks something different; wait for its answer or use another title` };
             if (tainted && !same.tainted) {
               q("UPDATE requests SET tainted=1 WHERE workspace_id=? AND id=?").run(workspaceId2, same.id);
               return { request: view(row(same.id)), existing: true, marked: true };
@@ -16454,8 +16488,8 @@ function openSqliteRequests(dataDir2, workspaceId2) {
           if (hour >= REQUEST_LIMITS.asksPerHour) return { refused: "rate", error: `at most ${REQUEST_LIMITS.asksPerHour} requests an hour` };
         }
         const id2 = q("SELECT COALESCE(MAX(id),0)+1 AS n FROM requests WHERE workspace_id=?").get(workspaceId2).n;
-        q(`INSERT INTO requests (workspace_id, id, agent_id, conversation_id, kind, state, urgency, title, body, options, action, action_hash, tainted, created_at, expires_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        q(`INSERT INTO requests (workspace_id, id, agent_id, conversation_id, kind, state, urgency, title, body, options, action, action_hash, tainted, created_at, expires_at, site)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
           workspaceId2,
           id2,
           agentId,
@@ -16470,7 +16504,8 @@ function openSqliteRequests(dataDir2, workspaceId2) {
           a.action !== void 0 ? actionHash(a.action) : null,
           tainted ? 1 : 0,
           t,
-          a.kind === "approval" ? iso(new Date(now.getTime() + APPROVAL_TTL_MS)) : null
+          a.kind === "approval" ? iso(new Date(now.getTime() + APPROVAL_TTL_MS)) : null,
+          a.kind === "password" ? a.site ?? null : null
         );
         if (a.kind === "fyi") {
           q(`DELETE FROM requests WHERE workspace_id=? AND agent_id=? AND kind='fyi' AND id NOT IN
@@ -16511,6 +16546,13 @@ function openSqliteRequests(dataDir2, workspaceId2) {
         const approved = r.kind === "approval" && "option" in a && a.option === 0;
         q("UPDATE requests SET state='answered', answer=?, answered_at=?, snoozed_until=NULL, grant_expires_at=? WHERE workspace_id=? AND id=?").run(JSON.stringify(a), iso(now), approved ? iso(new Date(now.getTime() + APPROVAL_TTL_MS)) : null, workspaceId2, id2);
         return view(row(id2));
+      });
+    },
+    passwordSaved(agentId, site, now) {
+      return tx(() => {
+        const ids = q("SELECT id FROM requests WHERE workspace_id=? AND agent_id=? AND kind='password' AND site=? AND state IN ('open','snoozed')").all(workspaceId2, agentId, site);
+        for (const { id: id2 } of ids) q("UPDATE requests SET state='answered', answer=?, answered_at=?, snoozed_until=NULL WHERE workspace_id=? AND id=?").run(JSON.stringify({ text: PASSWORD_SAVED_ANSWER }), iso(now), workspaceId2, id2);
+        return ids.map(({ id: id2 }) => view(row(id2)));
       });
     },
     snooze(id2, minutes, now) {
@@ -18413,17 +18455,17 @@ async function startServer(given) {
     });
     return next;
   };
+  const vaultProviderOk = (agentId) => {
+    const p = store.agent(agentId)?.providerId;
+    return p === "claude" || p === "fake" || RELAXED_VAULT_ALL_PROVIDERS && control.relaxedSince() !== void 0 && p !== void 0 && p !== EXTERNAL_PROVIDER;
+  };
   const vaultTools = createVaultTools({
     enabled: VAULT_ENABLED,
     fillEnabled: VAULT_FILL_ENABLED,
     vault: () => vault,
     audit,
     clock,
-    // D102 #102: in relaxed mode every container agent gets the vault (owner's answer, RELAXED_VAULT_ALL_PROVIDERS).
-    serverDecides: (agentId) => {
-      const p = store.agent(agentId)?.providerId;
-      return p === "claude" || p === "fake" || RELAXED_VAULT_ALL_PROVIDERS && control.relaxedSince() !== void 0 && p !== void 0 && p !== EXTERNAL_PROVIDER;
-    },
+    serverDecides: vaultProviderOk,
     sudo: (agentId) => store.agent(agentId)?.sudo === true,
     onGet: async (ctx, held) => {
       if (ctx.relaxed === true) return;
@@ -18437,6 +18479,25 @@ async function startServer(given) {
     } : {}
   });
   const publishRequest = (r) => store.publishEvent({ type: "request", request: r, openCount: requests.openCount() });
+  const settlePasswordRequests = (e, by) => {
+    if (e.kind !== "login" || e.short || !e.url) return;
+    const site = siteOrigin(e.url);
+    if (!site) return;
+    const now = clock.now();
+    for (const agentId of e.grantedTo) {
+      for (const r of requests.passwordSaved(agentId, site, now)) {
+        const agent = store.agent(r.agentId);
+        const conv = store.conversation(r.conversationId);
+        const target2 = conv && !conv.archived && delivery.members(r.conversationId).some((m) => m.id === r.agentId) ? r.conversationId : agent?.dmId;
+        if (target2) {
+          store.append({ conversationId: target2, senderId: ownerSenderId(by), senderName: ownerName(by), senderRole: "owner", text: answerMessage(r, r.answer ?? { text: "" }), ...r.tainted ? { tainted: true } : {} });
+          router.wakeAgent(r.agentId);
+        }
+        audit.record({ kind: "request.answered", agentId: r.agentId, detail: `#${r.id} password saved ${e.id}` }, now);
+        publishRequest(r);
+      }
+    }
+  };
   const agentNotice = (agentId, text4) => {
     const a = store.agent(agentId);
     if (a) store.append({ conversationId: a.dmId, senderId: "system", senderName: "System", senderRole: "system", text: text4 });
@@ -18493,6 +18554,34 @@ async function startServer(given) {
           publishRequest(r2.request);
         }
         return JSON.stringify(r2.request);
+      }
+      if (name2 === "vault_request") {
+        if (!VAULT_ENABLED) {
+          audit.record({ kind: "vault.off", agentId: ctx.agentId, detail: "vault_request" }, now);
+          throw new Error("the vault is off on this Orcie");
+        }
+        if (!vaultProviderOk(ctx.agentId)) {
+          audit.record({ kind: "vault.off", agentId: ctx.agentId, detail: "vault_request: provider" }, now);
+          throw new Error("the vault is not available to agents on this AI provider yet");
+        }
+        const agent = store.agent(ctx.agentId);
+        if (!agent) throw new Error("unknown agent");
+        if (ctx.tainted) {
+          audit.record({ kind: "tool.refused", agentId: ctx.agentId, detail: "vault_request: tainted" }, now);
+          throw new Error("not available while handling untrusted input");
+        }
+        const a2 = parseVaultRequest(args, agent.name);
+        if (typeof a2 === "string") throw new Error(a2);
+        const r2 = requests.ask(ctx.agentId, agent.dmId, a2, ctx.tainted, now);
+        if ("refused" in r2) {
+          audit.record({ kind: "request.refused", agentId: ctx.agentId, detail: `password ${r2.refused}` }, now);
+          throw new Error(r2.error);
+        }
+        if (!r2.existing) {
+          audit.record({ kind: "request.asked", agentId: ctx.agentId, detail: `#${r2.request.id} password${r2.request.tainted ? " tainted" : ""}` }, now);
+          publishRequest(r2.request);
+        } else if (r2.marked) publishRequest(r2.request);
+        return JSON.stringify({ id: r2.request.id, state: r2.request.state, site: r2.request.site, note: "the owner sees it in Needs you; you are told here once a login for this site is in your vault (vault_list). Never ask anyone to paste a password into a message." });
       }
       if (name2 === "check_request") {
         const id3 = requestId(toolArgs(args, ["id"])["id"]);
@@ -21905,6 +21994,7 @@ data: ${json2}
                 const e = v.update(vid, p.value);
                 audit.record({ kind: "vault.updated", detail: `${e.id} ${Object.keys(p.value).sort().join(",")}` }, clock.now());
                 recordSensitive(session, "vault_used");
+                settlePasswordRequests(e, session.person);
                 return send(res, 200, e);
               }
               case "DELETE /api/vault/:id": {
@@ -21932,6 +22022,7 @@ data: ${json2}
                 const e = v.setGrants(vid, ids, { grantPrefixes: p.value.grantPrefixes, excludePrefixes: p.value.excludePrefixes });
                 audit.record({ kind: "vault.grants", detail: `${e.id} -> ${e.grantedTo.join(",") || "none"}${e.kind === "code_host" ? ` prefixes ${e.grantPrefixes.length} excluded ${e.excludePrefixes.length}` : ""}` }, clock.now());
                 recordSensitive(session, "vault_used");
+                settlePasswordRequests(e, session.person);
                 return send(res, 200, e);
               }
             }
