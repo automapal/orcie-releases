@@ -4931,14 +4931,14 @@ import { createServer as createServer3 } from "node:http";
 // packages/server/src/adapters/peer-relay-open.ts
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-function openPeerRelay(relay, name2, auth) {
+function openPeerRelay(relay, name2, auth, nameDomain = NAME_DOMAIN) {
   let base;
   try {
     base = new URL(relay.url);
   } catch {
     return Promise.resolve(void 0);
   }
-  const host = `${name2}.${NAME_DOMAIN}`;
+  const host = `${name2}.${nameDomain}`;
   const tlsOuter = base.protocol === "https:";
   return new Promise((resolve5) => {
     let done = false;
@@ -6928,11 +6928,13 @@ function dropMemberTwoFactor(dataDir2, workspaceId2) {
 // packages/server/src/adapters/server-key.ts
 import { existsSync as existsSync5, mkdirSync as mkdirSync12, readFileSync as readFileSync4, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir, platform } from "node:os";
-import { dirname as dirname2, join as join11, relative, resolve, isAbsolute } from "node:path";
+import { dirname as dirname2, join as join11, relative, resolve, isAbsolute, win32 } from "node:path";
 import { createHash as createHash5, createHmac as createHmac2, randomBytes as randomBytes6 } from "node:crypto";
-function defaultKeyPath(env2 = process.env) {
+function defaultKeyPath(env2 = process.env, os = platform()) {
+  const local = env2["LOCALAPPDATA"];
+  if (os === "win32" && !env2["XDG_CONFIG_HOME"] && local && win32.isAbsolute(local)) return win32.join(local, "Orcie", "config", "server.key");
   const xdg = env2["XDG_CONFIG_HOME"];
-  const base = xdg && isAbsolute(xdg) ? xdg : platform() === "darwin" ? join11(homedir(), "Library", "Application Support") : join11(homedir(), ".config");
+  const base = xdg && isAbsolute(xdg) ? xdg : os === "darwin" ? join11(homedir(), "Library", "Application Support") : join11(homedir(), ".config");
   return join11(base, "automapal-orcie", "server.key");
 }
 var inside = (child, parent) => {
@@ -12796,12 +12798,12 @@ function parseJws(token, typ) {
   if (sig.length !== 64) return no("signature");
   return { ok: true, value: { header, payload, signed: Buffer.from(`${parts[0]}.${parts[1]}`), sig } };
 }
-function verifyKeyList(token, root, nowS, minVersion = KEY_LIST_MIN_VERSION) {
+function verifyKeyList(token, root, nowS, minVersion = KEY_LIST_MIN_VERSION, issuer = CLOUD_ISSUER) {
   const p = parseJws(token, "orcie-keys+jwt");
   if (!p.ok) return p;
   if (!verify4(null, p.value.signed, root, p.value.sig)) return no("signature");
   const b = p.value.payload;
-  if (b["iss"] !== CLOUD_ISSUER) return no("iss");
+  if (b["iss"] !== issuer) return no("iss");
   if (!int(b["version"]) || b["version"] < 1) return no("version");
   if (b["version"] < minVersion) return no("version_min");
   if (!int(b["iat"]) || b["iat"] > nowS + DRIFT_S) return no("iat");
@@ -12837,7 +12839,7 @@ function verifyAssertion(token, o) {
   if (!key2) return no("unknown_kid");
   if (!verify4(null, p.value.signed, key2.key, p.value.sig)) return no("signature");
   const b = p.value.payload;
-  if (b["iss"] !== CLOUD_ISSUER) return no("iss");
+  if (b["iss"] !== (o.issuer ?? CLOUD_ISSUER)) return no("iss");
   if (!INSTANCE.test(o.instanceId) || b["aud"] !== o.instanceId) return no("aud");
   if (b["purpose"] !== o.purpose) return no("purpose");
   if (typeof b["nonce"] !== "string" || o.nonce.length < 16 || b["nonce"] !== o.nonce) return no("nonce");
@@ -12864,7 +12866,7 @@ function verifyNameStatement(token, o) {
   if (!key2) return no("unknown_kid");
   if (!verify4(null, p.value.signed, key2.key, p.value.sig)) return no("signature");
   const b = p.value.payload;
-  if (b["iss"] !== CLOUD_ISSUER) return no("iss");
+  if (b["iss"] !== (o.issuer ?? CLOUD_ISSUER)) return no("iss");
   if (b["name"] !== o.name || checkName(o.name) !== "ok") return no("name");
   const instanceId = b["instance_id"], publicKey = b["public_key"];
   if (typeof instanceId !== "string" || !INSTANCE.test(instanceId)) return no("instance_id");
@@ -12883,7 +12885,7 @@ function createNameStatement(o) {
   const keys = () => {
     const h = o.keyList();
     if (!h) return void 0;
-    const r = verifyKeyList(h.token, o.root, o.nowS());
+    const r = verifyKeyList(h.token, o.root, o.nowS(), void 0, o.issuer);
     return r.ok ? liveKeys(r.value, o.nowS()) : void 0;
   };
   const fetchToken = async (name2) => {
@@ -12911,7 +12913,7 @@ function createNameStatement(o) {
     if (!token) return void 0;
     const check = () => {
       const k = keys();
-      return k && k.length ? verifyNameStatement(token, { keys: k, name: name2, nowS: o.nowS() }) : void 0;
+      return k && k.length ? verifyNameStatement(token, { keys: k, name: name2, nowS: o.nowS(), ...o.issuer ? { issuer: o.issuer } : {} }) : void 0;
     };
     let v = check();
     if (!v || !v.ok) {
@@ -12979,7 +12981,7 @@ function createCloudSignIn(o) {
     const h = o.store.keyList();
     if (!h) return void 0;
     if (parsed?.token === h.token) return parsed.list;
-    const r = verifyKeyList(h.token, o.root, o.nowS());
+    const r = verifyKeyList(h.token, o.root, o.nowS(), void 0, o.issuer);
     if (!r.ok || r.value.version !== h.version) return void 0;
     parsed = { token: h.token, list: r.value };
     return r.value;
@@ -12998,7 +13000,7 @@ function createCloudSignIn(o) {
       return;
     }
     if (!token) return;
-    const v = verifyKeyList(token, o.root, o.nowS());
+    const v = verifyKeyList(token, o.root, o.nowS(), void 0, o.issuer);
     if (!v.ok) {
       o.onKeyListRefused?.(v.reason);
       return;
@@ -13272,7 +13274,7 @@ ${iat}`), o.instanceKey).toString("base64url")
         return { ok: false, reason: e instanceof SyntaxError ? "exchange_refused" : "cloud_unreachable" };
       }
       if (typeof assertion !== "string") return { ok: false, reason: "exchange_refused" };
-      const check = (keys) => verifyAssertion(assertion, { keys: liveKeys(keys, o.nowS()), instanceId, purpose: p.purpose, nonce: p.nonce, nowS: o.nowS(), useJti: (j, exp) => o.store.useJti(j, exp, o.nowS()) });
+      const check = (keys) => verifyAssertion(assertion, { ...o.issuer ? { issuer: o.issuer } : {}, keys: liveKeys(keys, o.nowS()), instanceId, purpose: p.purpose, nonce: p.nonce, nowS: o.nowS(), useJti: (j, exp) => o.store.useJti(j, exp, o.nowS()) });
       let r = check(held());
       if (!r.ok && r.reason === "unknown_kid") {
         await api.refreshKeys();
@@ -17163,8 +17165,9 @@ var TEST_CONTROLS = [
 ];
 function cloudWiring(o) {
   if (o.localCloud && !o.testLogin) throw new Error("refusing to start: a local test cloud needs test login");
-  const root = o.cloudSignIn ? "injected" : o.localCloud ? "local" : o.testLogin ? "test" : "pinned";
-  const relay = o.relay ?? (o.localCloud ? { url: o.localCloud.relay, tunnelHost: new URL(RELAY_URL).host, ...o.localCloud.relayCa ? { ca: o.localCloud.relayCa } : {} } : o.testLogin ? void 0 : { url: RELAY_URL });
+  if (o.cloudProfile && (o.testLogin || o.localCloud)) throw new Error("refusing to start: a cloud profile can't be combined with test login or a local test cloud");
+  const root = o.cloudSignIn ? "injected" : o.localCloud ? "local" : o.cloudProfile ? "profile" : o.testLogin ? "test" : "pinned";
+  const relay = o.relay ?? (o.cloudProfile ? o.cloudProfile.relay ? { url: o.cloudProfile.relay } : void 0 : o.localCloud ? { url: o.localCloud.relay, tunnelHost: new URL(RELAY_URL).host, ...o.localCloud.relayCa ? { ca: o.localCloud.relayCa } : {} } : o.testLogin ? void 0 : { url: RELAY_URL });
   return { root, ...relay ? { relay } : {}, peerKey: "data_dir" };
 }
 async function startServer(given) {
@@ -17555,6 +17558,9 @@ async function startServer(given) {
   const localAgentsOf = (roomId) => delivery.members(roomId).map((x) => ({ id: x.id, name: x.name }));
   const wiring = cloudWiring(opts);
   const localCloud2 = wiring.root === "local" ? opts.localCloud : void 0;
+  const profile = wiring.root === "profile" ? opts.cloudProfile : void 0;
+  const googleClientId = profile?.googleClientId ?? GOOGLE_CLIENT_ID;
+  const nameDomain = profile?.nameDomain ?? NAME_DOMAIN;
   const testCloud = wiring.root === "test" ? createInProcessCloud(() => Math.floor(clock.now().getTime() / 1e3), opts.testCloudKeep) : void 0;
   const peerId = loadPeerIdentity(opts.dataDir);
   const cloudMs = cloudClockMs(!!localCloud2, () => clock.now().getTime());
@@ -17562,20 +17568,21 @@ async function startServer(given) {
     const id2 = peerId;
     return createCloudSignIn({
       store: cloudStore,
-      root: testCloud ? testCloud.cloud.rootPublic : localCloud2 ? localCloud2.root : pinnedCloudRoot(),
+      root: testCloud ? testCloud.cloud.rootPublic : localCloud2 ? localCloud2.root : profile ? profile.root : pinnedCloudRoot(),
       instanceKey: createPrivateKey5(id2.keyPem),
       instancePublic: id2.publicKey,
       nowS: () => Math.floor(cloudMs() / 1e3),
       nowMs: cloudMs,
-      ...testCloud ? { fetch: testCloud.fetch, base: testCloud.base } : localCloud2 ? { base: localCloud2.base } : {},
-      onKeyListRefused: (why) => audit.record({ kind: "cloud.keys_refused", detail: why }, clock.now())
+      ...testCloud ? { fetch: testCloud.fetch, base: testCloud.base } : localCloud2 ? { base: localCloud2.base } : profile ? { base: profile.cloud } : {},
+      onKeyListRefused: (why) => audit.record({ kind: "cloud.keys_refused", detail: why }, clock.now()),
+      ...profile ? { issuer: profile.cloud } : {}
     });
   })();
   const viaCloud = () => cloud?.available() === true;
-  const pairingRecord = !opts.pairing && (wiring.root === "pinned" || wiring.root === "local") ? openSqlitePairing(opts.dataDir, workspaceId2) : void 0;
+  const pairingRecord = !opts.pairing && (wiring.root === "pinned" || wiring.root === "local" || wiring.root === "profile") ? openSqlitePairing(opts.dataDir, workspaceId2) : void 0;
   const pairingStore = opts.pairing ?? (pairingRecord ? (() => {
-    const base = localCloud2 ? localCloud2.base : CLOUD_URL;
-    const root = localCloud2 ? localCloud2.root : pinnedCloudRoot();
+    const base = localCloud2 ? localCloud2.base : profile ? profile.cloud : CLOUD_URL;
+    const root = localCloud2 ? localCloud2.root : profile ? profile.root : pinnedCloudRoot();
     const key2 = createPrivateKey5(peerId.keyPem);
     const nowS = () => Math.floor(cloudMs() / 1e3);
     const p = createPairingStore({
@@ -17591,7 +17598,7 @@ async function startServer(given) {
           return false;
         }
       },
-      statement: createNameStatement({ base, fetch, root, keyList: () => cloudStore.keyList(), refreshKeys: () => cloud.refreshKeys(), nowS }),
+      statement: createNameStatement({ base, fetch, root, ...profile ? { issuer: profile.cloud } : {}, keyList: () => cloudStore.keyList(), refreshKeys: () => cloud.refreshKeys(), nowS }),
       now: () => clock.now().getTime(),
       random: (n) => randomBytes26(n),
       newId: () => randomBytes26(12).toString("base64url"),
@@ -17649,7 +17656,7 @@ async function startServer(given) {
       };
       const nonce = f.nonce;
       f.nonce = "";
-      const t = await googleKeys.check(out.idToken, { clientId: GOOGLE_CLIENT_ID, nonce, nowS: Math.floor(clock.now().getTime() / 1e3) });
+      const t = await googleKeys.check(out.idToken, { clientId: googleClientId, nonce, nowS: Math.floor(clock.now().getTime() / 1e3) });
       if (!t.ok) return await undo(t.reason === "stale" ? "token_stale" : t.reason === "email_unverified" ? "email_unverified" : "token_invalid", `token: ${t.reason}`);
       const owner = people.get(OWNER_ID);
       if (owner.googleSub && owner.googleSub !== t.value.sub && !owner.googleSub.startsWith("cloud:")) return await undo("owner_linked_elsewhere", "another Google account");
@@ -18361,7 +18368,7 @@ async function startServer(given) {
     const ns = linked ? c1View().nameState : "none";
     return {
       ...o?.email ? { owner: { email: o.email } } : {},
-      cloud: { name: active2 ? `${active2}.${NAME_DOMAIN}` : null, email: account ?? null, linked, ...account ? { account } : {}, ...ns === "active" || ns === "pending" || ns === "refused" ? { nameState: ns } : {} }
+      cloud: { name: active2 ? `${active2}.${nameDomain}` : null, email: account ?? null, linked, ...account ? { account } : {}, ...ns === "active" || ns === "pending" || ns === "refused" ? { nameState: ns } : {} }
     };
   };
   const setHolder = (agentId, holder) => {
@@ -19403,7 +19410,7 @@ data: ${json2}
             claims = { ...assertion, sub: `cloud:${assertion.sub}` };
             cloudToken = void 0;
             if (idToken) {
-              const t = await googleKeys.check(idToken, { clientId: GOOGLE_CLIENT_ID, nonce: flow.nonce, nowS: Math.floor(clock.now().getTime() / 1e3) });
+              const t = await googleKeys.check(idToken, { clientId: googleClientId, nonce: flow.nonce, nowS: Math.floor(clock.now().getTime() / 1e3) });
               const ownerSub = people.get(OWNER_ID)?.googleSub;
               if (t.ok) cloudToken = { sub: t.value.sub, email: t.value.email.toLowerCase() };
               if (t.ok && ownerSub && t.value.sub === ownerSub) claims = { ...assertion, sub: t.value.sub };
@@ -20702,7 +20709,7 @@ data: ${json2}
         // Direct peer pairing (C2, D44).
         case "GET /api/peers": {
           const list2 = await Promise.all(peerStore.peers().filter((p) => p.state !== "cut").map((p) => peers.view(p)));
-          return send(res, 200, { peers: list2, codes: peerStore.codes(clock.now()).map((c) => ({ id: c.id, label: c.label, expiresAt: c.expiresAt })) });
+          return send(res, 200, { nameDomain, peers: list2, codes: peerStore.codes(clock.now()).map((c) => ({ id: c.id, label: c.label, expiresAt: c.expiresAt })) });
         }
         case "GET /api/peers/listener":
           return send(res, 200, { listener: peers.listener() });
@@ -20803,16 +20810,16 @@ data: ${json2}
           const name2 = b["name"];
           if (typeof name2 !== "string" || !AGENT_NAME_PATTERN.test(name2) || name2.trim() === "" || isReservedAgentName(name2)) return send(res, 400, { error: "name must be 1 to 40 letters, digits, spaces, _ or -, and not a reserved name" });
           if (store.agents().some((a) => agentNameKey(a.name) === agentNameKey(name2.trim()))) return send(res, 409, { error: "an agent with that name exists", code: "name_taken" });
-          let profile;
+          let profile2;
           if (b["profile"] !== void 0) {
             const p = b["profile"];
             if (!p || typeof p !== "object" || Array.isArray(p) || Object.keys(p).some((k) => k !== "role" && k !== "description")) return send(res, 400, { error: "profile is {role?, description?}" });
             if (p["role"] !== void 0 && (typeof p["role"] !== "string" || p["role"].length > PROFILE_LIMITS.role) || p["description"] !== void 0 && (typeof p["description"] !== "string" || p["description"].length > PROFILE_LIMITS.description)) return send(res, 400, { error: "profile text is too long" });
-            profile = { ...typeof p["role"] === "string" ? { role: p["role"] } : {}, ...typeof p["description"] === "string" ? { description: p["description"] } : {} };
+            profile2 = { ...typeof p["role"] === "string" ? { role: p["role"] } : {}, ...typeof p["description"] === "string" ? { description: p["description"] } : {} };
           }
           const deny = b["deny"];
           if (deny !== void 0 && (!Array.isArray(deny) || deny.length > EXTERNAL_LIMITS.denyMax || !deny.every((x) => typeof x === "string" && isValidId(x)))) return send(res, 400, { error: "deny is a list of agent ids" });
-          const created = store.createAgent({ name: name2.trim(), providerId: EXTERNAL_PROVIDER, model: EXTERNAL_PROVIDER, cpus: 1, memoryMb: 1024, ...profile ? { profile } : {} });
+          const created = store.createAgent({ name: name2.trim(), providerId: EXTERNAL_PROVIDER, model: EXTERNAL_PROVIDER, cpus: 1, memoryMb: 1024, ...profile2 ? { profile: profile2 } : {} });
           const token = external.issue(created.id, clock.now());
           if (deny) external.setDeny(created.id, deny);
           audit.record({ kind: "external.created", agentId: created.id, detail: `external agent created; token issued${deny?.length ? `; ${deny.length} denied` : ""}` }, clock.now());
@@ -21675,7 +21682,7 @@ data: ${json2}
     });
     publicPortBound = ps.address().port;
   }
-  const c1PublicHost = (name2) => `${name2}.${NAME_DOMAIN}`;
+  const c1PublicHost = (name2) => `${name2}.${nameDomain}`;
   if (!staticPublic && cloudStore.nameState().active) publicHost = c1PublicHost(cloudStore.nameState().active);
   const ensurePublic = async () => {
     if (publicServer && publicPortBound !== void 0) return publicPortBound;
@@ -21700,7 +21707,7 @@ data: ${json2}
   const c1Limits = new InstanceLimits({ file: join40(opts.dataDir, "unauth-budget.json") });
   const certsOn = opts.instanceCerts ?? process.env["ORCIE_INSTANCE_CERTS"] === "1";
   const certDir = opts.instanceTlsDir ?? defaultTlsDir();
-  const c1Orderer = certsOn && cloud ? createCertOrderer({ dir: certDir, cloud, nameDomain: NAME_DOMAIN, name: () => cloud?.instanceId() ? cloudStore.nameState().active : void 0 }) : void 0;
+  const c1Orderer = certsOn && cloud ? createCertOrderer({ dir: certDir, cloud, nameDomain, name: () => cloud?.instanceId() ? cloudStore.nameState().active : void 0 }) : void 0;
   let c1CertTimer;
   let c1CertServing = false;
   const c1CertEnsure = () => {
@@ -21907,6 +21914,7 @@ data: ${json2}
     const st = cloudStore.nameState();
     const state = st.pending && st.pending.until > clock.now().getTime() ? "pending" : st.active ? "active" : st.error ? "refused" : "none";
     return {
+      nameDomain,
       ...st.active ? { name: st.active, address: `https://${c1PublicHost(st.active)}` } : {},
       nameState: state,
       ...state === "pending" ? { pendingName: st.pending.name, nameApproveUrl: st.pending.approveUrl } : {},
@@ -21961,7 +21969,7 @@ data: ${json2}
     ...opts.peer ? { listen: opts.peer } : {},
     uiPort,
     ...opts.peerTimers === false ? { timers: false } : {},
-    ...wiring.relay ? { relay: { name: () => c1Tunnel_state === "ready" ? cloudStore.nameState().active : void 0, open: (name2, auth) => openPeerRelay(wiring.relay, name2, auth) } } : {},
+    ...wiring.relay ? { relay: { name: () => c1Tunnel_state === "ready" ? cloudStore.nameState().active : void 0, open: (name2, auth) => openPeerRelay(wiring.relay, name2, auth, nameDomain) } } : {},
     onCut: (id2) => {
       roomLink?.peerCut(id2);
       roomGuest.peerCut(id2);
@@ -22357,6 +22365,35 @@ function acquireDataDirLock(dataDir2, opts = {}) {
   throw new Error(`could not take the lock on ${dataDir2}`);
 }
 
+// packages/server/src/adapters/cloud-profile.ts
+import { createPublicKey as createPublicKey13 } from "node:crypto";
+var HTTPS_ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
+var LOOPBACK_HTTP = /^http:\/\/(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$/;
+var DOMAIN = /^(?=.{3,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
+var GOOGLE_ID = /^[0-9]{6,20}-[a-z0-9]{8,64}\.apps\.googleusercontent\.com$/;
+function parseCloudProfile(env2) {
+  const url = env2["ORCIE_CLOUD_URL"], rootX = env2["ORCIE_CLOUD_ROOT_PUBLIC"], relay = env2["ORCIE_RELAY_URL"], gid = env2["ORCIE_GOOGLE_CLIENT_ID"], domain = env2["ORCIE_NAME_DOMAIN"];
+  if (url === void 0 && rootX === void 0 && relay === void 0 && gid === void 0 && domain === void 0) return void 0;
+  if (url === void 0 || rootX === void 0 || domain === void 0) throw new Error("ORCIE_CLOUD_URL, ORCIE_CLOUD_ROOT_PUBLIC and ORCIE_NAME_DOMAIN must be set together (and ORCIE_RELAY_URL / ORCIE_GOOGLE_CLIENT_ID only with them)");
+  const origin = (v, name2, httpLoopback) => {
+    const u = v.replace(/\/+$/, "");
+    if (!HTTPS_ORIGIN.test(u) && !(httpLoopback && LOOPBACK_HTTP.test(u))) throw new Error(`${name2} must be an https origin such as https://cloud.example.org${httpLoopback ? " (http only on 127.0.0.1 or localhost)" : ""}`);
+    const port = /:(\d+)$/.exec(u)?.[1];
+    if (port !== void 0 && Number(port) > 65535) throw new Error(`${name2}: bad port`);
+    return u;
+  };
+  if (!/^[A-Za-z0-9_-]{43}$/.test(rootX)) throw new Error("ORCIE_CLOUD_ROOT_PUBLIC must be a base64url Ed25519 public key (43 characters)");
+  if (!DOMAIN.test(domain)) throw new Error("ORCIE_NAME_DOMAIN must be a lower-case DNS domain such as user.example.org");
+  if (gid !== void 0 && !GOOGLE_ID.test(gid)) throw new Error("ORCIE_GOOGLE_CLIENT_ID is not a Google OAuth client id");
+  let root;
+  try {
+    root = createPublicKey13({ key: { kty: "OKP", crv: "Ed25519", x: rootX }, format: "jwk" });
+  } catch {
+    throw new Error("ORCIE_CLOUD_ROOT_PUBLIC is not an Ed25519 public key");
+  }
+  return { cloud: origin(url, "ORCIE_CLOUD_URL", true), root, nameDomain: domain, ...relay !== void 0 ? { relay: origin(relay, "ORCIE_RELAY_URL", false) } : {}, ...gid !== void 0 ? { googleClientId: gid } : {} };
+}
+
 // packages/server/src/cli/update.ts
 import { basename, dirname as dirname6, join as join43 } from "node:path";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
@@ -22527,6 +22564,7 @@ var testCap = (k) => {
   if (!/^[1-9][0-9]{0,4}$/.test(v)) throw new Error(`${k} must be a whole number from 1 to 99999`);
   return Number(v);
 };
+var cloudProfile = parseCloudProfile(env);
 var localCloud = parseLocalCloud(env["ORCIE_TEST_LOCAL_CLOUD"], env["ORCIE_TEST_LOGIN"] === "1");
 var testMaxAgents = testCap("ORCIE_TEST_MAX_AGENTS");
 var testPerHour = testCap("ORCIE_TEST_HIRES_PER_HOUR");
@@ -22609,6 +22647,7 @@ var server = await startServer({
   ...env["ORCIE_WEB_DIR"] ? { webDir: resolve4(env["ORCIE_WEB_DIR"]) } : {},
   testLogin: env["ORCIE_TEST_LOGIN"] === "1",
   ...localCloud ? { localCloud } : {},
+  ...cloudProfile ? { cloudProfile } : {},
   ...testPairingPoll !== void 0 ? { pairingPollMs: testPairingPoll } : {},
   ...env["ORCIE_TEST_BLOCK_FIRST_TURN"] === "1" ? { fakeBlockFirstTurn: true } : {},
   ...testMaxAgents !== void 0 || testPerHour !== void 0 ? { hireCaps: { ...HIRE_CAPS, ...testMaxAgents !== void 0 ? { maxAgents: testMaxAgents } : {}, ...testPerHour !== void 0 ? { perHour: testPerHour } : {} } } : {},

@@ -3824,11 +3824,13 @@ import { join as join11 } from "node:path";
 // packages/server/src/adapters/server-key.ts
 import { existsSync as existsSync9, mkdirSync as mkdirSync8, readFileSync as readFileSync7, writeFileSync as writeFileSync8 } from "node:fs";
 import { homedir as homedir2, platform } from "node:os";
-import { dirname as dirname2, join as join9, relative as relative2, resolve as resolve2, isAbsolute as isAbsolute3 } from "node:path";
+import { dirname as dirname2, join as join9, relative as relative2, resolve as resolve2, isAbsolute as isAbsolute3, win32 as win322 } from "node:path";
 import { createHash as createHash7, createHmac as createHmac2, randomBytes as randomBytes4 } from "node:crypto";
-function defaultKeyPath(env = process.env) {
+function defaultKeyPath(env = process.env, os = platform()) {
+  const local = env["LOCALAPPDATA"];
+  if (os === "win32" && !env["XDG_CONFIG_HOME"] && local && win322.isAbsolute(local)) return win322.join(local, "Orcie", "config", "server.key");
   const xdg = env["XDG_CONFIG_HOME"];
-  const base = xdg && isAbsolute3(xdg) ? xdg : platform() === "darwin" ? join9(homedir2(), "Library", "Application Support") : join9(homedir2(), ".config");
+  const base = xdg && isAbsolute3(xdg) ? xdg : os === "darwin" ? join9(homedir2(), "Library", "Application Support") : join9(homedir2(), ".config");
   return join9(base, "automapal-orcie", "server.key");
 }
 var inside = (child, parent) => {
@@ -3933,12 +3935,12 @@ function parseJws(token, typ) {
   if (sig.length !== 64) return no("signature");
   return { ok: true, value: { header, payload, signed: Buffer.from(`${parts[0]}.${parts[1]}`), sig } };
 }
-function verifyKeyList(token, root2, nowS, minVersion = KEY_LIST_MIN_VERSION) {
+function verifyKeyList(token, root2, nowS, minVersion = KEY_LIST_MIN_VERSION, issuer = CLOUD_ISSUER) {
   const p = parseJws(token, "orcie-keys+jwt");
   if (!p.ok) return p;
   if (!verify(null, p.value.signed, root2, p.value.sig)) return no("signature");
   const b = p.value.payload;
-  if (b["iss"] !== CLOUD_ISSUER) return no("iss");
+  if (b["iss"] !== issuer) return no("iss");
   if (!int(b["version"]) || b["version"] < 1) return no("version");
   if (b["version"] < minVersion) return no("version_min");
   if (!int(b["iat"]) || b["iat"] > nowS + DRIFT_S) return no("iat");
@@ -3974,7 +3976,7 @@ function verifyAssertion(token, o) {
   if (!key) return no("unknown_kid");
   if (!verify(null, p.value.signed, key.key, p.value.sig)) return no("signature");
   const b = p.value.payload;
-  if (b["iss"] !== CLOUD_ISSUER) return no("iss");
+  if (b["iss"] !== (o.issuer ?? CLOUD_ISSUER)) return no("iss");
   if (!INSTANCE.test(o.instanceId) || b["aud"] !== o.instanceId) return no("aud");
   if (b["purpose"] !== o.purpose) return no("purpose");
   if (typeof b["nonce"] !== "string" || o.nonce.length < 16 || b["nonce"] !== o.nonce) return no("nonce");
@@ -4040,7 +4042,7 @@ function createCloudSignIn(o) {
     const h = o.store.keyList();
     if (!h) return void 0;
     if (parsed?.token === h.token) return parsed.list;
-    const r = verifyKeyList(h.token, o.root, o.nowS());
+    const r = verifyKeyList(h.token, o.root, o.nowS(), void 0, o.issuer);
     if (!r.ok || r.value.version !== h.version) return void 0;
     parsed = { token: h.token, list: r.value };
     return r.value;
@@ -4059,7 +4061,7 @@ function createCloudSignIn(o) {
       return;
     }
     if (!token) return;
-    const v = verifyKeyList(token, o.root, o.nowS());
+    const v = verifyKeyList(token, o.root, o.nowS(), void 0, o.issuer);
     if (!v.ok) {
       o.onKeyListRefused?.(v.reason);
       return;
@@ -4333,7 +4335,7 @@ ${iat}`), o.instanceKey).toString("base64url")
         return { ok: false, reason: e instanceof SyntaxError ? "exchange_refused" : "cloud_unreachable" };
       }
       if (typeof assertion !== "string") return { ok: false, reason: "exchange_refused" };
-      const check = (keys) => verifyAssertion(assertion, { keys: liveKeys(keys, o.nowS()), instanceId, purpose: p.purpose, nonce: p.nonce, nowS: o.nowS(), useJti: (j, exp) => o.store.useJti(j, exp, o.nowS()) });
+      const check = (keys) => verifyAssertion(assertion, { ...o.issuer ? { issuer: o.issuer } : {}, keys: liveKeys(keys, o.nowS()), instanceId, purpose: p.purpose, nonce: p.nonce, nowS: o.nowS(), useJti: (j, exp) => o.store.useJti(j, exp, o.nowS()) });
       let r = check(held());
       if (!r.ok && r.reason === "unknown_kid") {
         await api.refreshKeys();
@@ -4343,6 +4345,35 @@ ${iat}`), o.instanceKey).toString("base64url")
     }
   };
   return api;
+}
+
+// packages/server/src/adapters/cloud-profile.ts
+import { createPublicKey as createPublicKey5 } from "node:crypto";
+var HTTPS_ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
+var LOOPBACK_HTTP = /^http:\/\/(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$/;
+var DOMAIN = /^(?=.{3,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
+var GOOGLE_ID = /^[0-9]{6,20}-[a-z0-9]{8,64}\.apps\.googleusercontent\.com$/;
+function parseCloudProfile(env) {
+  const url3 = env["ORCIE_CLOUD_URL"], rootX = env["ORCIE_CLOUD_ROOT_PUBLIC"], relay = env["ORCIE_RELAY_URL"], gid = env["ORCIE_GOOGLE_CLIENT_ID"], domain = env["ORCIE_NAME_DOMAIN"];
+  if (url3 === void 0 && rootX === void 0 && relay === void 0 && gid === void 0 && domain === void 0) return void 0;
+  if (url3 === void 0 || rootX === void 0 || domain === void 0) throw new Error("ORCIE_CLOUD_URL, ORCIE_CLOUD_ROOT_PUBLIC and ORCIE_NAME_DOMAIN must be set together (and ORCIE_RELAY_URL / ORCIE_GOOGLE_CLIENT_ID only with them)");
+  const origin = (v, name2, httpLoopback) => {
+    const u = v.replace(/\/+$/, "");
+    if (!HTTPS_ORIGIN.test(u) && !(httpLoopback && LOOPBACK_HTTP.test(u))) throw new Error(`${name2} must be an https origin such as https://cloud.example.org${httpLoopback ? " (http only on 127.0.0.1 or localhost)" : ""}`);
+    const port = /:(\d+)$/.exec(u)?.[1];
+    if (port !== void 0 && Number(port) > 65535) throw new Error(`${name2}: bad port`);
+    return u;
+  };
+  if (!/^[A-Za-z0-9_-]{43}$/.test(rootX)) throw new Error("ORCIE_CLOUD_ROOT_PUBLIC must be a base64url Ed25519 public key (43 characters)");
+  if (!DOMAIN.test(domain)) throw new Error("ORCIE_NAME_DOMAIN must be a lower-case DNS domain such as user.example.org");
+  if (gid !== void 0 && !GOOGLE_ID.test(gid)) throw new Error("ORCIE_GOOGLE_CLIENT_ID is not a Google OAuth client id");
+  let root2;
+  try {
+    root2 = createPublicKey5({ key: { kty: "OKP", crv: "Ed25519", x: rootX }, format: "jwk" });
+  } catch {
+    throw new Error("ORCIE_CLOUD_ROOT_PUBLIC is not an Ed25519 public key");
+  }
+  return { cloud: origin(url3, "ORCIE_CLOUD_URL", true), root: root2, nameDomain: domain, ...relay !== void 0 ? { relay: origin(relay, "ORCIE_RELAY_URL", false) } : {}, ...gid !== void 0 ? { googleClientId: gid } : {} };
 }
 
 // packages/server/src/cli/vault-leaks.ts
@@ -6106,13 +6137,15 @@ var run = async () => {
             const id = store.registration()?.instanceId ?? store.pendingDelete();
             if (!id) return "none";
             const me = loadPeerIdentity(dataDir);
+            const profile = parseCloudProfile(process.env);
             const c = createCloudSignIn({
               store,
-              root: pinnedCloudRoot(),
+              root: profile?.root ?? pinnedCloudRoot(),
               instanceKey: createPrivateKey3(me.keyPem),
               instancePublic: me.publicKey,
               nowS: () => Math.floor(Date.now() / 1e3),
-              nowMs: () => Date.now()
+              nowMs: () => Date.now(),
+              ...profile ? { base: profile.cloud, issuer: profile.cloud } : {}
             });
             const r = await c.deregister(id);
             return r.result === "retry" ? { retry: r.reason } : r.result;
