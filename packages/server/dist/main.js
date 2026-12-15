@@ -878,6 +878,7 @@ function usageCost(providerId, model, inputTokens, outputTokens) {
 
 // packages/contract/src/invite-request.ts
 var INVITE_SIGN_DOMAIN = "orcie-d98-invites\n";
+var INVITE_REQUEST_SKEW_S = 30;
 function inviteRequestMessage(p) {
   const head = new TextEncoder().encode(`${INVITE_SIGN_DOMAIN}${p.method}
 ${p.path}
@@ -13709,7 +13710,7 @@ function createTestCloud(nowS) {
     }
   };
 }
-function createInProcessCloud(nowS, keep) {
+function createInProcessCloud(nowS, keep, opts = {}) {
   const cloud = createTestCloud(nowS);
   const codes = /* @__PURE__ */ new Map();
   const requests = /* @__PURE__ */ new Map();
@@ -13728,8 +13729,17 @@ function createInProcessCloud(nowS, keep) {
   const nameRequests = /* @__PURE__ */ new Map();
   const nonces = /* @__PURE__ */ new Set();
   const state = { holdNames: false, failDelete: false, oldCloud: false };
-  const base = "https://cloud.test.invalid";
+  const base = opts.base ?? "https://cloud.test.invalid";
+  const inviteNonces = /* @__PURE__ */ new Set();
+  const invites = /* @__PURE__ */ new Map();
+  const frames = [];
+  let frameSeq = 0;
+  const certOrders = /* @__PURE__ */ new Map();
   let list2;
+  const lookupName = (name2) => {
+    for (const [id2, v] of names) if (v.name === name2) return { instanceId: id2, publicKey: instances.get(id2), revoked: v.revoked };
+    return void 0;
+  };
   const fetchFn = (async (url, init) => {
     const u = new URL(String(url));
     if (u.pathname === "/api/v1/keys" && (init?.method ?? "GET") === "GET") return new Response(list2 ??= cloud.keyList({ version: 1 }).token, { status: 200 });
@@ -13790,14 +13800,16 @@ ${r.challenge}`), key2, Buffer.from(sig, "base64url"))) return new Response("", 
         }
         if (!r.d94.idToken) return Response.json({ status: "waiting" }, { status: 202 });
         requests.delete(m[1]);
-        instances.set("inst_test", r.pk);
-        return Response.json({ instance_id: "inst_test", name: r.d94.name, id_token: r.d94.idToken });
+        const iid2 = opts.uniqueIds ? `inst_${randomBytes22(6).toString("hex")}` : "inst_test";
+        instances.set(iid2, r.pk);
+        return Response.json({ instance_id: iid2, name: r.d94.name, id_token: r.d94.idToken });
       }
       requests.delete(m[1]);
-      instances.set("inst_test", r.pk);
-      return Response.json({ instance_id: "inst_test" });
+      const iid = opts.uniqueIds ? `inst_${randomBytes22(6).toString("hex")}` : "inst_test";
+      instances.set(iid, r.pk);
+      return Response.json({ instance_id: iid });
     }
-    const signedBody = () => {
+    const signedBody = (label2 = "orcie-c1-claim") => {
       const raw = String(init?.body ?? "");
       let b;
       try {
@@ -13808,7 +13820,7 @@ ${r.challenge}`), key2, Buffer.from(sig, "base64url"))) return new Response("", 
       const pk = typeof b["instance_id"] === "string" ? instances.get(b["instance_id"]) : void 0;
       const sig = new Headers(init?.headers).get("orcie-instance-signature") ?? "";
       if (!pk || typeof b["iat"] !== "number" || Math.abs(b["iat"] - nowS()) > 30 || typeof b["nonce"] !== "string" || nonces.has(b["nonce"])) return void 0;
-      if (!verify6(null, Buffer.from(`orcie-c1-claim
+      if (!verify6(null, Buffer.from(`${label2}
 ${raw}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return void 0;
       nonces.add(b["nonce"]);
       return b;
@@ -13869,6 +13881,131 @@ ${raw}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format:
       names.set(r.instanceId, { name: r.name, revoked: false });
       return Response.json({ name: r.name, name_changed: !!old && old.name !== r.name });
     }
+    const st = /^\/api\/v1\/names\/([A-Za-z0-9_-]{1,64})\/statement$/.exec(u.pathname);
+    if (st && (init?.method ?? "GET") === "GET") {
+      const rec = lookupName(st[1]);
+      if (!rec || rec.revoked) return Response.json({ error: "not_found" }, { status: 404 });
+      return new Response(cloud.statement({ name: st[1], instanceId: rec.instanceId, publicKey: rec.publicKey }), { status: 200, headers: { "content-type": "application/jose" } });
+    }
+    if (u.pathname === "/api/v1/invites" || u.pathname === "/api/v1/mailbox" || u.pathname === "/api/v1/mailbox/received" || /^\/api\/v1\/invites\/[A-Za-z0-9_-]{1,64}(\/decline)?$/.test(u.pathname)) {
+      const method = init?.method ?? "GET", h = new Headers(init?.headers), raw = String(init?.body ?? "");
+      const inst = h.get("orcie-instance-id") ?? "", iat = h.get("orcie-iat") ?? "", nonce = h.get("orcie-nonce") ?? "", sig = h.get("orcie-instance-signature") ?? "";
+      const pk = instances.get(inst);
+      const auth = pk && /^\d{1,12}$/.test(iat) && nonce.length >= 16 && !inviteNonces.has(`${inst}.${nonce}`) && verify6(null, inviteRequestMessage({ method, path: u.pathname, iat: Number(iat), nonce, body: new TextEncoder().encode(raw) }), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"));
+      if (!auth) return Response.json({ error: "auth" }, { status: 401 });
+      if (Math.abs(nowS() - Number(iat)) > INVITE_REQUEST_SKEW_S) return Response.json({ error: "request_expired" }, { status: 400 });
+      inviteNonces.add(`${inst}.${nonce}`);
+      const j = (status, body2) => Response.json(body2, { status });
+      const myName = names.get(inst)?.name;
+      let body = {};
+      if (raw) {
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          return j(400, { error: "malformed" });
+        }
+      }
+      if (method === "GET" && u.pathname === "/api/v1/mailbox") {
+        const mine = frames.filter((f) => f.to === inst).slice(0, 100);
+        const ended = [...invites.values()].filter((i) => i.b === inst && i.state === "cancelled" && !i.bTold);
+        for (const i of ended) i.bTold = true;
+        return j(200, { frames: mine.map((f) => ({ id: f.seq, inviteId: f.inviteId, kind: f.kind, from: f.from, payload: f.payload })), ended: ended.map((i) => i.id) });
+      }
+      if (method === "POST" && u.pathname === "/api/v1/mailbox/received") {
+        const ids = body["ids"];
+        if (!Array.isArray(ids) || !ids.every((i) => Number.isSafeInteger(i))) return j(400, { error: "malformed" });
+        for (let i = frames.length - 1; i >= 0; i--) if (frames[i].to === inst && ids.includes(frames[i].seq)) frames.splice(i, 1);
+        return j(200, { ok: true });
+      }
+      const idm = /^\/api\/v1\/invites\/([A-Za-z0-9_-]{1,64})(\/decline)?$/.exec(u.pathname);
+      if (idm) {
+        const row = invites.get(idm[1]);
+        if (method === "POST" && idm[2]) {
+          if (!row || row.b !== inst) return j(404, { error: "not_found" });
+          if (row.state !== "open") return j(409, { error: "invite_ended" });
+          row.state = "declined";
+          for (let i = frames.length - 1; i >= 0; i--) if (frames[i].inviteId === row.id) frames.splice(i, 1);
+          return j(200, { ok: true });
+        }
+        if (method === "DELETE" && !idm[2]) {
+          if (!row || row.a !== inst) return j(404, { error: "not_found" });
+          if (row.state === "cancelled" || row.state === "done") return j(409, { error: "invite_ended" });
+          row.state = "cancelled";
+          for (let i = frames.length - 1; i >= 0; i--) if (frames[i].inviteId === row.id) frames.splice(i, 1);
+          return j(200, { ok: true });
+        }
+        return j(404, { error: "not_found" });
+      }
+      if (method === "POST" && u.pathname === "/api/v1/invites") {
+        const { kind, inviteId, payload, to } = body;
+        const order = ["invite", "respond", "reveal", "confirm", "ack", "ready"];
+        if (typeof kind !== "string" || !order.includes(kind) || typeof inviteId !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(inviteId) || typeof payload !== "object" || payload === null || Array.isArray(payload)) return j(400, { error: "malformed" });
+        if (JSON.stringify(payload).length > 2048) return j(413, { error: "too_large" });
+        if (!myName) return j(403, { error: "no_name" });
+        if (kind === "invite") {
+          if (typeof to !== "string" || checkName(to) !== "ok") return j(404, { error: "name_unknown" });
+          if (to === myName) return j(400, { error: "self_invite" });
+          const target2 = lookupName(to);
+          if (!target2 || target2.revoked) return j(404, { error: "name_unknown" });
+          if ([...invites.values()].some((i) => (i.state === "open" || i.state === "declined") && (i.aName === myName && i.bName === to || i.aName === to && i.bName === myName))) return j(409, { error: "already_open" });
+          if (invites.has(inviteId)) return j(409, { error: "invite_exists" });
+          invites.set(inviteId, { id: inviteId, a: inst, b: target2.instanceId, aName: myName, bName: to, state: "open", last: "invite", bTold: false });
+          frames.push({ seq: ++frameSeq, inviteId, to: target2.instanceId, kind, from: myName, payload });
+          return j(202, { status: "accepted", expires_at: nowS() + 7 * 86400 });
+        }
+        const row = invites.get(inviteId);
+        const side = row ? row.a === inst ? "A" : row.b === inst ? "B" : void 0 : void 0;
+        if (!row || !side) return j(404, { error: "not_found" });
+        if ((["invite", "reveal", "ack"].includes(kind) ? "A" : "B") !== side) return j(403, { error: "wrong_side" });
+        if (row.state === "cancelled" || row.state === "done") return j(409, { error: "invite_ended" });
+        if (row.state === "declined" && side === "B") return j(409, { error: "invite_ended" });
+        if (order.indexOf(kind) !== order.indexOf(row.last) + 1) return j(409, { error: "out_of_order" });
+        row.last = kind;
+        if (row.state !== "declined") {
+          frames.push({ seq: ++frameSeq, inviteId, to: side === "A" ? row.b : row.a, kind, from: side === "A" ? row.aName : row.bName, payload });
+          if (kind === "ready") row.state = "done";
+        }
+        return j(202, { status: "accepted" });
+      }
+      return j(404, { error: "not_found" });
+    }
+    const look = /^\/api\/v1\/names\/([a-z0-9-]{3,32})$/.exec(u.pathname);
+    if (look && opts.relayPublic && (init?.method ?? "GET") === "GET") {
+      const h = new Headers(init?.headers), iat = h.get("orcie-relay-iat") ?? "", sig = h.get("orcie-relay-signature") ?? "";
+      if (!/^\d{1,12}$/.test(iat) || Math.abs(nowS() - Number(iat)) > 60 || !verify6(null, Buffer.from(`orcie-c1-lookup
+${look[1]}
+${iat}`), opts.relayPublic, Buffer.from(sig, "base64url"))) return Response.json({ error: "relay_auth" }, { status: 401 });
+      const rec = lookupName(look[1]);
+      if (!rec) return Response.json({ error: "not_found" }, { status: 404 });
+      return Response.json({ name: look[1], instance_id: rec.instanceId, public_key: rec.publicKey, revoked: rec.revoked });
+    }
+    if (opts.certs && u.pathname === "/api/v1/certs" && init?.method === "POST") {
+      const b = signedBody("orcie-c1-cert");
+      if (!b) return Response.json({ error: "not_found" }, { status: 404 });
+      const mine = names.get(String(b["instance_id"]));
+      if (!mine || mine.revoked || b["name"] !== mine.name) return Response.json({ error: "name_not_active" }, { status: 409 });
+      if (typeof b["csr"] !== "string") return Response.json({ error: "csr_invalid" }, { status: 400 });
+      if ([...certOrders.values()].some((o) => o.instanceId === b["instance_id"] && o.state === "pending")) return Response.json({ error: "order_in_progress" }, { status: 409 });
+      const oid3 = crypto.randomUUID();
+      certOrders.set(oid3, { instanceId: String(b["instance_id"]), state: "pending" });
+      opts.certs.issue(`${mine.name}.${NAME_DOMAIN}`, b["csr"]).then((chain) => {
+        certOrders.set(oid3, { instanceId: String(b["instance_id"]), state: "done", chain });
+      }, () => {
+        certOrders.set(oid3, { instanceId: String(b["instance_id"]), state: "failed" });
+      });
+      return Response.json({ order_id: oid3 }, { status: 202 });
+    }
+    const cget = /^\/api\/v1\/certs\/([0-9a-f-]{36})$/.exec(u.pathname);
+    if (opts.certs && cget && (init?.method ?? "GET") === "GET") {
+      const h = new Headers(init?.headers), iid = h.get("orcie-instance-id") ?? "", iat = h.get("orcie-instance-iat") ?? "", sig = h.get("orcie-instance-signature") ?? "";
+      const pk = instances.get(iid), o = certOrders.get(cget[1]);
+      if (!pk || !o || o.instanceId !== iid || !/^\d{1,12}$/.test(iat) || Math.abs(nowS() - Number(iat)) > 300 || !verify6(null, Buffer.from(`orcie-c1-cert-get
+${iid}
+${cget[1]}
+${iat}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return Response.json({ error: "not_found" }, { status: 404 });
+      if (o.state === "pending") return Response.json({ status: "pending" }, { status: 202 });
+      return o.state === "done" ? Response.json({ chain_pem: o.chain }) : Response.json({ error: "acme_failed" }, { status: 502 });
+    }
     if (/^\/api\/v1\/(instances|names|name-check|keys|instances\/delete)$/.test(u.pathname)) return Response.json({ error: "method" }, { status: 405 });
     return new Response("", { status: 404 });
   });
@@ -13890,10 +14027,7 @@ ${raw}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format:
         state.oldCloud = on;
       },
       /** What the relay's lookup gets. */
-      lookup(name2) {
-        for (const [id2, v] of names) if (v.name === name2) return { instanceId: id2, publicKey: instances.get(id2), revoked: v.revoked };
-        return void 0;
-      },
+      lookup: lookupName,
       /** Whether the cloud still holds this instance's registration (a delete it took removes it). */
       registered(instanceId) {
         return instances.has(instanceId);
@@ -13926,6 +14060,8 @@ ${raw}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format:
       }
     },
     googleKeys,
+    /** Google's public key list as Google serves it (the e2e instance reads it from a local URL). */
+    googleJwks: () => ({ keys: [{ ...google.publicKey.export({ format: "jwk" }), kid: googleKid, kty: "RSA", alg: "RS256" }] }),
     /** `google`: also hand over Google's own ID token for that Google sub (D94), with the flow's nonce unless `over` replaces it. */
     authorize(p, google2) {
       const code = randomBytes22(18).toString("base64url");
