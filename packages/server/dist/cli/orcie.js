@@ -4791,6 +4791,8 @@ function openSqliteVault(opts) {
     if (!cols.has("access")) db.exec("ALTER TABLE vault_entries ADD COLUMN access TEXT");
     if (!cols.has("grant_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN grant_prefixes TEXT NOT NULL DEFAULT '[]'");
     if (!cols.has("exclude_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN exclude_prefixes TEXT NOT NULL DEFAULT '[]'");
+    if (!cols.has("last_used_at")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_at TEXT");
+    if (!cols.has("last_used_by")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_by TEXT");
   } finally {
     process.umask(oldUmask);
   }
@@ -4860,10 +4862,11 @@ function openSqliteVault(opts) {
       ...code && r.host ? { host: r.host } : {},
       ...code ? { access: r.access === "write" ? "write" : "read" } : {},
       grantPrefixes: code ? prefixList(r.grant_prefixes) : [],
-      excludePrefixes: code ? prefixList(r.exclude_prefixes) : []
+      excludePrefixes: code ? prefixList(r.exclude_prefixes) : [],
+      ...r.last_used_at && r.last_used_by ? { lastUsedAt: r.last_used_at, lastUsedBy: r.last_used_by } : {}
     };
   };
-  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes";
+  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by";
   const row = (id) => q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND id=?`).get(workspaceId2, id);
   const must = (id) => {
     const r = row(id);
@@ -4970,6 +4973,9 @@ function openSqliteVault(opts) {
     codeHostEntries(host) {
       if (!isCodeHost(host)) return [];
       return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND kind='code_host' AND host=? ORDER BY service_lc`).all(workspaceId2, host).map(view);
+    },
+    markUsed(id, agentId) {
+      q("UPDATE vault_entries SET last_used_at=?, last_used_by=? WHERE workspace_id=? AND id=?").run(now(), agentId, workspaceId2, id);
     },
     secretFor(id) {
       const r = q("SELECT secret_enc FROM vault_entries WHERE workspace_id=? AND id=?").get(workspaceId2, id);
