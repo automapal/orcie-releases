@@ -502,13 +502,13 @@ var b64url2 = (b) => b.toString("base64url");
 async function postJson(f, url3, token, body) {
   const r = await f(url3, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(2e4), headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
   const text = await r.text().catch(() => "");
-  let json;
+  let json2;
   try {
-    json = JSON.parse(text);
+    json2 = JSON.parse(text);
   } catch {
-    json = void 0;
+    json2 = void 0;
   }
-  return { status: r.status, json };
+  return { status: r.status, json: json2 };
 }
 async function resolveProject(f, accessToken, base = CODE_ASSIST) {
   const load = await postJson(f, `${base}/v1internal:loadCodeAssist`, accessToken, { metadata: CLIENT_METADATA });
@@ -1466,6 +1466,47 @@ function createDisks(opts) {
 import { chmodSync, statSync as statSync2 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { posix, win32 } from "node:path";
+
+// packages/relay/src/frames.ts
+var MAX_FRAME = 256 * 1024;
+var DATA_CHUNK = 64 * 1024;
+
+// packages/relay/src/rename.ts
+import { renameSync } from "node:fs";
+var RETRY = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
+var pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function renameWithRetry(from, to, o = {}) {
+  const os = o.os ?? process.platform, rename = o.rename ?? renameSync, sleep = o.sleep ?? pause;
+  for (let i = 1; ; i++) {
+    try {
+      rename(from, to);
+      return;
+    } catch (e) {
+      const code = e.code;
+      if (os !== "win32" || !code || !RETRY.has(code) || i >= 5) throw e;
+      sleep(25 * i);
+    }
+  }
+}
+
+// packages/relay/src/cap.ts
+var MB = 1024 * 1024;
+var DEFAULT_CAP = { globalBytes: 900 * MB, perNameBytes: 300 * MB, unauthNameBytes: 50 * MB, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
+
+// packages/relay/src/sni.ts
+var HELLO_MAX = 16 * 1024;
+var ALERT_UNRECOGNIZED_NAME = Buffer.from([21, 3, 3, 0, 2, 2, 112]);
+
+// packages/relay/src/relay.ts
+var CLOUD_BODY_MAX = 256 * 1024;
+var PRE_SESSION_BODY = 256 * 1024;
+var PRE_SESSION_UPGRADE = 16 * 1024;
+
+// packages/relay/src/instance-limits.ts
+var PRE_SESSION_BODY2 = 256 * 1024;
+var PRE_SESSION_UPGRADE2 = 16 * 1024;
+
+// packages/server/src/adapters/platform.ts
 var hostPlatform = {
   os: process.platform,
   run: (cmd2, args, env) => execFileSync(cmd2, [...args], { encoding: "utf8", windowsHide: true, timeout: 15e3, maxBuffer: 1 << 20, ...env ? { env: { ...process.env, ...env } } : {} }),
@@ -2386,7 +2427,7 @@ function memUsages(out) {
 }
 
 // packages/server/src/adapters/file-credentials.ts
-import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, readdirSync, renameSync, rmSync as rmSync3, lstatSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, readdirSync, rmSync as rmSync3, lstatSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join3 } from "node:path";
 function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
   if (!isValidId(workspaceId2)) throw new Error("invalid workspace id");
@@ -2412,7 +2453,7 @@ function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
       const tmp = `${f}.tmp`;
       writeFileSync3(tmp, secret, { mode: 384 });
       makePrivate(tmp, platform2);
-      renameSync(tmp, f);
+      renameWithRetry(tmp, f);
     },
     get(kind2, name2) {
       const f = fileIn(pathOf(kind2), name2);
@@ -2448,7 +2489,7 @@ import { homedir } from "node:os";
 import { basename, join as join6, relative, isAbsolute, resolve } from "node:path";
 
 // packages/server/src/cli/engine.ts
-import { chmodSync as chmodSync3, existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync3, realpathSync as realpathSync2, renameSync as renameSync2, rmSync as rmSync4, statSync as statSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync3, realpathSync as realpathSync2, rmSync as rmSync4, statSync as statSync4, writeFileSync as writeFileSync4 } from "node:fs";
 import { dirname, join as join4, win32 as win322 } from "node:path";
 var COLIMA_PROFILE = "orcie";
 var DOCKER_CONTEXT = `colima-${COLIMA_PROFILE}`;
@@ -2592,7 +2633,7 @@ function addPluginDir(home, dir) {
     writeFileSync4(tmp, `${JSON.stringify({ ...cfg, cliPluginsExtraDirs: [...list, dir] }, null, 2)}
 `, { mode });
     chmodSync3(tmp, mode);
-    renameSync2(tmp, file);
+    renameWithRetry(tmp, file);
   } catch {
     try {
       rmSync4(tmp, { force: true });
@@ -3862,7 +3903,7 @@ function loadPeerIdentity(dataDir2) {
 
 // packages/server/src/adapters/instance-tls-order.ts
 import { X509Certificate, createHash as createHash8, createPrivateKey as createPrivateKey2, createPublicKey as createPublicKey2 } from "node:crypto";
-import { chmodSync as chmodSync5, existsSync as existsSync10, readFileSync as readFileSync8, renameSync as renameSync3, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
+import { chmodSync as chmodSync5, existsSync as existsSync10, readFileSync as readFileSync8, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
 import { join as join11 } from "node:path";
 
 // packages/server/src/adapters/server-key.ts
@@ -4131,13 +4172,13 @@ function createCloudSignIn(o) {
         body: raw
       });
       const text = await capped(r);
-      let json;
+      let json2;
       try {
-        json = text ? JSON.parse(text) : void 0;
+        json2 = text ? JSON.parse(text) : void 0;
       } catch {
-        json = void 0;
+        json2 = void 0;
       }
-      return { status: r.status, ...typeof json === "object" && json !== null && !Array.isArray(json) ? { json } : {} };
+      return { status: r.status, ...typeof json2 === "object" && json2 !== null && !Array.isArray(json2) ? { json: json2 } : {} };
     } catch {
       return { status: 0 };
     }
@@ -4180,13 +4221,13 @@ function createCloudSignIn(o) {
           return { status: r.status };
         }
         const text = await capped(r);
-        let json;
+        let json2;
         try {
-          json = text === void 0 ? void 0 : JSON.parse(text);
+          json2 = text === void 0 ? void 0 : JSON.parse(text);
         } catch {
-          json = void 0;
+          json2 = void 0;
         }
-        return { status: 200, ...typeof json === "object" && json !== null && !Array.isArray(json) ? { json } : {} };
+        return { status: 200, ...typeof json2 === "object" && json2 !== null && !Array.isArray(json2) ? { json: json2 } : {} };
       };
       let start;
       try {
@@ -4235,13 +4276,13 @@ ${iat}`), o.instanceKey).toString("base64url");
         try {
           const r = await doFetch(`${base}${path}`, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15e3), headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
           const text = await capped(r);
-          let json;
+          let json2;
           try {
-            json = text ? JSON.parse(text) : void 0;
+            json2 = text ? JSON.parse(text) : void 0;
           } catch {
-            json = void 0;
+            json2 = void 0;
           }
-          return { status: r.status, ...typeof json === "object" && json !== null && !Array.isArray(json) ? { json } : {} };
+          return { status: r.status, ...typeof json2 === "object" && json2 !== null && !Array.isArray(json2) ? { json: json2 } : {} };
         } catch {
           return { status: 0 };
         }
@@ -5691,7 +5732,7 @@ async function waitHealthy(probe2, sleep, o = {}) {
 
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
-import { existsSync as existsSync15, mkdirSync as mkdirSync11, readFileSync as readFileSync12, renameSync as renameSync4, writeFileSync as writeFileSync11 } from "node:fs";
+import { existsSync as existsSync15, mkdirSync as mkdirSync11, readFileSync as readFileSync12, writeFileSync as writeFileSync11 } from "node:fs";
 import { dirname as dirname6, join as join18 } from "node:path";
 import { fileURLToPath } from "node:url";
 function npmCommand(execPath = process.execPath, platform2 = process.platform, exists = existsSync15) {
@@ -5739,7 +5780,7 @@ function writeCache(dataDir2, c) {
     mkdirSync11(dataDir2, { recursive: true });
     const tmp = `${cacheFile(dataDir2)}.${process.pid}.tmp`;
     writeFileSync11(tmp, JSON.stringify(c), { mode: 384 });
-    renameSync4(tmp, cacheFile(dataDir2));
+    renameWithRetry(tmp, cacheFile(dataDir2));
   } catch {
   }
 }

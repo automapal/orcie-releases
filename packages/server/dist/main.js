@@ -1,156 +1,83 @@
 import { createRequire as __orcieCreateRequire } from "node:module"; const require = __orcieCreateRequire(import.meta.url);
 
 // packages/server/src/adapters/platform.ts
-import { chmodSync, statSync } from "node:fs";
+import { chmodSync as chmodSync2, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { posix, win32 } from "node:path";
-var hostPlatform = {
-  os: process.platform,
-  run: (cmd, args, env2) => execFileSync(cmd, [...args], { encoding: "utf8", windowsHide: true, timeout: 15e3, maxBuffer: 1 << 20, ...env2 ? { env: { ...process.env, ...env2 } } : {} }),
-  env: process.env
+
+// packages/relay/src/frames.ts
+var FRAME = {
+  CHALLENGE: 1,
+  // relay -> instance, stream 0: {challenge} (32 random bytes, base64url)
+  HELLO: 2,
+  // instance -> relay, stream 0: {instance_id, name, signature}
+  READY: 3,
+  // relay -> instance, stream 0: {name}
+  NOTICE: 4,
+  // relay -> instance, stream 0: {kind, ...} (traffic warning, cap reached, replaced)
+  PING: 5,
+  PONG: 6,
+  REQUEST: 10,
+  // relay -> instance: {method, path, headers}
+  RESPONSE: 11,
+  // instance -> relay: {status, headers}
+  UPGRADE: 12,
+  // relay -> instance: {method, path, headers}; then DATA both ways, raw bytes (the instance's 101 included)
+  DATA: 13,
+  // either way: body bytes
+  END: 14,
+  // either way: no more DATA from this side
+  RESET: 15,
+  // either way: the stream is gone (abort)
+  SESSION: 16,
+  // instance -> relay, before RESPONSE: this request is a signed-in session's, so its body may go past the
+  // relay's pre-answer limit (the instance's own listener said so, with a 100 Continue only it can send)
+  OPEN_TLS: 17
+  // relay -> instance (D97a): {ip}; a raw TLS stream the relay never decrypts, then DATA both ways, then END or RESET
 };
-var isWin = (p = hostPlatform) => p.os === "win32";
-var TRUSTED = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4"]);
-var TRUSTED_OWNERS = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544"]);
-function parseDacl(sddl) {
-  const owner = /O:([A-Z]{2}|S-1-[0-9-]+)/.exec(sddl)?.[1];
-  const d = sddl.indexOf("D:");
-  if (d < 0) return void 0;
-  const dacl = sddl.slice(d + 2).replace(/S:.*$/, "");
-  const aces = [];
-  for (const m of dacl.matchAll(/\(([^)]*)\)/g)) {
-    const f = m[1].split(";");
-    if (f.length < 6) return void 0;
-    aces.push({ type: f[0], rights: f[2], sid: f[5] });
-  }
-  return { ...owner ? { owner } : {}, aces };
+var HEADER_BYTES = 9;
+var MAX_FRAME = 256 * 1024;
+var DATA_CHUNK = 64 * 1024;
+function encode(type, stream, payload = Buffer.alloc(0)) {
+  const body = Buffer.isBuffer(payload) ? payload : Buffer.from(typeof payload === "string" ? payload : JSON.stringify(payload));
+  if (body.length > MAX_FRAME) throw new Error("frame too large");
+  const h = Buffer.alloc(HEADER_BYTES);
+  h.writeUInt8(type, 0);
+  h.writeUInt32BE(stream >>> 0, 1);
+  h.writeUInt32BE(body.length, 5);
+  return Buffer.concat([h, body]);
 }
-function daclIsPrivate(sddl, userSid2) {
-  const d = parseDacl(sddl);
-  if (!d || /D:[A-Z]*NO_ACCESS_CONTROL/.test(sddl)) return false;
-  const ownerOk = d.owner !== void 0 && (TRUSTED_OWNERS.has(d.owner) || userSid2 !== void 0 && d.owner === userSid2);
-  if (!ownerOk) return false;
-  for (const a of d.aces) {
-    if (a.type !== "A" && a.type !== "OA") continue;
-    if (a.rights === "") continue;
-    if (TRUSTED.has(a.sid) || a.sid === d.owner || userSid2 !== void 0 && a.sid === userSid2) continue;
-    return false;
-  }
-  return true;
-}
-var sidCache = /* @__PURE__ */ new WeakMap();
-function userSid(p) {
-  const hit = sidCache.get(p);
-  if (hit) return hit;
-  const sid = /"(S-1-5-[0-9-]+)"\s*$/m.exec(p.run("whoami", ["/user", "/fo", "csv", "/nh"]))?.[1];
-  if (!sid) throw new Error("could not read this Windows user's SID");
-  sidCache.set(p, sid);
-  return sid;
-}
-function readSddl(path, p) {
-  return p.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:ORCIE_ACL_PATH).Sddl"], { ORCIE_ACL_PATH: path }).trim();
-}
-var aclCache = /* @__PURE__ */ new Map();
-var ACL_TTL_MS = 6e4;
-function isPrivate(path, p = hostPlatform, st = statSync(path)) {
-  if (!isWin(p)) return (st.mode & 63) === 0;
-  const key2 = `${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
-  const hit = aclCache.get(path);
-  if (hit && hit.key === key2 && Date.now() - hit.at < ACL_TTL_MS) return hit.ok;
-  let ok2 = false;
-  try {
-    ok2 = daclIsPrivate(readSddl(path, p), userSid(p));
-  } catch {
-    ok2 = false;
-  }
-  aclCache.set(path, { key: key2, ok: ok2, at: Date.now() });
-  return ok2;
-}
-function makePrivate(path, p = hostPlatform, o = {}) {
-  if (!isWin(p)) {
-    chmodSync(path, o.dir ? 448 : 384);
-    return;
-  }
-  const grant = o.dir ? `*${userSid(p)}:(OI)(CI)F` : `*${userSid(p)}:F`;
-  p.run("icacls", [path, "/inheritance:r", "/grant:r", grant, "/Q"]);
-  p.run("icacls", [path, "/remove:g", "*S-1-1-0", "*S-1-5-32-545", "*S-1-5-11", "/Q"]);
-  aclCache.delete(path);
-}
-var POSIX_HOST_PATH = /^\/[^:,\0\r\n]*$/;
-var WIN_HOST_PATH = /^[A-Za-z]:[\\/][^:,\0\r\n]*$/;
-function hostPathOk(path, p = hostPlatform) {
-  if (POSIX_HOST_PATH.test(path)) return !path.split("/").includes("..");
-  if (isWin(p) && WIN_HOST_PATH.test(path)) return !path.split(/[\\/]/).includes("..");
-  return false;
-}
-function findOnPath(name2, l, extra = []) {
-  if (l.os === "win32") {
-    const exts = (l.pathext ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
-    const names = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
-    const dirs2 = [...l.path.split(";").filter((d) => d !== "" && win32.isAbsolute(d) && /^([A-Za-z]:\\|\\\\)/.test(d)), ...extra];
-    for (const d of dirs2) for (const n of names) {
-      const p = win32.join(d, n);
-      if (l.exists(p)) return p;
+var Decoder = class {
+  buf = Buffer.alloc(0);
+  push(chunk) {
+    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
+    const out = [];
+    while (this.buf.length >= HEADER_BYTES) {
+      const len3 = this.buf.readUInt32BE(5);
+      if (len3 > MAX_FRAME) throw new Error("frame too large");
+      if (this.buf.length < HEADER_BYTES + len3) break;
+      out.push({ type: this.buf.readUInt8(0), stream: this.buf.readUInt32BE(1), payload: this.buf.subarray(HEADER_BYTES, HEADER_BYTES + len3) });
+      this.buf = this.buf.subarray(HEADER_BYTES + len3);
     }
+    return out;
+  }
+};
+function json(p) {
+  try {
+    const v = JSON.parse(p.toString("utf8"));
+    return typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
+  } catch {
     return void 0;
   }
-  const dirs = [...l.path.split(posix.delimiter).filter((d) => d !== "" && posix.isAbsolute(d)), ...extra];
-  for (const d of dirs) {
-    const p = posix.join(d, name2);
-    if (l.exists(p)) return p;
-  }
-  return void 0;
 }
 
-// packages/server/src/adapters/sqlite-audit.ts
-import { createRequire } from "node:module";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
-import { AsyncLocalStorage } from "node:async_hooks";
-var { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
-var auditActor = new AsyncLocalStorage();
-function openSqliteAudit(dataDir2, workspaceId2) {
-  mkdirSync(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync(join(dataDir2, "orcie.db"));
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA busy_timeout = 5000;
-    CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL, agent_id TEXT, conversation_id TEXT, detail TEXT NOT NULL);
-  `);
-  return {
-    record(e, at2) {
-      db.prepare("INSERT INTO audit (workspace_id, at, kind, agent_id, conversation_id, detail) VALUES (?,?,?,?,?,?)").run(workspaceId2, at2.toISOString(), e.kind.slice(0, 80), e.agentId ?? null, e.conversationId ?? null, (auditActor.getStore() ? `${e.detail.slice(0, 260)} (by ${auditActor.getStore().id})` : e.detail).slice(0, 300));
-    },
-    recent(limit) {
-      return db.prepare("SELECT at, kind, agent_id, conversation_id, detail FROM audit WHERE workspace_id=? ORDER BY id DESC LIMIT ?").all(workspaceId2, Math.max(1, limit)).map((r) => ({ at: r.at, kind: r.kind, detail: r.detail, ...r.agent_id ? { agentId: r.agent_id } : {}, ...r.conversation_id ? { conversationId: r.conversation_id } : {} }));
-    },
-    page({ limit, before, kind }) {
-      const where = ["workspace_id=?"];
-      const args = [workspaceId2];
-      if (before !== void 0) {
-        where.push("id<?");
-        args.push(before);
-      }
-      if (kind !== void 0) {
-        if (kind.endsWith(".")) {
-          where.push("substr(kind, 1, ?)=?");
-          args.push(kind.length, kind);
-        } else {
-          where.push("kind=?");
-          args.push(kind);
-        }
-      }
-      args.push(Math.min(Math.max(1, limit), 500));
-      return db.prepare(`SELECT id, at, kind, agent_id, conversation_id, detail FROM audit WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT ?`).all(...args).map((r) => ({ id: Number(r.id), at: r.at, kind: r.kind, detail: r.detail, ...r.agent_id ? { agentId: r.agent_id } : {}, ...r.conversation_id ? { conversationId: r.conversation_id } : {} }));
-    },
-    close: () => db.close()
-  };
+// packages/relay/src/proof.ts
+import { createPublicKey, sign, verify } from "node:crypto";
+var LABEL_TUNNEL = "orcie-c1-tunnel\n";
+var tunnelMessage = (challenge) => Buffer.from(LABEL_TUNNEL + challenge);
+function signWith(key2, msg) {
+  return sign(null, msg, key2).toString("base64url");
 }
-
-// packages/server/src/main.ts
-import { accessSync, constants as fsConstants, existsSync as existsSync16, mkdirSync as mkdirSync40, readFileSync as readFileSync13 } from "node:fs";
-import { dirname as dirname8, join as join45, resolve as resolve4 } from "node:path";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/contract/src/ids.ts
 var ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -982,6 +909,693 @@ function recommendedVmSize(host) {
     diskGiB: VM_DEFAULT_DISK_GIB
   };
 }
+
+// packages/relay/src/rename.ts
+import { renameSync } from "node:fs";
+var RETRY = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
+var pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function renameWithRetry(from, to, o = {}) {
+  const os = o.os ?? process.platform, rename = o.rename ?? renameSync, sleep2 = o.sleep ?? pause;
+  for (let i = 1; ; i++) {
+    try {
+      rename(from, to);
+      return;
+    } catch (e) {
+      const code = e.code;
+      if (os !== "win32" || !code || !RETRY.has(code) || i >= 5) throw e;
+      sleep2(25 * i);
+    }
+  }
+}
+
+// packages/relay/src/cap.ts
+var DEFAULT_UNAUTH_PAGE_PER_MINUTE = 120;
+var MB = 1024 * 1024;
+var DEFAULT_CAP = { globalBytes: 900 * MB, perNameBytes: 300 * MB, unauthNameBytes: 50 * MB, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
+var hashedAsset = (path) => /^\/assets\/[A-Za-z0-9._-]+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?|svg|png|webp|ico)$/.test(path.split("?")[0] ?? "");
+
+// packages/relay/src/sni.ts
+var HELLO_MAX = 16 * 1024;
+var ALERT_UNRECOGNIZED_NAME = Buffer.from([21, 3, 3, 0, 2, 2, 112]);
+
+// packages/relay/src/relay.ts
+var CLOUD_BODY_MAX = 256 * 1024;
+var PRE_SESSION_BODY = 256 * 1024;
+var PRE_SESSION_UPGRADE = 16 * 1024;
+
+// packages/relay/src/client.ts
+import { createServer as httpServer, request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { connect, isIP } from "node:net";
+import { createSecureContext, TLSSocket } from "node:tls";
+import { Duplex as DuplexStream } from "node:stream";
+import { X509Certificate } from "node:crypto";
+
+// packages/relay/src/instance-limits.ts
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+var PRE_SESSION_BODY2 = 256 * 1024;
+var PRE_SESSION_UPGRADE2 = 16 * 1024;
+var PRE_SESSION_WAIT_MS = 1e4;
+var InstanceLimits = class {
+  responseBytes;
+  hits = /* @__PURE__ */ new Map();
+  month = "";
+  used = 0;
+  now;
+  file;
+  saveMs;
+  lastSave = 0;
+  dirty = false;
+  apiMax;
+  pageMax;
+  monthMax;
+  constructor(o = {}) {
+    this.now = o.now ?? (() => /* @__PURE__ */ new Date());
+    this.apiMax = o.apiPerMinute ?? DEFAULT_CAP.unauthPerMinute;
+    this.pageMax = o.pagePerMinute ?? DEFAULT_UNAUTH_PAGE_PER_MINUTE;
+    this.responseBytes = o.responseBytes ?? DEFAULT_CAP.unauthResponseBytes;
+    this.monthMax = o.monthlyBytes ?? DEFAULT_CAP.unauthNameBytes;
+    this.file = o.file;
+    this.saveMs = o.saveMs ?? 5e3;
+    if (this.file) {
+      try {
+        const v = JSON.parse(readFileSync(this.file, "utf8"));
+        if (typeof v.month === "string" && /^\d{4}-\d{2}$/.test(v.month) && typeof v.used === "number" && Number.isFinite(v.used) && v.used >= 0) {
+          this.month = v.month;
+          this.used = v.used;
+        }
+      } catch {
+      }
+    }
+  }
+  /** Writes the count now (atomically, mode 600). */
+  flush() {
+    if (!this.file || !this.dirty) return;
+    this.dirty = false;
+    this.lastSave = this.now().getTime();
+    try {
+      mkdirSync(dirname(this.file), { recursive: true, mode: 448 });
+      const tmp = `${this.file}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ month: this.month, used: this.used }), { mode: 384 });
+      chmodSync(tmp, 384);
+      renameWithRetry(tmp, this.file);
+    } catch {
+      this.dirty = true;
+    }
+  }
+  roll() {
+    const m = this.now().toISOString().slice(0, 7);
+    if (m !== this.month) {
+      this.month = m;
+      this.used = 0;
+    }
+  }
+  /** One request without a session from `ip`. True: allowed (and counted). */
+  allowRequest(ip, kind) {
+    const t = this.now().getTime();
+    const key2 = `${kind} ${ip}`;
+    const list2 = (this.hits.get(key2) ?? []).filter((x) => x > t - 6e4);
+    if (list2.length >= (kind === "page" ? this.pageMax : this.apiMax)) {
+      this.hits.set(key2, list2);
+      return false;
+    }
+    list2.push(t);
+    this.hits.set(key2, list2);
+    if (this.hits.size > 1e4) {
+      for (const [k, v] of this.hits) if (v.every((x) => x <= t - 6e4)) this.hits.delete(k);
+    }
+    return true;
+  }
+  /** Whether traffic without a session may still be answered this month. */
+  open() {
+    this.roll();
+    return this.used < this.monthMax;
+  }
+  add(bytes) {
+    if (bytes <= 0) return;
+    this.roll();
+    this.used += bytes;
+    this.dirty = true;
+    if (this.now().getTime() - this.lastSave >= this.saveMs) this.flush();
+  }
+};
+
+// packages/relay/src/client.ts
+var rawHead = (method, path, headers, host) => {
+  const lines = [`${method} ${path} HTTP/1.1`, `host: ${host}`];
+  for (const [k, v] of Object.entries(headers)) {
+    if (k === "host" || !/^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(k)) continue;
+    for (const x of Array.isArray(v) ? v : [v]) if (typeof x === "string" && !/[\r\n]/.test(x)) lines.push(`${k}: ${x}`);
+  }
+  return `${lines.join("\r\n")}\r
+\r
+`;
+};
+var safePath = (p) => typeof p === "string" && p.startsWith("/") && !/[\s\r\n]/.test(p) && p.length <= 8192 ? p : void 0;
+var METHOD = /^[A-Z]{3,10}$/;
+var clientIp = (v) => {
+  if (typeof v !== "string" || isIP(v) === 0) return void 0;
+  return v.startsWith("::ffff:") && isIP(v.slice(7)) === 4 ? v.slice(7) : v;
+};
+function openTunnel(o) {
+  const url = new URL(o.relay);
+  const secure = url.protocol === "https:";
+  const streams = /* @__PURE__ */ new Map();
+  let tunnel;
+  let state = { kind: "connecting" };
+  let settle = () => {
+  };
+  const activeCert = () => {
+    const c = o.passthrough?.();
+    if (!c) return void 0;
+    try {
+      if (new Date(new X509Certificate(c.cert).validTo).getTime() <= (o.now ?? Date.now)()) return void 0;
+    } catch {
+      return void 0;
+    }
+    return c;
+  };
+  let saidPassthrough = false;
+  const done = new Promise((r) => {
+    settle = r;
+  });
+  const set = (s) => {
+    state = s;
+    o.onState?.(s);
+  };
+  const send = (type, stream, payload) => {
+    if (tunnel && !tunnel.destroyed) tunnel.write(encode(type, stream, payload));
+  };
+  const data = (stream, b) => {
+    for (let i = 0; i < b.length; i += DATA_CHUNK) send(FRAME.DATA, stream, b.subarray(i, i + DATA_CHUNK));
+  };
+  const finish = (why) => {
+    if (state.kind !== "refused") set({ kind: "closed", why });
+    for (const [, s] of streams) {
+      s.req?.destroy();
+      s.sock?.destroy();
+      s.ts?.destroy();
+      s.wire?.destroy();
+    }
+    local.close();
+    streams.clear();
+    clearInterval(ping);
+    clearInterval(watch);
+    settle(state);
+  };
+  const onRequest = (id2, f) => {
+    const h = json(f.payload);
+    const path = safePath(h?.["path"]);
+    const method = String(h?.["method"] ?? "");
+    if (!path || !METHOD.test(method)) return send(FRAME.RESET, id2);
+    const headers = { ...h?.["headers"] ?? {}, host: o.publicHost };
+    delete headers["orcie-client-ip"];
+    delete headers["expect"];
+    const ip = clientIp(h?.["ip"]);
+    if (ip) headers["orcie-client-ip"] = ip;
+    const req2 = httpRequest({ host: o.target.host, port: o.target.port, method, path, headers, setHost: false }, (res) => {
+      const s = streams.get(id2);
+      if (!s) {
+        res.destroy();
+        return;
+      }
+      s.res = res;
+      send(FRAME.RESPONSE, id2, { status: res.statusCode, headers: res.headers });
+      res.on("data", (c) => data(id2, c));
+      res.on("end", () => {
+        if (streams.delete(id2)) send(FRAME.END, id2);
+      });
+      res.on("error", () => {
+        if (streams.delete(id2)) send(FRAME.RESET, id2);
+      });
+    });
+    req2.on("continue", () => {
+      if (streams.has(id2)) send(FRAME.SESSION, id2);
+    });
+    req2.on("error", () => {
+      if (streams.delete(id2)) send(FRAME.RESET, id2);
+    });
+    streams.set(id2, { req: req2 });
+    req2.flushHeaders();
+  };
+  const onUpgrade = (id2, f) => {
+    const h = json(f.payload);
+    const path = safePath(h?.["path"]);
+    const method = String(h?.["method"] ?? "");
+    if (!path || !METHOD.test(method)) return send(FRAME.RESET, id2);
+    const sock = connect(o.target.port, o.target.host);
+    streams.set(id2, { sock });
+    const up = { ...h?.["headers"] ?? {} };
+    delete up["orcie-client-ip"];
+    const ip = clientIp(h?.["ip"]);
+    if (ip) up["orcie-client-ip"] = ip;
+    sock.write(rawHead(method, path, up, o.publicHost));
+    sock.on("data", (c) => data(id2, c));
+    sock.on("end", () => {
+      if (streams.delete(id2)) send(FRAME.END, id2);
+    });
+    sock.on("error", () => {
+      if (streams.delete(id2)) send(FRAME.RESET, id2);
+    });
+    sock.on("close", () => {
+      if (streams.delete(id2)) send(FRAME.RESET, id2);
+    });
+  };
+  const visitorIps = /* @__PURE__ */ new WeakMap();
+  const rightName = (req2) => {
+    const sni = req2.socket.servername;
+    return typeof sni === "string" && sni.toLowerCase() === o.publicHost.toLowerCase() && String(req2.headers.host ?? "").toLowerCase() === o.publicHost.toLowerCase();
+  };
+  const served = (req2, res) => {
+    if (!rightName(req2)) {
+      res.writeHead(421, { connection: "close" }).end("misdirected request");
+      return;
+    }
+    const headers = {};
+    for (const [k, v] of Object.entries(req2.headers)) if (v !== void 0 && k !== "orcie-client-ip" && k !== "expect" && k !== "connection") headers[k] = v;
+    headers["host"] = o.publicHost;
+    const ip = visitorIps.get(req2.socket);
+    if (ip) headers["orcie-client-ip"] = ip;
+    const bodyLimited = o.limits !== void 0 && (req2.headers["transfer-encoding"] !== void 0 || req2.headers["content-length"] !== void 0 && req2.headers["content-length"] !== "0");
+    if (bodyLimited) headers["expect"] = "100-continue";
+    const isPage = (req2.method === "GET" || req2.method === "HEAD") && !/^\/api([/?]|$)/.test(req2.url ?? "/");
+    const up = httpRequest({ host: o.target.host, port: o.target.port, method: req2.method, path: req2.url, headers, setHost: false }, (r) => {
+      const out = { ...r.headers };
+      const session = out["orcie-auth"] === "session";
+      delete out["orcie-auth"];
+      const lim = o.limits;
+      let cap = Infinity;
+      if (lim && !session) {
+        if (!lim.allowRequest(ip ?? "", isPage ? "page" : "api")) {
+          r.destroy();
+          up.destroy();
+          res.writeHead(429, { "content-type": "text/plain", "retry-after": "60", connection: "close" }).end("rate limited");
+          return;
+        }
+        if (!lim.open()) {
+          r.destroy();
+          up.destroy();
+          res.writeHead(503, { "content-type": "text/plain", connection: "close" }).end("over this month's budget for visitors without a session");
+          return;
+        }
+        cap = hashedAsset(req2.url ?? "/") ? Infinity : lim.responseBytes;
+        const cl = Number(out["content-length"]);
+        if (Number.isFinite(cl) && cl > cap) {
+          r.destroy();
+          up.destroy();
+          res.destroy();
+          return;
+        }
+      }
+      res.writeHead(r.statusCode ?? 502, out);
+      let sent = 0;
+      r.on("data", (c) => {
+        sent += c.length;
+        if (!session) lim?.add(c.length);
+        if (sent > cap) {
+          r.destroy();
+          res.destroy();
+          return;
+        }
+        res.write(c);
+      });
+      r.on("end", () => res.end());
+      r.on("error", () => res.destroy());
+    });
+    up.on("error", () => {
+      if (!res.headersSent) res.writeHead(502).end();
+      else res.destroy();
+    });
+    res.on("close", () => {
+      if (!res.writableFinished) up.destroy();
+    });
+    if (!bodyLimited) req2.pipe(up);
+    else {
+      let sent = 0, session = false, ended = false;
+      let pending = [];
+      let timer;
+      const refuse = () => {
+        clearTimeout(timer);
+        up.destroy();
+        req2.unpipe();
+        if (!res.headersSent) res.writeHead(413, { "content-type": "text/plain", connection: "close" }).end("too large without a session");
+        else res.destroy();
+      };
+      const flush = () => {
+        clearTimeout(timer);
+        for (const c of pending) up.write(c);
+        pending = [];
+        if (ended) up.end();
+        else req2.resume();
+      };
+      up.on("continue", () => {
+        session = true;
+        flush();
+      });
+      req2.on("data", (c) => {
+        if (session || sent + c.length <= PRE_SESSION_BODY2) {
+          sent += c.length;
+          up.write(c);
+          return;
+        }
+        pending.push(c);
+        req2.pause();
+        timer ??= setTimeout(refuse, PRE_SESSION_WAIT_MS);
+      });
+      req2.on("end", () => {
+        ended = true;
+        if (pending.length === 0) up.end();
+      });
+      req2.on("error", () => up.destroy());
+      res.on("close", () => clearTimeout(timer));
+    }
+  };
+  const local = httpServer(served);
+  local.on("upgrade", (req2, sock, head) => {
+    if (!rightName(req2)) {
+      sock.end("HTTP/1.1 421 Misdirected Request\r\nconnection: close\r\n\r\n");
+      return;
+    }
+    const ip = visitorIps.get(req2.socket);
+    if (o.limits && !o.limits.allowRequest(ip ?? "", "api")) {
+      sock.end("HTTP/1.1 429 Too Many Requests\r\nretry-after: 60\r\nconnection: close\r\n\r\n");
+      return;
+    }
+    const up = { ...req2.headers };
+    delete up["orcie-client-ip"];
+    if (ip) up["orcie-client-ip"] = ip;
+    const t = connect(o.target.port, o.target.host);
+    t.on("error", () => sock.destroy());
+    sock.on("error", () => t.destroy());
+    t.write(rawHead(req2.method ?? "GET", req2.url ?? "/", up, o.publicHost));
+    if (head.length) t.write(head);
+    if (!o.limits) {
+      sock.pipe(t);
+      t.pipe(sock);
+      return;
+    }
+    let answered = false, pre = 0;
+    t.once("data", () => {
+      answered = true;
+    });
+    sock.on("data", (c) => {
+      if (!answered && (pre += c.length) > PRE_SESSION_UPGRADE2) {
+        t.destroy();
+        sock.destroy();
+        return;
+      }
+      t.write(c);
+    });
+    sock.on("end", () => t.end());
+    t.pipe(sock);
+  });
+  local.on("clientError", (_e, s) => {
+    try {
+      s.destroy();
+    } catch {
+    }
+  });
+  const onOpenTls = (id2, ip) => {
+    o.onOpenTls?.(id2, ip);
+    const c = activeCert();
+    if (!c) return send(FRAME.RESET, id2);
+    const wire = new DuplexStream({
+      read() {
+      },
+      write(chunk, _e, cb) {
+        data(id2, chunk);
+        cb();
+      },
+      final(cb) {
+        send(FRAME.END, id2);
+        cb();
+      },
+      destroy(e, cb) {
+        if (streams.delete(id2)) send(FRAME.RESET, id2);
+        cb(e);
+      }
+    });
+    const ts = new TLSSocket(wire, { isServer: true, secureContext: createSecureContext({ cert: c.cert, key: c.key }) });
+    visitorIps.set(ts, ip);
+    ts.on("error", () => wire.destroy());
+    const hs = setTimeout(() => ts.destroy(), 1e4);
+    hs.unref();
+    ts.once("secure", () => clearTimeout(hs));
+    ts.once("close", () => {
+      clearTimeout(hs);
+      wire.destroy();
+    });
+    streams.set(id2, { wire, ts });
+    local.emit("connection", ts);
+  };
+  const onFrame = (f) => {
+    if (f.stream === 0) {
+      if (f.type === FRAME.CHALLENGE && state.kind === "connecting") {
+        const c = json(f.payload)?.["challenge"];
+        if (typeof c !== "string") return tunnel?.destroy();
+        saidPassthrough = activeCert() !== void 0;
+        return send(FRAME.HELLO, 0, { instance_id: o.instanceId, name: o.name, signature: signWith(o.key, tunnelMessage(c)), ...saidPassthrough ? { passthrough: true } : {} });
+      }
+      if (f.type === FRAME.READY) return set({ kind: "ready" });
+      if (f.type === FRAME.NOTICE) {
+        const n = json(f.payload) ?? {};
+        if (n["kind"] === "refused") set({ kind: "refused", why: String(n["why"] ?? "refused") });
+        o.onNotice?.(n);
+      }
+      return;
+    }
+    if (state.kind !== "ready") return;
+    if (f.type === FRAME.OPEN_TLS) return onOpenTls(f.stream, clientIp(json(f.payload)?.["ip"]));
+    if (f.type === FRAME.REQUEST) return onRequest(f.stream, f);
+    if (f.type === FRAME.UPGRADE) return onUpgrade(f.stream, f);
+    const s = streams.get(f.stream);
+    if (!s) return;
+    if (s.wire) {
+      if (f.type === FRAME.DATA) s.wire.push(f.payload);
+      else if (f.type === FRAME.END) s.wire.push(null);
+      else if (f.type === FRAME.RESET) {
+        streams.delete(f.stream);
+        s.wire.destroy();
+      }
+      return;
+    }
+    if (f.type === FRAME.DATA) {
+      s.req?.write(f.payload);
+      s.sock?.write(f.payload);
+      return;
+    }
+    if (f.type === FRAME.END) {
+      s.req?.end();
+      s.sock?.end();
+      return;
+    }
+    if (f.type === FRAME.RESET) {
+      streams.delete(f.stream);
+      s.req?.destroy();
+      s.res?.destroy();
+      s.sock?.destroy();
+    }
+  };
+  const mk = secure ? httpsRequest : httpRequest;
+  const req = mk({
+    host: url.hostname,
+    port: url.port || (secure ? 443 : 80),
+    path: "/tunnel",
+    method: "GET",
+    headers: { host: o.tunnelHost ?? url.host, connection: "Upgrade", upgrade: "orcie-tunnel" },
+    ...secure ? { servername: o.tunnelHost ?? url.hostname, ...o.ca ? { ca: o.ca } : {} } : {}
+  });
+  req.on("upgrade", (_res, sock, head) => {
+    tunnel = sock;
+    const dec = new Decoder();
+    const push = (c) => {
+      let fs;
+      try {
+        fs = dec.push(c);
+      } catch {
+        sock.destroy();
+        return;
+      }
+      for (const f of fs) onFrame(f);
+    };
+    if (head.length) push(head);
+    sock.on("data", push);
+    sock.on("error", () => {
+    });
+    sock.on("close", () => finish("connection_closed"));
+  });
+  req.on("response", (res) => {
+    res.resume();
+    set({ kind: "refused", why: `http_${res.statusCode}` });
+    finish("refused");
+  });
+  req.on("error", (e) => finish(`unreachable: ${e.code ?? "error"}`));
+  req.end();
+  const ping = setInterval(() => send(FRAME.PING, 0, Buffer.alloc(0)), o.pingMs ?? 25e3);
+  ping.unref();
+  const watch = setInterval(() => {
+    if (saidPassthrough && !activeCert()) {
+      set({ kind: "closed", why: "certificate_gone" });
+      tunnel?.destroy();
+    }
+  }, o.certCheckMs ?? 5e3);
+  watch.unref();
+  set(state);
+  return { done, close: () => {
+    tunnel?.destroy();
+    req.destroy();
+  } };
+}
+
+// packages/server/src/adapters/platform.ts
+var hostPlatform = {
+  os: process.platform,
+  run: (cmd, args, env2) => execFileSync(cmd, [...args], { encoding: "utf8", windowsHide: true, timeout: 15e3, maxBuffer: 1 << 20, ...env2 ? { env: { ...process.env, ...env2 } } : {} }),
+  env: process.env
+};
+var isWin = (p = hostPlatform) => p.os === "win32";
+var TRUSTED = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4"]);
+var TRUSTED_OWNERS = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544"]);
+function parseDacl(sddl) {
+  const owner = /O:([A-Z]{2}|S-1-[0-9-]+)/.exec(sddl)?.[1];
+  const d = sddl.indexOf("D:");
+  if (d < 0) return void 0;
+  const dacl = sddl.slice(d + 2).replace(/S:.*$/, "");
+  const aces = [];
+  for (const m of dacl.matchAll(/\(([^)]*)\)/g)) {
+    const f = m[1].split(";");
+    if (f.length < 6) return void 0;
+    aces.push({ type: f[0], rights: f[2], sid: f[5] });
+  }
+  return { ...owner ? { owner } : {}, aces };
+}
+function daclIsPrivate(sddl, userSid2) {
+  const d = parseDacl(sddl);
+  if (!d || /D:[A-Z]*NO_ACCESS_CONTROL/.test(sddl)) return false;
+  const ownerOk = d.owner !== void 0 && (TRUSTED_OWNERS.has(d.owner) || userSid2 !== void 0 && d.owner === userSid2);
+  if (!ownerOk) return false;
+  for (const a of d.aces) {
+    if (a.type !== "A" && a.type !== "OA") continue;
+    if (a.rights === "") continue;
+    if (TRUSTED.has(a.sid) || a.sid === d.owner || userSid2 !== void 0 && a.sid === userSid2) continue;
+    return false;
+  }
+  return true;
+}
+var sidCache = /* @__PURE__ */ new WeakMap();
+function userSid(p) {
+  const hit = sidCache.get(p);
+  if (hit) return hit;
+  const sid = /"(S-1-5-[0-9-]+)"\s*$/m.exec(p.run("whoami", ["/user", "/fo", "csv", "/nh"]))?.[1];
+  if (!sid) throw new Error("could not read this Windows user's SID");
+  sidCache.set(p, sid);
+  return sid;
+}
+function readSddl(path, p) {
+  return p.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:ORCIE_ACL_PATH).Sddl"], { ORCIE_ACL_PATH: path }).trim();
+}
+var aclCache = /* @__PURE__ */ new Map();
+var ACL_TTL_MS = 6e4;
+function isPrivate(path, p = hostPlatform, st = statSync(path)) {
+  if (!isWin(p)) return (st.mode & 63) === 0;
+  const key2 = `${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
+  const hit = aclCache.get(path);
+  if (hit && hit.key === key2 && Date.now() - hit.at < ACL_TTL_MS) return hit.ok;
+  let ok2 = false;
+  try {
+    ok2 = daclIsPrivate(readSddl(path, p), userSid(p));
+  } catch {
+    ok2 = false;
+  }
+  aclCache.set(path, { key: key2, ok: ok2, at: Date.now() });
+  return ok2;
+}
+function makePrivate(path, p = hostPlatform, o = {}) {
+  if (!isWin(p)) {
+    chmodSync2(path, o.dir ? 448 : 384);
+    return;
+  }
+  const grant = o.dir ? `*${userSid(p)}:(OI)(CI)F` : `*${userSid(p)}:F`;
+  p.run("icacls", [path, "/inheritance:r", "/grant:r", grant, "/Q"]);
+  p.run("icacls", [path, "/remove:g", "*S-1-1-0", "*S-1-5-32-545", "*S-1-5-11", "/Q"]);
+  aclCache.delete(path);
+}
+var POSIX_HOST_PATH = /^\/[^:,\0\r\n]*$/;
+var WIN_HOST_PATH = /^[A-Za-z]:[\\/][^:,\0\r\n]*$/;
+function hostPathOk(path, p = hostPlatform) {
+  if (POSIX_HOST_PATH.test(path)) return !path.split("/").includes("..");
+  if (isWin(p) && WIN_HOST_PATH.test(path)) return !path.split(/[\\/]/).includes("..");
+  return false;
+}
+function findOnPath(name2, l, extra = []) {
+  if (l.os === "win32") {
+    const exts = (l.pathext ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
+    const names = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
+    const dirs2 = [...l.path.split(";").filter((d) => d !== "" && win32.isAbsolute(d) && /^([A-Za-z]:\\|\\\\)/.test(d)), ...extra];
+    for (const d of dirs2) for (const n of names) {
+      const p = win32.join(d, n);
+      if (l.exists(p)) return p;
+    }
+    return void 0;
+  }
+  const dirs = [...l.path.split(posix.delimiter).filter((d) => d !== "" && posix.isAbsolute(d)), ...extra];
+  for (const d of dirs) {
+    const p = posix.join(d, name2);
+    if (l.exists(p)) return p;
+  }
+  return void 0;
+}
+
+// packages/server/src/adapters/sqlite-audit.ts
+import { createRequire } from "node:module";
+import { mkdirSync as mkdirSync2 } from "node:fs";
+import { join } from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
+var { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
+var auditActor = new AsyncLocalStorage();
+function openSqliteAudit(dataDir2, workspaceId2) {
+  mkdirSync2(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync(join(dataDir2, "orcie.db"));
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL, agent_id TEXT, conversation_id TEXT, detail TEXT NOT NULL);
+  `);
+  return {
+    record(e, at2) {
+      db.prepare("INSERT INTO audit (workspace_id, at, kind, agent_id, conversation_id, detail) VALUES (?,?,?,?,?,?)").run(workspaceId2, at2.toISOString(), e.kind.slice(0, 80), e.agentId ?? null, e.conversationId ?? null, (auditActor.getStore() ? `${e.detail.slice(0, 260)} (by ${auditActor.getStore().id})` : e.detail).slice(0, 300));
+    },
+    recent(limit) {
+      return db.prepare("SELECT at, kind, agent_id, conversation_id, detail FROM audit WHERE workspace_id=? ORDER BY id DESC LIMIT ?").all(workspaceId2, Math.max(1, limit)).map((r) => ({ at: r.at, kind: r.kind, detail: r.detail, ...r.agent_id ? { agentId: r.agent_id } : {}, ...r.conversation_id ? { conversationId: r.conversation_id } : {} }));
+    },
+    page({ limit, before, kind }) {
+      const where = ["workspace_id=?"];
+      const args = [workspaceId2];
+      if (before !== void 0) {
+        where.push("id<?");
+        args.push(before);
+      }
+      if (kind !== void 0) {
+        if (kind.endsWith(".")) {
+          where.push("substr(kind, 1, ?)=?");
+          args.push(kind.length, kind);
+        } else {
+          where.push("kind=?");
+          args.push(kind);
+        }
+      }
+      args.push(Math.min(Math.max(1, limit), 500));
+      return db.prepare(`SELECT id, at, kind, agent_id, conversation_id, detail FROM audit WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT ?`).all(...args).map((r) => ({ id: Number(r.id), at: r.at, kind: r.kind, detail: r.detail, ...r.agent_id ? { agentId: r.agent_id } : {}, ...r.conversation_id ? { conversationId: r.conversation_id } : {} }));
+    },
+    close: () => db.close()
+  };
+}
+
+// packages/server/src/main.ts
+import { accessSync, constants as fsConstants, existsSync as existsSync16, mkdirSync as mkdirSync40, readFileSync as readFileSync13 } from "node:fs";
+import { dirname as dirname8, join as join45, resolve as resolve4 } from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/server/src/domain/memory-block.ts
 var PROMISES_MAX = 20;
@@ -2981,7 +3595,7 @@ var FakeRuntime = class {
 };
 
 // packages/server/src/adapters/file-credentials.ts
-import { existsSync, mkdirSync as mkdirSync2, readFileSync, readdirSync, renameSync, rmSync, lstatSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync as mkdirSync3, readFileSync as readFileSync2, readdirSync, rmSync, lstatSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { join as join2 } from "node:path";
 function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
   if (!isValidId(workspaceId2)) throw new Error("invalid workspace id");
@@ -2993,7 +3607,7 @@ function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
   };
   const dirFor = (kind) => {
     const d = pathOf(kind);
-    mkdirSync2(d, { recursive: true, mode: 448 });
+    mkdirSync3(d, { recursive: true, mode: 448 });
     for (const p of [join2(dataDir2, "credentials"), root, d]) makePrivate(p, platform2, { dir: true });
     return d;
   };
@@ -3005,9 +3619,9 @@ function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
     put(kind, name2, secret) {
       const f = fileIn(dirFor(kind), name2);
       const tmp = `${f}.tmp`;
-      writeFileSync(tmp, secret, { mode: 384 });
+      writeFileSync2(tmp, secret, { mode: 384 });
       makePrivate(tmp, platform2);
-      renameSync(tmp, f);
+      renameWithRetry(tmp, f);
     },
     get(kind, name2) {
       const f = fileIn(pathOf(kind), name2);
@@ -3019,7 +3633,7 @@ function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
       }
       if (!st.isFile()) throw new Error("credential is not a regular file");
       if (!isPrivate(f, platform2, st)) throw new Error("credential file permissions too open");
-      return readFileSync(f, "utf8");
+      return readFileSync2(f, "utf8");
     },
     remove(kind, name2) {
       const f = fileIn(pathOf(kind), name2);
@@ -3039,12 +3653,12 @@ function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
 import { realpathSync } from "node:fs";
 import { execFile, spawn as nodeSpawn } from "node:child_process";
 import { createHash as createHash3, createHmac, randomBytes as randomBytes3 } from "node:crypto";
-import { chmodSync as chmodSync2, existsSync as existsSync3, statSync as statSync3, mkdirSync as mkdirSync4, mkdtempSync, readFileSync as readFileSync2, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync3, statSync as statSync3, mkdirSync as mkdirSync5, mkdtempSync, readFileSync as readFileSync3, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join4 } from "node:path";
 
 // packages/server/src/adapters/agent-disks.ts
-import { closeSync, existsSync as existsSync2, ftruncateSync, mkdirSync as mkdirSync3, openSync, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { closeSync, existsSync as existsSync2, ftruncateSync, mkdirSync as mkdirSync4, openSync, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join3 } from "node:path";
 var DISK_MAX_GB = 2e3;
 var DIR = /^\/[^:,\0\r\n]*$/;
@@ -3133,13 +3747,13 @@ function createDisks(opts) {
       if (!USER.test(s.user) || s.user.split(":").some((n) => Number(n) === 0)) throw new Error("invalid user");
       if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB) throw new Error("invalid disk size");
       const img = await imageId(s.image);
-      mkdirSync3(s.dir, { recursive: true, mode: 448 });
+      mkdirSync4(s.dir, { recursive: true, mode: 448 });
       const name2 = fileName(s.agentId, s.kind), path = join3(s.dir, name2), bytes = s.gb * 1024 ** 3;
       const fresh = !existsSync2(path);
       const pendingDir = `${s.dir}-pending`, pending = join3(pendingDir, name2);
       if (fresh && s.migrateFrom && existsSync2(s.migrateFrom)) {
-        mkdirSync3(pendingDir, { recursive: true, mode: 448 });
-        writeFileSync2(pending, "", { mode: 384 });
+        mkdirSync4(pendingDir, { recursive: true, mode: 448 });
+        writeFileSync3(pending, "", { mode: 384 });
       }
       if (fresh) {
         const fd = openSync(path, "wx", 384);
@@ -3289,16 +3903,16 @@ function agentSecurityFlags(sudo) {
 var DISK_LABEL = "com.automapal.orcie.disk";
 var ENV_LABEL = "com.automapal.orcie.env-hmac";
 function loadEnvLabelKey(dataDir2) {
-  mkdirSync4(dataDir2, { recursive: true, mode: 448 });
+  mkdirSync5(dataDir2, { recursive: true, mode: 448 });
   const file = join4(dataDir2, "env-label.key");
   try {
-    const k2 = readFileSync2(file);
+    const k2 = readFileSync3(file);
     if (k2.length === 32) return k2;
   } catch {
   }
   const k = randomBytes3(32);
-  writeFileSync3(file, k, { mode: 384 });
-  chmodSync2(file, 384);
+  writeFileSync4(file, k, { mode: 384 });
+  chmodSync3(file, 384);
   return k;
 }
 function envLabel(key2, imageId, env2) {
@@ -3817,9 +4431,9 @@ function createDockerRuntime(opts) {
         const dir = mkdtempSync(join4(tmpdir(), "orcie-env-"));
         const envFile = join4(dir, "env");
         try {
-          writeFileSync3(envFile, Object.entries({ ...spec.env, ORCIE_RUN_ID: runId }).map(([k, v]) => `${k}=${v}
+          writeFileSync4(envFile, Object.entries({ ...spec.env, ORCIE_RUN_ID: runId }).map(([k, v]) => `${k}=${v}
 `).join(""), { mode: 384 });
-          chmodSync2(envFile, 384);
+          chmodSync3(envFile, 384);
           await must([
             // --init (D39 rule 3): the agent service is the main process under Docker's init; if it dies the container ends, and the
             // service's end-of-turn sweep only runs under that init.
@@ -4063,7 +4677,7 @@ var GUEST_TURNS_FOLLOW_RELAXED = true;
 
 // packages/server/src/domain/agent-containers.ts
 import { randomBytes as randomBytes4 } from "node:crypto";
-import { mkdirSync as mkdirSync5 } from "node:fs";
+import { mkdirSync as mkdirSync6 } from "node:fs";
 import { join as join5 } from "node:path";
 var IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
 var DiskBusy = class extends Error {
@@ -4174,7 +4788,7 @@ function createAgentContainers(opts) {
       if (!opts.runtime.startBrowser) throw new Error("this runtime has no browser");
       await requireBuild(opts.browser.image);
       const storageDir = join5(opts.dataDir, "browser", agentId);
-      mkdirSync5(storageDir, { recursive: true, mode: 448 });
+      mkdirSync6(storageDir, { recursive: true, mode: 448 });
       await opts.runtime.startBrowser({ agentId, image: opts.browser.image, seccompProfile: opts.browser.seccompProfile, storageDir, cpus: limitsFor(agentId)?.cpus ?? opts.cpus ?? 1, ...opts.user ? { user: opts.user } : {}, ...diskOf(opts.disks?.browserGb ?? 0) });
     },
     async removeBrowser(agentId) {
@@ -4262,9 +4876,9 @@ function createAgentContainers(opts) {
         opts.credentials.put("agent", agentId, t);
       }
       const storageDir = join5(opts.dataDir, "agents", agentId);
-      mkdirSync5(storageDir, { recursive: true, mode: 448 });
+      mkdirSync6(storageDir, { recursive: true, mode: 448 });
       const browserDir = join5(opts.dataDir, "browser", agentId);
-      let browser = opts.browser && providerBrowser(providerId) && browserFor(agentId) ? (mkdirSync5(browserDir, { recursive: true, mode: 448 }), { ...opts.browser, storageDir: browserDir, ...diskOf(opts.disks?.browserGb ?? 0) }) : void 0;
+      let browser = opts.browser && providerBrowser(providerId) && browserFor(agentId) ? (mkdirSync6(browserDir, { recursive: true, mode: 448 }), { ...opts.browser, storageDir: browserDir, ...diskOf(opts.disks?.browserGb ?? 0) }) : void 0;
       if (browser) {
         try {
           await requireBuild(browser.image);
@@ -4946,8 +5560,8 @@ import { execFile as execFile3 } from "node:child_process";
 import { createServer as createServer3 } from "node:http";
 
 // packages/server/src/adapters/peer-relay-open.ts
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
+import { request as httpRequest2 } from "node:http";
+import { request as httpsRequest2 } from "node:https";
 function openPeerRelay(relay, name2, auth, nameDomain = NAME_DOMAIN) {
   let base;
   try {
@@ -4976,7 +5590,7 @@ function openPeerRelay(relay, name2, auth, nameDomain = NAME_DOMAIN) {
       setHost: false,
       ...tlsOuter ? { servername: host, ...relay.ca ? { ca: relay.ca } : {} } : {}
     };
-    const req = tlsOuter ? httpsRequest(o) : httpRequest(o);
+    const req = tlsOuter ? httpsRequest2(o) : httpRequest2(o);
     const timer = setTimeout(() => {
       req.destroy();
       finish(void 0);
@@ -5009,602 +5623,6 @@ function keepAlive(server2) {
 // packages/server/src/adapters/http/static-files.ts
 import { existsSync as existsSync4, realpathSync as realpathSync2, statSync as statSync4 } from "node:fs";
 import { sep } from "node:path";
-
-// packages/relay/src/frames.ts
-var FRAME = {
-  CHALLENGE: 1,
-  // relay -> instance, stream 0: {challenge} (32 random bytes, base64url)
-  HELLO: 2,
-  // instance -> relay, stream 0: {instance_id, name, signature}
-  READY: 3,
-  // relay -> instance, stream 0: {name}
-  NOTICE: 4,
-  // relay -> instance, stream 0: {kind, ...} (traffic warning, cap reached, replaced)
-  PING: 5,
-  PONG: 6,
-  REQUEST: 10,
-  // relay -> instance: {method, path, headers}
-  RESPONSE: 11,
-  // instance -> relay: {status, headers}
-  UPGRADE: 12,
-  // relay -> instance: {method, path, headers}; then DATA both ways, raw bytes (the instance's 101 included)
-  DATA: 13,
-  // either way: body bytes
-  END: 14,
-  // either way: no more DATA from this side
-  RESET: 15,
-  // either way: the stream is gone (abort)
-  SESSION: 16,
-  // instance -> relay, before RESPONSE: this request is a signed-in session's, so its body may go past the
-  // relay's pre-answer limit (the instance's own listener said so, with a 100 Continue only it can send)
-  OPEN_TLS: 17
-  // relay -> instance (D97a): {ip}; a raw TLS stream the relay never decrypts, then DATA both ways, then END or RESET
-};
-var HEADER_BYTES = 9;
-var MAX_FRAME = 256 * 1024;
-var DATA_CHUNK = 64 * 1024;
-function encode(type, stream, payload = Buffer.alloc(0)) {
-  const body = Buffer.isBuffer(payload) ? payload : Buffer.from(typeof payload === "string" ? payload : JSON.stringify(payload));
-  if (body.length > MAX_FRAME) throw new Error("frame too large");
-  const h = Buffer.alloc(HEADER_BYTES);
-  h.writeUInt8(type, 0);
-  h.writeUInt32BE(stream >>> 0, 1);
-  h.writeUInt32BE(body.length, 5);
-  return Buffer.concat([h, body]);
-}
-var Decoder = class {
-  buf = Buffer.alloc(0);
-  push(chunk) {
-    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
-    const out = [];
-    while (this.buf.length >= HEADER_BYTES) {
-      const len3 = this.buf.readUInt32BE(5);
-      if (len3 > MAX_FRAME) throw new Error("frame too large");
-      if (this.buf.length < HEADER_BYTES + len3) break;
-      out.push({ type: this.buf.readUInt8(0), stream: this.buf.readUInt32BE(1), payload: this.buf.subarray(HEADER_BYTES, HEADER_BYTES + len3) });
-      this.buf = this.buf.subarray(HEADER_BYTES + len3);
-    }
-    return out;
-  }
-};
-function json(p) {
-  try {
-    const v = JSON.parse(p.toString("utf8"));
-    return typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
-  } catch {
-    return void 0;
-  }
-}
-
-// packages/relay/src/proof.ts
-import { createPublicKey, sign, verify } from "node:crypto";
-var LABEL_TUNNEL = "orcie-c1-tunnel\n";
-var tunnelMessage = (challenge) => Buffer.from(LABEL_TUNNEL + challenge);
-function signWith(key2, msg) {
-  return sign(null, msg, key2).toString("base64url");
-}
-
-// packages/relay/src/cap.ts
-var DEFAULT_UNAUTH_PAGE_PER_MINUTE = 120;
-var MB = 1024 * 1024;
-var DEFAULT_CAP = { globalBytes: 900 * MB, perNameBytes: 300 * MB, unauthNameBytes: 50 * MB, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
-var hashedAsset = (path) => /^\/assets\/[A-Za-z0-9._-]+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?|svg|png|webp|ico)$/.test(path.split("?")[0] ?? "");
-
-// packages/relay/src/sni.ts
-var HELLO_MAX = 16 * 1024;
-var ALERT_UNRECOGNIZED_NAME = Buffer.from([21, 3, 3, 0, 2, 2, 112]);
-
-// packages/relay/src/relay.ts
-var CLOUD_BODY_MAX = 256 * 1024;
-var PRE_SESSION_BODY = 256 * 1024;
-var PRE_SESSION_UPGRADE = 16 * 1024;
-
-// packages/relay/src/client.ts
-import { createServer as httpServer, request as httpRequest2 } from "node:http";
-import { request as httpsRequest2 } from "node:https";
-import { connect, isIP } from "node:net";
-import { createSecureContext, TLSSocket } from "node:tls";
-import { Duplex as DuplexStream } from "node:stream";
-import { X509Certificate } from "node:crypto";
-
-// packages/relay/src/instance-limits.ts
-import { chmodSync as chmodSync3, mkdirSync as mkdirSync6, readFileSync as readFileSync3, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { dirname } from "node:path";
-var PRE_SESSION_BODY2 = 256 * 1024;
-var PRE_SESSION_UPGRADE2 = 16 * 1024;
-var PRE_SESSION_WAIT_MS = 1e4;
-var InstanceLimits = class {
-  responseBytes;
-  hits = /* @__PURE__ */ new Map();
-  month = "";
-  used = 0;
-  now;
-  file;
-  saveMs;
-  lastSave = 0;
-  dirty = false;
-  apiMax;
-  pageMax;
-  monthMax;
-  constructor(o = {}) {
-    this.now = o.now ?? (() => /* @__PURE__ */ new Date());
-    this.apiMax = o.apiPerMinute ?? DEFAULT_CAP.unauthPerMinute;
-    this.pageMax = o.pagePerMinute ?? DEFAULT_UNAUTH_PAGE_PER_MINUTE;
-    this.responseBytes = o.responseBytes ?? DEFAULT_CAP.unauthResponseBytes;
-    this.monthMax = o.monthlyBytes ?? DEFAULT_CAP.unauthNameBytes;
-    this.file = o.file;
-    this.saveMs = o.saveMs ?? 5e3;
-    if (this.file) {
-      try {
-        const v = JSON.parse(readFileSync3(this.file, "utf8"));
-        if (typeof v.month === "string" && /^\d{4}-\d{2}$/.test(v.month) && typeof v.used === "number" && Number.isFinite(v.used) && v.used >= 0) {
-          this.month = v.month;
-          this.used = v.used;
-        }
-      } catch {
-      }
-    }
-  }
-  /** Writes the count now (atomically, mode 600). */
-  flush() {
-    if (!this.file || !this.dirty) return;
-    this.dirty = false;
-    this.lastSave = this.now().getTime();
-    try {
-      mkdirSync6(dirname(this.file), { recursive: true, mode: 448 });
-      const tmp = `${this.file}.${process.pid}.tmp`;
-      writeFileSync4(tmp, JSON.stringify({ month: this.month, used: this.used }), { mode: 384 });
-      chmodSync3(tmp, 384);
-      renameSync2(tmp, this.file);
-    } catch {
-      this.dirty = true;
-    }
-  }
-  roll() {
-    const m = this.now().toISOString().slice(0, 7);
-    if (m !== this.month) {
-      this.month = m;
-      this.used = 0;
-    }
-  }
-  /** One request without a session from `ip`. True: allowed (and counted). */
-  allowRequest(ip, kind) {
-    const t = this.now().getTime();
-    const key2 = `${kind} ${ip}`;
-    const list2 = (this.hits.get(key2) ?? []).filter((x) => x > t - 6e4);
-    if (list2.length >= (kind === "page" ? this.pageMax : this.apiMax)) {
-      this.hits.set(key2, list2);
-      return false;
-    }
-    list2.push(t);
-    this.hits.set(key2, list2);
-    if (this.hits.size > 1e4) {
-      for (const [k, v] of this.hits) if (v.every((x) => x <= t - 6e4)) this.hits.delete(k);
-    }
-    return true;
-  }
-  /** Whether traffic without a session may still be answered this month. */
-  open() {
-    this.roll();
-    return this.used < this.monthMax;
-  }
-  add(bytes) {
-    if (bytes <= 0) return;
-    this.roll();
-    this.used += bytes;
-    this.dirty = true;
-    if (this.now().getTime() - this.lastSave >= this.saveMs) this.flush();
-  }
-};
-
-// packages/relay/src/client.ts
-var rawHead = (method, path, headers, host) => {
-  const lines = [`${method} ${path} HTTP/1.1`, `host: ${host}`];
-  for (const [k, v] of Object.entries(headers)) {
-    if (k === "host" || !/^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(k)) continue;
-    for (const x of Array.isArray(v) ? v : [v]) if (typeof x === "string" && !/[\r\n]/.test(x)) lines.push(`${k}: ${x}`);
-  }
-  return `${lines.join("\r\n")}\r
-\r
-`;
-};
-var safePath = (p) => typeof p === "string" && p.startsWith("/") && !/[\s\r\n]/.test(p) && p.length <= 8192 ? p : void 0;
-var METHOD = /^[A-Z]{3,10}$/;
-var clientIp = (v) => {
-  if (typeof v !== "string" || isIP(v) === 0) return void 0;
-  return v.startsWith("::ffff:") && isIP(v.slice(7)) === 4 ? v.slice(7) : v;
-};
-function openTunnel(o) {
-  const url = new URL(o.relay);
-  const secure = url.protocol === "https:";
-  const streams = /* @__PURE__ */ new Map();
-  let tunnel;
-  let state = { kind: "connecting" };
-  let settle = () => {
-  };
-  const activeCert = () => {
-    const c = o.passthrough?.();
-    if (!c) return void 0;
-    try {
-      if (new Date(new X509Certificate(c.cert).validTo).getTime() <= (o.now ?? Date.now)()) return void 0;
-    } catch {
-      return void 0;
-    }
-    return c;
-  };
-  let saidPassthrough = false;
-  const done = new Promise((r) => {
-    settle = r;
-  });
-  const set = (s) => {
-    state = s;
-    o.onState?.(s);
-  };
-  const send = (type, stream, payload) => {
-    if (tunnel && !tunnel.destroyed) tunnel.write(encode(type, stream, payload));
-  };
-  const data = (stream, b) => {
-    for (let i = 0; i < b.length; i += DATA_CHUNK) send(FRAME.DATA, stream, b.subarray(i, i + DATA_CHUNK));
-  };
-  const finish = (why) => {
-    if (state.kind !== "refused") set({ kind: "closed", why });
-    for (const [, s] of streams) {
-      s.req?.destroy();
-      s.sock?.destroy();
-      s.ts?.destroy();
-      s.wire?.destroy();
-    }
-    local.close();
-    streams.clear();
-    clearInterval(ping);
-    clearInterval(watch);
-    settle(state);
-  };
-  const onRequest = (id2, f) => {
-    const h = json(f.payload);
-    const path = safePath(h?.["path"]);
-    const method = String(h?.["method"] ?? "");
-    if (!path || !METHOD.test(method)) return send(FRAME.RESET, id2);
-    const headers = { ...h?.["headers"] ?? {}, host: o.publicHost };
-    delete headers["orcie-client-ip"];
-    delete headers["expect"];
-    const ip = clientIp(h?.["ip"]);
-    if (ip) headers["orcie-client-ip"] = ip;
-    const req2 = httpRequest2({ host: o.target.host, port: o.target.port, method, path, headers, setHost: false }, (res) => {
-      const s = streams.get(id2);
-      if (!s) {
-        res.destroy();
-        return;
-      }
-      s.res = res;
-      send(FRAME.RESPONSE, id2, { status: res.statusCode, headers: res.headers });
-      res.on("data", (c) => data(id2, c));
-      res.on("end", () => {
-        if (streams.delete(id2)) send(FRAME.END, id2);
-      });
-      res.on("error", () => {
-        if (streams.delete(id2)) send(FRAME.RESET, id2);
-      });
-    });
-    req2.on("continue", () => {
-      if (streams.has(id2)) send(FRAME.SESSION, id2);
-    });
-    req2.on("error", () => {
-      if (streams.delete(id2)) send(FRAME.RESET, id2);
-    });
-    streams.set(id2, { req: req2 });
-    req2.flushHeaders();
-  };
-  const onUpgrade = (id2, f) => {
-    const h = json(f.payload);
-    const path = safePath(h?.["path"]);
-    const method = String(h?.["method"] ?? "");
-    if (!path || !METHOD.test(method)) return send(FRAME.RESET, id2);
-    const sock = connect(o.target.port, o.target.host);
-    streams.set(id2, { sock });
-    const up = { ...h?.["headers"] ?? {} };
-    delete up["orcie-client-ip"];
-    const ip = clientIp(h?.["ip"]);
-    if (ip) up["orcie-client-ip"] = ip;
-    sock.write(rawHead(method, path, up, o.publicHost));
-    sock.on("data", (c) => data(id2, c));
-    sock.on("end", () => {
-      if (streams.delete(id2)) send(FRAME.END, id2);
-    });
-    sock.on("error", () => {
-      if (streams.delete(id2)) send(FRAME.RESET, id2);
-    });
-    sock.on("close", () => {
-      if (streams.delete(id2)) send(FRAME.RESET, id2);
-    });
-  };
-  const visitorIps = /* @__PURE__ */ new WeakMap();
-  const rightName = (req2) => {
-    const sni = req2.socket.servername;
-    return typeof sni === "string" && sni.toLowerCase() === o.publicHost.toLowerCase() && String(req2.headers.host ?? "").toLowerCase() === o.publicHost.toLowerCase();
-  };
-  const served = (req2, res) => {
-    if (!rightName(req2)) {
-      res.writeHead(421, { connection: "close" }).end("misdirected request");
-      return;
-    }
-    const headers = {};
-    for (const [k, v] of Object.entries(req2.headers)) if (v !== void 0 && k !== "orcie-client-ip" && k !== "expect" && k !== "connection") headers[k] = v;
-    headers["host"] = o.publicHost;
-    const ip = visitorIps.get(req2.socket);
-    if (ip) headers["orcie-client-ip"] = ip;
-    const bodyLimited = o.limits !== void 0 && (req2.headers["transfer-encoding"] !== void 0 || req2.headers["content-length"] !== void 0 && req2.headers["content-length"] !== "0");
-    if (bodyLimited) headers["expect"] = "100-continue";
-    const isPage = (req2.method === "GET" || req2.method === "HEAD") && !/^\/api([/?]|$)/.test(req2.url ?? "/");
-    const up = httpRequest2({ host: o.target.host, port: o.target.port, method: req2.method, path: req2.url, headers, setHost: false }, (r) => {
-      const out = { ...r.headers };
-      const session = out["orcie-auth"] === "session";
-      delete out["orcie-auth"];
-      const lim = o.limits;
-      let cap = Infinity;
-      if (lim && !session) {
-        if (!lim.allowRequest(ip ?? "", isPage ? "page" : "api")) {
-          r.destroy();
-          up.destroy();
-          res.writeHead(429, { "content-type": "text/plain", "retry-after": "60", connection: "close" }).end("rate limited");
-          return;
-        }
-        if (!lim.open()) {
-          r.destroy();
-          up.destroy();
-          res.writeHead(503, { "content-type": "text/plain", connection: "close" }).end("over this month's budget for visitors without a session");
-          return;
-        }
-        cap = hashedAsset(req2.url ?? "/") ? Infinity : lim.responseBytes;
-        const cl = Number(out["content-length"]);
-        if (Number.isFinite(cl) && cl > cap) {
-          r.destroy();
-          up.destroy();
-          res.destroy();
-          return;
-        }
-      }
-      res.writeHead(r.statusCode ?? 502, out);
-      let sent = 0;
-      r.on("data", (c) => {
-        sent += c.length;
-        if (!session) lim?.add(c.length);
-        if (sent > cap) {
-          r.destroy();
-          res.destroy();
-          return;
-        }
-        res.write(c);
-      });
-      r.on("end", () => res.end());
-      r.on("error", () => res.destroy());
-    });
-    up.on("error", () => {
-      if (!res.headersSent) res.writeHead(502).end();
-      else res.destroy();
-    });
-    res.on("close", () => {
-      if (!res.writableFinished) up.destroy();
-    });
-    if (!bodyLimited) req2.pipe(up);
-    else {
-      let sent = 0, session = false, ended = false;
-      let pending = [];
-      let timer;
-      const refuse = () => {
-        clearTimeout(timer);
-        up.destroy();
-        req2.unpipe();
-        if (!res.headersSent) res.writeHead(413, { "content-type": "text/plain", connection: "close" }).end("too large without a session");
-        else res.destroy();
-      };
-      const flush = () => {
-        clearTimeout(timer);
-        for (const c of pending) up.write(c);
-        pending = [];
-        if (ended) up.end();
-        else req2.resume();
-      };
-      up.on("continue", () => {
-        session = true;
-        flush();
-      });
-      req2.on("data", (c) => {
-        if (session || sent + c.length <= PRE_SESSION_BODY2) {
-          sent += c.length;
-          up.write(c);
-          return;
-        }
-        pending.push(c);
-        req2.pause();
-        timer ??= setTimeout(refuse, PRE_SESSION_WAIT_MS);
-      });
-      req2.on("end", () => {
-        ended = true;
-        if (pending.length === 0) up.end();
-      });
-      req2.on("error", () => up.destroy());
-      res.on("close", () => clearTimeout(timer));
-    }
-  };
-  const local = httpServer(served);
-  local.on("upgrade", (req2, sock, head) => {
-    if (!rightName(req2)) {
-      sock.end("HTTP/1.1 421 Misdirected Request\r\nconnection: close\r\n\r\n");
-      return;
-    }
-    const ip = visitorIps.get(req2.socket);
-    if (o.limits && !o.limits.allowRequest(ip ?? "", "api")) {
-      sock.end("HTTP/1.1 429 Too Many Requests\r\nretry-after: 60\r\nconnection: close\r\n\r\n");
-      return;
-    }
-    const up = { ...req2.headers };
-    delete up["orcie-client-ip"];
-    if (ip) up["orcie-client-ip"] = ip;
-    const t = connect(o.target.port, o.target.host);
-    t.on("error", () => sock.destroy());
-    sock.on("error", () => t.destroy());
-    t.write(rawHead(req2.method ?? "GET", req2.url ?? "/", up, o.publicHost));
-    if (head.length) t.write(head);
-    if (!o.limits) {
-      sock.pipe(t);
-      t.pipe(sock);
-      return;
-    }
-    let answered = false, pre = 0;
-    t.once("data", () => {
-      answered = true;
-    });
-    sock.on("data", (c) => {
-      if (!answered && (pre += c.length) > PRE_SESSION_UPGRADE2) {
-        t.destroy();
-        sock.destroy();
-        return;
-      }
-      t.write(c);
-    });
-    sock.on("end", () => t.end());
-    t.pipe(sock);
-  });
-  local.on("clientError", (_e, s) => {
-    try {
-      s.destroy();
-    } catch {
-    }
-  });
-  const onOpenTls = (id2, ip) => {
-    o.onOpenTls?.(id2, ip);
-    const c = activeCert();
-    if (!c) return send(FRAME.RESET, id2);
-    const wire = new DuplexStream({
-      read() {
-      },
-      write(chunk, _e, cb) {
-        data(id2, chunk);
-        cb();
-      },
-      final(cb) {
-        send(FRAME.END, id2);
-        cb();
-      },
-      destroy(e, cb) {
-        if (streams.delete(id2)) send(FRAME.RESET, id2);
-        cb(e);
-      }
-    });
-    const ts = new TLSSocket(wire, { isServer: true, secureContext: createSecureContext({ cert: c.cert, key: c.key }) });
-    visitorIps.set(ts, ip);
-    ts.on("error", () => wire.destroy());
-    const hs = setTimeout(() => ts.destroy(), 1e4);
-    hs.unref();
-    ts.once("secure", () => clearTimeout(hs));
-    ts.once("close", () => {
-      clearTimeout(hs);
-      wire.destroy();
-    });
-    streams.set(id2, { wire, ts });
-    local.emit("connection", ts);
-  };
-  const onFrame = (f) => {
-    if (f.stream === 0) {
-      if (f.type === FRAME.CHALLENGE && state.kind === "connecting") {
-        const c = json(f.payload)?.["challenge"];
-        if (typeof c !== "string") return tunnel?.destroy();
-        saidPassthrough = activeCert() !== void 0;
-        return send(FRAME.HELLO, 0, { instance_id: o.instanceId, name: o.name, signature: signWith(o.key, tunnelMessage(c)), ...saidPassthrough ? { passthrough: true } : {} });
-      }
-      if (f.type === FRAME.READY) return set({ kind: "ready" });
-      if (f.type === FRAME.NOTICE) {
-        const n = json(f.payload) ?? {};
-        if (n["kind"] === "refused") set({ kind: "refused", why: String(n["why"] ?? "refused") });
-        o.onNotice?.(n);
-      }
-      return;
-    }
-    if (state.kind !== "ready") return;
-    if (f.type === FRAME.OPEN_TLS) return onOpenTls(f.stream, clientIp(json(f.payload)?.["ip"]));
-    if (f.type === FRAME.REQUEST) return onRequest(f.stream, f);
-    if (f.type === FRAME.UPGRADE) return onUpgrade(f.stream, f);
-    const s = streams.get(f.stream);
-    if (!s) return;
-    if (s.wire) {
-      if (f.type === FRAME.DATA) s.wire.push(f.payload);
-      else if (f.type === FRAME.END) s.wire.push(null);
-      else if (f.type === FRAME.RESET) {
-        streams.delete(f.stream);
-        s.wire.destroy();
-      }
-      return;
-    }
-    if (f.type === FRAME.DATA) {
-      s.req?.write(f.payload);
-      s.sock?.write(f.payload);
-      return;
-    }
-    if (f.type === FRAME.END) {
-      s.req?.end();
-      s.sock?.end();
-      return;
-    }
-    if (f.type === FRAME.RESET) {
-      streams.delete(f.stream);
-      s.req?.destroy();
-      s.res?.destroy();
-      s.sock?.destroy();
-    }
-  };
-  const mk = secure ? httpsRequest2 : httpRequest2;
-  const req = mk({
-    host: url.hostname,
-    port: url.port || (secure ? 443 : 80),
-    path: "/tunnel",
-    method: "GET",
-    headers: { host: o.tunnelHost ?? url.host, connection: "Upgrade", upgrade: "orcie-tunnel" },
-    ...secure ? { servername: o.tunnelHost ?? url.hostname, ...o.ca ? { ca: o.ca } : {} } : {}
-  });
-  req.on("upgrade", (_res, sock, head) => {
-    tunnel = sock;
-    const dec = new Decoder();
-    const push = (c) => {
-      let fs;
-      try {
-        fs = dec.push(c);
-      } catch {
-        sock.destroy();
-        return;
-      }
-      for (const f of fs) onFrame(f);
-    };
-    if (head.length) push(head);
-    sock.on("data", push);
-    sock.on("error", () => {
-    });
-    sock.on("close", () => finish("connection_closed"));
-  });
-  req.on("response", (res) => {
-    res.resume();
-    set({ kind: "refused", why: `http_${res.statusCode}` });
-    finish("refused");
-  });
-  req.on("error", (e) => finish(`unreachable: ${e.code ?? "error"}`));
-  req.end();
-  const ping = setInterval(() => send(FRAME.PING, 0, Buffer.alloc(0)), o.pingMs ?? 25e3);
-  ping.unref();
-  const watch = setInterval(() => {
-    if (saidPassthrough && !activeCert()) {
-      set({ kind: "closed", why: "certificate_gone" });
-      tunnel?.destroy();
-    }
-  }, o.certCheckMs ?? 5e3);
-  watch.unref();
-  set(state);
-  return { done, close: () => {
-    tunnel?.destroy();
-    req.destroy();
-  } };
-}
-
-// packages/server/src/adapters/http/static-files.ts
 var SUFFIX = { br: ".br", gzip: ".gz" };
 function pickEncoding(header) {
   const raw = Array.isArray(header) ? header.join(",") : header ?? "";
@@ -8274,7 +8292,7 @@ function createHirePlans(publish) {
 }
 
 // packages/server/src/adapters/file-disk.ts
-import { createReadStream, createWriteStream, mkdirSync as mkdirSync18, readdirSync as readdirSync2, renameSync as renameSync3, rmSync as rmSync4, statSync as statSync5 } from "node:fs";
+import { createReadStream, createWriteStream, mkdirSync as mkdirSync18, readdirSync as readdirSync2, rmSync as rmSync4, statSync as statSync5 } from "node:fs";
 import { randomBytes as randomBytes16 } from "node:crypto";
 import { join as join17 } from "node:path";
 var HEAD_BYTES = 4096;
@@ -8339,7 +8357,7 @@ function openFileDisk(dataDir2) {
     commit(tmp, id2) {
       const p = pathOf(id2);
       if (!p) throw new Error("not a file id");
-      renameSync3(tmp, p);
+      renameWithRetry(tmp, p);
     },
     discard(tmp) {
       if (TEMP.test(tmp.slice(dir.length + 1))) rmSync4(tmp, { force: true });
@@ -13361,7 +13379,7 @@ function instanceCertSource(dir = defaultTlsDir(), now = () => /* @__PURE__ */ n
 
 // packages/server/src/adapters/instance-tls-order.ts
 import { X509Certificate as X509Certificate3, createHash as createHash16, createPrivateKey as createPrivateKey4, createPublicKey as createPublicKey8 } from "node:crypto";
-import { chmodSync as chmodSync7, existsSync as existsSync10, readFileSync as readFileSync9, renameSync as renameSync4, rmSync as rmSync7, writeFileSync as writeFileSync10 } from "node:fs";
+import { chmodSync as chmodSync7, existsSync as existsSync10, readFileSync as readFileSync9, rmSync as rmSync7, writeFileSync as writeFileSync10 } from "node:fs";
 import { join as join27 } from "node:path";
 
 // packages/server/src/adapters/instance-tls-csr.ts
@@ -13455,7 +13473,7 @@ function createCertOrderer(o) {
           const tmp = `${certPath}.${process.pid}.tmp`;
           writeFileSync10(tmp, p.chainPem, { mode: 384 });
           chmodSync7(tmp, 384);
-          renameSync4(tmp, certPath);
+          renameWithRetry(tmp, certPath);
           failures = 0;
           retryAt = 0;
           return last = { state: "active", ...describe({ x, pem: p.chainPem }) };
@@ -22301,7 +22319,7 @@ function pick(k, v) {
 }
 
 // packages/server/src/adapters/data-dir-lock.ts
-import { closeSync as closeSync2, linkSync, openSync as openSync2, readFileSync as readFileSync11, renameSync as renameSync5, rmSync as rmSync9, statSync as statSync9, writeSync } from "node:fs";
+import { closeSync as closeSync2, linkSync, openSync as openSync2, readFileSync as readFileSync11, renameSync as renameSync2, rmSync as rmSync9, statSync as statSync9, writeSync } from "node:fs";
 import { uptime } from "node:os";
 import { join as join42 } from "node:path";
 var DataDirLockedError = class extends Error {
@@ -22362,7 +22380,7 @@ function acquireDataDirLock(dataDir2, opts = {}) {
     opts.betweenReadAndTakeover?.();
     const mine = `${path}.stale.${pid}.${Math.random().toString(36).slice(2)}`;
     try {
-      renameSync5(path, mine);
+      renameSync2(path, mine);
     } catch {
       continue;
     }
@@ -22466,7 +22484,7 @@ function startUpdateChecks(d) {
 
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile5, spawn as spawn2 } from "node:child_process";
-import { existsSync as existsSync15, mkdirSync as mkdirSync39, readFileSync as readFileSync12, renameSync as renameSync6, writeFileSync as writeFileSync12 } from "node:fs";
+import { existsSync as existsSync15, mkdirSync as mkdirSync39, readFileSync as readFileSync12, writeFileSync as writeFileSync12 } from "node:fs";
 import { dirname as dirname7, join as join44 } from "node:path";
 import { fileURLToPath } from "node:url";
 function readCacheText(dataDir2) {

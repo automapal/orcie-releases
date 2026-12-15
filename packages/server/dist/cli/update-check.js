@@ -2,7 +2,166 @@ import { createRequire as __orcieCreateRequire } from "node:module"; const requi
 
 // packages/server/src/cli/update-npm.ts
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+
+// packages/server/src/adapters/platform.ts
+import { execFileSync } from "node:child_process";
+
+// packages/relay/src/frames.ts
+var MAX_FRAME = 256 * 1024;
+var DATA_CHUNK = 64 * 1024;
+
+// packages/contract/src/agents.ts
+var ORG_LIMITS = { team: 60, responsibilities: 1e3 };
+var PROFILE_LIMITS = { role: 60, description: 200, instructions: 4e3, skills: 300, startingMemory: 4e3 };
+var HIRE_PLAN_LIMITS = {
+  name: 40,
+  role: PROFILE_LIMITS.role,
+  purpose: ORG_LIMITS.responsibilities,
+  team: ORG_LIMITS.team,
+  reportsTo: 40,
+  providerId: 40,
+  model: 80,
+  skills: PROFILE_LIMITS.skills,
+  startingMemory: PROFILE_LIMITS.startingMemory,
+  notes: 1e3
+};
+
+// packages/contract/src/reminders.ts
+var REMINDER_LIMITS = {
+  note: 500,
+  /** Pending reminders per agent; a new one beyond this is refused. */
+  pendingPerAgent: 50,
+  /** How far ahead a reminder may be set: 1 minute to 14 days. */
+  minAheadMs: 6e4,
+  maxAheadMs: 14 * 24 * 36e5
+};
+var ACTIVITY_DETAIL_MAX_BYTES = 16 * 1024;
+
+// packages/contract/src/requests.ts
+var REQUEST_LIMITS = {
+  titleMax: 120,
+  bodyMax: 4e3,
+  optionsMin: 2,
+  optionsMax: 6,
+  optionMax: 40,
+  actionMax: 500,
+  answerTextMax: 2e3,
+  openPerAgent: 10,
+  asksPerHour: 20,
+  snoozeMinMinutes: 5,
+  snoozeMaxMinutes: 7 * 24 * 60,
+  approvalHours: 24,
+  historyMax: 200
+};
+
+// packages/contract/src/files.ts
+var FILE_LIMITS = {
+  maxBytes: 25 * 1024 * 1024,
+  nameMax: 120,
+  attachmentsPerMessage: 10,
+  /** share_file bytes per agent per UTC day; over it: 429 file_quota. Every quota refusal is audited as file.refused, with
+   *  the limit's name (agentBytesPerDay, agentTotalBytes or instanceBytes) in the detail. */
+  agentBytesPerDay: 200 * 1024 * 1024,
+  /** All files agents shared, together; over it: 507 agent_disk_quota, so the owner always keeps room for uploads. */
+  agentTotalBytes: 4 * 1024 * 1024 * 1024,
+  /** All stored files of the instance, owner uploads included; over it: 507 disk_quota. */
+  instanceBytes: 5 * 1024 * 1024 * 1024
+};
+
+// packages/contract/src/peers.ts
+var PEER_LIMITS = {
+  codeTtlMs: 10 * 6e4,
+  /** A frame's timestamp may differ from this server's clock (the test clock, in tests) by at most this much. */
+  clockSkewMs: 5 * 6e4,
+  labelMax: 60,
+  nameMax: 60,
+  frameMaxBytes: 1024 * 1024,
+  pendingCodesMax: 5,
+  peersMax: 50,
+  /** POST /api/peers/accept attempts per minute, per instance. */
+  acceptsPerMinute: 10,
+  /** A dial must finish the TLS handshake within this; a connection must send its first frame within this. */
+  handshakeMs: 5e3,
+  /** Open connections on the peer listener. */
+  maxConnections: 32,
+  /** How long an ended code's state can still be read. */
+  codeStateKeepMs: 60 * 6e4
+};
+var PEER_RELAY_SKEW_MS = 5 * 6e4;
+
+// packages/contract/src/room-frames.ts
+var ROOM_LIMITS = {
+  /** A room frame, as serialized JSON, in bytes. */
+  frameMaxBytes: 32 * 1024,
+  /** Message text, in characters (well inside the frame limit even when every character is multi-byte). */
+  textMax: 8e3,
+  idMax: 100,
+  nameMax: 100,
+  /** Display names and org labels. */
+  labelMax: 60,
+  orgsMax: 20,
+  remoteAgentsPerRoom: 10,
+  /** Agent adds and removes per peer per hour. */
+  agentChangesPerHour: 30,
+  /** Agents added or removed in one `room.agents` frame. */
+  agentsPerFrame: 10,
+  roomsPerPeer: 50,
+  /** `room.reply` frames per peer per minute; the 21st is refused. */
+  repliesPerMinute: 20,
+  /** D105: `room.post` frames (the guest owner's own posts) per peer per minute, a cap of their own; the 21st is refused. */
+  postsPerMinute: 20,
+  /** What the host keeps for a peer that has not acked, and for how long. */
+  resendMaxBytes: 5 * 1024 * 1024,
+  resendMaxMs: 24 * 60 * 6e4,
+  /** An invite that is not answered. */
+  inviteTtlMs: 7 * 24 * 60 * 6e4
+};
+var NAME_BAD = new RegExp("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\u115f\\u1160\\u3164\\uffa0]|^\\p{M}", "u");
+
+// packages/relay/src/rename.ts
+import { renameSync } from "node:fs";
+var RETRY = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
+var pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function renameWithRetry(from, to, o = {}) {
+  const os = o.os ?? process.platform, rename = o.rename ?? renameSync, sleep = o.sleep ?? pause;
+  for (let i = 1; ; i++) {
+    try {
+      rename(from, to);
+      return;
+    } catch (e) {
+      const code = e.code;
+      if (os !== "win32" || !code || !RETRY.has(code) || i >= 5) throw e;
+      sleep(25 * i);
+    }
+  }
+}
+
+// packages/relay/src/cap.ts
+var MB = 1024 * 1024;
+var DEFAULT_CAP = { globalBytes: 900 * MB, perNameBytes: 300 * MB, unauthNameBytes: 50 * MB, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
+
+// packages/relay/src/sni.ts
+var HELLO_MAX = 16 * 1024;
+var ALERT_UNRECOGNIZED_NAME = Buffer.from([21, 3, 3, 0, 2, 2, 112]);
+
+// packages/relay/src/relay.ts
+var CLOUD_BODY_MAX = 256 * 1024;
+var PRE_SESSION_BODY = 256 * 1024;
+var PRE_SESSION_UPGRADE = 16 * 1024;
+
+// packages/relay/src/instance-limits.ts
+var PRE_SESSION_BODY2 = 256 * 1024;
+var PRE_SESSION_UPGRADE2 = 16 * 1024;
+
+// packages/server/src/adapters/platform.ts
+var hostPlatform = {
+  os: process.platform,
+  run: (cmd, args, env) => execFileSync(cmd, [...args], { encoding: "utf8", windowsHide: true, timeout: 15e3, maxBuffer: 1 << 20, ...env ? { env: { ...process.env, ...env } } : {} }),
+  env: process.env
+};
+
+// packages/server/src/cli/update-npm.ts
 import { dirname as dirname2, join as join2 } from "node:path";
 
 // packages/server/src/cli/update.ts
@@ -55,7 +214,7 @@ function writeCache(dataDir2, c) {
     mkdirSync(dataDir2, { recursive: true });
     const tmp = `${cacheFile(dataDir2)}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(c), { mode: 384 });
-    renameSync(tmp, cacheFile(dataDir2));
+    renameWithRetry(tmp, cacheFile(dataDir2));
   } catch {
   }
 }
