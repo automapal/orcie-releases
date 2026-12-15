@@ -1547,6 +1547,14 @@ function findOnPath(name2, l, extra = []) {
   }
   return void 0;
 }
+function dockerMountKey(p, os = hostPlatform.os) {
+  if (os !== "win32") return p.replace(/\/+$/, "") || "/";
+  let s = p.replace(/\\/g, "/");
+  const m = /^(?:\/run\/desktop\/mnt\/host|\/mnt\/host|\/host_mnt)?\/([A-Za-z])(\/.*)?$/.exec(s);
+  if (m) s = `${m[1]}:${m[2] ?? "/"}`;
+  s = s.replace(/^([A-Za-z]):(?!\/)/, "$1:/");
+  return s.toLowerCase().replace(/\/+$/, "").replace(/^([a-z]:)$/, "$1/");
+}
 
 // packages/server/src/adapters/sqlite-audit.ts
 import { createRequire } from "node:module";
@@ -4350,7 +4358,7 @@ function createDockerRuntime(opts) {
       const removed = [];
       const left = [];
       if (!isValidId(oldNamespace) || oldNamespace === opts.workspaceId) return { removed, left };
-      const slash = (p) => p.replace(/\/+$/, "") + "/";
+      const slash = (p) => dockerMountKey(p, platform2.os).replace(/\/?$/, "/");
       const roots = [.../* @__PURE__ */ new Set([slash(dataDir2), (() => {
         try {
           return slash(realpathSync(dataDir2));

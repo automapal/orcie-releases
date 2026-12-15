@@ -1645,6 +1645,32 @@ var lookupCaseless = (src, k) => {
 function launcherSpawn(launcher, args, os = hostPlatform.os, execPath = process.execPath) {
   return os === "win32" ? { cmd: execPath, args: ["--no-warnings", launcher, ...args] } : { cmd: launcher, args: [...args] };
 }
+function openUrlCommand(url3, os = hostPlatform.os, env = hostPlatform.env) {
+  let href;
+  try {
+    const u = new URL(url3);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return void 0;
+    href = u.href;
+  } catch {
+    return void 0;
+  }
+  if (/[\s"\u0000-\u001f\u007f]/.test(href)) return void 0;
+  if (os === "darwin") return { cmd: "open", args: [href] };
+  if (os === "win32") {
+    const root2 = env["SystemRoot"] ?? env["SYSTEMROOT"];
+    if (!root2 || !/^[A-Za-z]:\\/.test(root2)) return void 0;
+    return { cmd: win32.join(root2, "System32", "rundll32.exe"), args: ["url.dll,FileProtocolHandler", href] };
+  }
+  return { cmd: "xdg-open", args: [href] };
+}
+function dockerMountKey(p, os = hostPlatform.os) {
+  if (os !== "win32") return p.replace(/\/+$/, "") || "/";
+  let s = p.replace(/\\/g, "/");
+  const m = /^(?:\/run\/desktop\/mnt\/host|\/mnt\/host|\/host_mnt)?\/([A-Za-z])(\/.*)?$/.exec(s);
+  if (m) s = `${m[1]}:${m[2] ?? "/"}`;
+  s = s.replace(/^([A-Za-z]):(?!\/)/, "$1:/");
+  return s.toLowerCase().replace(/\/+$/, "").replace(/^([a-z]:)$/, "$1/");
+}
 
 // packages/server/src/adapters/docker-runtime.ts
 var LOG_LIMIT = ["--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"];
@@ -2106,7 +2132,7 @@ function createDockerRuntime(opts) {
       const removed = [];
       const left = [];
       if (!isValidId(oldNamespace) || oldNamespace === opts.workspaceId) return { removed, left };
-      const slash = (p) => p.replace(/\/+$/, "") + "/";
+      const slash = (p) => dockerMountKey(p, platform2.os).replace(/\/?$/, "/");
       const roots = [.../* @__PURE__ */ new Set([slash(dataDir2), (() => {
         try {
           return slash(realpathSync(dataDir2));
@@ -2822,8 +2848,9 @@ var imagesFor = (buildId) => {
   return { agent: `orcie-agent:${t}`, browser: `orcie-browser:${t}`, codex: `orcie-agent-codex:${t}`, gemini: `orcie-agent-gemini:${t}` };
 };
 var agentImageOf = (s, img) => s.image.startsWith("orcie-agent:") ? img.agent : s.image;
-function namespaceFor(dataDir2) {
-  return createHash5("sha256").update(canonicalPath(dataDir2)).digest("hex").slice(0, 12);
+function namespaceFor(dataDir2, os = process.platform) {
+  const p = canonicalPath(dataDir2);
+  return createHash5("sha256").update(os === "win32" ? p.toLowerCase() : p).digest("hex").slice(0, 12);
 }
 function canonicalPath(p) {
   const rest2 = [];
@@ -5988,7 +6015,13 @@ var deps = {
       const l = await startChatGPTLogin({ credentials });
       console.log(`Sign in with your ChatGPT account in a browser on this computer (the link works for 10 minutes):
 ${l.url}`);
-      if (process.platform === "darwin") spawn3("open", [l.url], { stdio: "ignore", detached: true }).on("error", () => void 0).unref();
+      const o = openUrlCommand(l.url);
+      if (o) {
+        try {
+          spawn3(o.cmd, o.args, { stdio: "ignore", detached: true, windowsHide: true }).on("error", () => void 0).unref();
+        } catch {
+        }
+      }
       console.log("Waiting for the sign-in to finish (Ctrl-C to stop)...");
       await l.done;
       return;
