@@ -46,9 +46,9 @@ function openSqliteAudit(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/main.ts
-import { accessSync, constants as fsConstants, existsSync as existsSync15, mkdirSync as mkdirSync39 } from "node:fs";
-import { dirname as dirname6, join as join43, resolve as resolve4 } from "node:path";
-import { fileURLToPath } from "node:url";
+import { accessSync, constants as fsConstants, existsSync as existsSync16, mkdirSync as mkdirSync40, readFileSync as readFileSync13 } from "node:fs";
+import { dirname as dirname8, join as join45, resolve as resolve4 } from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/contract/src/ids.ts
 var ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -135,6 +135,8 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/cloud/register", access: "owner" },
   /** D94: is this name free at the cloud? The Connect screen asks as the owner types (30 a minute per session). Owner. */
   { method: "GET", pattern: "/api/connect/name", access: "owner" },
+  /** D121: is a newer Orcie out? From the daily registry check; the version and the command that updates. Owner. */
+  { method: "GET", pattern: "/api/update", access: "owner" },
   /** D94: the owner's security notices (Needs you: access.unusual_device); dismissing one. Owner. */
   { method: "GET", pattern: "/api/notices", access: "owner" },
   { method: "POST", pattern: "/api/notices/:id/dismiss", access: "owner" },
@@ -19673,6 +19675,8 @@ data: ${json2}
           const code = fakeIdp.issue({ clientId: googleClient().clientId, redirectUri: flow.redirectUri, challenge: pkceChallenge(flow.verifier), nonce: flow.nonce, sub, email, verified: url.searchParams.get("verified") !== "false", ...url.searchParams.get("name") ? { name: url.searchParams.get("name") } : {} });
           return send(res, 200, { callback: `/api/auth/google/callback?${new URLSearchParams({ code, state })}` });
         }
+        case "GET /api/update":
+          return send(res, 200, opts.updateInfo?.() ?? { checked: false, available: false });
         case "GET /api/cloud": {
           const mine = connectFlow && connectFlow.sessionKey === session.key ? connectFlow : void 0;
           if (mine) await pollConnect();
@@ -22254,17 +22258,90 @@ function acquireDataDirLock(dataDir2, opts = {}) {
   throw new Error(`could not take the lock on ${dataDir2}`);
 }
 
+// packages/server/src/cli/update.ts
+import { basename, dirname as dirname6, join as join43 } from "node:path";
+var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
+var validVersion = (v) => typeof v === "string" && VERSION.test(v);
+function newer(a, b) {
+  const x = a.split(".").map(Number), y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
+}
+function installKind(p) {
+  if (p.exists(p.serverEnv)) return "server";
+  if (!p.exists(join43(p.root, "RELEASE"))) return "clone";
+  try {
+    if (JSON.parse(p.read(join43(p.root, "package.json")) ?? "").name === "orcie") return "npm";
+  } catch {
+  }
+  if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
+  return "release";
+}
+function currentVersion(read, root) {
+  const v = (read(join43(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
+  return validVersion(v) ? v : void 0;
+}
+var CHECK_EVERY_MS = 24 * 36e5;
+var cacheFile = (dataDir2) => join43(dataDir2, "update-check.json");
+function parseCache(text4) {
+  try {
+    const j = JSON.parse(text4 ?? "");
+    if (typeof j.checkedAt === "number" && Number.isFinite(j.checkedAt) && validVersion(j.latest)) return { checkedAt: j.checkedAt, latest: j.latest };
+  } catch {
+  }
+  return void 0;
+}
+var checksUpdates = (kind) => kind === "npm" || kind === "brew";
+function updateInfo(kind, current, cache, disabled) {
+  if (!checksUpdates(kind) || disabled || !current) return { checked: false, ...current ? { current } : {}, available: false };
+  if (!cache) return { checked: false, current, available: false };
+  const available = newer(cache.latest, current);
+  return { checked: true, current, latest: cache.latest, available, ...available ? { command: "orcie update" } : {}, checkedAt: new Date(cache.checkedAt).toISOString() };
+}
+function startUpdateChecks(d) {
+  if (!checksUpdates(d.kind) || d.disabled) return () => {
+  };
+  const tick = () => {
+    const c = d.cache();
+    if (!c || d.now() - c.checkedAt >= CHECK_EVERY_MS || c.checkedAt > d.now()) d.refresh();
+  };
+  tick();
+  return d.every(tick, 36e5);
+}
+
+// packages/server/src/cli/update-npm.ts
+import { execFile as execFile5, spawn as spawn2 } from "node:child_process";
+import { existsSync as existsSync15, mkdirSync as mkdirSync39, readFileSync as readFileSync12, renameSync as renameSync6, writeFileSync as writeFileSync12 } from "node:fs";
+import { dirname as dirname7, join as join44 } from "node:path";
+import { fileURLToPath } from "node:url";
+function readCacheText(dataDir2) {
+  try {
+    return readFileSync12(cacheFile(dataDir2), "utf8");
+  } catch {
+    return void 0;
+  }
+}
+function refreshInBackground(dataDir2, script2 = join44(dirname7(fileURLToPath(import.meta.url)), "update-check.js")) {
+  try {
+    const p = spawn2(process.execPath, ["--no-warnings", script2, dataDir2], { detached: true, stdio: "ignore", windowsHide: true });
+    p.on("error", () => {
+    });
+    p.unref();
+  } catch {
+  }
+}
+
 // packages/server/src/main.ts
 var env = process.env;
-var releaseRoot = resolve4(dirname6(fileURLToPath(import.meta.url)), "../../..");
+var releaseRoot = resolve4(dirname8(fileURLToPath2(import.meta.url)), "../../..");
 var testSwitches = Object.keys(env).filter((k) => k.startsWith("ORCIE_TEST_")).sort();
-if (testSwitches.length > 0 && existsSync15(join43(releaseRoot, "RELEASE"))) {
+if (testSwitches.length > 0 && existsSync16(join45(releaseRoot, "RELEASE"))) {
   console.error(`orcie: not starting: ${testSwitches.join(", ")} ${testSwitches.length === 1 ? "is a test-only setting" : "are test-only settings"}, and this is a release build. Unset ${testSwitches.length === 1 ? "it" : "them"} and start again.`);
   process.exit(1);
 }
 var dataDir = resolve4(env["ORCIE_DATA_DIR"] ?? ".data/local");
 var workspaceId = env["ORCIE_WORKSPACE"] ?? "default";
-mkdirSync39(dataDir, { recursive: true });
+mkdirSync40(dataDir, { recursive: true });
 var dataLock;
 try {
   dataLock = acquireDataDirLock(dataDir);
@@ -22307,7 +22384,7 @@ if (image) {
     dataDir,
     ...codexImage || geminiImage ? { images: { ...codexImage ? { openai: codexImage } : {}, ...geminiImage ? { gemini: geminiImage } : {} } } : {},
     // The browser sidecar (agent-browser B2): its image is built by setup next to the agent's; the seccomp profile ships here.
-    browser: { image: env["ORCIE_BROWSER_IMAGE"] ?? "orcie-browser:1", seccompProfile: fileURLToPath(new URL("../../browser/seccomp/chromium.json", import.meta.url)) },
+    browser: { image: env["ORCIE_BROWSER_IMAGE"] ?? "orcie-browser:1", seccompProfile: fileURLToPath2(new URL("../../browser/seccomp/chromium.json", import.meta.url)) },
     ...uid !== void 0 && gid !== void 0 ? { user: `${uid}:${gid}` } : {},
     // Set by `orcie up`: images labelled with another build are refused (an upgrade without setup).
     ...env["ORCIE_BUILD"] ? { build: env["ORCIE_BUILD"] } : {},
@@ -22370,7 +22447,7 @@ var browserMax = posInt(env["ORCIE_BROWSER_MAX"], 64);
 var onPath = (name2) => {
   for (const d of (env["PATH"] ?? "").split(":")) {
     if (!d.startsWith("/")) continue;
-    const p = join43(d, name2);
+    const p = join45(d, name2);
     try {
       accessSync(p, fsConstants.X_OK);
       return p;
@@ -22382,7 +22459,35 @@ var onPath = (name2) => {
 var hostTmux = env["ORCIE_TMUX"] ?? onPath("tmux");
 var hostClaude = env["ORCIE_CLAUDE_BIN"] ?? onPath("claude");
 var hostAgents = real && process.platform === "darwin" && env["ORCIE_SERVER_MODE"] !== "1" && hostTmux && hostClaude ? { tmux: hostTmux, claude: hostClaude, node: process.execPath } : void 0;
+var updateKind = installKind({ root: releaseRoot, exists: existsSync16, read: (p) => {
+  try {
+    return readFileSync13(p, "utf8");
+  } catch {
+    return void 0;
+  }
+}, serverEnv: env["ORCIE_SERVER_ENV_FILE"] ?? "/etc/orcie/orcie.env" });
+var updateCurrent = currentVersion((p) => {
+  try {
+    return readFileSync13(p, "utf8");
+  } catch {
+    return void 0;
+  }
+}, releaseRoot);
+var updateOff = env["ORCIE_NO_UPDATE_CHECK"] === "1";
+var stopUpdateChecks = startUpdateChecks({
+  kind: updateKind,
+  disabled: updateOff,
+  cache: () => parseCache(readCacheText(dataDir)),
+  now: Date.now,
+  refresh: () => refreshInBackground(dataDir, join45(releaseRoot, "packages/server/dist/cli/update-check.js")),
+  every: (fn, ms) => {
+    const t = setInterval(fn, ms);
+    t.unref();
+    return () => clearInterval(t);
+  }
+});
 var server = await startServer({
+  updateInfo: () => updateInfo(updateKind, updateCurrent, parseCache(readCacheText(dataDir)), updateOff),
   ...hostAgents ? { hostAgents } : {},
   ...env["ORCIE_SERVER_MODE"] === "1" ? { serverMode: true } : {},
   ...browserIdleMin !== void 0 ? { browserIdleMs: browserIdleMin * 6e4 } : {},
@@ -22417,7 +22522,7 @@ var server = await startServer({
   // Optional pre-seed for setups without a screen: the first Google sign-in with this verified email becomes the owner (L2.2).
   ...env["ORCIE_OWNER_EMAIL"] ? { ownerEmail: env["ORCIE_OWNER_EMAIL"] } : {},
   ...env["ORCIE_SERVER_KEY"] ? { serverKey: env["ORCIE_SERVER_KEY"] } : {},
-  repoDir: resolve4(dirname6(fileURLToPath(import.meta.url)), "../../.."),
+  repoDir: resolve4(dirname8(fileURLToPath2(import.meta.url)), "../../.."),
   // External agents' listener (spec 07.5): loopback by default; a private-network address to reach it from other machines. "off" disables it.
   // Peer listener for direct pairing (C2, D44): same rules; "off" disables it. It opens only while a code waits or a pairing exists.
   ...env["ORCIE_PEER_HOST"] === "off" ? {} : { peer: { host: env["ORCIE_PEER_HOST"] ?? "127.0.0.1", port: Number(env["ORCIE_PEER_PORT"] ?? 7792) } },
@@ -22429,7 +22534,10 @@ if (server.externalUrl) console.log(`external agents connect to ${server.externa
 if (process.stdout.isTTY) console.log(`Open this one-time sign-in link in your browser (valid for 10 minutes, works once, this machine only):
 ${server.newSignInLink()}`);
 else console.log("sign-in: no link written to this log; run `orcie signin` for a one-time link");
-var stop = () => void server.stop().then(() => process.exit(0));
+var stop = () => {
+  stopUpdateChecks();
+  void server.stop().then(() => process.exit(0));
+};
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
 //# sourceMappingURL=main.js.map

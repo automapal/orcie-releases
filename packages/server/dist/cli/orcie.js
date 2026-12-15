@@ -5464,9 +5464,9 @@ function writeCache(dataDir2, c) {
   } catch {
   }
 }
-function refreshInBackground(dataDir2) {
+function refreshInBackground(dataDir2, script = join18(dirname6(fileURLToPath(import.meta.url)), "update-check.js")) {
   try {
-    const p = spawn2(process.execPath, ["--no-warnings", join18(dirname6(fileURLToPath(import.meta.url)), "update-check.js"), dataDir2], { detached: true, stdio: "ignore", windowsHide: true });
+    const p = spawn2(process.execPath, ["--no-warnings", script, dataDir2], { detached: true, stdio: "ignore", windowsHide: true });
     p.on("error", () => {
     });
     p.unref();
