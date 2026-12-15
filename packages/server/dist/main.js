@@ -13668,7 +13668,7 @@ function jws(typ, payload, key2, kid, extraHeader = {}) {
   const body = b64u3(payload);
   return `${head}.${body}.${sign7(null, Buffer.from(`${head}.${body}`), key2).toString("base64url")}`;
 }
-function createTestCloud(nowS) {
+function createTestCloud(nowS, issuer = CLOUD_ISSUER) {
   const root = generateKeyPairSync4("ed25519");
   const signing = /* @__PURE__ */ new Map();
   const addKey = (kid = randomBytes22(6).toString("base64url")) => {
@@ -13689,7 +13689,7 @@ function createTestCloud(nowS) {
       const iat = nowS();
       const v = o.version !== void 0 ? KEY_LIST_MIN_VERSION + o.version : ++version;
       const keys = o.keys ?? [...signing].map(([kid, k]) => ({ kid, x: rawX(k.pub), exp: iat + (o.lifeS ?? 7 * 24 * 3600) }));
-      return { version: v, token: jws("orcie-keys+jwt", { iss: CLOUD_ISSUER, version: v, iat, keys }, root.privateKey) };
+      return { version: v, token: jws("orcie-keys+jwt", { iss: issuer, version: v, iat, keys }, root.privateKey) };
     },
     /** An assertion for this instance, as the cloud's code exchange returns it. `over` replaces any claim. */
     assertion(p) {
@@ -13698,7 +13698,7 @@ function createTestCloud(nowS) {
       if (!k) throw new Error("no such key");
       const iat = nowS();
       return jws("orcie-signin+jwt", {
-        iss: CLOUD_ISSUER,
+        iss: issuer,
         aud: p.instanceId,
         purpose: p.purpose,
         nonce: p.nonce,
@@ -13719,12 +13719,12 @@ function createTestCloud(nowS) {
       const k = signing.get(kid);
       if (!k) throw new Error("no such key");
       const iat = nowS();
-      return jws(p.typ ?? NAME_STATEMENT_TYP, { iss: CLOUD_ISSUER, name: p.name, instance_id: p.instanceId, public_key: p.publicKey, iat, exp: iat + NAME_STATEMENT_TTL_S, ...p.over }, k.priv, kid);
+      return jws(p.typ ?? NAME_STATEMENT_TYP, { iss: issuer, name: p.name, instance_id: p.instanceId, public_key: p.publicKey, iat, exp: iat + NAME_STATEMENT_TTL_S, ...p.over }, k.priv, kid);
     }
   };
 }
 function createInProcessCloud(nowS, keep, opts = {}) {
-  const cloud = createTestCloud(nowS);
+  const cloud = createTestCloud(nowS, opts.issuer);
   const codes = /* @__PURE__ */ new Map();
   const requests = /* @__PURE__ */ new Map();
   const google = generateKeyPairSync4("rsa", { modulusLength: 2048 });
