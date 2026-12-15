@@ -1227,7 +1227,7 @@ var cleanOpenRouterKey = (raw) => {
 };
 
 // packages/server/src/cli/orcie.ts
-import { execFileSync, spawn as spawn3 } from "node:child_process";
+import { execFileSync as execFileSync2, spawn as spawn3 } from "node:child_process";
 import { closeSync as closeSync2, existsSync as existsSync16, mkdirSync as mkdirSync12, openSync as openSync2, readFileSync as readFileSync13 } from "node:fs";
 import { createServer as createServer2 } from "node:net";
 import { dirname as dirname7, join as join19, resolve as resolve3 } from "node:path";
@@ -1239,7 +1239,7 @@ import { Writable } from "node:stream";
 import { realpathSync } from "node:fs";
 import { execFile, spawn as nodeSpawn } from "node:child_process";
 import { createHash as createHash3, createHmac, randomBytes as randomBytes3 } from "node:crypto";
-import { chmodSync, existsSync as existsSync2, statSync as statSync2, mkdirSync as mkdirSync2, mkdtempSync, readFileSync, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { chmodSync as chmodSync2, existsSync as existsSync2, statSync as statSync3, mkdirSync as mkdirSync2, mkdtempSync, readFileSync, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join2 } from "node:path";
 
@@ -1462,6 +1462,86 @@ function createDisks(opts) {
   };
 }
 
+// packages/server/src/adapters/platform.ts
+import { chmodSync, statSync as statSync2 } from "node:fs";
+import { execFileSync } from "node:child_process";
+var hostPlatform = {
+  os: process.platform,
+  run: (cmd2, args, env) => execFileSync(cmd2, [...args], { encoding: "utf8", windowsHide: true, timeout: 15e3, maxBuffer: 1 << 20, ...env ? { env: { ...process.env, ...env } } : {} }),
+  env: process.env
+};
+var isWin = (p = hostPlatform) => p.os === "win32";
+var TRUSTED = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4"]);
+function parseDacl(sddl) {
+  const owner = /O:([A-Z]{2}|S-1-[0-9-]+)/.exec(sddl)?.[1];
+  const d = sddl.indexOf("D:");
+  if (d < 0) return void 0;
+  const dacl = sddl.slice(d + 2).replace(/S:.*$/, "");
+  const aces = [];
+  for (const m of dacl.matchAll(/\(([^)]*)\)/g)) {
+    const f = m[1].split(";");
+    if (f.length < 6) return void 0;
+    aces.push({ type: f[0], rights: f[2], sid: f[5] });
+  }
+  return { ...owner ? { owner } : {}, aces };
+}
+function daclIsPrivate(sddl, userSid2) {
+  const d = parseDacl(sddl);
+  if (!d || /D:[A-Z]*NO_ACCESS_CONTROL/.test(sddl)) return false;
+  for (const a of d.aces) {
+    if (a.type !== "A" && a.type !== "OA") continue;
+    if (a.rights === "") continue;
+    if (TRUSTED.has(a.sid) || a.sid === d.owner || userSid2 !== void 0 && a.sid === userSid2) continue;
+    return false;
+  }
+  return true;
+}
+var sidCache = /* @__PURE__ */ new WeakMap();
+function userSid(p) {
+  const hit = sidCache.get(p);
+  if (hit) return hit;
+  const sid = /"(S-1-5-[0-9-]+)"\s*$/m.exec(p.run("whoami", ["/user", "/fo", "csv", "/nh"]))?.[1];
+  if (!sid) throw new Error("could not read this Windows user's SID");
+  sidCache.set(p, sid);
+  return sid;
+}
+function readSddl(path, p) {
+  return p.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:ORCIE_ACL_PATH).Sddl"], { ORCIE_ACL_PATH: path }).trim();
+}
+var aclCache = /* @__PURE__ */ new Map();
+var ACL_TTL_MS = 6e4;
+function isPrivate(path, p = hostPlatform, st = statSync2(path)) {
+  if (!isWin(p)) return (st.mode & 63) === 0;
+  const key = `${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
+  const hit = aclCache.get(path);
+  if (hit && hit.key === key && Date.now() - hit.at < ACL_TTL_MS) return hit.ok;
+  let ok = false;
+  try {
+    ok = daclIsPrivate(readSddl(path, p), userSid(p));
+  } catch {
+    ok = false;
+  }
+  aclCache.set(path, { key, ok, at: Date.now() });
+  return ok;
+}
+function makePrivate(path, p = hostPlatform, o = {}) {
+  if (!isWin(p)) {
+    chmodSync(path, o.dir ? 448 : 384);
+    return;
+  }
+  const grant = o.dir ? `*${userSid(p)}:(OI)(CI)F` : `*${userSid(p)}:F`;
+  p.run("icacls", [path, "/inheritance:r", "/grant:r", grant, "/Q"]);
+  p.run("icacls", [path, "/remove:g", "*S-1-1-0", "*S-1-5-32-545", "*S-1-5-11", "/Q"]);
+  aclCache.delete(path);
+}
+var POSIX_HOST_PATH = /^\/[^:,\0\r\n]*$/;
+var WIN_HOST_PATH = /^[A-Za-z]:[\\/][^:,\0\r\n]*$/;
+function hostPathOk(path, p = hostPlatform) {
+  if (POSIX_HOST_PATH.test(path)) return !path.split("/").includes("..");
+  if (isWin(p) && WIN_HOST_PATH.test(path)) return !path.split(/[\\/]/).includes("..");
+  return false;
+}
+
 // packages/server/src/adapters/docker-runtime.ts
 var LOG_LIMIT = ["--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"];
 var cliSpawn = (argv) => nodeSpawn("docker", [...argv], { stdio: ["pipe", "pipe", "ignore"] });
@@ -1474,7 +1554,6 @@ var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resol
   else child.stdin?.end();
 });
 var IMAGE_REF = /^[a-z0-9][a-z0-9._\-/:@]{0,254}$/i;
-var STORAGE_DIR = /^\/[^:,\0\r\n]*$/;
 var PIDS_LIMIT = 256;
 var USER_SPEC = /^\d{1,10}:\d{1,10}$/;
 var ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -1534,6 +1613,7 @@ function sudoUserScript(uid, gid) {
   return `u=$(getent passwd ${uid} | cut -d: -f1); if [ -z "$u" ]; then u=agent; echo "agent:x:${uid}:${gid}:agent:/data:/bin/bash" >> /etc/passwd; fi; grep -q "^$u:" /etc/shadow || echo "$u:*:20000:0:99999:7:::" >> /etc/shadow`;
 }
 function createDockerRuntime(opts) {
+  const platform2 = opts.platform ?? hostPlatform;
   if (!isValidId(opts.workspaceId)) throw new Error("invalid workspace id");
   const envKey = opts.envKey ?? randomBytes3(32);
   if (envKey.length < 32) throw new Error("env label key too short");
@@ -1694,8 +1774,8 @@ function createDockerRuntime(opts) {
   async function ensureBrowserNow(spec, user, cpus2) {
     const b = spec.browser;
     if (!IMAGE_REF.test(b.image)) throw new Error("invalid browser image reference");
-    if (!STORAGE_DIR.test(b.storageDir) || b.storageDir.split("/").includes("..")) throw new Error("invalid browser storage folder");
-    if (!STORAGE_DIR.test(b.seccompProfile) || b.seccompProfile.split("/").includes("..")) throw new Error("invalid seccomp profile path");
+    if (!hostPathOk(b.storageDir, platform2)) throw new Error("invalid browser storage folder");
+    if (!hostPathOk(b.seccompProfile, platform2)) throw new Error("invalid seccomp profile path");
     const base = nameOf(spec.agentId), sc = `${base}-browser`, net = `${base}-browser-net`, vol = `${base}-browser-sock`;
     const l = await lookup(spec.agentId, "-browser");
     if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
@@ -1976,7 +2056,7 @@ function createDockerRuntime(opts) {
         for (const k of Object.keys(spec.env)) if (!ENV_NAME.test(k)) throw new Error("invalid environment name");
         for (const v of Object.values(spec.env)) if (/[\r\n\0]/.test(v)) throw new Error("invalid environment value");
         if (!IMAGE_REF.test(spec.image)) throw new Error("invalid image reference");
-        if (!STORAGE_DIR.test(spec.storageDir) || spec.storageDir.split("/").includes("..")) throw new Error("invalid storage folder");
+        if (!hostPathOk(spec.storageDir, platform2)) throw new Error("invalid storage folder");
         const user = spec.user ?? "1000:1000";
         if (!USER_SPEC.test(user)) throw new Error("invalid user");
         if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
@@ -2006,7 +2086,7 @@ function createDockerRuntime(opts) {
         try {
           writeFileSync2(envFile, Object.entries({ ...spec.env, ORCIE_RUN_ID: runId }).map(([k, v]) => `${k}=${v}
 `).join(""), { mode: 384 });
-          chmodSync(envFile, 384);
+          chmodSync2(envFile, 384);
           await must([
             // --init (D39 rule 3): the agent service is the main process under Docker's init; if it dies the container ends, and the
             // service's end-of-turn sweep only runs under that init.
@@ -2113,7 +2193,7 @@ function createDockerRuntime(opts) {
       const f = disks.file(agentId, "data", dir);
       if (!existsSync2(f)) return;
       const spec = { agentId, kind: "data", dir, gb, user, image };
-      if (statSync2(f).size < gb * 1024 ** 3) await disks.ensure(spec);
+      if (statSync3(f).size < gb * 1024 ** 3) await disks.ensure(spec);
       else await disks.shrink(spec);
     },
     async releaseDisks(agentId, dir, images) {
@@ -2243,9 +2323,9 @@ function memUsages(out) {
 }
 
 // packages/server/src/adapters/file-credentials.ts
-import { chmodSync as chmodSync2, existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, readdirSync, renameSync, rmSync as rmSync3, lstatSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, readdirSync, renameSync, rmSync as rmSync3, lstatSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join3 } from "node:path";
-function openFileCredentials(dataDir2, workspaceId2) {
+function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
   if (!isValidId(workspaceId2)) throw new Error("invalid workspace id");
   const root2 = join3(dataDir2, "credentials", workspaceId2);
   const KINDS = /* @__PURE__ */ new Set(["provider", "connector", "agent", "signin"]);
@@ -2256,7 +2336,7 @@ function openFileCredentials(dataDir2, workspaceId2) {
   const dirFor = (kind2) => {
     const d = pathOf(kind2);
     mkdirSync3(d, { recursive: true, mode: 448 });
-    for (const p of [join3(dataDir2, "credentials"), root2, d]) chmodSync2(p, 448);
+    for (const p of [join3(dataDir2, "credentials"), root2, d]) makePrivate(p, platform2, { dir: true });
     return d;
   };
   const fileIn = (dir, name2) => {
@@ -2268,7 +2348,7 @@ function openFileCredentials(dataDir2, workspaceId2) {
       const f = fileIn(dirFor(kind2), name2);
       const tmp = `${f}.tmp`;
       writeFileSync3(tmp, secret, { mode: 384 });
-      chmodSync2(tmp, 384);
+      makePrivate(tmp, platform2);
       renameSync(tmp, f);
     },
     get(kind2, name2) {
@@ -2280,7 +2360,7 @@ function openFileCredentials(dataDir2, workspaceId2) {
         return void 0;
       }
       if (!st.isFile()) throw new Error("credential is not a regular file");
-      if ((st.mode & 63) !== 0) throw new Error("credential file permissions too open");
+      if (!isPrivate(f, platform2, st)) throw new Error("credential file permissions too open");
       return readFileSync2(f, "utf8");
     },
     remove(kind2, name2) {
@@ -2300,12 +2380,12 @@ function openFileCredentials(dataDir2, workspaceId2) {
 // packages/server/src/cli/ops.ts
 import { createHash as createHash5 } from "node:crypto";
 import { uptime } from "node:os";
-import { existsSync as existsSync6, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync5, realpathSync as realpathSync3, rmSync as rmSync5, statSync as statSync4, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync6, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync5, realpathSync as realpathSync3, rmSync as rmSync5, statSync as statSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join as join6, relative, isAbsolute as isAbsolute2, resolve } from "node:path";
 
 // packages/server/src/cli/engine.ts
-import { chmodSync as chmodSync3, existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync3, realpathSync as realpathSync2, renameSync as renameSync2, rmSync as rmSync4, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync3, realpathSync as realpathSync2, renameSync as renameSync2, rmSync as rmSync4, statSync as statSync4, writeFileSync as writeFileSync4 } from "node:fs";
 import { delimiter, dirname, isAbsolute, join as join4 } from "node:path";
 var COLIMA_PROFILE = "orcie";
 var DOCKER_CONTEXT = `colima-${COLIMA_PROFILE}`;
@@ -2439,7 +2519,7 @@ function addPluginDir(home, dir) {
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "broken";
     cfg = parsed;
-    mode = statSync3(file).mode & 511;
+    mode = statSync4(file).mode & 511;
   }
   const had = cfg["cliPluginsExtraDirs"];
   if (had !== void 0 && !(Array.isArray(had) && had.every((x) => typeof x === "string"))) return "broken";
@@ -2691,7 +2771,7 @@ var lockHolder = (d) => {
   try {
     const f = join6(d.dataDir, "server.lock");
     const n = Number(readFileSync5(f, "utf8").trim());
-    return Number.isInteger(n) && n > 0 && statSync4(f).mtimeMs >= Date.now() - uptime() * 1e3 ? n : void 0;
+    return Number.isInteger(n) && n > 0 && statSync5(f).mtimeMs >= Date.now() - uptime() * 1e3 ? n : void 0;
   } catch {
     return void 0;
   }
@@ -2961,7 +3041,15 @@ async function down(d, graceMs = 15e3) {
   const pid = readPid(d);
   const serverRan = pid !== void 0 && d.alive(pid);
   if (serverRan) {
-    d.signal(pid, "SIGTERM");
+    const token = (() => {
+      try {
+        return readFileSync5(join6(d.dataDir, "service-token"), "utf8").trim();
+      } catch {
+        return "";
+      }
+    })();
+    const asked = s && token ? (await d.post(`${url(s.port)}/api/local/stop`, { authorization: `Bearer ${token}` }).catch(() => void 0))?.status === 202 : false;
+    if (!asked && d.os !== "win32") d.signal(pid, "SIGTERM");
     let waited = 0;
     while (d.alive(pid) && waited < graceMs) {
       await d.sleep(200);
@@ -3695,11 +3783,11 @@ function loadPeerIdentity(dataDir2) {
 
 // packages/server/src/adapters/instance-tls-order.ts
 import { X509Certificate, createHash as createHash8, createPrivateKey as createPrivateKey2, createPublicKey as createPublicKey2 } from "node:crypto";
-import { chmodSync as chmodSync6, existsSync as existsSync10, readFileSync as readFileSync8, renameSync as renameSync3, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
+import { chmodSync as chmodSync5, existsSync as existsSync10, readFileSync as readFileSync8, renameSync as renameSync3, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
 import { join as join11 } from "node:path";
 
 // packages/server/src/adapters/server-key.ts
-import { chmodSync as chmodSync5, existsSync as existsSync9, mkdirSync as mkdirSync8, readFileSync as readFileSync7, writeFileSync as writeFileSync8 } from "node:fs";
+import { existsSync as existsSync9, mkdirSync as mkdirSync8, readFileSync as readFileSync7, writeFileSync as writeFileSync8 } from "node:fs";
 import { homedir as homedir2, platform } from "node:os";
 import { dirname as dirname2, join as join9, relative as relative2, resolve as resolve2, isAbsolute as isAbsolute3 } from "node:path";
 import { createHash as createHash7, createHmac as createHmac2, randomBytes as randomBytes4 } from "node:crypto";
@@ -3727,16 +3815,17 @@ function openServerKey(opts) {
         return cached = k2;
       }
       if (existsSync9(path)) {
-        chmodSync5(path, 384);
+        if (!isPrivate(path)) makePrivate(path);
         const k2 = Buffer.from(readFileSync7(path, "utf8").trim(), "base64");
         if (k2.length !== 32) return void 0;
         return cached = k2;
       }
       if (!create) return void 0;
       mkdirSync8(dirname2(path), { recursive: true, mode: 448 });
-      chmodSync5(dirname2(path), 448);
+      makePrivate(dirname2(path), void 0, { dir: true });
       const k = randomBytes4(32);
       writeFileSync8(path, k.toString("base64") + "\n", { mode: 384, flag: "wx" });
+      makePrivate(path);
       return cached = k;
     }
   };
@@ -4227,7 +4316,7 @@ import { join as join13, relative as relative3, sep } from "node:path";
 
 // packages/server/src/adapters/sqlite-vault.ts
 import { createRequire as createRequire2 } from "node:module";
-import { chmodSync as chmodSync7, existsSync as existsSync11, mkdirSync as mkdirSync9 } from "node:fs";
+import { chmodSync as chmodSync6, existsSync as existsSync11, mkdirSync as mkdirSync9 } from "node:fs";
 import { join as join12 } from "node:path";
 import { createCipheriv, createDecipheriv, randomBytes as randomBytes6 } from "node:crypto";
 var { DatabaseSync: DatabaseSync2 } = createRequire2(import.meta.url)("node:sqlite");
@@ -4283,7 +4372,7 @@ function plusTagBase(requested) {
 var vaultDbPath = (dataDir2) => join12(dataDir2, "vault.db");
 function lockDown(dataDir2) {
   for (const f of [vaultDbPath(dataDir2), `${vaultDbPath(dataDir2)}-wal`, `${vaultDbPath(dataDir2)}-shm`, `${vaultDbPath(dataDir2)}-journal`]) {
-    if (existsSync11(f)) chmodSync7(f, 384);
+    if (existsSync11(f)) chmodSync6(f, 384);
   }
 }
 var prefixList = (raw) => {
@@ -4617,7 +4706,7 @@ function vaultLeaks(d, env = process.env) {
 }
 
 // packages/server/src/cli/fleet.ts
-import { existsSync as existsSync13, readFileSync as readFileSync10, statSync as statSync5 } from "node:fs";
+import { existsSync as existsSync13, readFileSync as readFileSync10, statSync as statSync6 } from "node:fs";
 import { join as join15 } from "node:path";
 
 // packages/server/src/cli/member-reach.ts
@@ -4838,7 +4927,7 @@ async function doctor(d) {
     } catch {
     }
     try {
-      const size = statSync5(logFile(d)).size;
+      const size = statSync6(logFile(d)).size;
       if (size > 200 * 1024 * 1024) add({ name: "Server log", level: "warn", detail: `${Math.round(size / 1024 / 1024)} MB`, fix: `It is safe to empty ${logFile(d)} while Orcie is stopped.` });
     } catch {
     }
@@ -4860,7 +4949,7 @@ async function browserFix(d) {
 }
 
 // packages/server/src/cli/autostart.ts
-import { chmodSync as chmodSync8, existsSync as existsSync14, mkdirSync as mkdirSync10, readFileSync as readFileSync11, rmSync as rmSync7, writeFileSync as writeFileSync10 } from "node:fs";
+import { chmodSync as chmodSync7, existsSync as existsSync14, mkdirSync as mkdirSync10, readFileSync as readFileSync11, rmSync as rmSync7, writeFileSync as writeFileSync10 } from "node:fs";
 import { join as join16 } from "node:path";
 var labelFor = (d) => `com.automapal.orcie.${readSettings(d)?.dockerNamespace ?? namespaceFor(d.dataDir)}`;
 var plistFor = (a, label) => join16(a.home, "Library/LaunchAgents", `${label}.plist`);
@@ -4921,8 +5010,8 @@ async function autostartLinux(d, a, sub) {
         d.log(`Not turning autostart on: a path has a character a systemd unit can't hold safely (${JSON.stringify(bad)}). Nothing changed.`);
         return 1;
       }
-      chmodSync8(d.dataDir, 448);
-      if (existsSync14(join16(d.dataDir, "service-token"))) chmodSync8(join16(d.dataDir, "service-token"), 384);
+      chmodSync7(d.dataDir, 448);
+      if (existsSync14(join16(d.dataDir, "service-token"))) chmodSync7(join16(d.dataDir, "service-token"), 384);
       mkdirSync10(join16(a.home, ".config/systemd/user"), { recursive: true });
       writeFileSync10(file, unit(d, a), { mode: 420 });
       await sc("daemon-reload");
@@ -5279,7 +5368,7 @@ async function serverUninstall(io, flags = {}) {
 }
 
 // packages/server/src/cli/orcie.ts
-import { chmodSync as chmodSync9, rmSync as rmSyncFs, statSync as statSync6, writeFileSync as writeFileSync12 } from "node:fs";
+import { chmodSync as chmodSync8, rmSync as rmSyncFs, statSync as statSync7, writeFileSync as writeFileSync12 } from "node:fs";
 import { cpus, homedir as homedir3, release, totalmem, userInfo } from "node:os";
 import { delimiter as delimiter2 } from "node:path";
 
@@ -5523,7 +5612,7 @@ function buildIdOf(dir) {
     return /^[0-9A-Za-z.-]{1,40}$/.test(v ?? "") && /^[0-9a-f]{7,40}$/.test(c ?? "") ? `${v}+${c}` : void 0;
   }
   try {
-    const c = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const c = execFileSync2("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     return /^[0-9a-f]{40}$/.test(c) ? `dev+${c}` : void 0;
   } catch {
     return void 0;
@@ -5593,8 +5682,10 @@ var deps = {
     mkdirSync12(dataDir, { recursive: true, mode: 448 });
     const fd = openSync2(logFile(deps), "a", 384);
     const child = spawn3(process.execPath, ["--no-warnings", join19(root, "packages/server/dist/main.js")], {
+      // windowsHide: a detached child gets its own console window on Windows otherwise (Windows audit B4).
       cwd: root,
       detached: true,
+      windowsHide: true,
       stdio: ["ignore", fd, fd],
       // Nothing else from this shell is passed on; the 2FA settings, the config folder (where the server key lives) and the
       // external agents' listener address (07.5: an IP on loopback or a private network, checked by the server) are.
@@ -5627,6 +5718,7 @@ var deps = {
     } catch {
     }
   },
+  os: process.platform,
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   nodeVersion: process.version,
   now: () => Date.now(),
@@ -5721,7 +5813,7 @@ var serverIo = () => ({
   exists: (p) => existsSync16(p),
   stat: (p) => {
     try {
-      const st = statSync6(p);
+      const st = statSync7(p);
       return { uid: st.uid, mode: st.mode };
     } catch {
       return void 0;
@@ -5736,7 +5828,7 @@ var serverIo = () => ({
   },
   write: (p, c, m) => {
     writeFileSync12(p, c, { mode: m });
-    chmodSync9(p, m);
+    chmodSync8(p, m);
   },
   mkdir: (p, m) => {
     mkdirSync12(p, { recursive: true, mode: m });
