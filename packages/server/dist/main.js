@@ -1555,6 +1555,11 @@ function dockerMountKey(p, os = hostPlatform.os) {
   s = s.replace(/^([A-Za-z]):(?!\/)/, "$1:/");
   return s.toLowerCase().replace(/\/+$/, "").replace(/^([a-z]:)$/, "$1/");
 }
+function tarCommand(os = hostPlatform.os, env2 = hostPlatform.env) {
+  if (os !== "win32") return "tar";
+  const root = env2["SystemRoot"] ?? env2["SYSTEMROOT"];
+  return root && /^[A-Za-z]:\\/.test(root) ? win32.join(root, "System32", "tar.exe") : void 0;
+}
 
 // packages/server/src/adapters/sqlite-audit.ts
 import { createRequire } from "node:module";
@@ -17240,17 +17245,24 @@ var REPLAY_WINDOW = 1e3;
 var agentViewOf = (a, browserOn, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: a.providerId === EXTERNAL_PROVIDER ? "external" : a.providerId === HOST_PROVIDER ? "host" : "container", providerId: a.providerId, model: a.model, status, workingIn, ...lastReplyAt ? { lastReplyAt } : {}, role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web, browser: a.browser && browserOn, ...a.sudo ? { sudo: true } : {}, ...a.noSharedRooms ? { sharedRooms: false } : {}, org: a.org });
 function packArchive(dir, out) {
   return new Promise((resolve5) => {
-    execFile3("tar", ["-czf", out, "--exclude=./.cache", "--exclude=.cache", "--exclude=*/.cache", "-C", dir, "."], { timeout: 12e4 }, (err2) => {
+    const tar = tarCommand();
+    if (!tar) {
+      resolve5(false);
+      return;
+    }
+    execFile3(tar, ["-czf", out, "--exclude=./.cache", "--exclude=.cache", "--exclude=*/.cache", "-C", dir, "."], { timeout: 12e4, windowsHide: true }, (err2) => {
       if (err2) {
         resolve5(false);
         return;
       }
-      execFile3("tar", ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024 }, (e2) => resolve5(!e2));
+      execFile3(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e2) => resolve5(!e2));
     });
   });
 }
 function listsBack(out) {
-  return new Promise((resolve5) => execFile3("tar", ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024 }, (e) => resolve5(!e)));
+  const tar = tarCommand();
+  if (!tar) return Promise.resolve(false);
+  return new Promise((resolve5) => execFile3(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e) => resolve5(!e)));
 }
 var refusal4 = (p) => ({ error: p.error, ...p.code ? { code: p.code } : {}, ...p.field ? { field: p.field } : {} });
 var LOCAL_SIGNIN = { method: "GET", pattern: "/api/local-signin", access: "local" };
