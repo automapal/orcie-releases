@@ -1878,7 +1878,7 @@ function activitySummary(name2, args) {
 }
 var PATH_TOOLS = /* @__PURE__ */ new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit"]);
 var lastParts = (v) => {
-  const parts = v.split("/").filter(Boolean);
+  const parts = (/^[A-Za-z]:[\\/]/.test(v) ? v.split(/[\\/]/) : v.split("/")).filter(Boolean);
   return (parts.length > 3 ? "\u2026/" : "") + parts.slice(-3).join("/");
 };
 function builtinSummary(name2, detail) {
@@ -3998,11 +3998,23 @@ var HostBlockError = class extends Error {
     super("host_block_failed: Orcie couldn't block this agent from the host (Docker Desktop), so the agent doesn't start; see orcie doctor");
   }
 };
+var HostReachableError = class extends Error {
+  code = "host_reachable";
+  constructor() {
+    super("host_reachable: this agent can still reach Orcie on this computer (Docker Desktop) after the host block, so the agent doesn't start; see orcie doctor");
+  }
+};
+var HOST_REACHABLE_EXIT = 3;
+var hostProbePorts = (ports) => {
+  const ok2 = [...new Set(ports)].filter((p) => Number.isInteger(p) && p > 0 && p < 65536).slice(0, 8);
+  return ok2.join(",");
+};
 var DOCKER_DESKTOP_VM_RANGE = "192.168.65.0/24";
 var HOST_BLOCK_SCRIPT = String.raw`
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const dns = require("node:dns").promises;
+const net = require("node:net");
 const run = (t, a) => execFileSync(t, a, { stdio: ["ignore", "pipe", "pipe"] }).toString();
 const hex4 = (h) => [3, 2, 1, 0].map((i) => parseInt(h.slice(i * 2, i * 2 + 2), 16)).join(".");
 const hex6 = (h) => h.match(/.{4}/g).join(":");
@@ -4046,8 +4058,24 @@ const hex6 = (h) => h.match(/.{4}/g).join(":");
   apply("iptables", v4, dnsServers.filter((d) => !d.includes(":")));
   // IPv6 too (host.docker.internal can resolve to an IPv6 address): required whenever the container has an IPv6 address.
   if (hasV6 || v6.size) apply("ip6tables", v6, dnsServers.filter((d) => d.includes(":")));
+  // D121 head 3, QA: check from here (the helper, in the agent's namespace, under the rules just applied), not with anything of
+  // the agent's. Each blocked address, plus the host gateway, on each of Orcie's ports: a connection, or a refusal from the far
+  // end, means the host answered, so the stamp is not written and the agent never starts. A drop fails at once (EPERM) or times out.
+  const ports = process.env.ORCIE_HOSTBLOCK_PORTS || "";
+  if (!/^\d{1,5}(,\d{1,5}){0,7}$/.test(ports)) throw new Error("bad ports");
+  const targets = new Set(["192.168.65.254"]);
+  for (const d of [...v4, ...v6]) if (!d.endsWith("/24")) targets.add(d.replace(/\/\d+$/, ""));
+  const reached = [];
+  await Promise.all([...targets].flatMap((h) => ports.split(",").map((p) => new Promise((done) => {
+    const c = net.connect({ host: h, port: Number(p), timeout: 1500 });
+    const end = (hit) => { if (hit) reached.push(h + ":" + p); c.destroy(); done(); };
+    c.on("connect", () => end(true));
+    c.on("timeout", () => end(false));
+    c.on("error", (e) => end(e && (e.code === "ECONNREFUSED" || e.code === "ECONNRESET")));
+  }))));
+  if (reached.length) { console.error("host reachable: " + reached.sort().join(" ")); process.exit(${HOST_REACHABLE_EXIT}); }
   fs.writeFileSync("/out/ready", stamp + "\n");
-  console.log("blocked " + v4.size + " " + v6.size);
+  console.log("blocked " + v4.size + " " + v6.size + ", probed " + targets.size + " addresses");
 })().catch((e) => { console.error(String(e && e.message || e)); process.exit(1); });
 `;
 function createDockerRuntime(opts) {
@@ -4221,6 +4249,8 @@ function createDockerRuntime(opts) {
       // The stamp is the helper's only input, checked by its pattern here and again in the script.
       "--env",
       `ORCIE_HOSTBLOCK_STAMP=${stamp}`,
+      "--env",
+      `ORCIE_HOSTBLOCK_PORTS=${hostProbePorts(hb.ports)}`,
       "--mount",
       `type=volume,src=${vol},dst=/out`,
       "--entrypoint",
@@ -4230,6 +4260,10 @@ function createDockerRuntime(opts) {
       "-e",
       HOST_BLOCK_SCRIPT
     ], void 0, 6e4);
+    if (r.code === HOST_REACHABLE_EXIT) {
+      console.error(`host block: an agent can still reach the host: ${r.stderr.trim().slice(0, 300)}`);
+      throw new HostReachableError();
+    }
     if (r.code !== 0) {
       console.error(`host block failed for an agent: ${r.stderr.trim().slice(0, 300)}`);
       throw new HostBlockError();
@@ -5822,7 +5856,7 @@ function precompressed(webRoot, file, enc) {
   const candidate = file + SUFFIX[enc];
   try {
     if (!existsSync4(candidate) || !statSync4(candidate).isFile()) return void 0;
-    const real2 = realpathSync2(candidate);
+    const real2 = realpathSync2.native(candidate);
     return real2.startsWith(webRoot + sep) ? real2 : void 0;
   } catch {
     return void 0;
@@ -18462,9 +18496,10 @@ async function startServer(given) {
     const bs = a ? browserStatusOf(a) : void 0;
     if (bs) store.publishEvent({ type: "agent", agentId, status: router.status(agentId), workingIn: router.workingIn(agentId), browserStatus: bs });
   };
-  const HOST_UNAVAILABLE = { error: "host agents are not available on a server install: there is no owner desktop to run them on", code: "host_agents_unavailable" };
+  const onWindows = (opts.hostOs ?? process.platform) === "win32";
+  const HOST_UNAVAILABLE = onWindows ? { error: "host agents need macOS or Linux: on Windows, every agent runs in a container", code: "host_agents_unavailable" } : { error: "host agents are not available on a server install: there is no owner desktop to run them on", code: "host_agents_unavailable" };
   const hireHostAgent = async (res, v) => {
-    if (opts.serverMode) return send(res, 409, HOST_UNAVAILABLE);
+    if (opts.serverMode || onWindows) return send(res, 409, HOST_UNAVAILABLE);
     if (!control.hostAgentsSince?.() || !control.setHostFolder) return send(res, 409, { error: "host agents are turned off in Settings \u2192 Safety", code: "host_agents_off" });
     const home = opts.hostHome ?? homedir2();
     const folder = expandHome(v.host.folder, home);
@@ -18802,7 +18837,7 @@ async function startServer(given) {
     });
   }, 2e3);
   browserPoll.unref();
-  const webRoot = opts.webDir && existsSync13(opts.webDir) ? realpathSync4(opts.webDir) : void 0;
+  const webRoot = opts.webDir && existsSync13(opts.webDir) ? realpathSync4.native(opts.webDir) : void 0;
   const baseHeaders = (res) => {
     res.setHeader("Content-Security-Policy", CSP);
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -18936,7 +18971,7 @@ async function startServer(given) {
     if (isSafeStaticPath(path)) {
       const candidate = resolve3(join40(webRoot, decodeURIComponent(path)));
       if (candidate.startsWith(webRoot + sep4) && existsSync13(candidate) && statSync8(candidate).isFile()) {
-        const real2 = realpathSync4(candidate);
+        const real2 = realpathSync4.native(candidate);
         if (real2.startsWith(webRoot + sep4)) file = real2;
       }
     }
@@ -19296,7 +19331,12 @@ data: ${json2}
       switch (key2) {
         case "GET /api/health":
           return send(res, 200, { ok: true });
-        case "GET /api/status":
+        case "GET /api/status": {
+          const auth = req.headers.authorization ?? "";
+          const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+          if (!local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
+          return send(res, 200, { version: process.env["ORCIE_VERSION"] ?? "0.0.0", build: process.env["ORCIE_BUILD"] ?? "dev" });
+        }
         case "GET /api/version":
           return send(res, 200, { version: process.env["ORCIE_VERSION"] ?? "0.0.0", build: process.env["ORCIE_BUILD"] ?? "dev" });
         case "GET /api/local-signin": {
@@ -20861,6 +20901,7 @@ data: ${json2}
         // D114 host agents (owner, 2026-12-13; off by default): agents that run Claude Code in a tmux session on this Mac, outside
         // any container. On needs a passed two-step sign-in; on and off are audited; off ends every host session.
         case "GET /api/safety/host-agents": {
+          if (onWindows) return send(res, 200, { on: false, unavailable: true, platform: "win32" });
           if (opts.serverMode) return send(res, 200, { on: false, unavailable: true });
           const since = control.hostAgentsSince?.();
           return send(res, 200, since ? { on: true, since } : { on: false });
@@ -20871,7 +20912,7 @@ data: ${json2}
           const b = body.value;
           if (typeof b !== "object" || b === null || Array.isArray(b) || Object.keys(b).join() !== "on" || typeof b["on"] !== "boolean") return send(res, 400, { error: "the body must be {on: boolean}", code: "bad_body" });
           if (!control.setHostAgents) return send(res, 404, { error: "not_found" });
-          if (opts.serverMode && b["on"]) return send(res, 409, HOST_UNAVAILABLE);
+          if ((opts.serverMode || onWindows) && b["on"]) return send(res, 409, HOST_UNAVAILABLE);
           if (b["on"] && (!(isCoOwner(session.person) ? memberTwofa(session.person.id, session.person.email ?? session.person.id) : twofa).enrolled() || !session.passed)) {
             audit.record({ kind: "safety.host_agents_refused", detail: "two-step sign-in not set up or not passed" }, clock.now());
             return send(res, 403, { error: "turning host agents on needs two-step sign-in set up and passed", code: "2fa_setup_required" });
@@ -22909,7 +22950,8 @@ if (image) {
     agentKnown: (id2) => agentKnown(id2),
     browserAppArmor: process.platform !== "win32",
     // D121: on Docker Desktop for Windows, every agent is blocked from the host (its 127.0.0.1 is where Orcie listens).
-    ...process.platform === "win32" && image ? { hostBlock: { image } } : {}
+    // Head 3: after the rules, the helper checks that none of Orcie's ports answers from the agent's network.
+    ...process.platform === "win32" && image ? { hostBlock: { image, ports: [env["ORCIE_PORT"] ?? 8088, env["ORCIE_PUBLIC_PORT"], env["ORCIE_PEER_PORT"] ?? 7792, env["ORCIE_EXTERNAL_PORT"] ?? 7790].filter((p) => p !== void 0).map(Number) } } : {}
   });
   if (dockerNamespace !== workspaceId && runtime.removeLegacy) {
     const { removed, left } = await runtime.removeLegacy(workspaceId, dataDir);

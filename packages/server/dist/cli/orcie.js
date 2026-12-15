@@ -1767,11 +1767,23 @@ var HostBlockError = class extends Error {
     super("host_block_failed: Orcie couldn't block this agent from the host (Docker Desktop), so the agent doesn't start; see orcie doctor");
   }
 };
+var HostReachableError = class extends Error {
+  code = "host_reachable";
+  constructor() {
+    super("host_reachable: this agent can still reach Orcie on this computer (Docker Desktop) after the host block, so the agent doesn't start; see orcie doctor");
+  }
+};
+var HOST_REACHABLE_EXIT = 3;
+var hostProbePorts = (ports) => {
+  const ok = [...new Set(ports)].filter((p) => Number.isInteger(p) && p > 0 && p < 65536).slice(0, 8);
+  return ok.join(",");
+};
 var DOCKER_DESKTOP_VM_RANGE = "192.168.65.0/24";
 var HOST_BLOCK_SCRIPT = String.raw`
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const dns = require("node:dns").promises;
+const net = require("node:net");
 const run = (t, a) => execFileSync(t, a, { stdio: ["ignore", "pipe", "pipe"] }).toString();
 const hex4 = (h) => [3, 2, 1, 0].map((i) => parseInt(h.slice(i * 2, i * 2 + 2), 16)).join(".");
 const hex6 = (h) => h.match(/.{4}/g).join(":");
@@ -1815,8 +1827,24 @@ const hex6 = (h) => h.match(/.{4}/g).join(":");
   apply("iptables", v4, dnsServers.filter((d) => !d.includes(":")));
   // IPv6 too (host.docker.internal can resolve to an IPv6 address): required whenever the container has an IPv6 address.
   if (hasV6 || v6.size) apply("ip6tables", v6, dnsServers.filter((d) => d.includes(":")));
+  // D121 head 3, QA: check from here (the helper, in the agent's namespace, under the rules just applied), not with anything of
+  // the agent's. Each blocked address, plus the host gateway, on each of Orcie's ports: a connection, or a refusal from the far
+  // end, means the host answered, so the stamp is not written and the agent never starts. A drop fails at once (EPERM) or times out.
+  const ports = process.env.ORCIE_HOSTBLOCK_PORTS || "";
+  if (!/^\d{1,5}(,\d{1,5}){0,7}$/.test(ports)) throw new Error("bad ports");
+  const targets = new Set(["192.168.65.254"]);
+  for (const d of [...v4, ...v6]) if (!d.endsWith("/24")) targets.add(d.replace(/\/\d+$/, ""));
+  const reached = [];
+  await Promise.all([...targets].flatMap((h) => ports.split(",").map((p) => new Promise((done) => {
+    const c = net.connect({ host: h, port: Number(p), timeout: 1500 });
+    const end = (hit) => { if (hit) reached.push(h + ":" + p); c.destroy(); done(); };
+    c.on("connect", () => end(true));
+    c.on("timeout", () => end(false));
+    c.on("error", (e) => end(e && (e.code === "ECONNREFUSED" || e.code === "ECONNRESET")));
+  }))));
+  if (reached.length) { console.error("host reachable: " + reached.sort().join(" ")); process.exit(${HOST_REACHABLE_EXIT}); }
   fs.writeFileSync("/out/ready", stamp + "\n");
-  console.log("blocked " + v4.size + " " + v6.size);
+  console.log("blocked " + v4.size + " " + v6.size + ", probed " + targets.size + " addresses");
 })().catch((e) => { console.error(String(e && e.message || e)); process.exit(1); });
 `;
 function createDockerRuntime(opts) {
@@ -1990,6 +2018,8 @@ function createDockerRuntime(opts) {
       // The stamp is the helper's only input, checked by its pattern here and again in the script.
       "--env",
       `ORCIE_HOSTBLOCK_STAMP=${stamp}`,
+      "--env",
+      `ORCIE_HOSTBLOCK_PORTS=${hostProbePorts(hb.ports)}`,
       "--mount",
       `type=volume,src=${vol},dst=/out`,
       "--entrypoint",
@@ -1999,6 +2029,10 @@ function createDockerRuntime(opts) {
       "-e",
       HOST_BLOCK_SCRIPT
     ], void 0, 6e4);
+    if (r.code === HOST_REACHABLE_EXIT) {
+      console.error(`host block: an agent can still reach the host: ${r.stderr.trim().slice(0, 300)}`);
+      throw new HostReachableError();
+    }
     if (r.code !== 0) {
       console.error(`host block failed for an agent: ${r.stderr.trim().slice(0, 300)}`);
       throw new HostBlockError();
@@ -5485,6 +5519,10 @@ async function autostart(d, a, args) {
     d.log("Autostart works on macOS, Linux and Windows.");
     return 1;
   }
+  if (a.uid === void 0) {
+    d.log("Autostart on a Mac needs the user id, and this system gives none. Nothing changed.");
+    return 1;
+  }
   if (!readSettings(d)) {
     d.log("Not set up yet. Run `orcie setup` first.");
     return 1;
@@ -5639,6 +5677,10 @@ async function serverSetup(io, flags = {}) {
     say("--server is for a Linux box. On a Mac, run `orcie setup`. Nothing changed.");
     return 1;
   }
+  if (io.platform === "win32") {
+    say("--server is for a Linux box (Ubuntu, Debian). On Windows, run `orcie setup`. Nothing changed.");
+    return 1;
+  }
   if (io.platform !== "linux") {
     say("--server works on Ubuntu 22.04/24.04 and Debian 12. Nothing changed.");
     return 1;
@@ -5745,7 +5787,7 @@ Orcie runs as a system service on 127.0.0.1:${port} only. Next: \`sudo orcie sta
 async function serverUninstall(io, flags = {}) {
   const say = io.log;
   if (io.platform !== "linux") {
-    say("--server is for a Linux box. Nothing changed.");
+    say(io.platform === "win32" ? "--server is for a Linux box; there is no server install on Windows. Nothing changed." : "--server is for a Linux box. Nothing changed.");
     return 1;
   }
   if (io.uid !== 0) {
@@ -6241,7 +6283,7 @@ if (portValue !== void 0 && !validPort(portValue)) {
 var serverIo = () => ({
   platform: process.platform,
   arch: process.arch,
-  uid: process.getuid?.() ?? -1,
+  uid: process.getuid?.(),
   interactive: process.stdin.isTTY === true,
   launcher: launcherFrom(process.env, root),
   root,
@@ -6388,7 +6430,7 @@ var run = async () => {
       return autostart(deps, {
         platform: process.platform,
         home: homedir3(),
-        uid: userInfo().uid,
+        uid: process.getuid?.(),
         user: userInfo().username,
         tty: process.stdin.isTTY === true,
         launcher: launcherFrom(process.env, root),
@@ -6442,7 +6484,7 @@ var run = async () => {
           await autostart(deps, {
             platform: process.platform,
             home: homedir3(),
-            uid: userInfo().uid,
+            uid: process.getuid?.(),
             user: userInfo().username,
             tty: process.stdin.isTTY === true,
             launcher: launcherFrom(process.env, root),
