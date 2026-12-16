@@ -6326,7 +6326,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   if (!agentCols.includes("disk_gb")) db.exec("ALTER TABLE agents ADD COLUMN disk_gb INTEGER");
   if (!agentCols.includes("created_at")) db.exec("ALTER TABLE agents ADD COLUMN created_at TEXT NOT NULL DEFAULT ''");
   if (!agentCols.includes("retired")) db.exec("ALTER TABLE agents ADD COLUMN retired INTEGER NOT NULL DEFAULT 0");
-  for (const c of ["profile_role", "profile_description", "profile_instructions", "profile_skills", "profile_memory", "org_team", "org_manager", "org_responsibilities", "org_manager_person", "profile_by"]) if (!agentCols.includes(c)) db.exec(`ALTER TABLE agents ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
+  for (const c of ["profile_role", "profile_description", "profile_instructions", "profile_skills", "profile_memory", "org_team", "org_manager", "org_responsibilities", "org_manager_person", "profile_by", "hired_by"]) if (!agentCols.includes(c)) db.exec(`ALTER TABLE agents ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
   if (!agentCols.includes("web_on")) db.exec("ALTER TABLE agents ADD COLUMN web_on INTEGER NOT NULL DEFAULT 0");
   if (!agentCols.includes("browser_on")) db.exec("ALTER TABLE agents ADD COLUMN browser_on INTEGER NOT NULL DEFAULT 0");
   if (!agentCols.includes("shared_rooms_off")) db.exec("ALTER TABLE agents ADD COLUMN shared_rooms_off INTEGER NOT NULL DEFAULT 0");
@@ -6482,6 +6482,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       const by = profileByOf(r.profile_by);
       return Object.keys(by).length ? { profileBy: by } : {};
     })(),
+    ...r.hired_by ? { hiredBy: String(r.hired_by) } : {},
     org: { team: String(r.org_team ?? ""), manager: String(r.org_manager ?? ""), responsibilities: String(r.org_responsibilities ?? ""), ...r.org_manager_person ? { managerPerson: String(r.org_manager_person) } : {} }
   });
   const slug = (name2) => name2.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "agent";
@@ -6507,7 +6508,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       const r = q("SELECT * FROM agents WHERE workspace_id=? AND dm_id=?").get(workspaceId2, cid);
       return r ? agentRow(r) : void 0;
     },
-    createAgent({ name: name2, providerId, model, role = "worker", cpus: cpus2 = 1, memoryMb = 2048, profile = {}, web: webIn, browser: browserIn }) {
+    createAgent({ name: name2, providerId, model, role = "worker", cpus: cpus2 = 1, memoryMb = 2048, profile = {}, web: webIn, browser: browserIn, hiredBy }) {
       const container = providerId !== EXTERNAL;
       const web = container && (webIn ?? true), browser = container && web && (browserIn ?? true);
       const setBy = webIn !== void 0 || browserIn !== void 0 ? "owner" : null;
@@ -6518,6 +6519,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       try {
         q("INSERT INTO agents (workspace_id, id, name, provider_id, model, dm_id, role, cpus, memory_mb, created_at, profile_role, profile_description, profile_instructions, profile_skills, profile_memory, web_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, name2, providerId, model, dmId, role, cpus2, memoryMb, clock.now().toISOString(), prof.role, prof.description, prof.instructions, prof.skills, prof.startingMemory, web ? 1 : 0);
         q("INSERT OR IGNORE INTO conversations (workspace_id, id, kind, title) VALUES (?,?,?,?)").run(workspaceId2, dmId, "owner-dm", name2);
+        if (hiredBy) q("UPDATE agents SET hired_by=? WHERE workspace_id=? AND id=?").run(hiredBy, workspaceId2, id2);
         db.exec("COMMIT");
       } catch (e) {
         try {
@@ -15634,6 +15636,7 @@ function parseAddMember(raw) {
 
 // packages/server/src/domain/hiring.ts
 var HIRE_CAPS = { maxAgents: 40, perHour: 10, perTurn: 3 };
+var MANAGER_HIRE_CAP = 5;
 function checkHireCaps(store, now, caps = HIRE_CAPS) {
   return hireCapHit(store, now, caps)?.reason;
 }
@@ -20625,6 +20628,7 @@ data: ${json2}
             return notFound(res);
           }
           if (reportsTo === "me" && !managerPersonOk(me.id)) return notFound(res);
+          if (!canPost(me)) return send(res, 403, { error: "you can read but not post, so you can't hire agents", code: "cannot_send" });
           const { name: name2, reportsTo: _r, team, ...prof } = b;
           const hr = store.agents().find((a) => a.role === "hr");
           if (!hr || hr.providerId === HOST_PROVIDER || hr.providerId === EXTERNAL_PROVIDER) return send(res, 409, { error: "the owner has no default provider for new agents", code: "no_default_provider" });
@@ -20642,7 +20646,11 @@ data: ${json2}
             audit.record({ kind: "hire.refused", detail: `${capped2.reason} (manager ${me.id})` }, clock.now());
             return send(res, capped2.cap === "total" ? 409 : 429, { error: capped2.reason, code: capped2.cap === "total" ? "agent_limit" : "hire_rate" });
           }
-          const created = store.createAgent({ name: parsed.value.name, providerId: hr.providerId, model, web: false, browser: false });
+          if (store.agents().filter((a) => a.hiredBy === me.id).length >= MANAGER_HIRE_CAP) {
+            audit.record({ kind: "hire.refused", detail: `manager limit ${MANAGER_HIRE_CAP} (manager ${me.id})` }, clock.now());
+            return send(res, 409, { error: `you have hired ${MANAGER_HIRE_CAP} agents that are still working; ask an owner to lay one off first`, code: "manager_hire_limit" });
+          }
+          const created = store.createAgent({ name: parsed.value.name, providerId: hr.providerId, model, web: false, browser: false, hiredBy: me.id });
           const org = { ...reportsTo === "me" ? { managerPerson: me.id, manager: "" } : { manager: reportsTo, managerPerson: "" }, ...teamParsed?.ok && teamParsed.value.org?.team !== void 0 ? { team: teamParsed.value.org.team } : {} };
           const placed = store.updateProfile(created.id, parsed.value.profile ?? {}, void 0, org, void 0, me.id);
           audit.record({ kind: "agent.hired_by_manager", agentId: created.id, detail: `${created.id} -> ${reportsTo === "me" ? me.id : reportsTo} (manager ${me.id})${Object.keys(prof).length || team !== void 0 ? `; fields: ${[...Object.keys(prof), ...team !== void 0 ? ["team"] : []].join(", ")}` : ""}` }, clock.now());
