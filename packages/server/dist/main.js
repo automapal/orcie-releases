@@ -223,6 +223,8 @@ var M1_ROUTES = [
   { method: "GET", pattern: "/api/conversations/:id", access: "viewer" },
   { method: "GET", pattern: "/api/conversations/:id/messages", access: "viewer" },
   { method: "POST", pattern: "/api/conversations/:id/messages", access: "member" },
+  /** D128: the owner deletes their own failed post in a shared room (this Orcie's copy only). */
+  { method: "DELETE", pattern: "/api/conversations/:id/messages/:seq", access: "owner" },
   /** Parent and its replies. No grant on the conversation means 404, same as the conversation. */
   { method: "GET", pattern: "/api/conversations/:id/threads/:seq", access: "viewer" },
   /** The latest plan HR proposed in its DM (agents.ts HirePlanView), 404 when none. */
@@ -857,6 +859,34 @@ var RFB_ALLOWED_ENCODINGS = [
 ];
 var RFB_FALLBACK_ENCODING = 0;
 var RFB_CLIENT_TYPES = [0, 2, 3, 4, 5, 6, 150];
+
+// packages/contract/src/delivery.ts
+var DELIVERY_LIMITS = {
+  /** How long a post stays pending before it is `failed` with host_unreachable. */
+  windowMs: 12e4,
+  /** The guest resends the same room.post (same post id) this long after the first send, while it is still pending. */
+  resendAfterMs: [5e3, 2e4, 6e4],
+  /** Retry (a client's repeat of the same clientMessageId on a failed post) at most this often per post. */
+  retryEveryMs: 5e3,
+  /** Posts pending at once per mirror; the next is 429 `too_many_pending` and nothing is stored. */
+  pendingMax: 20
+};
+var RETRIABLE_FAILURES = ["host_unreachable", "room_post_rate"];
+var retriable = (f) => RETRIABLE_FAILURES.includes(f);
+function nextDelivery(s, e) {
+  if (s.delivery === "delivered") return s;
+  if (e.kind === "answer" && e.result === "accepted") return { delivery: "delivered" };
+  if (s.delivery === "pending") {
+    if (e.kind === "answer") return { delivery: "failed", failure: e.result };
+    if (e.kind === "window") return { delivery: "failed", failure: "host_unreachable" };
+    if (e.kind === "mirror_ended") return { delivery: "failed", failure: "mirror_ended" };
+    return s;
+  }
+  if (e.kind === "retry") return s.failure !== void 0 && retriable(s.failure) ? { delivery: "pending" } : s;
+  return s;
+}
+var acceptedEffect = (have) => have === "deleted" ? "audit_only" : have.delivery === "delivered" ? "none" : "deliver_and_wake";
+var deliveryVisible = (d, audience) => d === void 0 || d === "delivered" || audience === "owner";
 
 // packages/contract/src/providers.ts
 var PROVIDERS = {
@@ -6220,6 +6250,19 @@ import { createHash as createHash4 } from "node:crypto";
 import { createRequire as createRequire2 } from "node:module";
 import { mkdirSync as mkdirSync7 } from "node:fs";
 import { join as join6 } from "node:path";
+
+// packages/server/src/adapters/sqlite-visible.ts
+function ensureVisibleMessages(db) {
+  const cols = db.prepare("PRAGMA table_info(messages)").all();
+  if (cols.length === 0) return;
+  if (!cols.some((c) => c.name === "delivery")) db.exec("ALTER TABLE messages ADD COLUMN delivery TEXT");
+  if (!cols.some((c) => c.name === "delivery_failure")) db.exec("ALTER TABLE messages ADD COLUMN delivery_failure TEXT");
+  if (!cols.some((c) => c.name === "sent_seq")) db.exec("ALTER TABLE messages ADD COLUMN sent_seq INTEGER");
+  db.exec("DROP VIEW IF EXISTS messages_visible");
+  db.exec("CREATE VIEW messages_visible AS SELECT * FROM messages WHERE delivery IS NULL OR delivery = 'delivered'");
+}
+
+// packages/server/src/adapters/sqlite-store.ts
 var EXTERNAL = "external";
 var { DatabaseSync: DatabaseSync2 } = createRequire2(import.meta.url)("node:sqlite");
 function snippetOf(text4, words) {
@@ -6275,6 +6318,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "sender_peer")) db.exec("ALTER TABLE messages ADD COLUMN sender_peer TEXT");
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "taint_orgs")) db.exec("ALTER TABLE messages ADD COLUMN taint_orgs TEXT");
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "taint_local")) db.exec("ALTER TABLE messages ADD COLUMN taint_local INTEGER NOT NULL DEFAULT 0");
+  ensureVisibleMessages(db);
   const agentCols = db.prepare("PRAGMA table_info(agents)").all().map((c) => c.name);
   if (!agentCols.includes("role")) db.exec("ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT 'worker'");
   if (!agentCols.includes("cpus")) db.exec("ALTER TABLE agents ADD COLUMN cpus REAL NOT NULL DEFAULT 1");
@@ -6359,6 +6403,8 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     ...r.notice_code && r.sender_role === "system" ? { noticeCode: r.notice_code } : {},
     ...r.notice_code && r.notice_agent_id && r.sender_role === "system" ? { noticeAgentId: r.notice_agent_id } : {},
     ...r.sender_org ? { senderOrg: r.sender_org } : {},
+    ...r.delivery ? { delivery: r.delivery } : {},
+    ...r.delivery && r.delivery_failure ? { deliveryFailure: r.delivery_failure } : {},
     ...extra && r.parent_seq === null ? extra : {}
   });
   const q = (sql) => db.prepare(sql);
@@ -6682,7 +6728,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       const match = words.map((w, i) => `"${w}"${i === words.length - 1 ? "*" : ""}`).join(" ");
       const out = [], rids = [];
       let cursor = opts2.before ?? Number.MAX_SAFE_INTEGER, scanned = 0, more = false;
-      const sql = opts2.conversationId ? "SELECT m.rowid AS rid, m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ? AND f.workspace_id=? AND f.conversation_id=? AND f.rowid < ? ORDER BY f.rowid DESC LIMIT 200" : "SELECT m.rowid AS rid, m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ? AND f.workspace_id=? AND f.rowid < ? ORDER BY f.rowid DESC LIMIT 200";
+      const sql = opts2.conversationId ? "SELECT m.rowid AS rid, m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ? AND f.workspace_id=? AND f.conversation_id=? AND f.rowid < ? AND (m.delivery IS NULL OR m.delivery = 'delivered') ORDER BY f.rowid DESC LIMIT 200" : "SELECT m.rowid AS rid, m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ? AND f.workspace_id=? AND f.rowid < ? AND (m.delivery IS NULL OR m.delivery = 'delivered') ORDER BY f.rowid DESC LIMIT 200";
       outer: while (scanned < 5e3) {
         const rows = opts2.conversationId ? q(sql).all(match, workspaceId2, opts2.conversationId, cursor) : q(sql).all(match, workspaceId2, cursor);
         if (rows.length === 0) break;
@@ -6755,7 +6801,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
         const createdAt = clock.now().toISOString();
         const tainted = m.tainted === true || m.senderRole === "member" || m.senderOrg !== void 0 || (m.taintOrgs?.length ?? 0) > 0;
         const orgs2 = tainted && m.senderRole === "agent" && m.taintOrgs && m.taintOrgs.length > 0 ? JSON.stringify([...new Set(m.taintOrgs)].sort()) : null;
-        q("INSERT INTO messages (workspace_id, conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, parent_seq, client_message_id, tainted, notice_code, sender_org, sender_peer, taint_orgs, taint_local, notice_agent_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, m.conversationId, next, m.senderId, m.senderName, m.senderRole, m.text, createdAt, parent ?? null, m.clientMessageId ?? null, tainted ? 1 : 0, m.senderRole === "system" ? m.noticeCode ?? null : null, m.senderOrg ?? null, m.senderOrg !== void 0 ? m.senderPeer ?? null : null, orgs2, tainted && m.senderRole === "agent" && m.taintLocal === true ? 1 : 0, m.senderRole === "system" && m.noticeCode ? m.noticeAgentId ?? null : null);
+        q("INSERT INTO messages (workspace_id, conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, parent_seq, client_message_id, tainted, notice_code, sender_org, sender_peer, taint_orgs, taint_local, notice_agent_id, delivery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, m.conversationId, next, m.senderId, m.senderName, m.senderRole, m.text, createdAt, parent ?? null, m.clientMessageId ?? null, tainted ? 1 : 0, m.senderRole === "system" ? m.noticeCode ?? null : null, m.senderOrg ?? null, m.senderOrg !== void 0 ? m.senderPeer ?? null : null, orgs2, tainted && m.senderRole === "agent" && m.taintLocal === true ? 1 : 0, m.senderRole === "system" && m.noticeCode ? m.noticeAgentId ?? null : null, m.delivery ?? null);
         for (const fid of ids) q("UPDATE files SET message_seq=? WHERE workspace_id=? AND id=?").run(next, workspaceId2, fid);
         const row = q("SELECT * FROM messages WHERE workspace_id=? AND conversation_id=? AND seq=?").get(workspaceId2, m.conversationId, next);
         const thread = parent !== void 0 ? { parentSeq: parent, ...counts(m.conversationId, parent) } : void 0;
@@ -6774,6 +6820,59 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
         }
         throw e;
       }
+    },
+    /** D128: moves a mirror post along its delivery states. Becoming `delivered` is published as a message event, so members get the line then. */
+    setDelivery(cid, seq2, st) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const before = q("SELECT delivery FROM messages WHERE workspace_id=? AND conversation_id=? AND seq=? AND delivery IS NOT NULL").get(workspaceId2, cid, seq2);
+        if (!before) {
+          db.exec("ROLLBACK");
+          return void 0;
+        }
+        let at2 = seq2;
+        if (st.delivery === "delivered" && before.delivery !== "delivered") {
+          const max = q("SELECT MAX(seq) AS n FROM messages WHERE workspace_id=? AND conversation_id=?").get(workspaceId2, cid).n;
+          if (max > seq2) {
+            at2 = max + 1;
+            q("UPDATE messages SET seq=?, sent_seq=COALESCE(sent_seq, seq) WHERE workspace_id=? AND conversation_id=? AND seq=?").run(at2, workspaceId2, cid, seq2);
+            q("UPDATE files SET message_seq=? WHERE workspace_id=? AND conversation_id=? AND message_seq=?").run(at2, workspaceId2, cid, seq2);
+          }
+        }
+        q("UPDATE messages SET delivery=?, delivery_failure=? WHERE workspace_id=? AND conversation_id=? AND seq=?").run(st.delivery, st.failure ?? null, workspaceId2, cid, at2);
+        const row = q("SELECT * FROM messages WHERE workspace_id=? AND conversation_id=? AND seq=?").get(workspaceId2, cid, at2);
+        const message = view(row, counts(cid, at2));
+        publish({ type: "message", message });
+        db.exec("COMMIT");
+        return message;
+      } catch (e) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+        }
+        throw e;
+      }
+    },
+    /** D128: the owner's Delete of a failed mirror post. Only a failed line goes (false otherwise); the host's copy is untouched. */
+    deleteFailedPost(cid, seq2) {
+      return Number(q("DELETE FROM messages WHERE workspace_id=? AND conversation_id=? AND seq=? AND delivery='failed'").run(workspaceId2, cid, seq2).changes) > 0;
+    },
+    /** D128: every mirror post still pending, for the restart sweep. */
+    pendingPosts() {
+      return q("SELECT conversation_id, seq, text, client_message_id, created_at FROM messages WHERE workspace_id=? AND delivery='pending' AND client_message_id IS NOT NULL ORDER BY created_at").all(workspaceId2).map((r) => ({ conversationId: r.conversation_id, seq: r.seq, text: r.text, clientMessageId: r.client_message_id, createdAt: r.created_at }));
+    },
+    /** D128: the line this sender wrote with this client id, if any (a Retry finds the post it repeats). */
+    messageByClientId(cid, senderId, clientMessageId) {
+      const r = q("SELECT * FROM messages WHERE workspace_id=? AND conversation_id=? AND sender_id=? AND client_message_id=?").get(workspaceId2, cid, senderId, clientMessageId);
+      return r ? view(r, counts(cid, r.seq)) : void 0;
+    },
+    messageBySeq(cid, seq2) {
+      const r = q("SELECT * FROM messages WHERE workspace_id=? AND conversation_id=? AND seq=?").get(workspaceId2, cid, seq2);
+      return r ? view(r, counts(cid, seq2)) : void 0;
+    },
+    /** D128: how many posts of this mirror are pending now (the cap). */
+    pendingCount(cid) {
+      return q("SELECT COUNT(*) AS n FROM messages WHERE workspace_id=? AND conversation_id=? AND delivery='pending'").get(workspaceId2, cid).n;
     },
     addFile(f) {
       q("INSERT INTO files (workspace_id, id, conversation_id, name, content_type, size, created_at) VALUES (?,?,?,?,?,?,?)").run(workspaceId2, f.id, f.conversationId, f.name, f.contentType, f.size, f.createdAt);
@@ -8240,7 +8339,7 @@ function messageForViewer(viewer, m) {
   const nm = viewer.named && typeof m.senderRole === "string" ? viewer.named(m) : void 0;
   if (nm !== void 0 && nm !== m.senderName) m = { ...m, senderName: nm };
   if (viewer.role === "owner") return m;
-  const { tainted: _drop, noticeAgentId: _agent, ...rest } = m;
+  const { tainted: _drop, noticeAgentId: _agent, delivery: _d, deliveryFailure: _df, ...rest } = m;
   return rest.noticeCode !== void 0 && !noticeVisibleToMembers(rest.noticeCode) ? { ...rest, noticeCode: "agent-unavailable" } : rest;
 }
 function eventForViewer(viewer, event) {
@@ -8279,6 +8378,8 @@ function canSend(viewer, event) {
     case "message": {
       const m = event["message"];
       const cid = typeof m === "object" && m !== null ? str(m["conversationId"]) : void 0;
+      const dl = typeof m === "object" && m !== null ? m["delivery"] : void 0;
+      if (dl !== void 0 && !deliveryVisible(dl, "other")) return false;
       return cid !== void 0 && viewer.canSeeConversation(cid);
     }
     case "conversation": {
@@ -14706,7 +14807,7 @@ function createRoomReceiver(d) {
           refuse(ctx, "room.post", "not_shared");
           return answer("not_shared");
         }
-        if (!postOk(ctx.peerId)) {
+        if (!d.hooks?.seen?.({ peerId: ctx.peerId, roomId: f.roomId, postId: f.postId }) && !postOk(ctx.peerId)) {
           refuse(ctx, "room.post", "rate");
           return answer("room_post_rate");
         }
@@ -17075,6 +17176,7 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
     CREATE TABLE IF NOT EXISTS trusted_rooms (workspace_id TEXT NOT NULL, conversation_id TEXT NOT NULL, trusted_at TEXT NOT NULL, PRIMARY KEY (workspace_id, conversation_id));
     CREATE TABLE IF NOT EXISTS wake_requests (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, due_at_ms INTEGER NOT NULL, PRIMARY KEY (workspace_id, agent_id));
   `);
+  ensureVisibleMessages(db);
   const q = (sql) => db.prepare(sql);
   if (!db.prepare("PRAGMA table_info(wake_requests)").all().some((c) => c.name === "conversation_id")) db.exec("ALTER TABLE wake_requests ADD COLUMN conversation_id TEXT");
   const filesOf = (c, seq2) => {
@@ -17091,20 +17193,20 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
   const cols = () => new Set(q("PRAGMA table_info(messages)").all().map((c) => c.name));
   const LOCAL_OWNER = "sender_role='owner' AND (sender_org IS NULL OR sender_org='')";
   const review = {
-    lastOwnerSeq: (c) => q(`SELECT MAX(seq) AS s FROM messages WHERE workspace_id=? AND conversation_id=? AND ${LOCAL_OWNER}`).get(workspaceId2, c).s ?? 0,
-    ownerPostsDesc: (c, limit) => q(`SELECT seq, text FROM messages WHERE workspace_id=? AND conversation_id=? AND ${LOCAL_OWNER} ORDER BY seq DESC LIMIT ?`).all(workspaceId2, c, Math.max(1, limit)),
+    lastOwnerSeq: (c) => q(`SELECT MAX(COALESCE(sent_seq, seq)) AS s FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND ${LOCAL_OWNER}`).get(workspaceId2, c).s ?? 0,
+    ownerPostsDesc: (c, limit) => q(`SELECT COALESCE(sent_seq, seq) AS seq, text FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND ${LOCAL_OWNER} ORDER BY COALESCE(sent_seq, seq) DESC LIMIT ?`).all(workspaceId2, c, Math.max(1, limit)),
     memberLineAfter(c, seq2, among, webOnly) {
       if (among && among.length === 0) return false;
       const agentsOnly = webOnly ? ` AND sender_role='agent'${cols().has("taint_local") ? " AND taint_local=0" : ""}` : "";
       const only = among ? ` AND seq IN (${among.map(() => "?").join(",")})` : "";
       const orgs2 = cols().has("taint_orgs") ? " AND (taint_orgs IS NULL OR taint_orgs='' OR taint_orgs='[]')" : "";
-      return q(`SELECT 1 FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? AND tainted=1 AND sender_role<>'owner' AND (sender_org IS NULL OR sender_org='')${orgs2}${agentsOnly} ${only} LIMIT 1`).get(workspaceId2, c, seq2, ...among ?? []) !== void 0;
+      return q(`SELECT 1 FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND seq>? AND tainted=1 AND sender_role<>'owner' AND (sender_org IS NULL OR sender_org='')${orgs2}${agentsOnly} ${only} LIMIT 1`).get(workspaceId2, c, seq2, ...among ?? []) !== void 0;
     },
     peerKeysAfter(c, seq2, among) {
       if (among && among.length === 0) return [];
       const only = among ? ` AND seq IN (${among.map(() => "?").join(",")})` : "";
       const has = cols();
-      const rows = q(`SELECT sender_org, ${has.has("sender_peer") ? "sender_peer" : "NULL AS sender_peer"}, ${has.has("taint_orgs") ? "taint_orgs" : "NULL AS taint_orgs"} FROM messages
+      const rows = q(`SELECT sender_org, ${has.has("sender_peer") ? "sender_peer" : "NULL AS sender_peer"}, ${has.has("taint_orgs") ? "taint_orgs" : "NULL AS taint_orgs"} FROM messages_visible
         WHERE workspace_id=? AND conversation_id=? AND seq>? AND tainted=1 AND ((sender_org IS NOT NULL AND sender_org<>'')${has.has("taint_orgs") ? " OR (taint_orgs IS NOT NULL AND taint_orgs NOT IN ('','[]'))" : ""})${only}`).all(workspaceId2, c, seq2, ...among ?? []);
       const keys = /* @__PURE__ */ new Set();
       for (const r of rows) {
@@ -17161,24 +17263,24 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
     unseen(a, c, limit) {
       const pos = this.position(a, c);
       const org = cols().has("sender_org") ? ", sender_org" : "";
-      return q(`SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq${org} FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id IN ('reminder','wake')) ORDER BY seq LIMIT ?`).all(workspaceId2, c, pos, a, Math.max(1, limit)).map(view);
+      return q(`SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq${org} FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id IN ('reminder','wake')) ORDER BY seq LIMIT ?`).all(workspaceId2, c, pos, a, Math.max(1, limit)).map(view);
     },
     unseenTail(a, c, limit) {
       const pos = this.position(a, c);
       const where = "WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id IN ('reminder','wake'))";
       const org = cols().has("sender_org") ? ", sender_org" : "";
-      const rows = q(`SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq${org} FROM messages ${where} ORDER BY seq DESC LIMIT ?`).all(workspaceId2, c, pos, a, Math.max(1, limit)).map(view).reverse();
+      const rows = q(`SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq${org} FROM messages_visible ${where} ORDER BY seq DESC LIMIT ?`).all(workspaceId2, c, pos, a, Math.max(1, limit)).map(view).reverse();
       const first = rows[0]?.seq ?? Number.MAX_SAFE_INTEGER;
-      const o = q(`SELECT COUNT(*) AS n, COALESCE(MAX(tainted), 0) AS t, COALESCE(SUM(CASE WHEN sender_role='owner' AND tainted=0 THEN 0 ELSE 1 END), 0) AS other FROM messages ${where} AND seq < ?`).get(workspaceId2, c, pos, a, first);
+      const o = q(`SELECT COUNT(*) AS n, COALESCE(MAX(tainted), 0) AS t, COALESCE(SUM(CASE WHEN sender_role='owner' AND tainted=0 THEN 0 ELSE 1 END), 0) AS other FROM messages_visible ${where} AND seq < ?`).get(workspaceId2, c, pos, a, first);
       return { messages: rows, older: o.n, olderTainted: o.t === 1, olderAllOwner: o.other === 0 };
     },
     threadSenders(c, root) {
-      const r = q("SELECT sender_id, sender_role, text FROM messages WHERE workspace_id=? AND conversation_id=? AND seq=? AND parent_seq IS NULL").get(workspaceId2, c, root);
-      const reps = q("SELECT DISTINCT sender_id FROM messages WHERE workspace_id=? AND conversation_id=? AND parent_seq=? AND sender_role<>'system'").all(workspaceId2, c, root);
+      const r = q("SELECT sender_id, sender_role, text FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND seq=? AND parent_seq IS NULL").get(workspaceId2, c, root);
+      const reps = q("SELECT DISTINCT sender_id FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND parent_seq=? AND sender_role<>'system'").all(workspaceId2, c, root);
       return { ...r ? { root: { senderId: r.sender_id, senderRole: r.sender_role, text: r.text } } : {}, repliers: reps.map((x) => x.sender_id) };
     },
     trailingAgentRun(c) {
-      const rows = q("SELECT sender_role FROM messages WHERE workspace_id=? AND conversation_id=? AND sender_role != 'system' ORDER BY seq DESC LIMIT 100").all(workspaceId2, c);
+      const rows = q("SELECT sender_role FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND sender_role != 'system' ORDER BY seq DESC LIMIT 100").all(workspaceId2, c);
       let n = 0;
       for (const r of rows) {
         if (r.sender_role !== "agent") break;
@@ -17196,7 +17298,7 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
       return q("SELECT agent_id, due_at_ms, conversation_id FROM wake_requests WHERE workspace_id=? AND due_at_ms<=?").all(workspaceId2, now).map((r) => ({ agentId: r.agent_id, dueAtMs: r.due_at_ms, ...r.conversation_id ? { conversationId: r.conversation_id } : {} }));
     },
     wakeStats(c, agentId, dayStart) {
-      const rows = q("SELECT sender_id, sender_role, created_at, tainted FROM messages WHERE workspace_id=? AND conversation_id=? ORDER BY seq DESC LIMIT 200").all(workspaceId2, c);
+      const rows = q("SELECT sender_id, sender_role, created_at, tainted FROM messages_visible WHERE workspace_id=? AND conversation_id=? ORDER BY seq DESC LIMIT 200").all(workspaceId2, c);
       let sinceOwner = 0, today = 0, ownerSeen = false, lastAgentTainted = false, agentSeen = false;
       for (const r of rows) {
         if (r.sender_role === "owner") ownerSeen = true;
@@ -17212,7 +17314,7 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
       return { sinceOwner, today, lastAt: rows[0]?.created_at, lastAgentTainted };
     },
     noticesSinceLastPost(c) {
-      const rows = q("SELECT sender_role, text FROM messages WHERE workspace_id=? AND conversation_id=? ORDER BY seq DESC LIMIT 50").all(workspaceId2, c);
+      const rows = q("SELECT sender_role, text FROM messages_visible WHERE workspace_id=? AND conversation_id=? ORDER BY seq DESC LIMIT 50").all(workspaceId2, c);
       const out = [];
       for (const r of rows) {
         if (r.sender_role !== "system") break;
@@ -17221,21 +17323,21 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
       return out;
     },
     recentNotices(c, window) {
-      const rows = q("SELECT sender_role, text FROM messages WHERE workspace_id=? AND conversation_id=? ORDER BY seq DESC LIMIT ?").all(workspaceId2, c, Math.max(1, window));
+      const rows = q("SELECT sender_role, text FROM messages_visible WHERE workspace_id=? AND conversation_id=? ORDER BY seq DESC LIMIT ?").all(workspaceId2, c, Math.max(1, window));
       return rows.filter((r) => r.sender_role === "system").map((r) => r.text);
     },
     unhandledMember(a, c) {
-      const t = q("SELECT MAX(seq) AS s FROM messages WHERE workspace_id=? AND conversation_id=? AND sender_role='member'").get(workspaceId2, c).s;
+      const t = q("SELECT MAX(seq) AS s FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND sender_role='member'").get(workspaceId2, c).s;
       if (t === null || t === void 0) return false;
-      const o = q("SELECT MIN(seq) AS s FROM messages WHERE workspace_id=? AND conversation_id=? AND sender_role='owner' AND tainted=0 AND seq>?").get(workspaceId2, c, t).s;
+      const o = q("SELECT MIN(COALESCE(sent_seq, seq)) AS s FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND sender_role='owner' AND tainted=0 AND COALESCE(sent_seq, seq)>?").get(workspaceId2, c, t).s;
       return o === null || o === void 0 || this.position(a, c) < o;
     },
     messagesAfter(c, after, limit) {
-      return q("SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq FROM messages WHERE workspace_id=? AND conversation_id=? AND seq>? ORDER BY seq LIMIT ?").all(workspaceId2, c, Math.max(0, after), Math.max(1, limit)).map(view);
+      return q("SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND seq>? ORDER BY seq LIMIT ?").all(workspaceId2, c, Math.max(0, after), Math.max(1, limit)).map(view);
     },
     recentBefore(c, beforeSeq, limit) {
-      const rows = q("SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq FROM messages WHERE workspace_id=? AND conversation_id=? AND seq<? AND sender_role != 'system' ORDER BY seq DESC LIMIT ?").all(workspaceId2, c, beforeSeq, Math.max(1, limit)).map(view).reverse();
-      const total = q("SELECT COUNT(*) AS n FROM messages WHERE workspace_id=? AND conversation_id=? AND seq<? AND sender_role != 'system'").get(workspaceId2, c, beforeSeq).n;
+      const rows = q("SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND seq<? AND sender_role != 'system' ORDER BY seq DESC LIMIT ?").all(workspaceId2, c, beforeSeq, Math.max(1, limit)).map(view).reverse();
+      const total = q("SELECT COUNT(*) AS n FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND seq<? AND sender_role != 'system'").get(workspaceId2, c, beforeSeq).n;
       return { messages: rows, older: Math.max(0, total - rows.length) };
     },
     close: () => db.close()
@@ -17259,6 +17361,7 @@ function openSqliteMemory(dataDir2, workspaceId2) {
     CREATE TABLE IF NOT EXISTS member_notes (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, person_id TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', updated_at TEXT, PRIMARY KEY (workspace_id, agent_id, person_id));
     CREATE TABLE IF NOT EXISTS agent_cursors (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, conversation_id TEXT NOT NULL, looked_at TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id, conversation_id));
   `);
+  ensureVisibleMessages(db);
   db.function("orcie_hits", { deterministic: true }, (text4, wordsJson) => {
     const l = String(text4).toLowerCase();
     return JSON.parse(String(wordsJson)).reduce((n, w) => n + (l.includes(w) ? 1 : 0), 0);
@@ -17285,7 +17388,7 @@ function openSqliteMemory(dataDir2, workspaceId2) {
     const coOwners = tableExists("people") && q("SELECT 1 AS x FROM people WHERE workspace_id=? AND role='owner' AND id<>'owner' LIMIT 1").get(workspaceId2) !== void 0;
     return inOwnerDm || !coOwners ? [dm, ...rooms.map((r) => r.room_id)] : rooms.map((r) => r.room_id);
   };
-  const SELECT = `SELECT m.conversation_id, c.title, m.seq, m.sender_name, m.text, m.created_at FROM messages m
+  const SELECT = `SELECT m.conversation_id, c.title, m.seq, m.sender_name, m.text, m.created_at FROM messages_visible m
     JOIN conversations c ON c.workspace_id=m.workspace_id AND c.id=m.conversation_id`;
   const inList = (ids) => ids.map(() => "?").join(",");
   return {
@@ -17331,7 +17434,7 @@ function openSqliteMemory(dataDir2, workspaceId2) {
       };
       const notes = this.notes(agentId, turn).split("\n").map((l) => ({ l, n: hits(l) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).slice(0, limit).map((x) => x.l);
       const rows = q(`SELECT * FROM (
-        SELECT m.conversation_id, c.title, m.seq, m.sender_name, m.text, m.created_at, orcie_hits(m.text, ?) AS hits FROM messages m
+        SELECT m.conversation_id, c.title, m.seq, m.sender_name, m.text, m.created_at, orcie_hits(m.text, ?) AS hits FROM messages_visible m
         JOIN conversations c ON c.workspace_id=m.workspace_id AND c.id=m.conversation_id
         WHERE m.workspace_id=? AND m.sender_role != 'system' AND m.conversation_id IN (${inList(ids)}))
         WHERE hits > 0 ORDER BY hits DESC, created_at DESC, conversation_id, seq DESC LIMIT ?`).all(JSON.stringify(words), workspaceId2, ...ids, Math.max(0, Math.floor(limit)));
@@ -17347,7 +17450,7 @@ function openSqliteMemory(dataDir2, workspaceId2) {
     others(agentId, exceptConversationId, limit) {
       const ids = conversationIds(agentId, exceptConversationId).filter((c) => c !== exceptConversationId);
       if (ids.length === 0) return [];
-      return q(`SELECT m.conversation_id, c.title, m.seq, m.sender_name, m.text, m.created_at, (m.sender_id = ? AND m.sender_role = 'agent') AS mine FROM messages m
+      return q(`SELECT m.conversation_id, c.title, m.seq, m.sender_name, m.text, m.created_at, (m.sender_id = ? AND m.sender_role = 'agent') AS mine FROM messages_visible m
         JOIN conversations c ON c.workspace_id=m.workspace_id AND c.id=m.conversation_id
         WHERE m.workspace_id=? AND m.sender_role != 'system' AND m.conversation_id IN (${inList(ids)}) ORDER BY m.created_at DESC LIMIT ?`).all(agentId, workspaceId2, ...ids, limit).map(msg);
     },
@@ -17490,6 +17593,64 @@ function createRoomGuest(d) {
     const m = d.store.byConversation(conversationId);
     return m && m.state === "active" ? m : void 0;
   };
+  const outs = /* @__PURE__ */ new Map();
+  const outOf = (r) => outs.get(r.postId) ?? { conversationId: r.conversationId, seq: r.seq, peerId: "", roomId: "", text: "", postId: r.postId, timers: [], sentAt: 0 };
+  const clearTimers = (o) => {
+    for (const t of o.timers.splice(0)) clearTimeout(t);
+  };
+  const sendPost = (o) => d.send(o.peerId, "room.post", { roomId: o.roomId, postId: o.postId, text: o.text, ...o.name ? { name: o.name } : {} });
+  const onPostEvent = (o, ev) => {
+    const cur = d.delivery?.get(o.conversationId, o.seq);
+    if (cur === void 0) return;
+    if (cur === "deleted") {
+      if (ev.kind === "answer" && ev.result === "accepted") d.audit("mirror.late_accept_after_delete", `mirror ${o.conversationId}: the host stored a post the owner had deleted here; it stays gone and nobody was woken`);
+      clearTimers(o);
+      outs.delete(o.postId);
+      return;
+    }
+    const effect = ev.kind === "answer" && ev.result === "accepted" ? acceptedEffect(cur) : "none";
+    const next = nextDelivery(cur, ev);
+    if (next.delivery !== cur.delivery || next.failure !== cur.failure) d.delivery?.set(o.conversationId, o.seq, next);
+    if (next.delivery === "delivered") {
+      clearTimers(o);
+      outs.delete(o.postId);
+    } else if (next.delivery === "failed") {
+      clearTimers(o);
+      if (ev.kind === "window") o.timers.push(setTimeout(() => outs.delete(o.postId), 36e5));
+      if (ev.kind === "answer" || ev.kind === "mirror_ended") outs.delete(o.postId);
+    }
+    d.audit(next.delivery === "delivered" ? "room.post_sent" : "room.post_refused", `mirror ${o.conversationId}: the owner's post ${next.delivery === "delivered" ? "was stored by the host" : next.delivery === "failed" ? `failed: ${next.failure}` : "is pending"}`);
+    if (effect === "deliver_and_wake") {
+      const m = active2(o.conversationId);
+      const agents = d.store.agents(o.conversationId);
+      if (m && agents.length > 0 && d.turn && turnOk(m.peerId, agents.length)) {
+        const roomSeq = lastSeq.get(o.conversationId) ?? 1;
+        for (const a of agents) wokenBy.set(wkey(o.conversationId, a), { roomSeq, gen: ++gen });
+        d.turn({ conversationId: o.conversationId, peerId: m.peerId, roomId: m.roomId, agentIds: agents, text: o.text, hostOrg: m.hostOrg, roomSeq });
+      }
+    }
+  };
+  const start = (r) => {
+    const m = active2(r.conversationId);
+    if (!m) return refusal2("mirror_ended");
+    const prev = outs.get(r.postId);
+    if (prev) clearTimers(prev);
+    const o = { conversationId: r.conversationId, seq: r.seq, peerId: m.peerId, roomId: m.roomId, text: r.text, postId: r.postId, timers: [], sentAt: d.now().getTime(), ...r.name ? { name: r.name } : {} };
+    outs.set(r.postId, o);
+    sendPost(o);
+    const windowMs = (typeof d.postTimeoutMs === "function" ? d.postTimeoutMs() : d.postTimeoutMs) ?? DELIVERY_LIMITS.windowMs;
+    const left = Math.max(0, windowMs - (r.since !== void 0 ? d.now().getTime() - r.since : 0));
+    for (const after of d.resendAfterMs ?? DELIVERY_LIMITS.resendAfterMs) if (after < left) o.timers.push(setTimeout(() => {
+      if (outs.get(o.postId) === o) sendPost(o);
+    }, after));
+    o.timers.push(setTimeout(() => {
+      if (outs.get(o.postId) === o) onPostEvent(o, { kind: "window" });
+    }, left));
+    return { ok: true };
+  };
+  const endPosts = (conversationId) => {
+    for (const o of [...outs.values()]) if (o.conversationId === conversationId) onPostEvent(o, { kind: "mirror_ended" });
+  };
   return {
     hooks: {
       invited(f) {
@@ -17528,15 +17689,16 @@ function createRoomGuest(d) {
         }
       },
       postResult(f) {
-        const p = pending.get(f.postId);
+        const p = outs.get(f.postId);
         if (!p || p.peerId !== f.peerId || p.roomId !== f.roomId) return refuse(f.peerId, "room.post_result", "unknown_post");
-        p.done(f.result);
+        onPostEvent(p, { kind: "answer", result: f.result });
       },
       ended(f) {
         const m = d.store.byRoom(f.peerId, f.roomId);
         if (!m || m.state !== "active") return refuse(f.peerId, "room.leave", "no_mirror");
         if (f.agentId === void 0) {
           d.store.end(m.conversationId, "removed");
+          endPosts(m.conversationId);
           d.notice(m.conversationId, `Removed by ${m.hostOrg}`);
           return;
         }
@@ -17572,40 +17734,29 @@ function createRoomGuest(d) {
       d.audit(ok2 ? "room.reply_sent" : "room.reply_unsent", `mirror ${conversationId}: agent ${agentId} answered room message ${w.roomSeq}${ok2 ? "" : " (host unreachable)"}`);
       return ok2;
     },
-    async post(conversationId, text4, storeLine, givenId, ownerName) {
+    post(conversationId, text4, storeLine, givenId, ownerName) {
       const byId = d.store.byConversation(conversationId);
       if (!byId) return NOT_FOUND;
-      const m = active2(conversationId);
-      if (!m) return refusal2("mirror_ended");
-      const body = text4.slice(0, ROOM_LIMITS.textMax);
-      const postId = givenId ?? d.newPostId?.() ?? `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-      if (pending.has(postId)) return refusal2("host_unreachable");
-      let timer;
-      const answered = new Promise((done) => {
-        pending.set(postId, { peerId: m.peerId, roomId: m.roomId, done });
-        timer = setTimeout(() => done("timeout"), (typeof d.postTimeoutMs === "function" ? d.postTimeoutMs() : d.postTimeoutMs) ?? 1e4);
-      });
-      const name2 = ownerName !== void 0 ? roomLabel(ownerName, "") : "";
-      if (!d.send(m.peerId, "room.post", { roomId: m.roomId, postId, text: body, ...name2 ? { name: name2 } : {} })) {
-        clearTimeout(timer);
-        pending.delete(postId);
-        return refusal2("host_unreachable");
-      }
-      const result = await answered;
-      clearTimeout(timer);
-      pending.delete(postId);
-      d.audit(result === "accepted" ? "room.post_sent" : "room.post_refused", `mirror ${conversationId}: the owner's post ${result === "timeout" ? "got no answer" : result}`);
-      if (result === "timeout") return refusal2("host_unreachable");
-      if (result !== "accepted") return refusal2(result);
       if (!active2(conversationId)) return refusal2("mirror_ended");
-      storeLine();
-      const agents = d.store.agents(conversationId);
-      if (agents.length > 0 && d.turn && turnOk(m.peerId, agents.length)) {
-        const roomSeq = lastSeq.get(conversationId) ?? 1;
-        for (const a of agents) wokenBy.set(wkey(conversationId, a), { roomSeq, gen: ++gen });
-        d.turn({ conversationId, peerId: m.peerId, roomId: m.roomId, agentIds: agents, text: body, hostOrg: m.hostOrg, roomSeq });
+      const postId = givenId ?? d.newPostId?.() ?? `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+      const seq2 = storeLine();
+      if (seq2 === void 0) return NOT_FOUND;
+      return start({ conversationId, seq: seq2, text: text4.slice(0, ROOM_LIMITS.textMax), postId, ...ownerName !== void 0 ? { name: roomLabel(ownerName, "") } : {} });
+    },
+    resend(r) {
+      if (!d.store.byConversation(r.conversationId)) return NOT_FOUND;
+      if (!active2(r.conversationId)) {
+        onPostEvent(outOf(r), { kind: "mirror_ended" });
+        return refusal2("mirror_ended");
       }
-      return { ok: true };
+      const cur = d.delivery?.get(r.conversationId, r.seq);
+      if (cur === void 0 || cur === "deleted") return NOT_FOUND;
+      if (cur.delivery === "failed") {
+        const next = nextDelivery(cur, { kind: "retry" });
+        if (next.delivery === "failed") return refusal2(next.failure === "mirror_ended" ? "mirror_ended" : "not_shared");
+        d.delivery?.set(r.conversationId, r.seq, next);
+      } else if (cur.delivery === "delivered") return { ok: true };
+      return start({ conversationId: r.conversationId, seq: r.seq, text: r.text.slice(0, ROOM_LIMITS.textMax), postId: r.postId, ...r.name !== void 0 ? { name: r.name } : {}, ...r.since !== void 0 ? { since: r.since } : {} });
     },
     view(conversationId) {
       const m = d.store.byConversation(conversationId);
@@ -17639,12 +17790,16 @@ function createRoomGuest(d) {
       const m = active2(conversationId);
       if (!m) return NOT_FOUND;
       d.store.end(conversationId, "left");
+      endPosts(conversationId);
       d.send(m.peerId, "room.leave", { roomId: m.roomId });
       d.audit("room.left", `mirror ${conversationId}: left`);
       return { ok: true };
     },
     peerCut(peerId) {
-      for (const m of d.store.ofPeer(peerId)) if (m.state === "active" && d.store.end(m.conversationId, "pairing_cut")) d.notice(m.conversationId, "Ended: pairing cut");
+      for (const m of d.store.ofPeer(peerId)) if (m.state === "active" && d.store.end(m.conversationId, "pairing_cut")) {
+        endPosts(m.conversationId);
+        d.notice(m.conversationId, "Ended: pairing cut");
+      }
       turns.delete(peerId);
     }
   };
@@ -18145,7 +18300,8 @@ async function startServer(given) {
       return c && c.kind === "room" && !mirrors.byConversation(cid) ? { name: c.title, archived: c.archived === true } : void 0;
     }
   });
-  const mirrorPostsSent = /* @__PURE__ */ new Set();
+  const lastRetry = /* @__PURE__ */ new Map();
+  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash19("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
   const roomGuest = createRoomGuest({
     store: mirrors,
     peer: c4Peer,
@@ -18153,6 +18309,14 @@ async function startServer(given) {
     audit: c4Audit,
     now: () => clock.now(),
     ...opts.roomPostTimeoutMs ? { postTimeoutMs: opts.roomPostTimeoutMs } : {},
+    ...opts.roomPostResendMs ? { resendAfterMs: opts.roomPostResendMs } : {},
+    // D128: the stored delivery state of the owner's posts; a missing line is a deleted one.
+    delivery: { get: (cid, seq2) => {
+      const m = store.messageBySeq?.(cid, seq2);
+      return m ? m.delivery ? { delivery: m.delivery, ...m.deliveryFailure ? { failure: m.deliveryFailure } : {} } : { delivery: "delivered" } : "deleted";
+    }, set: (cid, seq2, st) => {
+      store.setDelivery?.(cid, seq2, st);
+    } },
     ownAgent: (aid) => {
       const a = store.agents().find((x) => x.id === aid);
       return a ? { name: a.name } : void 0;
@@ -18190,6 +18354,15 @@ async function startServer(given) {
     // C4 guest turns: the host named these of our agents; each runs the mirror's turn (no tools, tainted, guestHook below).
     turn: (r) => router.wakeIn(r.conversationId, r.agentIds)
   });
+  for (const p of store.pendingPosts?.() ?? []) {
+    const age = clock.now().getTime() - Date.parse(p.createdAt);
+    const windowMs = opts.roomPostTimeoutMs ? opts.roomPostTimeoutMs() : DELIVERY_LIMITS.windowMs;
+    if (!(age < windowMs)) {
+      store.setDelivery?.(p.conversationId, p.seq, { delivery: "failed", failure: "host_unreachable" });
+      continue;
+    }
+    roomGuest.resend({ conversationId: p.conversationId, seq: p.seq, text: p.text, postId: mirrorPostId(p.conversationId, p.clientMessageId), since: Date.parse(p.createdAt) });
+  }
   const roomIsShared = (cid) => mirrors.byConversation(cid) !== void 0 || netRooms.sharedWith(cid, clock.now()).length > 0 || netRooms.members(cid).length > 0;
   const shareable = (agentIds) => agentShareable(agentIds, (id2) => store.agent(id2));
   const NOT_SHAREABLE = (name2) => ({ error: `${name2} is set to "Don't add to shared rooms"`, code: "agent_not_shareable", agent: name2 });
@@ -21119,7 +21292,18 @@ data: ${json2}
           });
           if (!msgs) return notFound(res);
           if (session.person.role === "owner") store.markRead(id2);
-          return send(res, 200, { messages: msgs.map((m) => messageForViewer(reqViewer(), m)) });
+          return send(res, 200, { messages: msgs.filter((m) => deliveryVisible(m.delivery, session.person.role === "owner" ? "owner" : "other")).map((m) => messageForViewer(reqViewer(), m)) });
+        }
+        case "DELETE /api/conversations/:id/messages/:seq": {
+          const seq2 = Number(hit.params["seq"]);
+          if (!mirrors.byConversation(id2) || !isValidSeq(seq2)) return notFound(res);
+          const m = store.messageBySeq?.(id2, seq2);
+          if (!m || m.senderRole !== "owner" || m.delivery === void 0) return notFound(res);
+          if (m.delivery !== "failed") return send(res, 409, { error: "not_failed", code: "not_failed" });
+          if (!store.deleteFailedPost?.(id2, seq2)) return send(res, 409, { error: "not_failed", code: "not_failed" });
+          audit.record({ kind: "mirror.post_deleted", detail: `mirror ${id2}: the owner deleted a failed post here; the host keeps its copy` }, clock.now());
+          res.writeHead(204);
+          return void res.end();
         }
         case "POST /api/conversations/:id/messages": {
           const me = session.person, isOwner = me.role === "owner";
@@ -21133,24 +21317,32 @@ data: ${json2}
             const parsed2 = parsePostBody(body2.value);
             if (!parsed2.ok) return send(res, 400, { error: parsed2.error, ...parsed2.code ? { code: parsed2.code } : {} });
             if (parsed2.value.parentSeq !== void 0 || parsed2.value.attachmentIds) return send(res, 400, { error: "a post in a shared room is text only", code: "mirror_text_only" });
-            const line3 = { conversationId: id2, senderId: "owner", senderName: "Owner", senderRole: "owner", text: parsed2.value.text, clientMessageId: parsed2.value.clientMessageId };
-            const dupKey = `${id2}\0${parsed2.value.clientMessageId}`;
-            if (mirrorPostsSent.has(dupKey)) {
-              const again = store.append(line3);
-              if (again.status === "created" || again.status === "existing") return send(res, again.status === "created" ? 201 : 200, { message: messageForViewer(reqViewer(), again.message) });
-              return notFound(res);
+            const postId = mirrorPostId(id2, parsed2.value.clientMessageId);
+            const line3 = { conversationId: id2, senderId: "owner", senderName: "Owner", senderRole: "owner", text: parsed2.value.text, clientMessageId: parsed2.value.clientMessageId, delivery: "pending" };
+            const same = store.messageByClientId?.(id2, "owner", parsed2.value.clientMessageId);
+            if (same) {
+              if (same.delivery === "failed") {
+                if (!retriable(same.deliveryFailure ?? "host_unreachable")) return send(res, 409, { error: "not_retriable", code: "not_retriable" });
+                const last = lastRetry.get(`${id2}\0${same.seq}`) ?? 0;
+                if (clock.now().getTime() - last < DELIVERY_LIMITS.retryEveryMs) return send(res, 429, { error: "retry_too_soon", code: "retry_too_soon" });
+                lastRetry.set(`${id2}\0${same.seq}`, clock.now().getTime());
+                const g2 = roomGuest.resend({ conversationId: id2, seq: same.seq, text: same.text, postId, name: control.roomName() });
+                if (!g2.ok) return g2.code === "not_found" ? notFound(res) : send(res, g2.status, { error: g2.code, code: g2.code });
+              }
+              return send(res, 200, { message: messageForViewer(reqViewer(), store.messageByClientId(id2, "owner", parsed2.value.clientMessageId)) });
             }
+            if ((store.pendingCount?.(id2) ?? 0) >= DELIVERY_LIMITS.pendingMax) return send(res, 429, { error: "too_many_pending", code: "too_many_pending" });
             let stored;
-            const postId = `p${createHash19("sha256").update(`${id2}\0${parsed2.value.clientMessageId}`).digest("base64url").slice(0, 32)}`;
-            const g = await roomGuest.post(id2, parsed2.value.text, () => {
+            const g = roomGuest.post(id2, parsed2.value.text, () => {
               stored = store.append(line3);
+              return stored.status === "created" ? stored.message.seq : void 0;
             }, postId, control.roomName());
-            if (!g.ok) return g.code === "not_found" ? notFound(res) : send(res, g.status, { error: g.code, code: g.code });
-            mirrorPostsSent.add(dupKey);
-            if (mirrorPostsSent.size > 1e3) mirrorPostsSent.delete(mirrorPostsSent.values().next().value);
+            if (!g.ok) {
+              return g.code === "not_found" ? notFound(res) : send(res, g.status, { error: g.code, code: g.code });
+            }
             const r2 = stored;
-            if (r2.status !== "created" && r2.status !== "existing") return notFound(res);
-            return send(res, r2.status === "created" ? 201 : 200, { message: messageForViewer(reqViewer(), r2.message) });
+            if (r2.status !== "created") return notFound(res);
+            return send(res, 201, { message: messageForViewer(reqViewer(), r2.message) });
           }
           if (!isOwner) {
             if (!canSee(me, id2)) {
@@ -21218,7 +21410,7 @@ data: ${json2}
           if (!isValidSeq(seq2)) return notFound(res);
           const t = store.thread(id2, seq2);
           const v = reqViewer();
-          return t ? send(res, 200, { parent: messageForViewer(v, t.parent), replies: t.replies.map((m) => messageForViewer(v, m)) }) : notFound(res);
+          return t && deliveryVisible(t.parent.delivery, session.person.role === "owner" ? "owner" : "other") ? send(res, 200, { parent: messageForViewer(v, t.parent), replies: t.replies.filter((m) => deliveryVisible(m.delivery, session.person.role === "owner" ? "owner" : "other")).map((m) => messageForViewer(v, m)) }) : notFound(res);
         }
         case "GET /api/providers": {
           const list2 = await Promise.all(providers.ids().filter((pid) => pid !== HOST_PROVIDER).map(async (pid) => {
@@ -23027,7 +23219,7 @@ data: ${json2}
       } finally {
         appendingFromPeer = void 0;
       }
-    }, post: (r) => {
+    }, seen: (r) => store.messageByClientId?.(r.roomId, "remote", `room.post:${r.peerId}:${r.postId}`) !== void 0, post: (r) => {
       const given2 = r.name !== void 0 ? cleanPeerName(r.name).slice(0, 60).trim() : "";
       const shownName = !given2 || given2.toLowerCase() === "owner (peer)" ? "Owner" : given2;
       const base = {
