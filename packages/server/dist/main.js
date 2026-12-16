@@ -14891,7 +14891,11 @@ function createRoomLink(d) {
     now: d.now,
     hooks: d.host,
     answer: (peerId, r) => {
-      d.peers.sendFrame(peerId, "room.post_result", { roomId: r.roomId, postId: r.postId, result: r.result });
+      const send2 = () => {
+        d.peers.sendFrame(peerId, "room.post_result", { roomId: r.roomId, postId: r.postId, result: r.result });
+      };
+      if (d.answerDelayMs) setTimeout(send2, d.answerDelayMs).unref();
+      else send2();
     }
   });
   const refuse = (ctx, type, reason) => d.audit("room.refused", `pairing ${ctx.peerId}: ${type} refused: ${reason}`);
@@ -23188,6 +23192,7 @@ data: ${json2}
   });
   const guestTap = { isMirror: roomGuest.isMirror, ...roomGuest.hooks };
   roomLink = createRoomLink({
+    ...opts.roomPostAnswerDelayMs ? { answerDelayMs: opts.roomPostAnswerDelayMs } : {},
     peers,
     store: netRooms,
     peer: (id2) => {
@@ -23855,6 +23860,20 @@ var testPairingPoll = (() => {
   if (!/^[0-9]{2,4}$/.test(v) || Number(v) < 50 || Number(v) > 5e3) throw new Error("ORCIE_TEST_PAIRING_POLL_MS must be a whole number of milliseconds from 50 to 5000");
   return Number(v);
 })();
+var testRoomPostDelay = (() => {
+  const v = env["ORCIE_TEST_ROOM_POST_DELAY_MS"];
+  if (v === void 0) return void 0;
+  if (env["ORCIE_TEST_LOGIN"] !== "1") throw new Error("ORCIE_TEST_ROOM_POST_DELAY_MS is a test-only setting and needs ORCIE_TEST_LOGIN=1");
+  if (!/^[0-9]{1,6}$/.test(v) || Number(v) < 1 || Number(v) > 12e4) throw new Error("ORCIE_TEST_ROOM_POST_DELAY_MS must be a whole number of milliseconds from 1 to 120000");
+  return Number(v);
+})();
+var testRoomPostWindow = (() => {
+  const v = env["ORCIE_TEST_ROOM_POST_WINDOW_MS"];
+  if (v === void 0) return void 0;
+  if (env["ORCIE_TEST_LOGIN"] !== "1") throw new Error("ORCIE_TEST_ROOM_POST_WINDOW_MS is a test-only setting and needs ORCIE_TEST_LOGIN=1");
+  if (!/^[0-9]{4,6}$/.test(v) || Number(v) < 1e3 || Number(v) > 12e4) throw new Error("ORCIE_TEST_ROOM_POST_WINDOW_MS must be a whole number of milliseconds from 1000 to 120000");
+  return Number(v);
+})();
 if (env["ORCIE_TEST_BLOCK_FIRST_TURN"] !== void 0 && (env["ORCIE_TEST_LOGIN"] !== "1" || env["ORCIE_TEST_BLOCK_FIRST_TURN"] !== "1")) {
   throw new Error("ORCIE_TEST_BLOCK_FIRST_TURN is a test-only setting: it must be 1 and needs ORCIE_TEST_LOGIN=1");
 }
@@ -23932,6 +23951,8 @@ var server = await startServer({
   ...localCloud ? { localCloud } : {},
   ...cloudProfile ? { cloudProfile } : {},
   ...testPairingPoll !== void 0 ? { pairingPollMs: testPairingPoll } : {},
+  ...testRoomPostWindow !== void 0 ? { roomPostTimeoutMs: () => testRoomPostWindow } : {},
+  ...testRoomPostDelay !== void 0 ? { roomPostAnswerDelayMs: testRoomPostDelay } : {},
   ...env["ORCIE_TEST_BLOCK_FIRST_TURN"] === "1" ? { fakeBlockFirstTurn: true } : {},
   ...testMaxAgents !== void 0 || testPerHour !== void 0 ? { hireCaps: { ...HIRE_CAPS, ...testMaxAgents !== void 0 ? { maxAgents: testMaxAgents } : {}, ...testPerHour !== void 0 ? { perHour: testPerHour } : {} } } : {},
   publicMode: env["ORCIE_PUBLIC_MODE"] === "1",
