@@ -362,6 +362,12 @@ var DISK_SIZES_GB = [10, 20, 40];
 var DISK_HEADROOM_GB = 1;
 var AGENT_MODELS = ["sonnet", "opus", "haiku"];
 var WEB_MEMORY_MB = 4096;
+var REPORT_LIMITS = { textMax: 200 };
+function cleanReportText(raw) {
+  const t = raw.replace(/[\t\n\r\u2028\u2029]+/g, " ").replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").replace(/ {2,}/g, " ").trim();
+  const cp = Array.from(t);
+  return cp.length <= REPORT_LIMITS.textMax ? t : cp.slice(0, REPORT_LIMITS.textMax - 1).join("").trimEnd() + "\u2026";
+}
 var ORG_LIMITS = { team: 60, responsibilities: 1e3 };
 var PROFILE_LIMITS = { role: 60, description: 200, instructions: 4e3, skills: 300, startingMemory: 4e3 };
 var AGENT_NAME_PATTERN = /^[A-Za-z0-9 _-]{1,40}$/;
@@ -5535,7 +5541,7 @@ function roomByName(memory, ctx, raw) {
   if (hits.length > 1) throw new Error(`${hits.length} of your rooms are named "${want.slice(0, 80)}"; give its conversationId (list_rooms shows them)`);
   return hits[0].id;
 }
-function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests, vault, pair, files, stillWorking, taskTools) {
+function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests, vault, pair, files, stillWorking, taskTools, report) {
   return (ctx) => async (name2, args, io) => {
     if (ctx.tainted && ctx.relaxed !== true && GATED.has(name2) && !(ctx.memberDm === true && MEMBER_DM_TOOLS.has(name2))) throw new Error("not available while handling untrusted input");
     switch (name2) {
@@ -5656,6 +5662,14 @@ ${msgs.map((m) => `#${m.seq} ${line(m)}`).join("\n")}` : "no messages";
         const a = obj(args, ["id"]);
         if (!reminders.endPromise(ctx.agentId, text2(a["id"], "id", 40), name2 === "promise_done" ? "done" : "cancelled", clock.now())) throw new Error("no open promise of yours with that id");
         return name2 === "promise_done" ? "marked done" : "cancelled";
+      }
+      case "report_status": {
+        if (!report) throw new Error("unknown tool");
+        const a = obj(args, ["text"]);
+        if (typeof a["text"] !== "string" || a["text"].length > 2e3) throw new Error("text must be a string of at most 2000 characters");
+        const clean2 = cleanReportText(a["text"]);
+        if (clean2 === "") throw new Error("empty_report: the text is empty once control characters are removed");
+        return report(ctx, clean2);
       }
       case "ask_owner":
       case "check_request":
@@ -9149,7 +9163,8 @@ var HOST_TOOLS = [
   "mcp__orcie__promise_cancel",
   "mcp__orcie__ask_owner",
   "mcp__orcie__check_request",
-  "mcp__orcie__use_approval"
+  "mcp__orcie__use_approval",
+  "mcp__orcie__report_status"
 ];
 function createHostTurns() {
   const running = /* @__PURE__ */ new Map();
@@ -9770,6 +9785,24 @@ var HOST_MCP_TOOLS = [
       "required": [
         "id",
         "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "report_status",
+    "description": "Tell the owner what you are doing, in one line: it shows next to your name and the next report replaces it. It needs no answer and does not wait. At most one a minute and 200 characters; plain text, no secrets.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "One line, at most 200 characters.",
+          "maxLength": 2e3
+        }
+      },
+      "required": [
+        "text"
       ],
       "additionalProperties": false
     }
@@ -16701,6 +16734,7 @@ function openSqliteControl(dataDir2, workspaceId2) {
     CREATE TABLE IF NOT EXISTS agent_autonomy (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, level TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id));
     CREATE TABLE IF NOT EXISTS agent_pause (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id));
     CREATE TABLE IF NOT EXISTS agent_budget (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, daily_tokens INTEGER, daily_actions INTEGER, PRIMARY KEY (workspace_id, agent_id));
+    CREATE TABLE IF NOT EXISTS agent_report (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id));
     CREATE TABLE IF NOT EXISTS relaxed_mode (workspace_id TEXT PRIMARY KEY, since TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS host_agents_on (workspace_id TEXT PRIMARY KEY, since TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS host_agent_folders (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, folder TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id));
@@ -16768,6 +16802,17 @@ function openSqliteControl(dataDir2, workspaceId2) {
     setAutonomy(agentId, level) {
       const before = this.autonomy(agentId);
       if (before !== level) q("INSERT OR REPLACE INTO agent_autonomy (workspace_id, agent_id, level) VALUES (?,?,?)").run(workspaceId2, agentId, level);
+      return before;
+    },
+    report(agentId) {
+      return q("SELECT text, at FROM agent_report WHERE workspace_id=? AND agent_id=?").get(workspaceId2, agentId);
+    },
+    setReport(agentId, r) {
+      q("INSERT OR REPLACE INTO agent_report (workspace_id, agent_id, text, at) VALUES (?,?,?,?)").run(workspaceId2, agentId, r.text, r.at);
+    },
+    clearReport(agentId) {
+      const before = this.report(agentId);
+      if (before) q("DELETE FROM agent_report WHERE workspace_id=? AND agent_id=?").run(workspaceId2, agentId);
       return before;
     },
     agentPausedSince(agentId) {
@@ -18727,7 +18772,15 @@ async function startServer(given) {
         const ag = store.agent(a);
         if (ag) store.append({ conversationId: ag.dmId, senderId: "system", senderName: "System", senderRole: "system", text: text4 });
       }
-    })
+    }),
+    // D124 report_status: one stored report per agent, replaced by the next, at most one a minute; an agent event tells open pages.
+    (ctx, text4) => {
+      const now = clock.now(), last = control.report(ctx.agentId);
+      if (last && now.getTime() - Date.parse(last.at) < 6e4) throw new Error("a status report at most once a minute");
+      control.setReport(ctx.agentId, { text: text4, at: now.toISOString() });
+      publishAgent(ctx.agentId);
+      return "saved";
+    }
   );
   const browserStatusOf = (a) => {
     if (a.providerId === EXTERNAL_PROVIDER) return void 0;
@@ -18777,9 +18830,11 @@ async function startServer(given) {
     const used = disk ? diskUsedNow(a.id) : void 0;
     const resources = disk ? { ...view.resources, ...disk, ...used !== void 0 ? { diskUsedGb: used } : {} } : view.resources;
     const sw = providerSwitches.get(a.id);
+    const report = control.report(a.id);
     return {
       ...view,
       resources,
+      ...report ? { report } : {},
       ...bs ? { browserStatus: bs } : {},
       ...level !== "off" ? { autonomy: level } : {},
       ...sw ? { providerSwitch: sw } : {},
@@ -21480,6 +21535,15 @@ data: ${json2}
           await syncExternal().catch(() => void 0);
           return send(res, 201, { agent: agentView(created), token, endpoint: externalUrlOf() });
         }
+        case "DELETE /api/agents/:id/report": {
+          if (id2 === void 0 || !store.agents().some((x) => x.id === id2) && !store.retiredAgents().some((x) => x.id === id2)) return notFound(res);
+          const cleared = control.clearReport(id2);
+          if (cleared) {
+            audit.record({ kind: "agent.report_cleared", agentId: id2, detail: `report from ${cleared.at}` }, clock.now());
+            publishAgent(id2);
+          }
+          return send(res, 204);
+        }
         case "POST /api/agents/:id/token":
         case "DELETE /api/agents/:id/token": {
           const body = key2.startsWith("POST") ? await readJson(req) : { ok: true, value: {} };
@@ -21911,6 +21975,7 @@ data: ${json2}
             }
             if (!store.retire(a.id)) return notFound(res);
             endAgentGrants({ agentId: a.id });
+            control.clearReport(a.id);
             if (a.providerId === EXTERNAL_PROVIDER) {
               external.revoke(a.id);
               await syncExternal().catch(() => void 0);
