@@ -240,6 +240,8 @@ var M1_ROUTES = [
   { method: "PATCH", pattern: "/api/agents/:id", access: "owner" },
   { method: "POST", pattern: "/api/rooms", access: "owner" },
   { method: "POST", pattern: "/api/rooms/:id/members", access: "owner" },
+  /** D125: a manager adds a managed agent to a room they are granted with "can send" (org-managers.ts ManagerAddAgentBody). */
+  { method: "POST", pattern: "/api/rooms/:id/agents", access: "member" },
   { method: "DELETE", pattern: "/api/rooms/:id/members/:agentId", access: "owner" },
   { method: "PATCH", pattern: "/api/rooms/:id", access: "owner" },
   /** Trust (owner's request #87): PUT trusts the room, DELETE takes it back. Owner only, CSRF, body {}; a mirror or a DM is a 404. Answers { trusted }. */
@@ -19432,17 +19434,27 @@ async function startServer(given) {
       })
     };
   };
+  const roomReaders = (cid) => {
+    let generic = 0;
+    return people.list().filter((p) => p.role !== "owner" && canSee(p, cid)).map((p) => {
+      const name2 = sanitizeDisplayName(p.displayName, [...store.agents().map((a) => a.name), ...store.conversations().map((x) => x.title), ...people.list().filter((o) => o.id !== p.id).map((o) => o.displayName)]);
+      return { p, name: name2 === "Member" ? ++generic === 1 ? "Member" : `Member ${generic}` : name2 };
+    });
+  };
+  const agentJoinedRoom = (roomId, agentId) => {
+    if (store.agent(agentId)?.providerId === EXTERNAL_PROVIDER) clearTrust(roomId, "external_agent_added");
+    roomLine(roomId, `${store.agent(agentId)?.name ?? agentId} joined the room.`);
+    const nm = store.agent(agentId)?.name;
+    const twin = nm !== void 0 ? netRooms.members(roomId).find((x) => nameKey2(x.name) === nameKey2(nm)) : void 0;
+    if (twin && nm !== void 0) roomLine(roomId, clashNotice(nm, cleanPeerName(peerStore.peer(twin.peerId)?.name ?? "").slice(0, 60)), true);
+  };
   const memberRoomView = (me, c) => {
     const base = { ...c, unread: 0 };
     if (c.kind === "member-dm") return { ...base, owners: people.list().filter((p) => p.role === "owner").length };
     if (c.kind !== "room") return base;
     const answers = canPost(me);
     const agents = c.memberIds.map((id2) => ({ id: id2, name: store.agent(id2)?.name ?? "" })).filter((a) => a.name !== "").map((a) => ({ name: a.name, answersYou: answers, id: a.id }));
-    let generic = 0;
-    const named = people.list().filter((p) => p.role !== "owner" && canSee(p, c.id)).map((p) => {
-      const name2 = sanitizeDisplayName(p.displayName, [...store.agents().map((a) => a.name), ...store.conversations().map((x) => x.title), ...people.list().filter((o) => o.id !== p.id).map((o) => o.displayName)]);
-      return { p, name: name2 === "Member" ? ++generic === 1 ? "Member" : `Member ${generic}` : name2 };
-    });
+    const named = roomReaders(c.id);
     const folk = [...people.list().filter((p) => p.role === "owner").map((p) => ({ name: ownerName(p) })), ...named.map((n) => n.p.id === me.id ? { name: n.name, you: true } : { name: n.name })];
     return { ...base, memberIds: [...c.memberIds], people: folk, agents };
   };
@@ -19664,7 +19676,7 @@ data: ${json2}
             return send(res, 403, { error: code, code });
           }
           const memberRoute = !!pat && !pat.startsWith("/api/2fa");
-          const memberOk = !!hit && (method === "GET" && (pat === "/api/org" || pat === "/api/events" || pat === "/api/conversations" || pat === "/api/conversations/:id" || pat === "/api/conversations/:id/messages" || pat === "/api/conversations/:id/threads/:seq" || pat === "/api/search" || pat === "/api/files/:id") || method === "POST" && pat === "/api/conversations/:id/messages");
+          const memberOk = !!hit && (method === "GET" && (pat === "/api/org" || pat === "/api/events" || pat === "/api/conversations" || pat === "/api/conversations/:id" || pat === "/api/conversations/:id/messages" || pat === "/api/conversations/:id/threads/:seq" || pat === "/api/search" || pat === "/api/files/:id") || method === "POST" && (pat === "/api/conversations/:id/messages" || pat === "/api/rooms/:id/agents"));
           if (!(memberRoute && memberOk)) {
             req.resume();
             return send(res, 404, { error: "not_found" });
@@ -22143,13 +22155,34 @@ data: ${json2}
           if (r !== "ok") return notFound(res);
           if (!wasMember) {
             audit.record({ kind: "room.member_added", agentId: parsed.value.agentId, detail: id2 }, clock.now());
-            if (store.agent(parsed.value.agentId)?.providerId === EXTERNAL_PROVIDER) clearTrust(id2, "external_agent_added");
-            roomLine(id2, `${store.agent(parsed.value.agentId)?.name ?? parsed.value.agentId} joined the room.`);
-            const nm = store.agent(parsed.value.agentId)?.name;
-            const twin = nm !== void 0 ? netRooms.members(id2).find((x) => nameKey2(x.name) === nameKey2(nm)) : void 0;
-            if (twin && nm !== void 0) roomLine(id2, clashNotice(nm, cleanPeerName(peerStore.peer(twin.peerId)?.name ?? "").slice(0, 60)), true);
+            agentJoinedRoom(id2, parsed.value.agentId);
           }
           return send(res, 200, store.conversation(id2));
+        }
+        // D125 slice 2: a manager adds one of their managed agents to a room they are granted, with "can send". One 404 for a room
+        // not granted to them and an agent they don't manage, so the route never tells which rooms or agents exist. Then 403
+        // cannot_send, 409 archived, 409 room_shared (another Orcie's room, or one shared with another Orcie). Removing stays owner-only.
+        case "POST /api/rooms/:id/agents": {
+          const me = session.person;
+          const body = await readJson(req);
+          if (!body.ok) return send(res, body.status, { error: "bad_body" });
+          const b = body.value;
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "agentId" || !isValidId(b["agentId"])) return send(res, 400, { error: "send {agentId}" });
+          const agentId = b["agentId"];
+          const room = store.conversation(id2);
+          if (!room || room.kind !== "room" || !canSee(me, room.id) || !managedBy(me.id).includes(agentId)) return notFound(res);
+          if (!canPost(me)) return send(res, 403, { error: "you can read this room but not post in it", code: "cannot_send" });
+          if (room.archived) return send(res, 409, { error: "the room is archived", code: "archived" });
+          if (mirrors.byConversation(room.id) || roomIsShared(room.id)) return send(res, 409, { error: "the room is shared with another Orcie", code: "room_shared" });
+          const gainers = room.memberIds.includes(agentId) ? [] : roomReaders(room.id).filter((x) => x.p.id !== me.id && !memberDmGranted(x.p, agentId));
+          if (gainers.length) return send(res, 403, { error: "some people in this room can't already talk to this agent; ask an owner to add it", code: "room_members_not_granted", members: gainers.map((x) => x.name) });
+          if (!room.memberIds.includes(agentId)) {
+            if (store.addRoomMember(room.id, agentId) !== "ok") return notFound(res);
+            audit.record({ kind: "room.agent_added_by_manager", agentId, detail: `${room.id} ${agentId} (manager ${me.id})` }, clock.now());
+            clearTrust(room.id, "manager_added_agent");
+            agentJoinedRoom(room.id, agentId);
+          }
+          return send(res, 201, memberRoomView(me, store.conversation(room.id)));
         }
         // Trust (owner's request #87, option C). Owner only, CSRF (every non-GET). A DM, an agent chat, a mirror or an unknown id is a 404.
         case "PUT /api/rooms/:id/trust":
