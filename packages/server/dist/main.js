@@ -214,6 +214,8 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/2fa/setup-code", access: "local" },
   { method: "GET", pattern: "/api/events", access: "viewer" },
   { method: "GET", pattern: "/api/conversations", access: "viewer" },
+  /** D125: the caller's managed agents (org-managers.ts OrgBody); any approved person, filtered: a non-manager gets an empty list. */
+  { method: "GET", pattern: "/api/org", access: "viewer" },
   { method: "GET", pattern: "/api/conversations/:id", access: "viewer" },
   { method: "GET", pattern: "/api/conversations/:id/messages", access: "viewer" },
   { method: "POST", pattern: "/api/conversations/:id/messages", access: "member" },
@@ -6274,7 +6276,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   if (!agentCols.includes("disk_gb")) db.exec("ALTER TABLE agents ADD COLUMN disk_gb INTEGER");
   if (!agentCols.includes("created_at")) db.exec("ALTER TABLE agents ADD COLUMN created_at TEXT NOT NULL DEFAULT ''");
   if (!agentCols.includes("retired")) db.exec("ALTER TABLE agents ADD COLUMN retired INTEGER NOT NULL DEFAULT 0");
-  for (const c of ["profile_role", "profile_description", "profile_instructions", "profile_skills", "profile_memory", "org_team", "org_manager", "org_responsibilities"]) if (!agentCols.includes(c)) db.exec(`ALTER TABLE agents ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
+  for (const c of ["profile_role", "profile_description", "profile_instructions", "profile_skills", "profile_memory", "org_team", "org_manager", "org_responsibilities", "org_manager_person"]) if (!agentCols.includes(c)) db.exec(`ALTER TABLE agents ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
   if (!agentCols.includes("web_on")) db.exec("ALTER TABLE agents ADD COLUMN web_on INTEGER NOT NULL DEFAULT 0");
   if (!agentCols.includes("browser_on")) db.exec("ALTER TABLE agents ADD COLUMN browser_on INTEGER NOT NULL DEFAULT 0");
   if (!agentCols.includes("shared_rooms_off")) db.exec("ALTER TABLE agents ADD COLUMN shared_rooms_off INTEGER NOT NULL DEFAULT 0");
@@ -6409,7 +6411,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     browser: Number(r.web_on ?? 0) === 1 && Number(r.browser_on ?? 0) === 1,
     sudo: Number(r.sudo_on ?? 0) === 1,
     ...Number(r.shared_rooms_off ?? 0) === 1 ? { noSharedRooms: true } : {},
-    org: { team: String(r.org_team ?? ""), manager: String(r.org_manager ?? ""), responsibilities: String(r.org_responsibilities ?? "") }
+    org: { team: String(r.org_team ?? ""), manager: String(r.org_manager ?? ""), responsibilities: String(r.org_responsibilities ?? ""), ...r.org_manager_person ? { managerPerson: String(r.org_manager_person) } : {} }
   });
   const slug = (name2) => name2.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "agent";
   const uniqueId = (table, base, prefix = "") => {
@@ -6475,6 +6477,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       if (org?.team !== void 0) cols.push(["org_team", org.team]);
       if (org?.manager !== void 0) cols.push(["org_manager", org.manager]);
       if (org?.responsibilities !== void 0) cols.push(["org_responsibilities", org.responsibilities]);
+      if (org?.managerPerson !== void 0) cols.push(["org_manager_person", org.managerPerson]);
       if (!q("SELECT 1 FROM agents WHERE workspace_id=? AND id=? AND retired=0").get(workspaceId2, agentId)) return void 0;
       if (cols.length) q(`UPDATE agents SET ${cols.map(([c]) => `${c}=?`).join(", ")} WHERE workspace_id=? AND id=?`).run(...cols.map(([, v]) => v), workspaceId2, agentId);
       return this.agent(agentId);
@@ -15383,32 +15386,37 @@ function parseCreateAgent(raw, providerIds, host, o2 = {}) {
   return { ok: true, value: { name: name2, providerId, ...model !== void 0 ? { model } : {}, ...checked ? { resources: checked } : {}, ...profile ? { profile: profile.value } : {}, ...web !== void 0 ? { web } : {}, ...browser !== void 0 ? { browser } : {}, ...hostFolder !== void 0 ? { host: { folder: hostFolder } } : {} } };
 }
 function parseUpdateAgent(raw) {
-  const o = closedObject(raw, ["profile", "web", "org", "browser", "sharedRooms", "confirmLeave"]);
+  const o = closedObject(raw, ["profile", "web", "org", "browser", "sharedRooms", "confirmLeave", "confirmAgents"]);
   if (typeof o === "string") return { ok: false, error: o };
   if (o["profile"] === void 0 && o["web"] === void 0 && o["org"] === void 0 && o["browser"] === void 0 && o["sharedRooms"] === void 0) return { ok: false, error: "nothing to change: send profile, org, web, browser or sharedRooms" };
   if (o["sharedRooms"] !== void 0 && typeof o["sharedRooms"] !== "boolean") return { ok: false, error: "sharedRooms must be true or false" };
   if (o["confirmLeave"] !== void 0 && (o["confirmLeave"] !== true || o["sharedRooms"] !== false)) return { ok: false, error: "confirmLeave is only true, with sharedRooms false" };
+  const confirm = o["confirmAgents"];
+  if (confirm !== void 0 && (!Array.isArray(confirm) || confirm.length > 500 || !confirm.every(isValidId))) return { ok: false, error: "confirmAgents must be a list of agent ids" };
   if (o["browser"] !== void 0 && typeof o["browser"] !== "boolean") return { ok: false, error: "browser must be true or false" };
   if (o["browser"] === true && o["web"] === false) return { ok: false, error: "the browser needs web access on", code: "needs_web" };
   let org;
   if (o["org"] !== void 0) {
-    const g = closedObject(o["org"], ["team", "manager", "responsibilities"]);
+    const g = closedObject(o["org"], ["team", "manager", "responsibilities", "managerPerson"]);
     if (typeof g === "string") return { ok: false, error: `org: ${g}` };
     const out = {};
     for (const [k, v] of Object.entries(g)) {
       if (typeof v !== "string") return { ok: false, error: `org.${k} must be text` };
       if (k === "manager" && v !== "" && !isValidId(v)) return { ok: false, error: "org.manager must be an agent id or empty", code: "bad_manager" };
+      if (k === "managerPerson" && v !== "" && !isValidId(v)) return { ok: false, error: "org.managerPerson must be a person id or empty", code: "bad_manager_person" };
       const max = k === "team" ? ORG_LIMITS.team : k === "responsibilities" ? ORG_LIMITS.responsibilities : 64;
       if ([...v].length > max) return { ok: false, error: `org.${k} must be at most ${max} characters` };
-      if (k !== "manager" && CONTROL_CHARS.test(v.replace(/\n/g, ""))) return { ok: false, error: `org.${k} has control characters` };
+      if (k !== "manager" && k !== "managerPerson" && CONTROL_CHARS.test(v.replace(/\n/g, ""))) return { ok: false, error: `org.${k} has control characters` };
       out[k] = v;
     }
+    if (out.manager && out.managerPerson) return { ok: false, error: "an agent reports to an agent or to a person, not both", code: "bad_manager_person" };
     org = out;
   }
+  if (confirm !== void 0 && org === void 0 && o["sharedRooms"] === void 0) return { ok: false, error: "confirmAgents goes with an org or sharedRooms change", code: "bad_manager_person" };
   if (o["web"] !== void 0 && typeof o["web"] !== "boolean") return { ok: false, error: "web must be true or false" };
   const p = o["profile"] === void 0 ? void 0 : parseProfile(o["profile"]);
   if (p && !p.ok) return p;
-  return { ok: true, value: { ...p ? { profile: p.value } : {}, ...org ? { org } : {}, ...o["web"] !== void 0 ? { web: o["web"] } : {}, ...o["browser"] !== void 0 ? { browser: o["browser"] } : {}, ...o["sharedRooms"] !== void 0 ? { sharedRooms: o["sharedRooms"] } : {}, ...o["confirmLeave"] === true ? { confirmLeave: true } : {} } };
+  return { ok: true, value: { ...p ? { profile: p.value } : {}, ...org ? { org } : {}, ...o["web"] !== void 0 ? { web: o["web"] } : {}, ...o["browser"] !== void 0 ? { browser: o["browser"] } : {}, ...o["sharedRooms"] !== void 0 ? { sharedRooms: o["sharedRooms"] } : {}, ...o["confirmLeave"] === true ? { confirmLeave: true } : {}, ...confirm !== void 0 ? { confirmAgents: [...new Set(confirm)] } : {} } };
 }
 var badTitle = (title) => typeof title !== "string" || title.trim().length < 1 || title.length > ROOM_TITLE_MAX || CONTROL_CHARS.test(title);
 var TITLE_ERROR = "title must be 1 to 60 characters, without line breaks or control characters";
@@ -19299,10 +19307,53 @@ async function startServer(given) {
     const a = store.agents().find((x) => x.id === agentId);
     return a !== void 0 && a.role === "worker" && a.providerId !== HOST_PROVIDER;
   };
-  const memberDmGranted = (p, agentId) => p.role === "member" && people.grants(p.id).agents.includes(agentId) && grantableAgent(agentId);
+  const managerEligible = (a) => a.role === "worker" && a.providerId !== HOST_PROVIDER && a.providerId !== EXTERNAL_PROVIDER && a.noSharedRooms !== true;
+  const managerPersonOk = (personId) => {
+    const p = people.get(personId);
+    return p !== void 0 && p.role === "member" && p.state === "approved";
+  };
+  const managedMap = (agents = store.agents()) => {
+    const byId = new Map(agents.map((a) => [a.id, a])), ok2 = /* @__PURE__ */ new Map(), out = /* @__PURE__ */ new Map();
+    for (const a of agents) {
+      if (!managerEligible(a)) continue;
+      const seen = /* @__PURE__ */ new Set();
+      for (let at2 = a; at2 && !seen.has(at2.id); at2 = at2.org.manager ? byId.get(at2.org.manager) : void 0) {
+        seen.add(at2.id);
+        const mp = at2.org.managerPerson;
+        if (!mp) continue;
+        if (!ok2.has(mp)) ok2.set(mp, managerPersonOk(mp));
+        if (!ok2.get(mp)) continue;
+        const list2 = out.get(mp) ?? [];
+        if (!list2.includes(a.id)) list2.push(a.id);
+        out.set(mp, list2);
+      }
+    }
+    return out;
+  };
+  const managedBy = (personId) => managedMap().get(personId) ?? [];
+  const memberDmAgents = (p) => p.role !== "member" ? [] : [.../* @__PURE__ */ new Set([...people.grants(p.id).agents.filter(grantableAgent), ...p.state === "approved" ? managedBy(p.id) : []])];
+  const memberDmGranted = (p, agentId) => p.role === "member" && grantableAgent(agentId) && (people.grants(p.id).agents.includes(agentId) || p.state === "approved" && managedBy(p.id).includes(agentId));
   const ensureMemberDms = (p) => {
-    if (p.role === "member" && p.state === "approved") {
-      for (const a of people.grants(p.id).agents) if (grantableAgent(a)) store.ensureMemberDm(a, p.id);
+    if (p.role === "member" && p.state === "approved") for (const a of memberDmAgents(p)) store.ensureMemberDm(a, p.id);
+  };
+  const clearStaleManagers = () => {
+    for (const a of store.agents()) {
+      const mp = a.org.managerPerson;
+      if (mp && !managerPersonOk(mp)) {
+        store.updateProfile(a.id, {}, void 0, { managerPerson: "" });
+        audit.record({ kind: "grant.manager_cleared", agentId: a.id, detail: `${a.id}: ${mp} is no longer an approved member` }, clock.now());
+      }
+    }
+  };
+  const reconcileManagers = (before) => {
+    clearStaleManagers();
+    const after = managedMap();
+    for (const pid of /* @__PURE__ */ new Set([...before.keys(), ...after.keys()])) {
+      const was = before.get(pid) ?? [], now = after.get(pid) ?? [];
+      const gained = now.filter((x) => !was.includes(x)), lost = was.filter((x) => !now.includes(x));
+      if (!gained.length && !lost.length) continue;
+      for (const g of gained) if (grantableAgent(g)) store.ensureMemberDm(g, pid);
+      audit.record({ kind: "grant.manager_derived", detail: `${pid} +[${gained.join(" ")}] -[${lost.join(" ")}]` }, clock.now());
     }
   };
   const setAccessAudited = (personId, a) => {
@@ -19562,6 +19613,17 @@ data: ${json2}
           audit.record({ kind: "vault.refused", detail: `${method} ${pattern}${entry !== void 0 && /^v_[A-Za-z0-9_-]{8,32}$/.test(entry) ? ` ${entry}` : ""}: ${res.statusCode}${code ? ` ${code}` : ""} (${by})` }, clock.now());
         });
       }
+      if (hit && session && session.person.role === "owner" && method !== "GET") {
+        clearStaleManagers();
+        const before = managedMap();
+        res.once("finish", () => {
+          try {
+            reconcileManagers(before);
+          } catch (e) {
+            console.error("manager audit failed:", e instanceof Error ? e.message : "unknown error");
+          }
+        });
+      }
       if (pub && hit && !publicRouteAllowed(hit.policy)) {
         req.resume();
         return notFound(res);
@@ -19586,7 +19648,7 @@ data: ${json2}
             return send(res, 403, { error: code, code });
           }
           const memberRoute = !!pat && !pat.startsWith("/api/2fa");
-          const memberOk = !!hit && (method === "GET" && (pat === "/api/events" || pat === "/api/conversations" || pat === "/api/conversations/:id" || pat === "/api/conversations/:id/messages" || pat === "/api/conversations/:id/threads/:seq" || pat === "/api/search" || pat === "/api/files/:id") || method === "POST" && pat === "/api/conversations/:id/messages");
+          const memberOk = !!hit && (method === "GET" && (pat === "/api/org" || pat === "/api/events" || pat === "/api/conversations" || pat === "/api/conversations/:id" || pat === "/api/conversations/:id/messages" || pat === "/api/conversations/:id/threads/:seq" || pat === "/api/search" || pat === "/api/files/:id") || method === "POST" && pat === "/api/conversations/:id/messages");
           if (!(memberRoute && memberOk)) {
             req.resume();
             return send(res, 404, { error: "not_found" });
@@ -20251,6 +20313,8 @@ data: ${json2}
           return send(res, 200, { configured: true, clientId: b["clientId"], redirectUri: `http://${linkHost()}/api/auth/google/callback` });
         }
         case "GET /api/people": {
+          const managed = managedMap(), via = /* @__PURE__ */ new Map();
+          for (const a of store.agents()) if (a.org.managerPerson) via.set(a.org.managerPerson, [...via.get(a.org.managerPerson) ?? [], a.id]);
           const list2 = people.list().map((p) => ({
             id: p.id,
             displayName: p.displayName,
@@ -20261,9 +20325,18 @@ data: ${json2}
             ...p.lastSeenAt ? { lastSeenAt: p.lastSeenAt } : {},
             googleLinked: p.googleSub !== null,
             ...p.state === "pending" && people.denial(p.id, clock.now()) ? { deniedUntil: new Date(people.denial(p.id, clock.now())).toISOString() } : {},
-            ...p.role === "owner" ? {} : { canSend: p.canSend, grants: people.grants(p.id), dmCap: people.dmCap(p.id) }
+            ...p.role === "owner" ? {} : { canSend: p.canSend, grants: people.grants(p.id), dmCap: people.dmCap(p.id) },
+            ...managed.get(p.id)?.length || via.get(p.id)?.length ? { manages: { agents: managed.get(p.id) ?? [], via: via.get(p.id) ?? [] } } : {}
           }));
           return send(res, 200, { people: list2 });
+        }
+        // D125: the caller's managed agents, as a manager sees them (ManagedAgentView): nothing owner-only. Everyone else, the owner
+        // included, gets an empty list, never a 404, so a manager and a non-manager look alike from outside.
+        case "GET /api/org": {
+          const me = session.person;
+          const ids = managedBy(me.id);
+          const agents = ids.map((x) => store.agent(x)).filter((a) => a !== void 0);
+          return send(res, 200, { agents: agents.map((a) => ({ id: a.id, name: a.name, role: a.profile.role, team: a.org.team, manager: ids.includes(a.org.manager) ? a.org.manager : "" })) });
         }
         case "GET /api/people/requests": {
           sweepAccessRequests();
@@ -21730,7 +21803,15 @@ data: ${json2}
           if (touchesProvider(body.value)) return send(res, 400, PROVIDER_VIA_RESOURCES);
           const parsed = parseUpdateAgent(body.value);
           if (!parsed.ok) return send(res, 400, refusal4(parsed));
-          const org = parsed.value.org;
+          let org = parsed.value.org;
+          if (org?.manager !== void 0 && !org.managerPerson) org = { ...org, managerPerson: "" };
+          if (org?.managerPerson) {
+            org = { ...org, manager: "" };
+            const target3 = store.agent(id2);
+            if (!target3) return notFound(res);
+            const person = people.get(org.managerPerson);
+            if (!person || !managerPersonOk(person.id) || !managerEligible(target3)) return send(res, 400, { error: "a person manager is an approved member, of a worker agent that is not HR, on this Mac, external or out of shared rooms", code: "bad_manager_person" });
+          }
           if (org?.manager) {
             const known = new Map(store.agents().map((a) => [a.id, a]));
             if (!known.has(id2)) return notFound(res);
@@ -21738,6 +21819,25 @@ data: ${json2}
             while (at2) {
               if (at2 === id2 || !known.has(at2) || ++steps > known.size) return send(res, 400, { error: "the manager must be another agent, without a loop", code: "bad_manager" });
               at2 = known.get(at2).org.manager || void 0;
+            }
+          }
+          if (org?.manager !== void 0 || org?.managerPerson !== void 0 || parsed.value.sharedRooms !== void 0) {
+            const cur = store.agent(id2);
+            if (!cur) return notFound(res);
+            const next = store.agents().map((a) => {
+              if (a.id !== cur.id) return a;
+              const { noSharedRooms: _drop, ...rest } = a;
+              const off = parsed.value.sharedRooms === void 0 ? a.noSharedRooms === true : !parsed.value.sharedRooms;
+              return { ...rest, ...off ? { noSharedRooms: true } : {}, org: { ...a.org, ...org } };
+            });
+            const now = managedMap(), then = managedMap(next);
+            const gains = [...then].map(([pid, ids]) => ({ personId: pid, agents: ids.filter((x) => !(now.get(pid) ?? []).includes(x)) })).filter((g) => g.agents.length > 0);
+            const setting = org?.managerPerson || void 0;
+            const list2 = setting ? then.get(setting) ?? [] : [...new Set(gains.flatMap((g) => g.agents))];
+            const confirmed = parsed.value.confirmAgents;
+            if ((setting || list2.length > 0) && (!confirmed || confirmed.length !== list2.length || !list2.every((x) => confirmed.includes(x)))) {
+              const moves = [...now].flatMap(([pid, ids]) => ids.filter((x) => list2.includes(x) && !(then.get(pid) ?? []).includes(x)).map((x) => ({ id: x, from: pid })));
+              return send(res, 409, { error: "confirm the agents this change lets a person manage", code: "manager_confirm", agents: list2.map((x) => ({ id: x, name: store.agent(x)?.name ?? x })), ...gains.length ? { gains } : {}, ...moves.length ? { moves } : {} });
             }
           }
           const before = store.agent(id2);
@@ -21763,6 +21863,7 @@ data: ${json2}
           if (!updated) return notFound(res);
           const changed = [...flip ? [`sharedRooms=${parsed.value.sharedRooms}`, ...left.length ? [`left ${left.join(" ")}`] : []] : [], ...Object.keys(parsed.value.profile ?? {}), ...Object.keys(org ?? {}).map((k) => `org.${k}`), ...parsed.value.web !== void 0 ? [`web=${parsed.value.web}`] : [], ...updated.browser !== before.browser ? [`browser=${updated.browser}`] : []];
           audit.record({ kind: "agent.profile_changed", agentId: id2, detail: `fields: ${changed.join(", ") || "none"}` }, clock.now());
+          if ((before.org.managerPerson ?? "") !== (updated.org.managerPerson ?? "")) audit.record({ kind: "agent.manager_person", agentId: id2, detail: `${id2} -> ${updated.org.managerPerson || "none"}` }, clock.now());
           if (updated.browser !== before.browser && opts.containers) {
             router.stop(updated.id);
             const p = sidecars.reset(updated.id).then(() => opts.containers.ensure(updated.id)).then(() => void 0, (e) => {
