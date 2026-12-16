@@ -13010,6 +13010,8 @@ function createPairingStore(o) {
   const first = /* @__PURE__ */ new Map();
   let timer;
   let ticking = false;
+  let failed = false;
+  let failures = 0, skip = 0;
   const sync = () => {
     for (const v of core.list()) {
       const at2 = new Date(o.now()).toISOString();
@@ -13061,6 +13063,7 @@ function createPairingStore(o) {
     async tick() {
       if (ticking) return;
       ticking = true;
+      failed = false;
       try {
         const box = await o.client.poll();
         const done = [];
@@ -13077,17 +13080,30 @@ function createPairingStore(o) {
         core.ended(box.ended);
         await o.client.received(done);
       } catch {
+        failed = true;
       } finally {
         ticking = false;
       }
     },
+    /** The timer backs off after a failed poll (a 429 from the cloud included) so a busy cloud is not hit every 5 s; one good poll resets it. */
     run(ms) {
-      if (!timer) {
-        timer = setInterval(() => {
-          void this.tick();
-        }, ms);
-        timer.unref?.();
-      }
+      if (timer) return;
+      timer = setInterval(() => {
+        if (skip > 0) {
+          skip--;
+          return;
+        }
+        void this.tick().then(() => {
+          if (failed) {
+            failures++;
+            skip = Math.min(2 ** failures - 1, 11);
+          } else {
+            failures = 0;
+            skip = 0;
+          }
+        });
+      }, ms);
+      timer.unref?.();
     },
     stop() {
       if (timer) {
