@@ -926,6 +926,10 @@ function recommendedVmSize(host) {
   };
 }
 
+// packages/relay/src/host.ts
+var hostCount = (raw) => raw.filter((_, i) => i % 2 === 0 && raw[i].toLowerCase() === "host").length;
+var originForm = (target2) => typeof target2 === "string" && target2.startsWith("/") && !target2.startsWith("//");
+
 // packages/relay/src/rename.ts
 import { renameSync } from "node:fs";
 var RETRY = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
@@ -1181,7 +1185,7 @@ function openTunnel(o) {
   const visitorIps = /* @__PURE__ */ new WeakMap();
   const rightName = (req2) => {
     const sni = req2.socket.servername;
-    return typeof sni === "string" && sni.toLowerCase() === o.publicHost.toLowerCase() && String(req2.headers.host ?? "").toLowerCase() === o.publicHost.toLowerCase();
+    return typeof sni === "string" && sni.toLowerCase() === o.publicHost.toLowerCase() && hostCount(req2.rawHeaders) === 1 && originForm(req2.url) && String(req2.headers.host ?? "").toLowerCase() === o.publicHost.toLowerCase();
   };
   const served = (req2, res) => {
     if (!rightName(req2)) {
@@ -17652,7 +17656,7 @@ var SIGNIN_TTL_MS = 10 * 6e4;
 var PUBLIC_SIGNIN_TTL_MS = 10 * 6e4;
 var PUBLIC_SIGNIN = { method: "GET", pattern: "/api/public-signin", access: "public" };
 var PUBLIC_HOST_RE = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
-var hostCount = (raw) => {
+var hostCount2 = (raw) => {
   let n = 0;
   for (let i = 0; i < raw.length; i += 2) if (raw[i].toLowerCase() === "host") n++;
   return n;
@@ -19082,7 +19086,13 @@ async function startServer(given) {
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Cache-Control", "no-store");
   };
+  const REFUSAL_CODES = /* @__PURE__ */ new WeakMap();
   const send = (res, status, body) => {
+    if (status >= 400 && typeof body === "object" && body !== null) {
+      const b = body;
+      const c = typeof b.code === "string" ? b.code : b.error;
+      if (typeof c === "string" && /^[a-z0-9_]{1,40}$/.test(c)) REFUSAL_CODES.set(res, c);
+    }
     if (body === void 0) {
       res.writeHead(status, { "Content-Length": 0 });
       res.end();
@@ -19427,7 +19437,7 @@ data: ${json2}
       const hostHeader = req.headers.host ?? "";
       const pub = isPub(req);
       if (pub) {
-        if (!target2.startsWith("/") || target2.startsWith("//") || hostCount(req.rawHeaders) !== 1 || hostHeader.toLowerCase() !== publicHost) return send(res, 421, { error: "bad_host" });
+        if (!target2.startsWith("/") || target2.startsWith("//") || hostCount2(req.rawHeaders) !== 1 || hostHeader.toLowerCase() !== publicHost) return send(res, 421, { error: "bad_host" });
         res.setHeader("Strict-Transport-Security", "max-age=31536000");
         if (!relayClient(req)) {
           req.resume();
@@ -19487,6 +19497,14 @@ data: ${json2}
       const hit = registry.lookup(method, path);
       const session = sessionOf(req);
       if (session && isCoOwner(session.person)) auditActor.enterWith({ id: session.person.id });
+      if (hit && session && session.person.state !== "pending" && method !== "GET" && (hit.policy.pattern === "/api/vault" || hit.policy.pattern.startsWith("/api/vault/"))) {
+        const pattern = hit.policy.pattern, entry = hit.params["id"], by = session.person.role === "owner" ? session.person.id === OWNER_ID ? "owner" : `co-owner ${session.person.id}` : `member ${session.person.id}`;
+        res.once("finish", () => {
+          if (res.statusCode < 400) return;
+          const code = REFUSAL_CODES.get(res);
+          audit.record({ kind: "vault.refused", detail: `${method} ${pattern}${entry !== void 0 && /^v_[A-Za-z0-9_-]{8,32}$/.test(entry) ? ` ${entry}` : ""}: ${res.statusCode}${code ? ` ${code}` : ""} (${by})` }, clock.now());
+        });
+      }
       if (pub && hit && !publicRouteAllowed(hit.policy)) {
         req.resume();
         return notFound(res);
@@ -22224,7 +22242,7 @@ data: ${json2}
       const target2 = req.url ?? "";
       const hostHeader = req.headers.host ?? "";
       const pub = isPub(req);
-      if (pub ? hostCount(req.rawHeaders) !== 1 || hostHeader.toLowerCase() !== publicHost : !LOCAL_HOSTNAMES.has(hostHeader.replace(/:\d+$/, ""))) return refuseUpgrade(sock, 421);
+      if (pub ? hostCount2(req.rawHeaders) !== 1 || hostHeader.toLowerCase() !== publicHost : !LOCAL_HOSTNAMES.has(hostHeader.replace(/:\d+$/, ""))) return refuseUpgrade(sock, 421);
       if (pub && !relayClient(req)) return refuseUpgrade(sock, 400);
       if (pub && target2 === PEER_RELAY_PATH && peers?.relayUpgrade(req.headers.upgrade, req.headers[PEER_RELAY_AUTH_HEADER], sock, head)) return;
       const m = /^\/api\/agents\/([^/?#]+)\/browser\/live$/.exec(target2);
