@@ -364,6 +364,7 @@ var ORG_LIMITS = { team: 60, responsibilities: 1e3 };
 var PROFILE_LIMITS = { role: 60, description: 200, instructions: 4e3, skills: 300, startingMemory: 4e3 };
 var AGENT_NAME_PATTERN = /^[A-Za-z0-9 _-]{1,40}$/;
 var ROOM_TITLE_MAX = 60;
+var ROOM_PURPOSE_MAX = 200;
 var HIRE_PLAN_LIMITS = {
   name: 40,
   role: PROFILE_LIMITS.role,
@@ -5517,7 +5518,8 @@ function roomLines(rooms) {
   return rooms.slice(0, ROOM_LIST_MAX).map((r) => {
     const names = r.agents.slice(0, ROOM_AGENTS_MAX).map((n) => neutralize(flatten(n)).slice(0, 60));
     const more = r.agents.length > ROOM_AGENTS_MAX ? ` and ${r.agents.length - ROOM_AGENTS_MAX} more` : "";
-    return `- #${neutralize(flatten(r.title)).slice(0, 80)} (id ${r.id}): agents ${names.join(", ")}${more}`;
+    const purpose = r.purpose ? ` | purpose: ${[...neutralize(flatten(r.purpose))].slice(0, ROOM_PURPOSE_MAX).join("")}` : "";
+    return `- #${neutralize(flatten(r.title)).slice(0, 80)} (id ${r.id}): agents ${names.join(", ")}${more}${purpose}`;
   });
 }
 function roomByName(memory, ctx, raw) {
@@ -6301,6 +6303,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   if (!convCols.includes("member_person")) db.exec("ALTER TABLE conversations ADD COLUMN member_person TEXT");
   if (!convCols.includes("relaxed")) db.exec("ALTER TABLE conversations ADD COLUMN relaxed TEXT NOT NULL DEFAULT 'default'");
   if (!convCols.includes("dm_agent")) db.exec("ALTER TABLE conversations ADD COLUMN dm_agent TEXT");
+  if (!convCols.includes("purpose")) db.exec("ALTER TABLE conversations ADD COLUMN purpose TEXT NOT NULL DEFAULT ''");
   if (!convCols.includes("archived")) db.exec("ALTER TABLE conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
   const seed = db.prepare("INSERT OR IGNORE INTO conversations (workspace_id, id, kind, title) VALUES (?, ?, ?, ?)");
   seed.run(workspaceId2, "general", "room", "General");
@@ -6335,6 +6338,10 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     const r = q("SELECT COUNT(*) AS n, MAX(created_at) AS last FROM messages WHERE workspace_id=? AND conversation_id=? AND parent_seq=?").get(workspaceId2, cid, seq2);
     return { replyCount: r.n, lastReplyAt: r.last };
   };
+  const roomPurpose = (id2) => {
+    const p = q("SELECT purpose FROM conversations WHERE workspace_id=? AND id=?").get(workspaceId2, id2)?.purpose ?? "";
+    return p ? { purpose: p } : {};
+  };
   const convView = (c) => {
     const last = q("SELECT seq, created_at, text FROM messages WHERE workspace_id=? AND conversation_id=? AND parent_seq IS NULL ORDER BY seq DESC LIMIT 1").get(workspaceId2, c.id);
     const dm = q("SELECT id FROM agents WHERE workspace_id=? AND dm_id=? ORDER BY id").all(workspaceId2, c.id);
@@ -6351,6 +6358,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       lastMessageAt: last?.created_at ?? null,
       memberIds,
       lastPreview: last ? previewOf(last.text) : "",
+      ...c.kind === "room" ? roomPurpose(c.id) : {},
       ...c.kind === "room" ? { replyMode: c.reply_mode === "sequential" ? "sequential" : "parallel" } : {},
       ...c.archived ? { archived: true } : {}
     };
@@ -6545,6 +6553,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       if (!q("SELECT 1 FROM conversations WHERE workspace_id=? AND id=? AND kind='room'").get(workspaceId2, roomId)) return void 0;
       if (typeof patch.ownerFacing === "string" && !q("SELECT 1 FROM room_members r JOIN agents a ON a.workspace_id=r.workspace_id AND a.id=r.agent_id WHERE r.workspace_id=? AND r.room_id=? AND r.agent_id=? AND a.retired=0").get(workspaceId2, roomId, patch.ownerFacing)) return "not-member";
       if (patch.ownerFacing !== void 0) q("UPDATE conversations SET owner_facing=? WHERE workspace_id=? AND id=?").run(patch.ownerFacing, workspaceId2, roomId);
+      if (patch.purpose !== void 0) q("UPDATE conversations SET purpose=? WHERE workspace_id=? AND id=?").run(patch.purpose, workspaceId2, roomId);
       if (patch.title !== void 0) q("UPDATE conversations SET title=? WHERE workspace_id=? AND id=?").run(patch.title, workspaceId2, roomId);
       if (patch.replyMode !== void 0) q("UPDATE conversations SET reply_mode=? WHERE workspace_id=? AND id=?").run(patch.replyMode, workspaceId2, roomId);
       if (patch.archived !== void 0) q("UPDATE conversations SET archived=? WHERE workspace_id=? AND id=?").run(patch.archived ? 1 : 0, workspaceId2, roomId);
@@ -15375,15 +15384,16 @@ function parseCreateRoom(raw) {
   return { ok: true, value: { title, agentIds, ...replyMode !== void 0 ? { replyMode } : {} } };
 }
 function parseUpdateRoom(raw) {
-  const o = closedObject(raw, ["title", "replyMode", "archived", "ownerFacing"]);
+  const o = closedObject(raw, ["title", "purpose", "replyMode", "archived", "ownerFacing"]);
   if (typeof o === "string") return { ok: false, error: o };
-  const { title, replyMode, archived, ownerFacing } = o;
-  if (title === void 0 && replyMode === void 0 && archived === void 0 && ownerFacing === void 0) return { ok: false, error: "give at least one of title, replyMode, archived, ownerFacing" };
+  const { title, purpose, replyMode, archived, ownerFacing } = o;
+  if (title === void 0 && purpose === void 0 && replyMode === void 0 && archived === void 0 && ownerFacing === void 0) return { ok: false, error: "give at least one of title, purpose, replyMode, archived, ownerFacing" };
+  if (purpose !== void 0 && (typeof purpose !== "string" || [...purpose.trim()].length > ROOM_PURPOSE_MAX || CONTROL_CHARS.test(purpose))) return { ok: false, error: `purpose must be at most ${ROOM_PURPOSE_MAX} characters, without line breaks or control characters` };
   if (ownerFacing !== void 0 && ownerFacing !== null && !isValidId(ownerFacing)) return { ok: false, error: "ownerFacing must be an agent id or null" };
   if (title !== void 0 && badTitle(title)) return { ok: false, error: TITLE_ERROR };
   if (replyMode !== void 0 && !isReplyMode(replyMode)) return { ok: false, error: 'replyMode must be "parallel" or "sequential"' };
   if (archived !== void 0 && typeof archived !== "boolean") return { ok: false, error: "archived must be true or false" };
-  return { ok: true, value: { ...title !== void 0 ? { title } : {}, ...replyMode !== void 0 ? { replyMode } : {}, ...archived !== void 0 ? { archived } : {}, ...ownerFacing !== void 0 ? { ownerFacing } : {} } };
+  return { ok: true, value: { ...title !== void 0 ? { title } : {}, ...purpose !== void 0 ? { purpose: purpose.trim() } : {}, ...replyMode !== void 0 ? { replyMode } : {}, ...archived !== void 0 ? { archived } : {}, ...ownerFacing !== void 0 ? { ownerFacing } : {} } };
 }
 function parseAddMember(raw) {
   const o = closedObject(raw, ["agentId"]);
@@ -17142,9 +17152,9 @@ function openSqliteMemory(dataDir2, workspaceId2) {
     rooms(agentId, turn) {
       const ids = conversationIds(agentId, turn);
       if (!ids.length) return [];
-      const rows = q(`SELECT c.id, c.title FROM conversations c WHERE c.workspace_id=? AND c.kind='room' AND c.archived=0 AND c.id IN (${inList(ids)}) ORDER BY c.rowid`).all(workspaceId2, ...ids);
+      const rows = q(`SELECT c.id, c.title, c.purpose FROM conversations c WHERE c.workspace_id=? AND c.kind='room' AND c.archived=0 AND c.id IN (${inList(ids)}) ORDER BY c.rowid`).all(workspaceId2, ...ids);
       const who = q("SELECT a.name FROM room_members m JOIN agents a ON a.workspace_id=m.workspace_id AND a.id=m.agent_id WHERE m.workspace_id=? AND m.room_id=? AND a.retired=0 ORDER BY a.name");
-      return rows.map((r) => ({ id: r.id, title: r.title, agents: who.all(workspaceId2, r.id).map((a) => a.name) }));
+      return rows.map((r) => ({ id: r.id, title: r.title, ...r.purpose ? { purpose: r.purpose } : {}, agents: who.all(workspaceId2, r.id).map((a) => a.name) }));
     },
     dmOf,
     notes(agentId, turn) {
