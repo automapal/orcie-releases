@@ -5982,6 +5982,44 @@ function thumbnailOf(raw) {
   const buf = Buffer.from(b642, "base64");
   return buf.length > 3 && buf[0] === 255 && buf[1] === 216 && buf[2] === 255 ? buf : void 0;
 }
+function createHelpResume(d) {
+  const open2 = /* @__PURE__ */ new Map();
+  const waiting = /* @__PURE__ */ new Map();
+  const releasing = /* @__PURE__ */ new Set();
+  return {
+    opened(agentId, e) {
+      open2.set(agentId, e);
+    },
+    waitStart(agentId) {
+      waiting.set(agentId, (waiting.get(agentId) ?? 0) + 1);
+    },
+    waitEnd(agentId) {
+      const n = (waiting.get(agentId) ?? 1) - 1;
+      if (n > 0) waiting.set(agentId, n);
+      else waiting.delete(agentId);
+    },
+    /** The owner's release is about to run (so a poll seeing the pending state clear meanwhile is not read as the sidecar's own). */
+    releasing(agentId, on) {
+      if (on) releasing.add(agentId);
+      else releasing.delete(agentId);
+    },
+    /** The owner released and the sidecar confirmed. */
+    ownerReleased(agentId, note) {
+      const e = open2.get(agentId);
+      if (!e) return;
+      open2.delete(agentId);
+      if ((waiting.get(agentId) ?? 0) > 0) return;
+      const n = note ? [...note].slice(0, BROWSER_LIMITS.noteMax).join("") : "";
+      const task = e.why ? `: ${e.why}` : " what you were doing";
+      d.resume(agentId, e.conversationId, `The owner handed your browser back; carry on with${task}${n ? `
+Their note: ${n}` : ""}`, e.tainted);
+    },
+    /** A poll saw the pending state gone with no owner release under way (a crash, a timeout, a restart). */
+    clearedBySidecar(agentId) {
+      if (!releasing.has(agentId)) open2.delete(agentId);
+    }
+  };
+}
 function createBrowserHelp(d) {
   const sent = /* @__PURE__ */ new Map();
   return async (ctx, reason) => {
@@ -6003,10 +6041,12 @@ function createBrowserHelp(d) {
 Its reason: ${why}` : ""}
 Open its browser and take control, then hand it back when you're done.`);
       d.audit(ctx.agentId, tainted);
+      d.track?.opened(ctx.agentId, { conversationId: ctx.conversationId, ...why ? { why } : {}, tainted });
       const after = browserStateOf(await d.control(ctx.agentId, { cmd: "state" }, 1e4));
       if (after) d.noteState(ctx.agentId, after);
     }
-    const w = await d.control(ctx.agentId, { cmd: "wait", timeout: BROWSER_HELP_WAIT_S }, (BROWSER_HELP_WAIT_S + 5) * 1e3);
+    d.track?.waitStart(ctx.agentId);
+    const w = await d.control(ctx.agentId, { cmd: "wait", timeout: BROWSER_HELP_WAIT_S }, (BROWSER_HELP_WAIT_S + 5) * 1e3).finally(() => d.track?.waitEnd(ctx.agentId));
     const holder = w?.["holder"], pending = w?.["pending"];
     if (!w || holder !== "agent" || pending === true) {
       return holder === "human" ? "The owner has taken control of your browser and isn't done yet. Call request_browser_help again to keep waiting, and don't use the browser until then." : "The owner hasn't answered yet. Call request_browser_help again (same reason) to keep waiting; they are not told twice.";
@@ -11822,6 +11862,12 @@ function createRouter(d) {
       const members = new Set(d.delivery.members(conversationId).map((m) => m.id));
       for (const id2 of new Set(agentIds)) if (members.has(id2)) scheduler.wake(id2, conversationId, true);
     },
+    resumeWith(agentId, conversationId, text4, tainted) {
+      if (d.control?.paused() || held.has(agentId)) return;
+      if (!d.delivery.members(conversationId).some((m) => m.id === agentId)) return;
+      d.store.append({ conversationId, senderId: "help-resume", senderName: "System", senderRole: "system", text: text4, ...tainted ? { tainted: true } : {} });
+      scheduler.wake(agentId, conversationId, true);
+    },
     wakeAgent(agentId) {
       if (d.control?.paused() || held.has(agentId)) return;
       const b = blocked(agentId);
@@ -17425,11 +17471,11 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
     unseen(a, c, limit) {
       const pos = this.position(a, c);
       const org = cols().has("sender_org") ? ", sender_org" : "";
-      return q(`SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq${org} FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id IN ('reminder','wake')) ORDER BY seq LIMIT ?`).all(workspaceId2, c, pos, a, Math.max(1, limit)).map(view);
+      return q(`SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq${org} FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id IN ('reminder','wake','help-resume')) ORDER BY seq LIMIT ?`).all(workspaceId2, c, pos, a, Math.max(1, limit)).map(view);
     },
     unseenTail(a, c, limit) {
       const pos = this.position(a, c);
-      const where = "WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id IN ('reminder','wake'))";
+      const where = "WHERE workspace_id=? AND conversation_id=? AND seq>? AND sender_id != ? AND (sender_role != 'system' OR sender_id IN ('reminder','wake','help-resume'))";
       const org = cols().has("sender_org") ? ", sender_org" : "";
       const rows = q(`SELECT conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, tainted, parent_seq${org} FROM messages_visible ${where} ORDER BY seq DESC LIMIT ?`).all(workspaceId2, c, pos, a, Math.max(1, limit)).map(view).reverse();
       const first = rows[0]?.seq ?? Number.MAX_SAFE_INTEGER;
@@ -18985,7 +19031,9 @@ async function startServer(given) {
       pending.add(p);
     }
   });
+  const helpResume = createHelpResume({ resume: (agentId, conversationId, text4, tainted) => router.resumeWith(agentId, conversationId, text4, tainted) });
   const browserHelp = createBrowserHelp({
+    track: helpResume,
     hasBrowser: (agentId) => browserAvailable && !!opts.containers && store.agent(agentId)?.browser === true,
     agentName: (agentId) => store.agent(agentId)?.name ?? agentId,
     agentTainted: (agentId) => router.agentTainted(agentId),
@@ -19536,6 +19584,7 @@ async function startServer(given) {
       publishBrowserStatus(agentId);
     }
     setHolder(agentId, state.holder);
+    if (browserHelpOpen.get(agentId) === true && state.helpPending !== true) helpResume.clearedBySidecar(agentId);
     browserHelpOpen.set(agentId, state.helpPending === true);
     const j = JSON.stringify(state);
     if (lastBrowser.get(agentId) === j) return;
@@ -22501,9 +22550,11 @@ data: ${json2}
               const note = body["note"];
               if (!only(["note"]) || note !== void 0 && (typeof note !== "string" || [...note].length > BROWSER_LIMITS.noteMax)) return send(res, 400, { error: `note: plain text, at most ${BROWSER_LIMITS.noteMax} characters`, code: "bad_body" });
               dropThumbs(a.id);
-              const released = await ctl({ cmd: "release", ...note ? { note } : {} });
+              helpResume.releasing(a.id, true);
+              const released = await ctl({ cmd: "release", ...note ? { note } : {} }).finally(() => helpResume.releasing(a.id, false));
               dropThumbs(a.id);
               if (!released) return down();
+              helpResume.ownerReleased(a.id, note || void 0);
               audit.record({ kind: "browser.release", agentId: a.id, detail: note ? "with a note" : "" }, clock.now());
               const v = await viewNow();
               return v ? send(res, 200, v) : down();
