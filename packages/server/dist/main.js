@@ -4960,6 +4960,7 @@ function memUsages(out) {
 // packages/server/src/domain/relaxed.ts
 var RELAXED_VAULT_ALL_PROVIDERS = true;
 var RELAXED_LINKED_ORCIES = true;
+var BROWSER_PROVIDERS = ["claude", "openai"];
 var RELAXED_BROWSER_PROVIDERS = ["openai", "gemini", "openrouter"];
 var GUEST_TURNS_FOLLOW_RELAXED = true;
 
@@ -4988,7 +4989,7 @@ function createAgentContainers(opts) {
   let browserFor = () => false;
   let sudoFor = () => false;
   let relaxedOn = () => false;
-  const providerBrowser = (providerId) => providerId === "claude" || relaxedOn() && RELAXED_BROWSER_PROVIDERS.includes(providerId);
+  const providerBrowser = (providerId) => BROWSER_PROVIDERS.includes(providerId) || relaxedOn() && RELAXED_BROWSER_PROVIDERS.includes(providerId);
   let browserOffFor;
   let providerFor = () => void 0;
   const imageFor = (providerId) => {
@@ -10872,6 +10873,7 @@ function redactDeep(r, v, depth = 0) {
 }
 
 // packages/server/src/domain/conversation-router.ts
+var BROWSER_CALLS_MS = 5e3;
 var EXTERNAL_PROVIDER = "external";
 var HOST_AGENT_PROVIDER = "host";
 var WAKE_LIMITS = { inARow: 3, perDay: 48, quietMs: 30 * 6e4 };
@@ -11259,6 +11261,26 @@ function createRouter(d) {
       };
       ctx.pulledIn = (lines) => pulledIn(lines);
       pulledIn(blockSources);
+      const counted = browserNow && agent.providerId !== "claude" && d.browserCalls !== void 0;
+      const readCalls = async () => {
+        let timer;
+        try {
+          const n = await Promise.race([d.browserCalls(agentId), new Promise((r) => {
+            timer = setTimeout(() => r(void 0), BROWSER_CALLS_MS);
+          })]);
+          return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : void 0;
+        } catch {
+          return void 0;
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      const baseline = counted ? await readCalls() : void 0;
+      if (counted && baseline === void 0) taintNow();
+      const checkCalls = async () => {
+        if (!counted || ctx.tainted) return;
+        if (await readCalls() !== baseline) taintNow();
+      };
       const endItem = (id2, ok2, reason) => {
         if (id2 === void 0 || !openItems.delete(id2)) return;
         d.store.publishEvent({ type: "activity", conversationId, agentId, update: { id: id2, ok: ok2, ...!ok2 && reason ? { reason } : {}, endedAt: d.clock.now().toISOString(), tainted: ctx.tainted } });
@@ -11291,6 +11313,7 @@ function createRouter(d) {
           ...d.codeHost ? { codeHost: (host) => d.codeHost(ctx, host) } : {},
           ...handler ? {
             onToolCall: async (n, raw, io) => {
+              await checkCalls();
               const a = redactDeep(redactor, raw);
               usedTools = true;
               const dec = decide(n, a);
@@ -11385,6 +11408,7 @@ function createRouter(d) {
         if (rt !== void 0 && e instanceof Error && e.message === RESTRICTED_UNSUPPORTED) refusedRestricted = true;
         else throw e;
       } finally {
+        await checkCalls();
         const tail = replyStream.flush();
         if (tail) {
           text4 += tail;
@@ -19252,6 +19276,7 @@ async function startServer(given) {
       return { ok: false, release: () => void 0 };
     } : void 0,
     browserForProvider: (agentId) => opts.containers?.hasBrowser?.(agentId) !== false,
+    ...opts.containers ? { browserCalls: async (agentId) => (await opts.containers.browserControl(agentId, { cmd: "calls" }, BROWSER_CALLS_MS))?.["calls"] } : {},
     relaxed: (cid, aid) => relaxedFor(cid, aid),
     reminders,
     control,
