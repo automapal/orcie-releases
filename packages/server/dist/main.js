@@ -13295,10 +13295,10 @@ function createPairingStore(o) {
 }
 
 // packages/server/src/adapters/invite-client.ts
-var CODES = /* @__PURE__ */ new Set(["name_unknown", "self_invite", "already_open", "invite_blocked", "invite_ended", "rate_limited"]);
-function refusal(status, body, retryAfter = false) {
+var CODES = /* @__PURE__ */ new Set(["name_unknown", "self_invite", "already_open", "invite_blocked", "invite_ended"]);
+function refusal(_status, body) {
   const e = body && typeof body === "object" ? body.error : void 0;
-  if (e === "rate_limited") return new PairingError(retryAfter ? "cloud_unreachable" : "rate_limited");
+  if (e === "daily_cap") return new PairingError("rate_limited");
   if (typeof e === "string" && CODES.has(e)) return new PairingError(e);
   if (e === "gone" || e === "not_found" || e === "out_of_order" || e === "invite_exists") return new PairingError("invite_ended");
   return new PairingError("cloud_unreachable");
@@ -13326,10 +13326,10 @@ function createInviteClient(o) {
       json2 = await res.json();
     } catch {
     }
-    return { status: res.status, json: json2, retryAfter: res.headers?.get?.("retry-after") != null };
+    return { status: res.status, json: json2 };
   }
   const ok2 = (r) => {
-    if (r.status < 200 || r.status >= 300) throw refusal(r.status, r.json, r.retryAfter);
+    if (r.status < 200 || r.status >= 300) throw refusal(r.status, r.json);
   };
   return {
     async send(to, kind, inviteId, payload) {
