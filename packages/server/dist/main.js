@@ -972,6 +972,11 @@ function recommendedVmSize(host) {
   };
 }
 
+// packages/contract/src/export-bundle.ts
+var KDF_LIMITS = { minN: 131072, maxN: 262144, r: 8, maxP: 4, maxmemBytes: 288 * 1024 ** 2 };
+var BUNDLE_MAX_BYTES = 50 * 1024 ** 3;
+var UNPACKED_MAX_BYTES = 100 * 1024 ** 3;
+
 // packages/relay/src/host.ts
 var hostCount = (raw) => raw.filter((_, i) => i % 2 === 0 && raw[i].toLowerCase() === "host").length;
 var originForm = (target2) => typeof target2 === "string" && target2.startsWith("/") && !target2.startsWith("//");
@@ -23134,6 +23139,7 @@ data: ${json2}
       passthrough: c1Cert,
       limits: c1Limits,
       onState: (st) => {
+        if (c1Stopped) return;
         if (st.kind === "ready") {
           c1Tunnel_state = "ready";
           c1Backoff = 1e3;

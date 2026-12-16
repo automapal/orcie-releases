@@ -467,6 +467,11 @@ function recommendedVmSize(host) {
   };
 }
 
+// packages/contract/src/export-bundle.ts
+var KDF_LIMITS = { minN: 131072, maxN: 262144, r: 8, maxP: 4, maxmemBytes: 288 * 1024 ** 2 };
+var BUNDLE_MAX_BYTES = 50 * 1024 ** 3;
+var UNPACKED_MAX_BYTES = 100 * 1024 ** 3;
+
 // packages/server/src/adapters/gemini-rules.ts
 var CODE_ASSIST = "https://cloudcode-pa.googleapis.com";
 var GEMINI_MODELS = PROVIDERS["gemini"]?.models ?? [];
