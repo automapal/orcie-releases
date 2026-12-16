@@ -1776,6 +1776,11 @@ var HostReachableError = class extends Error {
   }
 };
 var HOST_REACHABLE_EXIT = 3;
+var COLIMA_HOST_ADDRESSES = ["192.168.5.2", "192.168.106.1"];
+var hostExtra = (list) => {
+  const ok = [...new Set(list)].filter((a) => /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(a) && !/^(?:0|127|2[2-5]\d)\./.test(a));
+  return ok.slice(0, 8).join(",");
+};
 var hostProbePorts = (ports) => {
   const ok = [...new Set(ports)].filter((p) => Number.isInteger(p) && p > 0 && p < 65536).slice(0, 8);
   return ok.join(",");
@@ -1799,7 +1804,7 @@ const hex6 = (h) => h.match(/.{4}/g).join(":");
   const stamp = process.env.ORCIE_HOSTBLOCK_STAMP || "";
   if (!/^net:\[\d+\] [0-9a-f-]{36} \d{1,20}$/.test(stamp) || stamp.split(" ")[0] !== ns) throw new Error("bad stamp");
   const v4 = new Set(["${DOCKER_DESKTOP_VM_RANGE}"]), v6 = new Set();
-  for (const h of ["host.docker.internal", "gateway.docker.internal"]) {
+  for (const h of ["host.docker.internal", "gateway.docker.internal", "host.lima.internal"]) {
     try { for (const a of await dns.lookup(h, { all: true })) (a.family === 4 ? v4 : v6).add(a.family === 4 ? a.address + "/32" : a.address + "/128"); } catch {}
   }
   for (const l of fs.readFileSync("/proc/net/route", "utf8").split("\n").slice(1)) {
@@ -1810,6 +1815,8 @@ const hex6 = (h) => h.match(/.{4}/g).join(":");
       const f = l.trim().split(/\s+/); if (f[0] === "0".repeat(32) && f[1] === "00" && f[4] && !/^0+$/.test(f[4])) v6.add(hex6(f[4]) + "/128");
     }
   } catch {}
+  // Colima: its fixed host addresses, and the ones this start's VM reported (validated here again as plain IPv4).
+  for (const a of ${JSON.stringify(COLIMA_HOST_ADDRESSES)}.concat((process.env.ORCIE_HOSTBLOCK_EXTRA || "").split(",").filter(Boolean).slice(0, 8))) if (/^\d{1,3}(\.\d{1,3}){3}$/.test(a) && a.split(".").every((o) => Number(o) < 256)) v4.add(a + "/32");
   const dnsServers = fs.readFileSync("/etc/resolv.conf", "utf8").split("\n").map((l) => /^nameserver\s+(\S+)/.exec(l)?.[1]).filter(Boolean);
   let hasV6 = false;
   try { hasV6 = fs.readFileSync("/proc/net/if_inet6", "utf8").split("\n").some((l) => l.trim() && !/\slo$/.test(l.trim())); } catch {}
@@ -1818,6 +1825,10 @@ const hex6 = (h) => h.match(/.{4}/g).join(":");
   // from OUTPUT is only ever added before an old one is removed, so there is always one.
   const apply = (t, dsts, nsv) => {
     const lines = ["*filter", ":${HOST_BLOCK_CHAIN} - [0:0]"];
+    // Mac run on edf55ef2 (shared Colima): the server reaches the agent through the published port, from the VM's bridge address,
+    // and that address is dropped below. Replies of a connection that came in (ESTABLISHED, RELATED) go out first; anything the
+    // agent starts toward the host is NEW, so it is still dropped.
+    lines.push("-A ${HOST_BLOCK_CHAIN} -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN");
     for (const d of nsv) for (const p of ["udp", "tcp"]) lines.push("-A ${HOST_BLOCK_CHAIN} -d " + d + " -p " + p + " --dport 53 -j RETURN");
     for (const d of dsts) lines.push("-A ${HOST_BLOCK_CHAIN} -d " + d + " -j DROP");
     lines.push("COMMIT", "");
@@ -1866,7 +1877,7 @@ function createDockerRuntime(opts) {
   };
   const label = `${WORKSPACE_LABEL}=${opts.workspaceId}`;
   const disks = createDisks({ exec, workspaceId: opts.workspaceId, containerName: nameOf, label, ...opts.onDisk ? { onEvent: opts.onDisk } : {}, ...opts.agentKnown ? { known: opts.agentKnown } : {} });
-  const restartFor = (disk) => ["--restart", disk || opts.hostBlock ? "no" : "unless-stopped"];
+  const restartFor = (disk, block) => ["--restart", disk || block ? "no" : "unless-stopped"];
   const diskWant = (d) => d ? String(d.gb) : "none";
   const waits = /* @__PURE__ */ new Map();
   const endWait = (agentId) => {
@@ -1997,6 +2008,7 @@ function createDockerRuntime(opts) {
   }
   async function hostBlockNow(agentId) {
     const hb = opts.hostBlock;
+    const extra = hostExtra(await (hb.extra?.() ?? Promise.resolve([])).catch(() => []));
     const l = await lookup(agentId);
     if (l.kind !== "ours" || !l.j.Id) throw new HostBlockError();
     const id = l.j.Id;
@@ -2026,6 +2038,8 @@ function createDockerRuntime(opts) {
       `ORCIE_HOSTBLOCK_STAMP=${stamp}`,
       "--env",
       `ORCIE_HOSTBLOCK_PORTS=${hostProbePorts(hb.ports)}`,
+      "--env",
+      `ORCIE_HOSTBLOCK_EXTRA=${extra}`,
       "--mount",
       `type=volume,src=${vol},dst=/out`,
       "--entrypoint",
@@ -2396,10 +2410,12 @@ function createDockerRuntime(opts) {
         const sameDisk = l.kind === "ours" && (l.j.Config?.Labels?.[DISK_LABEL] ?? "none") === diskWant(spec.disk);
         const sudoWant = spec.sudo === true ? "1" : "0";
         const sameSudo = l.kind === "ours" && (l.j.Config?.Labels?.[SUDO_LABEL] ?? "0") === sudoWant;
-        const blockWant = opts.hostBlock ? "1" : "0";
+        const block = !!opts.hostBlock && !await (opts.hostBlock.skip?.() ?? Promise.resolve(false)).catch(() => false);
+        const restartNo = block || platform2.os === "darwin";
+        const blockWant = block ? "1" : restartNo ? "2" : "0";
         const sameBlock = l.kind === "ours" && (l.j.Config?.Labels?.[HOST_BLOCK_LABEL] ?? "0") === blockWant;
         if (current.state === "running" && current.imageId === wantId && hadBrowser === withBrowser && sameEnv && sameDisk && sameSudo && sameBlock) {
-          if (opts.hostBlock) await hostBlockNow(spec.agentId);
+          if (block) await hostBlockNow(spec.agentId);
           return browserOff ? { ...current, browserOff } : current;
         }
         if (current.state !== "missing") await must(["rm", "--force", name2]);
@@ -2454,8 +2470,8 @@ function createDockerRuntime(opts) {
             // D121: the host block's marker, read-only here; the service waits for it (ORCIE_HOST_BLOCK=1).
             "--label",
             `${HOST_BLOCK_LABEL}=${blockWant}`,
-            ...opts.hostBlock ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [],
-            ...restartFor(spec.disk),
+            ...block ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [],
+            ...restartFor(spec.disk, restartNo),
             "--",
             spec.image
           ]);
@@ -2467,7 +2483,7 @@ function createDockerRuntime(opts) {
           if (m) await must(["exec", "-u", "0", name2, "sh", "-c", sudoUserScript(m[1], m[2])]);
         }
         if (hadBrowser && !withBrowser) await removeBrowserAll(spec.agentId);
-        if (opts.hostBlock) await hostBlockNow(spec.agentId);
+        if (block) await hostBlockNow(spec.agentId);
         let info = await inspect(spec.agentId);
         if (opts.waitReady) {
           if (info.state !== "running" || info.hostPort === void 0) throw new Error("the agent didn't come up: its container is not running");

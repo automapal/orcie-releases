@@ -959,9 +959,9 @@ function inviteRequestHeaders(instanceId, p, signature) {
 var VM_LOW_DISK_GIB = 15;
 var VM_DEFAULT_DISK_GIB = 60;
 function maxVmSize(host) {
-  const cpus2 = Math.max(1, Math.floor(host.cpus) - 2);
+  const cpus3 = Math.max(1, Math.floor(host.cpus) - 2);
   const memGiB = Math.max(1, Math.floor(host.memGiB - Math.max(2, host.memGiB / 4)));
-  return { cpus: cpus2, memGiB, diskGiB: 1024 };
+  return { cpus: cpus3, memGiB, diskGiB: 1024 };
 }
 function recommendedVmSize(host) {
   const max = maxVmSize(host);
@@ -4075,6 +4075,11 @@ var HostReachableError = class extends Error {
   }
 };
 var HOST_REACHABLE_EXIT = 3;
+var COLIMA_HOST_ADDRESSES = ["192.168.5.2", "192.168.106.1"];
+var hostExtra = (list2) => {
+  const ok2 = [...new Set(list2)].filter((a) => /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(a) && !/^(?:0|127|2[2-5]\d)\./.test(a));
+  return ok2.slice(0, 8).join(",");
+};
 var hostProbePorts = (ports) => {
   const ok2 = [...new Set(ports)].filter((p) => Number.isInteger(p) && p > 0 && p < 65536).slice(0, 8);
   return ok2.join(",");
@@ -4105,7 +4110,7 @@ const hex6 = (h) => h.match(/.{4}/g).join(":");
   const stamp = process.env.ORCIE_HOSTBLOCK_STAMP || "";
   if (!/^net:\[\d+\] [0-9a-f-]{36} \d{1,20}$/.test(stamp) || stamp.split(" ")[0] !== ns) throw new Error("bad stamp");
   const v4 = new Set(["${DOCKER_DESKTOP_VM_RANGE}"]), v6 = new Set();
-  for (const h of ["host.docker.internal", "gateway.docker.internal"]) {
+  for (const h of ["host.docker.internal", "gateway.docker.internal", "host.lima.internal"]) {
     try { for (const a of await dns.lookup(h, { all: true })) (a.family === 4 ? v4 : v6).add(a.family === 4 ? a.address + "/32" : a.address + "/128"); } catch {}
   }
   for (const l of fs.readFileSync("/proc/net/route", "utf8").split("\n").slice(1)) {
@@ -4116,6 +4121,8 @@ const hex6 = (h) => h.match(/.{4}/g).join(":");
       const f = l.trim().split(/\s+/); if (f[0] === "0".repeat(32) && f[1] === "00" && f[4] && !/^0+$/.test(f[4])) v6.add(hex6(f[4]) + "/128");
     }
   } catch {}
+  // Colima: its fixed host addresses, and the ones this start's VM reported (validated here again as plain IPv4).
+  for (const a of ${JSON.stringify(COLIMA_HOST_ADDRESSES)}.concat((process.env.ORCIE_HOSTBLOCK_EXTRA || "").split(",").filter(Boolean).slice(0, 8))) if (/^\d{1,3}(\.\d{1,3}){3}$/.test(a) && a.split(".").every((o) => Number(o) < 256)) v4.add(a + "/32");
   const dnsServers = fs.readFileSync("/etc/resolv.conf", "utf8").split("\n").map((l) => /^nameserver\s+(\S+)/.exec(l)?.[1]).filter(Boolean);
   let hasV6 = false;
   try { hasV6 = fs.readFileSync("/proc/net/if_inet6", "utf8").split("\n").some((l) => l.trim() && !/\slo$/.test(l.trim())); } catch {}
@@ -4124,6 +4131,10 @@ const hex6 = (h) => h.match(/.{4}/g).join(":");
   // from OUTPUT is only ever added before an old one is removed, so there is always one.
   const apply = (t, dsts, nsv) => {
     const lines = ["*filter", ":${HOST_BLOCK_CHAIN} - [0:0]"];
+    // Mac run on edf55ef2 (shared Colima): the server reaches the agent through the published port, from the VM's bridge address,
+    // and that address is dropped below. Replies of a connection that came in (ESTABLISHED, RELATED) go out first; anything the
+    // agent starts toward the host is NEW, so it is still dropped.
+    lines.push("-A ${HOST_BLOCK_CHAIN} -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN");
     for (const d of nsv) for (const p of ["udp", "tcp"]) lines.push("-A ${HOST_BLOCK_CHAIN} -d " + d + " -p " + p + " --dport 53 -j RETURN");
     for (const d of dsts) lines.push("-A ${HOST_BLOCK_CHAIN} -d " + d + " -j DROP");
     lines.push("COMMIT", "");
@@ -4172,7 +4183,7 @@ function createDockerRuntime(opts) {
   };
   const label2 = `${WORKSPACE_LABEL}=${opts.workspaceId}`;
   const disks = createDisks({ exec, workspaceId: opts.workspaceId, containerName: nameOf, label: label2, ...opts.onDisk ? { onEvent: opts.onDisk } : {}, ...opts.agentKnown ? { known: opts.agentKnown } : {} });
-  const restartFor = (disk) => ["--restart", disk || opts.hostBlock ? "no" : "unless-stopped"];
+  const restartFor = (disk, block) => ["--restart", disk || block ? "no" : "unless-stopped"];
   const diskWant = (d) => d ? String(d.gb) : "none";
   const waits = /* @__PURE__ */ new Map();
   const endWait = (agentId) => {
@@ -4303,6 +4314,7 @@ function createDockerRuntime(opts) {
   }
   async function hostBlockNow(agentId) {
     const hb = opts.hostBlock;
+    const extra = hostExtra(await (hb.extra?.() ?? Promise.resolve([])).catch(() => []));
     const l = await lookup(agentId);
     if (l.kind !== "ours" || !l.j.Id) throw new HostBlockError();
     const id2 = l.j.Id;
@@ -4332,6 +4344,8 @@ function createDockerRuntime(opts) {
       `ORCIE_HOSTBLOCK_STAMP=${stamp}`,
       "--env",
       `ORCIE_HOSTBLOCK_PORTS=${hostProbePorts(hb.ports)}`,
+      "--env",
+      `ORCIE_HOSTBLOCK_EXTRA=${extra}`,
       "--mount",
       `type=volume,src=${vol},dst=/out`,
       "--entrypoint",
@@ -4385,18 +4399,18 @@ function createDockerRuntime(opts) {
     if (r.code === 0 && r.stdout.trim() !== opts.workspaceId) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
     if (r.code !== 0) await must(["volume", "create", "--label", label2, vol]);
   }
-  function ensureBrowser(spec, user, cpus2) {
+  function ensureBrowser(spec, user, cpus3) {
     return serial(`b:${spec.agentId}`, async () => {
       try {
-        await ensureBrowserNow(spec, user, cpus2);
+        await ensureBrowserNow(spec, user, cpus3);
       } catch (e) {
         if (!(e instanceof WrongProfileError) || e.removal !== "removed") throw e;
         await new Promise((r) => setTimeout(r, opts.browserRetryMs ?? 2e3));
-        await ensureBrowserNow(spec, user, cpus2);
+        await ensureBrowserNow(spec, user, cpus3);
       }
     });
   }
-  async function ensureBrowserNow(spec, user, cpus2) {
+  async function ensureBrowserNow(spec, user, cpus3) {
     const b = spec.browser;
     if (!IMAGE_REF.test(b.image)) throw new Error("invalid browser image reference");
     if (!hostPathOk(b.storageDir, platform2)) throw new Error("invalid browser storage folder");
@@ -4460,7 +4474,7 @@ function createDockerRuntime(opts) {
       // Without AppArmor (Windows) the entrypoint is told so, and checks its own seccomp, no-new-privileges and capabilities instead.
       ...appArmor ? ["--security-opt", `apparmor=${BROWSER_APPARMOR}`] : ["--env", "ORCIE_BROWSER_APPARMOR=0"],
       "--cpus",
-      cpus2,
+      cpus3,
       "--memory",
       "2048m",
       "--memory-swap",
@@ -4685,7 +4699,7 @@ function createDockerRuntime(opts) {
         const user = spec.user ?? "1000:1000";
         if (!USER_SPEC.test(user)) throw new Error("invalid user");
         if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
-        const cpus2 = num(spec.cpus, "cpus"), mem = num(spec.memoryMb, "memory");
+        const cpus3 = num(spec.cpus, "cpus"), mem = num(spec.memoryMb, "memory");
         const port = Number(num(spec.servicePort, "port"));
         const l = await lookup(spec.agentId);
         if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
@@ -4702,10 +4716,12 @@ function createDockerRuntime(opts) {
         const sameDisk = l.kind === "ours" && (l.j.Config?.Labels?.[DISK_LABEL] ?? "none") === diskWant(spec.disk);
         const sudoWant = spec.sudo === true ? "1" : "0";
         const sameSudo = l.kind === "ours" && (l.j.Config?.Labels?.[SUDO_LABEL] ?? "0") === sudoWant;
-        const blockWant = opts.hostBlock ? "1" : "0";
+        const block = !!opts.hostBlock && !await (opts.hostBlock.skip?.() ?? Promise.resolve(false)).catch(() => false);
+        const restartNo = block || platform2.os === "darwin";
+        const blockWant = block ? "1" : restartNo ? "2" : "0";
         const sameBlock = l.kind === "ours" && (l.j.Config?.Labels?.[HOST_BLOCK_LABEL] ?? "0") === blockWant;
         if (current.state === "running" && current.imageId === wantId && hadBrowser === withBrowser && sameEnv && sameDisk && sameSudo && sameBlock) {
-          if (opts.hostBlock) await hostBlockNow(spec.agentId);
+          if (block) await hostBlockNow(spec.agentId);
           return browserOff ? { ...current, browserOff } : current;
         }
         if (current.state !== "missing") await must(["rm", "--force", name2]);
@@ -4740,7 +4756,7 @@ function createDockerRuntime(opts) {
             user,
             ...agentSecurityFlags(spec.sudo === true),
             "--cpus",
-            cpus2,
+            cpus3,
             "--memory",
             `${mem}m`,
             "--memory-swap",
@@ -4760,8 +4776,8 @@ function createDockerRuntime(opts) {
             // D121: the host block's marker, read-only here; the service waits for it (ORCIE_HOST_BLOCK=1).
             "--label",
             `${HOST_BLOCK_LABEL}=${blockWant}`,
-            ...opts.hostBlock ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [],
-            ...restartFor(spec.disk),
+            ...block ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [],
+            ...restartFor(spec.disk, restartNo),
             "--",
             spec.image
           ]);
@@ -4773,7 +4789,7 @@ function createDockerRuntime(opts) {
           if (m) await must(["exec", "-u", "0", name2, "sh", "-c", sudoUserScript(m[1], m[2])]);
         }
         if (hadBrowser && !withBrowser) await removeBrowserAll(spec.agentId);
-        if (opts.hostBlock) await hostBlockNow(spec.agentId);
+        if (block) await hostBlockNow(spec.agentId);
         let info = await inspect(spec.agentId);
         if (opts.waitReady) {
           if (info.state !== "running" || info.hostPort === void 0) throw new Error("the agent didn't come up: its container is not running");
@@ -4935,8 +4951,8 @@ function createDockerRuntime(opts) {
       const r = await exec(["info", "--format", "{{.NCPU}} {{.MemTotal}}"]);
       const m = r.code === 0 ? /^([0-9]{1,4}) ([0-9]{1,16})$/.exec(r.stdout.trim()) : null;
       if (!m) return void 0;
-      const cpus2 = Number(m[1]), memoryMb = Math.floor(Number(m[2]) / (1024 * 1024));
-      return cpus2 > 0 && memoryMb > 0 ? { cpus: cpus2, memoryMb } : void 0;
+      const cpus3 = Number(m[1]), memoryMb = Math.floor(Number(m[2]) / (1024 * 1024));
+      return cpus3 > 0 && memoryMb > 0 ? { cpus: cpus3, memoryMb } : void 0;
     },
     async logs(agentId, tail) {
       return (await must(["logs", "--tail", String(Math.max(1, Math.floor(tail))), await owned(agentId)])).stdout;
@@ -4956,6 +4972,116 @@ function memUsages(out) {
   }
   return res;
 }
+
+// packages/server/src/cli/engine.ts
+var COLIMA_PROFILE = "orcie";
+var DOCKER_CONTEXT = `colima-${COLIMA_PROFILE}`;
+var BREW_BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
+function findCommand(env2, name2, extra = []) {
+  return findOnPath(name2, { os: env2.platform, path: env2.path, pathext: env2.pathext, exists: env2.exists }, [...env2.platform === "darwin" ? BREW_BIN_DIRS : [], ...extra]);
+}
+
+// packages/server/src/cli/vm-harden.ts
+var GATEWAY_COMMENT = "orcie-host-gateway";
+var GATEWAY_SCRIPT = [
+  "set -e",
+  "gw=$(getent ahostsv4 host.lima.internal | awk 'NR==1{print $1}')",
+  '[ -n "$gw" ] || exit 3',
+  `for t in iptables ip6tables; do command -v $t >/dev/null || continue; $t -S DOCKER-USER 2>/dev/null | grep -- '--comment ${GATEWAY_COMMENT}' | sed 's/^-A /-D /' | while read -r r; do $t $r; done; done`,
+  `iptables -I DOCKER-USER -d "$gw/32" -m comment --comment ${GATEWAY_COMMENT} -j DROP`,
+  "gw6=$(getent ahostsv6 host.lima.internal | awk '$1 !~ /^::ffff:/ {print $1; exit}')",
+  `if [ -n "$gw6" ] && ip -6 addr show scope global | grep -q inet6 && command -v ip6tables >/dev/null; then ip6tables -I DOCKER-USER -d "$gw6/128" -m comment --comment ${GATEWAY_COMMENT} -j DROP; fi`,
+  `iptables -S DOCKER-USER | grep -c -- '--comment ${GATEWAY_COMMENT}'`
+].join("\n");
+async function currentVm(io) {
+  if (io.env.platform !== "darwin") return { kind: "other" };
+  const colima = findCommand(io.env, "colima");
+  if (!colima) return { kind: "other" };
+  const ctx = await io.run("docker", ["context", "show"], { timeoutMs: 1e4 }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+  const name2 = ctx.code === 0 ? ctx.stdout.trim() : "";
+  if (name2 === DOCKER_CONTEXT) return { kind: "own", colima, profile: COLIMA_PROFILE };
+  const m = /^colima(?:-([A-Za-z0-9._-]{1,64}))?$/.exec(name2);
+  return m ? { kind: "shared", colima, profile: m[1] ?? "default" } : { kind: "other" };
+}
+var sshIn = (io, colima, profile, script2) => io.run(colima, ["ssh", "-p", profile, "--", "sudo", "sh", "-c", script2], { timeoutMs: 6e4 }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+
+// packages/server/src/adapters/host-block-vm.ts
+var RULE_CHECK_SCRIPT = [
+  "gw=$(getent ahostsv4 host.lima.internal | awk 'NR==1{print $1}')",
+  `[ -n "$gw" ] || { echo 0; exit 0; }`,
+  `n=$(iptables -S DOCKER-USER 2>/dev/null | grep -c -- '--comment ${GATEWAY_COMMENT}' || true)`,
+  `[ "$n" = 1 ] || { echo 0; exit 0; }`,
+  `iptables -S DOCKER-USER | grep -- '--comment ${GATEWAY_COMMENT}' | grep -q -- "-d $gw/32 " || { echo 0; exit 0; }`,
+  "gw6=$(getent ahostsv6 host.lima.internal | awk '$1 !~ /^::ffff:/ {print $1; exit}')",
+  `if [ -n "$gw6" ] && ip -6 addr show scope global | grep -q inet6; then ip6tables -S DOCKER-USER 2>/dev/null | grep -- '--comment ${GATEWAY_COMMENT}' | grep -q -- "-d $gw6/128 " || { echo 0; exit 0; }; fi`,
+  "echo 1"
+].join("\n");
+var ADDRESS_SCRIPT = [
+  `getent ahostsv4 host.lima.internal 2>/dev/null | awk '{print "H " $1}'`,
+  `ip -4 route show default 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="via") print "G " $(i+1)}'`,
+  `ip -o -4 addr show col0 2>/dev/null | awk '{print "C " $4}'`
+].join("\n");
+var OCTET = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+var IPV4 = new RegExp(`^${OCTET}\\.${OCTET}\\.${OCTET}\\.${OCTET}$`);
+var CIDR = new RegExp(`^(${OCTET})\\.(${OCTET})\\.(${OCTET})\\.(${OCTET})/(\\d{1,2})$`);
+var usable = (a) => IPV4.test(a) && !/^(?:0|127|2[2-5]\d)\./.test(a);
+function parseHostAddresses(out) {
+  const seen = /* @__PURE__ */ new Set();
+  for (const line3 of out.split("\n")) {
+    const m = /^([HGC]) (\S{1,20})$/.exec(line3.trim());
+    if (!m) continue;
+    if (m[1] === "C") {
+      const c = CIDR.exec(m[2]);
+      if (!c || Number(c[5]) < 8 || Number(c[5]) > 30) continue;
+      const bits = Number(c[5]), n = (Number(c[1]) << 24 | Number(c[2]) << 16 | Number(c[3]) << 8 | Number(c[4])) >>> 0;
+      const first = ((n & 4294967295 << 32 - bits) >>> 0) + 1;
+      const a = [first >>> 24, first >>> 16 & 255, first >>> 8 & 255, first & 255].join(".");
+      if (usable(a)) seen.add(a);
+    } else if (usable(m[2])) seen.add(m[2]);
+  }
+  return [...seen].slice(0, 8);
+}
+function createVmHostBlock(io, o = {}) {
+  const ttl = o.ttlMs ?? 3e4;
+  let ruleAt = -Infinity, rule = false, addrAt = -Infinity, addr = [];
+  return {
+    async skip() {
+      if (io.now() - ruleAt < ttl) return rule;
+      let ok2 = false;
+      try {
+        const vm = await currentVm(io);
+        if (vm.kind === "own") {
+          const r = await sshIn(io, vm.colima, vm.profile, RULE_CHECK_SCRIPT);
+          ok2 = r.code === 0 && r.stdout.trim().split("\n").at(-1) === "1";
+        }
+      } catch {
+        ok2 = false;
+      }
+      rule = ok2;
+      ruleAt = io.now();
+      return ok2;
+    },
+    async extra() {
+      if (io.now() - addrAt < ttl) return addr;
+      let list2 = [];
+      try {
+        const vm = await currentVm(io);
+        if (vm.kind !== "other") {
+          const r = await io.run(vm.colima, ["ssh", "-p", vm.profile, "--", "sh", "-c", ADDRESS_SCRIPT], { timeoutMs: 2e4 });
+          if (r.code === 0) list2 = parseHostAddresses(r.stdout);
+        }
+      } catch {
+        list2 = [];
+      }
+      addr = list2;
+      addrAt = io.now();
+      return list2;
+    }
+  };
+}
+
+// packages/server/src/main.ts
+import { homedir as homedir3, cpus as cpus2, totalmem as totalmem2 } from "node:os";
 
 // packages/server/src/domain/relaxed.ts
 var RELAXED_VAULT_ALL_PROVIDERS = true;
@@ -6509,7 +6635,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       const r = q("SELECT * FROM agents WHERE workspace_id=? AND dm_id=?").get(workspaceId2, cid);
       return r ? agentRow(r) : void 0;
     },
-    createAgent({ name: name2, providerId, model, role = "worker", cpus: cpus2 = 1, memoryMb = 2048, profile = {}, web: webIn, browser: browserIn, hiredBy }) {
+    createAgent({ name: name2, providerId, model, role = "worker", cpus: cpus3 = 1, memoryMb = 2048, profile = {}, web: webIn, browser: browserIn, hiredBy }) {
       const container = providerId !== EXTERNAL;
       const web = container && (webIn ?? true), browser = container && web && (browserIn ?? true);
       const setBy = webIn !== void 0 || browserIn !== void 0 ? "owner" : null;
@@ -6518,7 +6644,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       const dmId = `dm-${id2}`;
       db.exec("BEGIN IMMEDIATE");
       try {
-        q("INSERT INTO agents (workspace_id, id, name, provider_id, model, dm_id, role, cpus, memory_mb, created_at, profile_role, profile_description, profile_instructions, profile_skills, profile_memory, web_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, name2, providerId, model, dmId, role, cpus2, memoryMb, clock.now().toISOString(), prof.role, prof.description, prof.instructions, prof.skills, prof.startingMemory, web ? 1 : 0);
+        q("INSERT INTO agents (workspace_id, id, name, provider_id, model, dm_id, role, cpus, memory_mb, created_at, profile_role, profile_description, profile_instructions, profile_skills, profile_memory, web_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, name2, providerId, model, dmId, role, cpus3, memoryMb, clock.now().toISOString(), prof.role, prof.description, prof.instructions, prof.skills, prof.startingMemory, web ? 1 : 0);
         q("INSERT OR IGNORE INTO conversations (workspace_id, id, kind, title) VALUES (?,?,?,?)").run(workspaceId2, dmId, "owner-dm", name2);
         if (hiredBy) q("UPDATE agents SET hired_by=? WHERE workspace_id=? AND id=?").run(hiredBy, workspaceId2, id2);
         db.exec("COMMIT");
@@ -6530,7 +6656,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
         throw e;
       }
       q("UPDATE agents SET browser_on=?, browser_set_by=? WHERE workspace_id=? AND id=?").run(browser ? 1 : 0, setBy, workspaceId2, id2);
-      return { id: id2, name: name2, providerId, model, dmId, role, cpus: cpus2, memoryMb, profile: prof, web, browser, sudo: false, org: { team: "", manager: "", responsibilities: "" } };
+      return { id: id2, name: name2, providerId, model, dmId, role, cpus: cpus3, memoryMb, profile: prof, web, browser, sudo: false, org: { team: "", manager: "", responsibilities: "" } };
     },
     retire(agentId) {
       const r = q("UPDATE agents SET retired=1 WHERE workspace_id=? AND id=? AND retired=0").run(workspaceId2, agentId);
@@ -10260,12 +10386,12 @@ function checkResources(raw, host) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ok: false, error: "resources must be an object" };
   const o = raw;
   for (const k of Object.keys(o)) if (k !== "cpus" && k !== "memoryMb") return { ok: false, error: `unknown field: ${k}` };
-  const { cpus: cpus2, memoryMb } = o;
-  if (typeof cpus2 !== "number" || !Number.isFinite(cpus2) || cpus2 < MIN_CPUS) return { ok: false, error: `cpus must be a number of at least ${MIN_CPUS}` };
-  if (cpus2 > host.cpus) return { ok: false, error: `cpus is more than this machine has (${host.cpus})` };
+  const { cpus: cpus3, memoryMb } = o;
+  if (typeof cpus3 !== "number" || !Number.isFinite(cpus3) || cpus3 < MIN_CPUS) return { ok: false, error: `cpus must be a number of at least ${MIN_CPUS}` };
+  if (cpus3 > host.cpus) return { ok: false, error: `cpus is more than this machine has (${host.cpus})` };
   if (typeof memoryMb !== "number" || !Number.isInteger(memoryMb) || memoryMb < MIN_MEMORY_MB) return { ok: false, error: `memoryMb must be a whole number of at least ${MIN_MEMORY_MB}` };
   if (memoryMb > Math.floor(host.memoryMb * MAX_MEMORY_SHARE)) return { ok: false, error: "memoryMb is more than this machine can give one agent" };
-  return { ok: true, value: { cpus: cpus2, memoryMb } };
+  return { ok: true, value: { cpus: cpus3, memoryMb } };
 }
 
 // packages/server/src/adapters/sqlite-external.ts
@@ -23444,8 +23570,8 @@ function isSafeStaticPath(path) {
 import { execFile as execFile4 } from "node:child_process";
 import { existsSync as existsSync14 } from "node:fs";
 import { join as join41 } from "node:path";
-var COLIMA_PROFILE = "orcie";
-var COLIMA_CONTEXT = `colima-${COLIMA_PROFILE}`;
+var COLIMA_PROFILE2 = "orcie";
+var COLIMA_CONTEXT = `colima-${COLIMA_PROFILE2}`;
 var BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
 var GiB = 1024 ** 3;
 var realExec = (bin, args, timeoutMs) => new Promise((res) => {
@@ -23473,7 +23599,7 @@ function openColimaVm(o = {}) {
     for (const line3 of r.stdout.split("\n")) {
       try {
         const p = JSON.parse(line3);
-        if (p.name !== COLIMA_PROFILE) continue;
+        if (p.name !== COLIMA_PROFILE2) continue;
         const num = (v) => typeof v === "number" && Number.isFinite(v) ? v : void 0;
         return { ...typeof p.status === "string" ? { status: p.status } : {}, ...pick("cpus", num(p.cpus)), ...pick("memory", num(p.memory)), ...pick("disk", num(p.disk)) };
       } catch {
@@ -23495,10 +23621,10 @@ function openColimaVm(o = {}) {
       const size = { cpus: p.cpus, memGiB: Math.round(p.memory / GiB), diskGiB: Math.round(p.disk / GiB) };
       let memUsedGiB, diskUsedGiB;
       if (colima && p.status === "Running") {
-        const mem = await exec(colima, ["ssh", "--profile", COLIMA_PROFILE, "--", "cat", "/proc/meminfo"], 15e3);
+        const mem = await exec(colima, ["ssh", "--profile", COLIMA_PROFILE2, "--", "cat", "/proc/meminfo"], 15e3);
         const total = kib(mem.stdout, "MemTotal"), avail = kib(mem.stdout, "MemAvailable");
         if (mem.code === 0 && total !== void 0 && avail !== void 0) memUsedGiB = round1((total - avail) / (1024 * 1024));
-        const df = await exec(colima, ["ssh", "--profile", COLIMA_PROFILE, "--", "df", "-Pk", "/var/lib/docker"], 15e3);
+        const df = await exec(colima, ["ssh", "--profile", COLIMA_PROFILE2, "--", "df", "-Pk", "/var/lib/docker"], 15e3);
         const row = df.stdout.trim().split("\n")[1]?.trim().split(/\s+/);
         if (df.code === 0 && row && /^\d+$/.test(row[2] ?? "")) diskUsedGiB = round1(Number(row[2]) / (1024 * 1024));
       }
@@ -23506,9 +23632,9 @@ function openColimaVm(o = {}) {
     },
     async resize(size) {
       if (!colima) return { ok: false, reason: "Colima isn't installed" };
-      const stop2 = await exec(colima, ["stop", COLIMA_PROFILE], restartMs);
+      const stop2 = await exec(colima, ["stop", COLIMA_PROFILE2], restartMs);
       if (stop2.code !== 0) return { ok: false, reason: "Orcie's engine didn't stop" };
-      const start = await exec(colima, ["start", COLIMA_PROFILE, "--cpu", String(size.cpus), "--memory", String(size.memGiB), "--disk", String(size.diskGiB)], restartMs);
+      const start = await exec(colima, ["start", COLIMA_PROFILE2, "--cpu", String(size.cpus), "--memory", String(size.memGiB), "--disk", String(size.diskGiB)], restartMs);
       if (start.code !== 0) return { ok: false, reason: "Orcie's engine didn't start again at the new size" };
       return { ok: true };
     },
@@ -23802,7 +23928,22 @@ if (image) {
   let diskAudit = () => void 0;
   let agentKnown = () => false;
   const plan = enginePlan(process.platform, process.platform === "darwin" ? await dockerOperatingSystem() : void 0);
-  hostBlockOn = plan.hostBlock;
+  const vmBlock = process.platform === "darwin" ? createVmHostBlock({
+    env: { platform: "darwin", host: { cpus: cpus2().length, memGiB: totalmem2() / 1024 ** 3 }, home: homedir3(), path: env["PATH"] ?? "", exists: existsSync16 },
+    cask: false,
+    interactive: false,
+    yes: false,
+    log: () => void 0,
+    confirm: async () => false,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    now: Date.now,
+    run: (cmd, args, o) => new Promise((done) => {
+      execFile6(cmd, [...args], { timeout: o?.timeoutMs ?? 2e4, env: process.env }, (err2, stdout, stderr) => done({ code: err2 ? typeof err2.code === "number" ? err2.code : 1 : 0, stdout: String(stdout), stderr: String(stderr) }));
+    })
+  }) : void 0;
+  const ownRule = vmBlock ? await vmBlock.skip() : false;
+  const useBlock = plan.hostBlock || process.platform === "darwin" && !ownRule;
+  hostBlockOn = useBlock;
   if (process.platform === "darwin" && plan.unknown) console.log("orcie: Docker didn't say which engine it is; every agent is blocked from this computer before it starts, and agents' browsers need the AppArmor profile");
   else if (process.platform === "darwin" && plan.hostBlock) console.log("orcie: Docker Desktop: agents' browsers run without AppArmor, and every agent is blocked from this computer before it starts");
   const runtime = createDockerRuntime({
@@ -23814,7 +23955,7 @@ if (image) {
     browserAppArmor: plan.browserAppArmor,
     // D121: on Docker Desktop, every agent is blocked from the host (its 127.0.0.1 is where Orcie listens).
     // Head 3: after the rules, the helper checks that none of Orcie's ports answers from the agent's network.
-    ...plan.hostBlock ? { hostBlock: { image, ports: [env["ORCIE_PORT"] ?? 8088, env["ORCIE_PUBLIC_PORT"], env["ORCIE_PEER_PORT"] ?? 7792, env["ORCIE_EXTERNAL_PORT"] ?? 7790].filter((p) => p !== void 0).map(Number) } } : {}
+    ...plan.hostBlock || vmBlock ? { hostBlock: { image, ports: [env["ORCIE_PORT"] ?? 8088, env["ORCIE_PUBLIC_PORT"], env["ORCIE_PEER_PORT"] ?? 7792, env["ORCIE_EXTERNAL_PORT"] ?? 7790].filter((p) => p !== void 0).map(Number), ...vmBlock ? vmBlock : {} } } : {}
   });
   if (dockerNamespace !== workspaceId && runtime.removeLegacy) {
     const { removed, left } = await runtime.removeLegacy(workspaceId, dataDir);
