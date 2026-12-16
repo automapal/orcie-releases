@@ -306,6 +306,8 @@ var M1_ROUTES = [
   // D120
   { method: "PUT", pattern: "/api/agents/:id/limits", access: "owner" },
   { method: "PUT", pattern: "/api/agents/:id/sudo", access: "owner" },
+  { method: "DELETE", pattern: "/api/agents/:id/report", access: "owner" },
+  // D124: clear the agent's report; 204, audited
   { method: "POST", pattern: "/api/agents/:id/pause", access: "owner" },
   { method: "POST", pattern: "/api/agents/:id/resume", access: "owner" },
   { method: "GET", pattern: "/api/pause", access: "owner" },
@@ -19497,7 +19499,7 @@ data: ${json2}
       const hit = registry.lookup(method, path);
       const session = sessionOf(req);
       if (session && isCoOwner(session.person)) auditActor.enterWith({ id: session.person.id });
-      if (hit && session && session.person.state !== "pending" && method !== "GET" && (hit.policy.pattern === "/api/vault" || hit.policy.pattern.startsWith("/api/vault/"))) {
+      if (hit && session && (session.person.id === OWNER_ID || session.person.state === "approved") && method !== "GET" && (hit.policy.pattern === "/api/vault" || hit.policy.pattern.startsWith("/api/vault/"))) {
         const pattern = hit.policy.pattern, entry = hit.params["id"], by = session.person.role === "owner" ? session.person.id === OWNER_ID ? "owner" : `co-owner ${session.person.id}` : `member ${session.person.id}`;
         res.once("finish", () => {
           if (res.statusCode < 400) return;
