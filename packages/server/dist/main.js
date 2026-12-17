@@ -21963,11 +21963,12 @@ data: ${json2}
         const pat = hit?.policy.pattern ?? "";
         const before2fa = pat === "/api/session" || pat === "/api/session/logout" || pat === "/api/auth/methods";
         const setupRoute = pat === "/api/2fa" || pat === "/api/2fa/enroll" || pat === "/api/2fa/confirm";
-        if (!twofa.enrolled() && !before2fa && !setupRoute) {
+        const lanLinkOnly = lan && !twofa.enrolled();
+        if (!twofa.enrolled() && !before2fa && !setupRoute && !lanLinkOnly) {
           req.resume();
           return send(res, 403, { error: "set up two-step sign-in first: run `orcie 2fa setup-code` on this machine", code: "2fa_setup_required" });
         }
-        if (!session.passed && !before2fa && !(setupRoute && !twofa.enrolled()) && pat !== "/api/2fa" && pat !== "/api/2fa/verify") {
+        if (!session.passed && !before2fa && !lanLinkOnly && !(setupRoute && !twofa.enrolled()) && pat !== "/api/2fa" && pat !== "/api/2fa/verify") {
           req.resume();
           return send(res, 403, { error: "2fa_required" });
         }
@@ -25101,7 +25102,7 @@ data: ${json2}
       const session = sessionOf(req);
       if (!session) return refuseUpgrade(sock, 401);
       if (session.person.role !== "owner") return refuseUpgrade(sock, 404);
-      if (!session.passed && (twofa.required() || pub || lan || ts)) return refuseUpgrade(sock, 403);
+      if (!session.passed && (twofa.required() || pub || ts)) return refuseUpgrade(sock, 403);
       const a = store.agent(m[1]);
       if (!a || a.providerId === EXTERNAL_PROVIDER) return refuseUpgrade(sock, 404);
       if (!browserAvailable || !a.browser || !opts.containers || opts.containers.hasBrowser?.(a.id) === false) return refuseUpgrade(sock, 409);
