@@ -155,6 +155,7 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/join/:token/password", access: "public" },
   { method: "POST", pattern: "/api/auth/password", access: "public" },
   { method: "POST", pattern: "/api/members/:id/password-reset", access: "owner" },
+  { method: "PATCH", pattern: "/api/me", access: "session" },
   { method: "PUT", pattern: "/api/me/password", access: "session" },
   { method: "PUT", pattern: "/api/owner/password", access: "owner" },
   { method: "POST", pattern: "/api/owner/password/reset", access: "local" },
@@ -916,6 +917,8 @@ var PROVIDERS = {
   // D112: Claude Code against OpenRouter's Anthropic-compatible API, signed in with the owner's OpenRouter key. OpenRouter's own ids;
   // the picker narrows this to OpenRouter's model list when it can be read.
   openrouter: { name: "OpenRouter", models: ["anthropic/claude-sonnet-4.5", "openai/gpt-5", "google/gemini-2.5-pro", "deepseek/deepseek-chat-v3.1"], accountList: true },
+  // D138: Claude Code against DeepSeek's Anthropic-compatible API, signed in with the owner's own DeepSeek key. A fixed list of two.
+  deepseek: { name: "DeepSeek", models: ["deepseek-chat", "deepseek-reasoner"] },
   gemini: { name: "Gemini", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"] }
 };
 var defaultModel = (providerId) => PROVIDERS[providerId]?.models[0];
@@ -943,9 +946,14 @@ var USAGE_PRICES = {
     "anthropic/claude-sonnet-4.5": { input: 3, output: 15 },
     "openai/gpt-5": { input: 1.25, output: 10 },
     "deepseek/deepseek-chat-v3.1": { input: 0.25, output: 0.95 }
+  },
+  // D138: DeepSeek's own prices (cache-miss input), USD per million tokens.
+  deepseek: {
+    "deepseek-chat": { input: 0.28, output: 0.42 },
+    "deepseek-reasoner": { input: 0.28, output: 0.42 }
   }
 };
-var USAGE_API_KEY_PROVIDERS = ["openrouter"];
+var USAGE_API_KEY_PROVIDERS = ["openrouter", "deepseek"];
 function usageCost(providerId, model, inputTokens, outputTokens) {
   if (!USAGE_API_KEY_PROVIDERS.includes(providerId)) return "included";
   const p = USAGE_PRICES[providerId]?.[model];
@@ -2173,13 +2181,16 @@ function anthropicRules(base = ANTHROPIC_API) {
 var OPENROUTER_API = "https://openrouter.ai/api";
 var OPENROUTER_KEY = /^sk-or-v1-[A-Za-z0-9_-]{20,200}$/;
 function openrouterRules(base = OPENROUTER_API) {
+  return bearerRules(base, OPENROUTER_KEY, "the OpenRouter key is not usable; sign in again");
+}
+function bearerRules(base, keyShape, badKey) {
   return {
     provider: "anthropic",
     allowed: (method, path) => method === "POST" && /^\/v1\/messages(\?beta=true)?$/.test(path),
     headerRefusal: (h) => betaRefusal(h?.["anthropic-beta"]),
     bodyRefusal: (hired, raw, web) => bodyRefusal(hired, raw, web, (h, r) => typeof r === "string" && r === h),
     upstream: (path, client, credential) => {
-      if (!OPENROUTER_KEY.test(credential)) return { refused: "the OpenRouter key is not usable; sign in again" };
+      if (!keyShape.test(credential)) return { refused: badKey };
       const c = typeof client === "object" && client !== null ? client : {};
       const headers = { authorization: `Bearer ${credential}` };
       for (const h of ["content-type", "accept", "anthropic-version"]) {
@@ -2189,6 +2200,11 @@ function openrouterRules(base = OPENROUTER_API) {
       return { url: `${base}${path}`, headers };
     }
   };
+}
+var DEEPSEEK_API = "https://api.deepseek.com/anthropic";
+var DEEPSEEK_KEY = /^sk-[A-Za-z0-9]{24,40}$/;
+function deepseekRules(base = DEEPSEEK_API) {
+  return bearerRules(base, DEEPSEEK_KEY, "the DeepSeek key is not usable; sign in again");
 }
 function capOutput(raw, n) {
   let b;
@@ -3565,6 +3581,48 @@ function geminiProviderKeys(credentials, o = {}) {
     remove: () => credentials.remove("provider", GEMINI_PROVIDER_ID),
     kind: () => credentials.get("provider", GEMINI_PROVIDER_ID) === void 0 ? void 0 : "google",
     account: () => geminiAccount(credentials)
+  };
+}
+
+// packages/server/src/adapters/deepseek-provider.ts
+var DEEPSEEK_PROVIDER_ID = "deepseek";
+var DEEPSEEK_KEY_HINT = "paste a DeepSeek API key (it starts with sk-)";
+var cleanDeepSeekKey = (raw) => {
+  const k = raw.replace(/[\s]+/g, "");
+  return DEEPSEEK_KEY.test(k) ? k : void 0;
+};
+function createDeepSeekProvider(opts) {
+  const doFetch = opts.fetch ?? fetch;
+  const limiter = createModelLimiter();
+  const rules = deepseekRules(opts.modelUpstream);
+  return {
+    id: DEEPSEEK_PROVIDER_ID,
+    async signIn() {
+      throw new Error("add your DeepSeek key in Settings \u2192 AI providers, or with `orcie provider signin deepseek`");
+    },
+    async checkLogin() {
+      return opts.credentials.get("provider", DEEPSEEK_PROVIDER_ID) ? "ok" : "missing";
+    },
+    runTurn: (input) => runContainerTurn({
+      providerId: DEEPSEEK_PROVIDER_ID,
+      runtime: opts.runtime,
+      agentToken: opts.agentToken,
+      fetch: doFetch,
+      limiter,
+      credential: () => opts.credentials.get("provider", DEEPSEEK_PROVIDER_ID),
+      rules,
+      ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
+      ...opts.modelLog ? { modelLog: opts.modelLog } : {}
+    }, input)
+  };
+}
+function deepseekProviderKeys(credentials) {
+  return {
+    check: cleanDeepSeekKey,
+    hint: DEEPSEEK_KEY_HINT,
+    paste: (key2) => credentials.put("provider", DEEPSEEK_PROVIDER_ID, key2),
+    remove: () => credentials.remove("provider", DEEPSEEK_PROVIDER_ID),
+    kind: () => void 0
   };
 }
 
@@ -5113,7 +5171,7 @@ import { homedir as homedir3, cpus as cpus2, totalmem as totalmem2 } from "node:
 var RELAXED_VAULT_ALL_PROVIDERS = true;
 var RELAXED_LINKED_ORCIES = true;
 var BROWSER_PROVIDERS = ["claude", "openai"];
-var RELAXED_BROWSER_PROVIDERS = ["openai", "gemini", "openrouter"];
+var RELAXED_BROWSER_PROVIDERS = ["openai", "gemini", "openrouter", "deepseek"];
 var GUEST_TURNS_FOLLOW_RELAXED = true;
 
 // packages/server/src/domain/agent-containers.ts
@@ -5145,7 +5203,7 @@ function createAgentContainers(opts) {
   let browserOffFor;
   let providerFor = () => void 0;
   const imageFor = (providerId) => {
-    if (providerId === "claude" || providerId === "openrouter") return opts.image;
+    if (providerId === "claude" || providerId === "openrouter" || providerId === "deepseek") return opts.image;
     const img = opts.images?.[providerId];
     if (!img) throw new Error(`no agent image for provider ${providerId.slice(0, 40)}`);
     return img;
@@ -5222,7 +5280,7 @@ function createAgentContainers(opts) {
     useProvider(fn) {
       providerFor = fn;
     },
-    canRun: (providerId) => providerId === "claude" || providerId === "openrouter" || !!opts.images?.[providerId],
+    canRun: (providerId) => providerId === "claude" || providerId === "openrouter" || providerId === "deepseek" || !!opts.images?.[providerId],
     async startBrowser(agentId) {
       const providerId = providerFor(agentId) ?? "claude";
       if (!opts.browser || !providerBrowser(providerId) || !browserFor(agentId)) throw new Error("this agent has no browser");
@@ -9423,6 +9481,7 @@ import { mkdirSync as mkdirSync16 } from "node:fs";
 import { join as join17 } from "node:path";
 import { randomBytes as randomBytes11 } from "node:crypto";
 var { DatabaseSync: DatabaseSync9 } = createRequire6(import.meta.url)("node:sqlite");
+var LOCALES = ["en", "zh-CN"];
 var OWNER_ID = "owner";
 function openSqlitePeople(dataDir2, workspaceId2, now) {
   mkdirSync16(dataDir2, { recursive: true, mode: 448 });
@@ -9458,12 +9517,16 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
   }
   db.prepare("UPDATE people SET approved_at=? WHERE workspace_id=? AND state='approved' AND role<>'owner' AND approved_at IS NULL").run(now.toISOString(), workspaceId2);
   try {
+    db.exec("ALTER TABLE people ADD COLUMN locale TEXT");
+  } catch {
+  }
+  try {
     db.exec("ALTER TABLE people ADD COLUMN can_send INTEGER NOT NULL DEFAULT 0");
   } catch {
   }
   const q = (sql) => db.prepare(sql);
   q("INSERT OR IGNORE INTO people (workspace_id, id, display_name, email, state, role, created_at) VALUES (?, ?, 'Owner', '', 'approved', 'owner', ?)").run(workspaceId2, OWNER_ID, now.toISOString());
-  const row = (r) => ({ id: r.id, displayName: r.display_name, email: r.email, state: r.state, role: r.role, googleSub: r.google_sub ?? null, createdAt: r.created_at, lastSeenAt: r.last_seen_at ?? null, canSend: r.can_send === 1, approvedAt: r.approved_at ?? null });
+  const row = (r) => ({ id: r.id, displayName: r.display_name, email: r.email, state: r.state, role: r.role, googleSub: r.google_sub ?? null, createdAt: r.created_at, lastSeenAt: r.last_seen_at ?? null, canSend: r.can_send === 1, approvedAt: r.approved_at ?? null, ...r.locale === "en" || r.locale === "zh-CN" ? { locale: r.locale } : {} });
   return {
     get(id2) {
       const r = q("SELECT * FROM people WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
@@ -9536,6 +9599,9 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
     },
     seen(id2, at2) {
       q("UPDATE people SET last_seen_at=? WHERE workspace_id=? AND id=?").run(at2.toISOString(), workspaceId2, id2);
+    },
+    setLocale(id2, locale) {
+      q("UPDATE people SET locale=? WHERE workspace_id=? AND id=?").run(locale, workspaceId2, id2);
     },
     grants(id2) {
       const rows = q("SELECT kind, target_id FROM people_grants WHERE workspace_id=? AND person_id=? ORDER BY target_id").all(workspaceId2, id2);
@@ -10151,6 +10217,7 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/status",
   "GET /api/version",
   "GET /api/session",
+  "PATCH /api/me",
   "POST /api/session/logout",
   "GET /api/2fa",
   "POST /api/2fa/verify",
@@ -22464,6 +22531,13 @@ data: ${json2}
           audit.record({ kind: "owner.password_reset", detail: had ? "removed" : "none was set" }, clock.now());
           return send(res, 200, { removed: had });
         }
+        case "PATCH /api/me": {
+          const body = await readJson(req);
+          const b = body.ok ? body.value : void 0;
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "locale" || typeof b["locale"] !== "string" || !LOCALES.includes(b["locale"])) return send(res, 400, { error: "bad_request", code: "bad_request" });
+          people.setLocale(session.person.id, b["locale"]);
+          return send(res, 200, { locale: b["locale"] });
+        }
         case "PUT /api/me/password": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
@@ -23319,6 +23393,7 @@ data: ${json2}
             secondFactorRequired: required,
             secondFactorEnrolled: mine ? mine.enrolled() : false,
             personState: me.state,
+            ...me.locale ? { locale: me.locale } : {},
             ...me.id === OWNER_ID ? { firstOwner: true } : {},
             ...status ? { status } : {},
             ...!isOwner && status === "approved" ? { canSend: me.role === "member" && me.canSend } : {},
@@ -26222,6 +26297,8 @@ if (image) {
   const providerKeys = { claude: claudeProviderKeys(credentials) };
   providers.register(createOpenRouterProvider({ runtime, credentials, agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
   providerKeys["openrouter"] = openrouterProviderKeys(credentials);
+  providers.register(createDeepSeekProvider({ runtime, credentials, agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
+  providerKeys["deepseek"] = deepseekProviderKeys(credentials);
   if (codexImage) {
     providers.register(createOpenAIProvider({ runtime, credentials, agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3), ...openaiIssuer ? { modelUpstream: issuerOpt } : {} }));
     providerKeys["openai"] = openaiProviderKeys(credentials, issuerOpt);

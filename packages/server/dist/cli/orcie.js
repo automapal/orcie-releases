@@ -443,6 +443,8 @@ var PROVIDERS = {
   // D112: Claude Code against OpenRouter's Anthropic-compatible API, signed in with the owner's OpenRouter key. OpenRouter's own ids;
   // the picker narrows this to OpenRouter's model list when it can be read.
   openrouter: { name: "OpenRouter", models: ["anthropic/claude-sonnet-4.5", "openai/gpt-5", "google/gemini-2.5-pro", "deepseek/deepseek-chat-v3.1"], accountList: true },
+  // D138: Claude Code against DeepSeek's Anthropic-compatible API, signed in with the owner's own DeepSeek key. A fixed list of two.
+  deepseek: { name: "DeepSeek", models: ["deepseek-chat", "deepseek-reasoner"] },
   gemini: { name: "Gemini", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"] }
 };
 var CLAUDE_TOKEN_PATTERN = /^sk-ant-oat\d{2}-[A-Za-z0-9_-]{20,}$/;
@@ -792,6 +794,7 @@ function anthropicRules(base = ANTHROPIC_API) {
   };
 }
 var OPENROUTER_KEY = /^sk-or-v1-[A-Za-z0-9_-]{20,200}$/;
+var DEEPSEEK_KEY = /^sk-[A-Za-z0-9]{24,40}$/;
 function capOutput(raw, n) {
   let b;
   try {
@@ -1222,6 +1225,12 @@ function runContainerTurn(t, input) {
   }
   return Object.assign(events(), { session });
 }
+
+// packages/server/src/adapters/deepseek-provider.ts
+var cleanDeepSeekKey = (raw) => {
+  const k = raw.replace(/[\s]+/g, "");
+  return DEEPSEEK_KEY.test(k) ? k : void 0;
+};
 
 // packages/server/src/adapters/openrouter-models.ts
 var OK_FOR_MS = 10 * 6e4;
@@ -3922,8 +3931,33 @@ async function providerCommand(d, args) {
       return 0;
     }
   }
+  if (name2 === "deepseek") {
+    if (sub === "signin") {
+      if (!d.signInDeepSeek) {
+        d.log("DeepSeek sign-in is not available here.");
+        return 1;
+      }
+      try {
+        await d.signInDeepSeek();
+      } catch (e) {
+        d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
+        return 1;
+      }
+      d.log("DeepSeek is signed in. Agents can use it now (they run Claude Code in the Claude image).");
+      return 0;
+    }
+    if (sub === "remove") {
+      if (!await d.confirm("Remove the DeepSeek key? Agents on DeepSeek will stop answering until you add one again.", false)) {
+        d.log("Nothing changed.");
+        return 0;
+      }
+      d.credentials.remove("provider", "deepseek");
+      d.log("Removed.");
+      return 0;
+    }
+  }
   if (name2 !== "claude" && name2 !== "openai" && name2 !== "gemini") {
-    d.log("Known providers: claude, openai, gemini, openrouter.");
+    d.log("Known providers: claude, openai, gemini, openrouter, deepseek.");
     return 1;
   }
   if (sub === "signin") {
@@ -3945,7 +3979,7 @@ async function providerCommand(d, args) {
     d.log("Removed.");
     return 0;
   }
-  d.log("Usage: provider list | provider signin claude [--paste] | provider signin openai | provider signin gemini | provider signin openrouter | provider remove claude|openai|gemini|openrouter");
+  d.log("Usage: provider list | provider signin claude [--paste] | provider signin openai | provider signin gemini | provider signin openrouter | provider signin deepseek | provider remove claude|openai|gemini|openrouter|deepseek");
   return 1;
 }
 var PUBLIC_HOST_PATTERN = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -6663,6 +6697,11 @@ Google then shows a code. Paste it here.`);
     if (!key) throw new Error("that is not an OpenRouter key; nothing was saved");
     credentials.put("provider", "openrouter", key);
   },
+  signInDeepSeek: async () => {
+    const key = cleanDeepSeekKey(await askHidden("DeepSeek API key (starts with sk-): ") ?? "");
+    if (!key) throw new Error("that is not a DeepSeek key; nothing was saved");
+    credentials.put("provider", "deepseek", key);
+  },
   signInClaude: (paste) => createClaudeProvider({
     runtime,
     credentials,
@@ -6916,7 +6955,7 @@ var run = async () => {
       if (flag("--server")) return serverUninstall(serverIo(), serverFlags());
       return uninstall(deps, process.env["ORCIE_SERVER_KEY"] ? {} : { keyPath: defaultKeyPath() });
     default:
-      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N]|off|status|link | owner-password reset | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|remove claude|openai|openrouter | images [list|prune] | uninstall | reset [--offline]");
+      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N]|off|status|link | owner-password reset | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|signin deepseek|remove claude|openai|openrouter|deepseek | images [list|prune] | uninstall | reset [--offline]");
       return cmd === void 0 || cmd === "help" ? 0 : 1;
   }
 };
