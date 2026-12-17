@@ -3587,6 +3587,12 @@ function geminiProviderKeys(credentials, o = {}) {
   };
 }
 
+// packages/server/src/domain/hr-provider.ts
+function hrProviderFor(has, claudeModel) {
+  if (!has("claude") && has("deepseek")) return { providerId: "deepseek", model: defaultModel("deepseek") ?? "deepseek-flash" };
+  return { providerId: "claude", model: claudeModel };
+}
+
 // packages/server/src/adapters/deepseek-provider.ts
 var DEEPSEEK_PROVIDER_ID = "deepseek";
 var DEEPSEEK_KEY_HINT = "paste a DeepSeek API key (it starts with sk-)";
@@ -26408,6 +26414,7 @@ var stopUpdateChecks = startUpdateChecks({
     return () => clearInterval(t);
   }
 });
+var hrStart = real ? hrProviderFor((id2) => openFileCredentials(dataDir, workspaceId).get("provider", id2) !== void 0, env["ORCIE_MODEL"] ?? "sonnet") : { providerId: "fake", model: "fake" };
 var server = await startServer({
   onStopRequest: () => stop(),
   // D121 head 4: the same condition that turns the runtime's host block on, so doctor reports it.
@@ -26430,7 +26437,7 @@ var server = await startServer({
   } : {},
   // ORCIE_HR=1 (set by `orcie up`): the platform starts with its HR agent, on Claude in Docker mode and on the fake provider otherwise (D33).
   // Docker mode starts with HR only (lead's decision); the owner hires everyone else through HR or the form.
-  ...env["ORCIE_HR"] === "1" ? { hrProviderId: real ? "claude" : "fake", ...real ? { hrModel: env["ORCIE_MODEL"] ?? "sonnet" } : {} } : {},
+  ...env["ORCIE_HR"] === "1" ? { hrProviderId: hrStart.providerId, ...real ? { hrModel: hrStart.model } : {} } : {},
   ...env["ORCIE_WEB_DIR"] ? { webDir: resolve4(env["ORCIE_WEB_DIR"]) } : {},
   testLogin: env["ORCIE_TEST_LOGIN"] === "1",
   ...localCloud ? { localCloud } : {},

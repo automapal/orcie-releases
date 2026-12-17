@@ -3593,16 +3593,26 @@ async function setup(d, flags = {}) {
   }
   if (mode === "docker") {
     const have = d.credentials.get("provider", "claude") !== void 0;
+    let claudeFailed = false;
     const offer2 = have ? !flags.yes && await d.confirm("Claude is already signed in. Sign in again?", false) : !flags.yes && await d.confirm("Sign in to Claude now? (You can also do it later on the page.)", true);
     if (offer2) {
       d.log("\nSigning in to Claude. Follow the instructions of the Claude tool below (it uses your own subscription).");
       try {
         await d.signInClaude();
       } catch (e) {
+        claudeFailed = true;
         d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
       }
     }
-    if (d.credentials.get("provider", "claude") === void 0) d.log("Claude is not signed in yet. Setup carries on: HR waits until you sign in on the page (Settings \u2192 AI providers) or with `./orcie provider signin claude`.");
+    if (d.credentials.get("provider", "claude") === void 0 && d.credentials.get("provider", "deepseek") === void 0 && d.signInDeepSeek && !flags.yes && await d.confirm("Use DeepSeek instead? You paste your own DeepSeek API key (it is not shown); agents then run on DeepSeek, which works where Claude can't be reached.", claudeFailed)) {
+      try {
+        await d.signInDeepSeek();
+        d.log("DeepSeek is signed in. Agents can use it now.");
+      } catch (e) {
+        d.log(`DeepSeek sign-in failed: ${e instanceof Error ? e.message : "unknown error"}. Setup carries on; add it later with \`./orcie provider signin deepseek\`.`);
+      }
+    }
+    if (d.credentials.get("provider", "claude") === void 0 && d.credentials.get("provider", "deepseek") === void 0) d.log("Claude is not signed in yet. Setup carries on: HR waits until you sign in on the page (Settings \u2192 AI providers) or with `./orcie provider signin claude`.");
   }
   d.log("\nBuilding (this can take a few minutes the first time)...");
   let codexBuilt = false;
