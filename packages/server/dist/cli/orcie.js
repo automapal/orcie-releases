@@ -4325,6 +4325,49 @@ async function applyListener(d, s, what, want) {
   }
   d.log("This Orcie is older than this command: run `orcie restart` to apply it.");
 }
+async function lanTlsState(d, s) {
+  let token = "";
+  try {
+    token = readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
+  } catch {
+    return void 0;
+  }
+  const r = await d.post(`${url(s.port)}/api/local-signin/new?lan-tls=1`, { authorization: `Bearer ${token}` });
+  return r?.status === 200 ? r.body : void 0;
+}
+async function ensureLanTls(d, o = {}) {
+  const s = readSettings(d);
+  if (!s?.lanPort) return false;
+  for (let waited = 0; ; waited += 3) {
+    const st = await lanTlsState(d, s);
+    if (st?.https) {
+      d.log(`HTTPS is ready on the home network: https://${st.tls.name ?? "your name"}:${st.port ?? s.lanPort}`);
+      return true;
+    }
+    if (st?.tls.state === "queued") {
+      const t = st.tls.readyBy !== void 0 ? new Date(st.tls.readyBy * 1e3).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "soon";
+      d.log(`Your HTTPS name is queued; it's ready by ${t}; the http link works meanwhile.`);
+      return false;
+    }
+    if (st?.tls.state === "active" && waited < (o.timeoutS ?? 90)) {
+      await d.sleep(3e3);
+      continue;
+    }
+    if (st?.tls.state === "error" || st?.tls.state === "waiting") {
+      d.log(`HTTPS for the home network isn't ready (${st.tls.error ?? st.tls.state}); the http link works meanwhile, and it retries by itself. \`orcie lan status\` shows when it is.`);
+      return false;
+    }
+    if (st?.tls.state === "none") {
+      d.log("HTTPS for the home network needs this server linked to the Automapal cloud (`sudo orcie connect`); the http link works meanwhile.");
+      return false;
+    }
+    if (waited >= (o.timeoutS ?? 90)) {
+      d.log("HTTPS for the home network isn't ready yet; the http link works meanwhile, and it goes on in the background. `orcie lan status` shows when it is.");
+      return false;
+    }
+    await d.sleep(3e3);
+  }
+}
 var LAN_DEFAULT_PORT = 7787;
 async function lanCommand(d, args) {
   const s = readSettings(d);
@@ -4358,6 +4401,10 @@ async function lanCommand(d, args) {
       const st = tok ? await d.post(`${url(s.port)}/api/2fa/local-status`, { authorization: `Bearer ${tok}` }) : void 0;
       const enrolled = st?.status === 200 ? st.body.enrolled : void 0;
       d.log("It is plain http: anyone on your network can read what you see and type there, so passwords, tokens and owner-power actions are refused over it. Owners only.");
+      if (args.includes("--wait") && await ensureLanTls(d)) {
+        d.log("Next, `orcie lan link` for an encrypted sign-in link.");
+        return 0;
+      }
       d.log(enrolled === true ? "Next, `orcie lan link` for a sign-in link." : `Two-step sign-in is needed over the home network: run sudo orcie 2fa enroll first. Then \`orcie lan link\` gives you the link.`);
       return 0;
     }
@@ -4384,6 +4431,9 @@ async function lanCommand(d, args) {
       }
       d.log(`Home-network access: on, port ${s.lanPort}. See Settings -> Connections for the addresses.`);
       void token;
+      const st = await lanTlsState(d, s);
+      if (st?.https) d.log(`HTTPS: on, https://${st.tls.name}:${st.port ?? s.lanPort} (certificate until ${st.tls.notAfter ?? "?"}).`);
+      else if (st) d.log(st.tls.state === "queued" ? "HTTPS: your name is queued; the http link works meanwhile." : st.tls.state === "none" ? "HTTPS: not yet (link this server with `sudo orcie connect` first)." : `HTTPS: not ready (${st.tls.error ?? st.tls.state}).`);
       return 0;
     }
     case "link": {
@@ -4405,16 +4455,18 @@ async function lanCommand(d, args) {
         d.log(r?.status === 409 ? "The running Orcie has no home-network address open: run `orcie lan on` again, and check you are on a private network." : "Could not get a link: is Orcie running? (`orcie up`)");
         return 1;
       }
-      if (twofa === false) {
+      const https = r?.status === 200 && r.body.https === true;
+      if (twofa === false && !https) {
         d.log(`Two-step sign-in is needed over the home network: run sudo orcie 2fa enroll first; no link until then.`);
         return 1;
       }
-      d.log(`One-time link for the home network (10 minutes, works once; your two-step code is asked next; plain http, open it on your own device):
+      d.log(https ? `One-time link for the home network (10 minutes, works once; encrypted, open it on your own device):
+${link}` : `One-time link for the home network (10 minutes, works once; your two-step code is asked next; plain http, open it on your own device):
 ${link}`);
       return 0;
     }
     default:
-      d.log("Usage: orcie lan on [--port=N] | off | status | link");
+      d.log("Usage: orcie lan on [--port=N] [--wait] | off | status | link");
       return 1;
   }
 }
@@ -4818,6 +4870,7 @@ var SIGN_CLAIM = "orcie-c1-claim\n";
 var SIGN_DELETE = "orcie-c1-delete\n";
 var SIGN_CERT = "orcie-c1-cert\n";
 var SIGN_CERT_GET = "orcie-c1-cert-get\n";
+var SIGN_LAN_ADDRESS = "orcie-d144-lan-address\n";
 var SIGN_D84_REGISTER = "orcie-d84-register\n";
 var REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
 var CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
@@ -5039,13 +5092,26 @@ ${iat}`), o.instanceKey).toString("base64url");
       if (r.status !== 200 || typeof requestId !== "string" || !REQUEST_ID.test(requestId) || !approveUrl || approveUrl.origin !== new URL(base).origin) return { ok: false, code: "refused" };
       return { ok: true, requestId, approveUrl: approveUrl.toString() };
     },
-    async orderCert(name2, csrPem) {
+    async reportLanAddresses(name2, addresses) {
       const instanceId = api.instanceId();
       if (!instanceId) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, nonce: randomBytes5(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
+      const r = await signedPost("/api/v1/names/lan-address", { instance_id: instanceId, name: name2, addresses: [...addresses], nonce: randomBytes5(18).toString("base64url"), iat: o.nowS() }, SIGN_LAN_ADDRESS);
+      if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
+      if (r.status === 200) return { kind: "ok" };
+      if (r.status === 429) {
+        const ra = Number(r.json?.["retry_after"]);
+        return { kind: "rate_limited", retryAfterS: Number.isFinite(ra) && ra > 0 ? Math.min(ra, 86400) : 600 };
+      }
+      return { kind: "refused", code: typeof r.json?.["error"] === "string" ? String(r.json["error"]).slice(0, 40) : `http_${r.status}` };
+    },
+    async orderCert(name2, csrPem, opts) {
+      const instanceId = api.instanceId();
+      if (!instanceId) return { kind: "refused", code: "not_registered" };
+      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, ...opts?.lan ? { lan: true } : {}, nonce: randomBytes5(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       const id = r.json?.["order_id"];
-      if (r.status === 202 && typeof id === "string" && /^[0-9a-f-]{36}$/.test(id)) return { kind: "accepted", orderId: id };
+      const readyBy = Number(r.json?.["ready_by"]);
+      if (r.status === 202 && typeof id === "string" && /^[0-9a-f-]{36}$/.test(id)) return { kind: "accepted", orderId: id, ...r.json?.["status"] === "queued" && Number.isFinite(readyBy) ? { readyBy } : {} };
       if (r.status === 409 && r.json?.["error"] === "order_in_progress") return { kind: "busy" };
       if (r.status === 429) {
         const ra = Number(r.json?.["retry_after"]);
@@ -5072,7 +5138,7 @@ ${iat}`), o.instanceKey).toString("base64url")
           if (v && typeof v === "object") j = v;
         } catch {
         }
-        if (r.status === 202) return { kind: "pending" };
+        if (r.status === 202) return j["status"] === "queued" && Number.isFinite(Number(j["ready_by"])) ? { kind: "queued", readyBy: Number(j["ready_by"]) } : { kind: "pending" };
         if (r.status === 200 && typeof j["chain_pem"] === "string") return { kind: "done", chainPem: j["chain_pem"] };
         if (r.status === 404) return { kind: "unknown" };
         if (r.status === 502 || r.status === 504) return { kind: "failed", code: j["error"] === "acme_timeout" ? "acme_timeout" : "acme_failed" };
@@ -6307,12 +6373,24 @@ async function serverSetup(io, flags = {}) {
   await asUser(["down"]);
   io.remove(`${SERVER_DATA}/stopped`);
   if (!await step("service enabled and started", async () => await sh("systemctl", ["enable", "--now", "orcie.service"]))) return 1;
-  if (flags.yes === true || !io.interactive) say("\nTo link this server to your Automapal account, run `sudo orcie connect` in a terminal.");
+  if (flags.yes === true || !io.interactive) say("\nOrcie answers on this machine only for now. To reach it from your home network run `sudo orcie lan on`; to link it to your Automapal account run `sudo orcie connect`.");
   else {
-    say("\nNow link this server to your Automapal account (Google or email), so you can sign in from anywhere...");
-    await asUser(["wait"]);
-    if ((await asUser(["connect", ...flags.name !== void 0 ? [`--name=${flags.name}`] : []])).code !== 0) {
-      say("Not linked. The server keeps running and answers on this machine only (127.0.0.1); run `sudo orcie connect` when you are ready.");
+    say("\nWho should reach Orcie?\n  1  This machine only\n  2  My home network\n  3  Anywhere (link your Automapal account, Google or email)");
+    let pick = "";
+    for (let tries = 0; tries < 3 && !/^[123]$/.test(pick); tries++) {
+      pick = (await io.ask("Choose 1, 2 or 3 [1]")).trim() || "1";
+      if (!/^[123]$/.test(pick)) say("Please type 1, 2 or 3.");
+    }
+    if (!/^[123]$/.test(pick)) pick = "1";
+    if (pick === "1") say("Orcie answers on this machine only (127.0.0.1). Later: `sudo orcie lan on` for your home network, or `sudo orcie connect` to link your account.");
+    else {
+      await asUser(["wait"]);
+      if (pick === "2") {
+        if ((await asUser(["lan", "on", "--wait"])).code !== 0) say("Home network access is not on. The server answers on this machine only (127.0.0.1); run `sudo orcie lan on` when you are ready.");
+        else await asUser(["lan", "link"]);
+      } else if ((await asUser(["connect", ...flags.name !== void 0 ? [`--name=${flags.name}`] : []])).code !== 0) {
+        say("Not linked. The server keeps running and answers on this machine only (127.0.0.1); run `sudo orcie connect` when you are ready.");
+      }
     }
   }
   say(`
@@ -7062,7 +7140,7 @@ var run = async () => {
       if (flag("--server")) return serverUninstall(serverIo(), serverFlags());
       return uninstall(deps, process.env["ORCIE_SERVER_KEY"] ? {} : { keyPath: defaultKeyPath() });
     default:
-      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N]|off|status|link | owner-password reset | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|signin deepseek|remove claude|openai|openrouter|deepseek | images [list|prune] | uninstall | reset [--offline]");
+      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N] [--wait]|off|status|link | owner-password reset | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|signin deepseek|remove claude|openai|openrouter|deepseek | images [list|prune] | uninstall | reset [--offline]");
       return cmd === void 0 || cmd === "help" ? 0 : 1;
   }
 };

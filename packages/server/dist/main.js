@@ -1720,8 +1720,8 @@ function openSqliteAudit(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/main.ts
-import { accessSync, constants as fsConstants, existsSync as existsSync19, mkdirSync as mkdirSync43, readFileSync as readFileSync14 } from "node:fs";
-import { dirname as dirname8, join as join50, resolve as resolve4 } from "node:path";
+import { accessSync, constants as fsConstants, existsSync as existsSync19, mkdirSync as mkdirSync44, readFileSync as readFileSync16 } from "node:fs";
+import { dirname as dirname8, join as join51, resolve as resolve4 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/server/src/domain/memory-block.ts
@@ -6259,9 +6259,9 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash24, createPrivateKey as createPrivateKey5, randomBytes as randomBytes28, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey13 } from "node:crypto";
-import { chmodSync as chmodSync10, createReadStream as createReadStream4, existsSync as existsSync16, mkdirSync as mkdirSync41, readFileSync as readFileSync11, realpathSync as realpathSync5, rmSync as rmSync11, statSync as statSync8, statfsSync as statfsSync2, writeFileSync as writeFileSync11 } from "node:fs";
-import { extname, join as join45, resolve as resolve3, sep as sep4 } from "node:path";
+import { createHash as createHash24, createPrivateKey as createPrivateKey7, randomBytes as randomBytes28, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey14 } from "node:crypto";
+import { chmodSync as chmodSync11, createReadStream as createReadStream4, existsSync as existsSync16, mkdirSync as mkdirSync42, readFileSync as readFileSync13, realpathSync as realpathSync5, rmSync as rmSync12, statSync as statSync8, statfsSync as statfsSync2, writeFileSync as writeFileSync12 } from "node:fs";
+import { extname, join as join46, resolve as resolve3, sep as sep4 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
 
 // packages/server/src/adapters/bundle-export.ts
@@ -10350,8 +10350,54 @@ function lanRefusal(method, pattern, person) {
   return void 0;
 }
 
+// packages/server/src/domain/lan-tls-creds.ts
+import { createPrivateKey, X509Certificate as X509Certificate2 } from "node:crypto";
+import { lstatSync as lstatSync6, readFileSync as readFileSync6 } from "node:fs";
+function loadLanTls(o) {
+  let st;
+  try {
+    st = lstatSync6(o.keyFile);
+  } catch {
+    return { ok: false, why: "key_missing" };
+  }
+  if (!st.isFile()) return { ok: false, why: "key_not_a_file" };
+  if ((st.mode & 63) !== 0) return { ok: false, why: "key_permissions" };
+  const uid = o.uid ?? (typeof process.getuid === "function" ? process.getuid() : void 0);
+  if (uid !== void 0 && st.uid !== uid) return { ok: false, why: "key_owner" };
+  let key2;
+  try {
+    key2 = readFileSync6(o.keyFile, "utf8");
+  } catch {
+    return { ok: false, why: "key_unreadable" };
+  }
+  let priv;
+  try {
+    priv = createPrivateKey(key2);
+  } catch {
+    return { ok: false, why: "key_invalid" };
+  }
+  let cert;
+  try {
+    cert = readFileSync6(o.certFile, "utf8");
+  } catch {
+    return { ok: false, why: "cert_missing" };
+  }
+  let x;
+  try {
+    x = new X509Certificate2(cert);
+  } catch {
+    return { ok: false, why: "cert_invalid" };
+  }
+  if (x.checkHost(o.name) === void 0) return { ok: false, why: "cert_name" };
+  const notAfter = Date.parse(x.validTo);
+  if (!(Date.parse(x.validFrom) <= o.now) || !(notAfter > o.now)) return { ok: false, why: "cert_expired" };
+  if (!x.checkPrivateKey(priv)) return { ok: false, why: "cert_key_mismatch" };
+  return { ok: true, creds: { key: key2, cert, notAfter } };
+}
+
 // packages/server/src/adapters/http/lan-manager.ts
 import { createServer as createServer2 } from "node:http";
+import { createServer as createTlsServer } from "node:https";
 
 // packages/server/src/domain/lan-net.ts
 import { BlockList, isIPv4, isIPv6 } from "node:net";
@@ -10468,6 +10514,7 @@ function diffBinds(prev, next) {
 function createLanManager(o) {
   const reqBind = /* @__PURE__ */ new WeakMap();
   const servers = /* @__PURE__ */ new Map();
+  const tlsName = () => o.tls?.name()?.toLowerCase();
   let skipped = [];
   let dropped2 = 0;
   let on = false;
@@ -10476,14 +10523,17 @@ function createLanManager(o) {
   const binds = () => [...servers.values()].map((s) => s.bind);
   const own = () => ownAddresses(o.ifaces());
   const open2 = (bind) => new Promise((ok2) => {
-    const server2 = createServer2((req, res) => {
-      reqBind.set(req, bind);
-      o.tag(req);
+    const creds = o.tls?.creds();
+    const tls2 = creds !== void 0;
+    const onReq = (req, res) => {
+      reqBind.set(req, { bind, tls: tls2 });
+      o.tag(req, tls2);
       o.handle(req, res);
-    });
+    };
+    const server2 = creds ? createTlsServer({ key: creds.key, cert: creds.cert, minVersion: "TLSv1.2" }, onReq) : createServer2(onReq);
     server2.on("upgrade", (req, sock, head) => {
-      reqBind.set(req, bind);
-      o.tag(req);
+      reqBind.set(req, { bind, tls: tls2 });
+      o.tag(req, tls2);
       o.upgrade(req, sock, head);
     });
     server2.on("connection", (sock) => {
@@ -10494,12 +10544,15 @@ function createLanManager(o) {
       }
     });
     o.keepAlive?.(server2);
+    server2.on("tlsClientError", (_e, sock) => {
+      sock.destroy();
+    });
     server2.once("error", () => {
       skipped.push({ iface: bind.iface, address: bind.address, why: "bad_address" });
       ok2();
     });
     server2.listen(o.port, o.listenOn ? o.listenOn(bind) : bind.address, () => {
-      servers.set(key2(bind), { bind, server: server2 });
+      servers.set(key2(bind), { bind, server: server2, tls: tls2 });
       ok2();
     });
   });
@@ -10518,7 +10571,21 @@ function createLanManager(o) {
     for (const b of d.remove) await close(key2(b));
     for (const b of d.add) await open2(b);
   };
+  const reloadTls = async () => {
+    if (!on) return;
+    const creds = o.tls?.creds();
+    const want = creds !== void 0;
+    const all = [...servers.entries()];
+    if (all.some(([, s]) => s.tls !== want)) {
+      for (const [k] of all) await close(k);
+      await refresh();
+      return;
+    }
+    if (creds) for (const [, s] of all) s.server.setSecureContext({ key: creds.key, cert: creds.cert });
+  };
   return {
+    reloadTls,
+    tlsOn: () => [...servers.values()].some((s) => s.tls),
     async start() {
       on = true;
       await refresh();
@@ -10532,12 +10599,18 @@ function createLanManager(o) {
       if (timer) clearInterval(timer);
       for (const k of [...servers.keys()]) await close(k);
     },
-    status: () => ({ on, port: o.port, addresses: binds().map((b) => `http://${b.family === 6 ? `[${b.address}]` : b.address}:${o.port}`), names: o.names ?? [], skipped: skipped.map((s) => ({ iface: s.iface, why: s.why })), dropped: dropped2 }),
+    status: () => {
+      const tls2 = [...servers.values()].some((s) => s.tls);
+      return { on, port: o.port, addresses: binds().map((b) => `${tls2 ? "https" : "http"}://${b.family === 6 ? `[${b.address}]` : b.address}:${o.port}`), names: o.names ?? [], skipped: skipped.map((s) => ({ iface: s.iface, why: s.why })), dropped: dropped2, ...tls2 && tlsName() ? { tls: { name: tlsName() } } : {} };
+    },
     // The address the connection arrived at decides: a Host for another bound address is a different (rebinding) name.
     hostOk(req) {
       const mine = reqBind.get(req);
       const hosts = req.rawHeaders.filter((v, i) => i % 2 === 0 && v.toLowerCase() === "host").length;
-      return !!mine && hosts === 1 && hostAllowed(req.headers.host, [mine], o.port, o.names ?? []);
+      if (!mine || hosts !== 1) return false;
+      const tn = tlsName();
+      const plainNames = (o.names ?? []).filter((n) => n.toLowerCase() !== tn);
+      return hostAllowed(req.headers.host, [mine.bind], o.port, mine.tls && tn ? [tn, ...plainNames] : plainNames);
     },
     refresh
   };
@@ -11567,7 +11640,7 @@ async function hostModelCall(d, c, signal) {
 }
 
 // packages/server/src/adapters/host-hook.ts
-import { existsSync as existsSync9, lstatSync as lstatSync6, readdirSync as readdirSync6, realpathSync as realpathSync4, statSync as statSync6 } from "node:fs";
+import { existsSync as existsSync9, lstatSync as lstatSync7, readdirSync as readdirSync6, realpathSync as realpathSync4, statSync as statSync6 } from "node:fs";
 import { dirname as dirname3, isAbsolute as isAbsolute3, join as join23, relative as relative3, resolve as resolve2, sep as sep3 } from "node:path";
 var HOST_FILE_TOOLS = ["Read", "Write", "Edit", "MultiEdit", "NotebookEdit"];
 var HOST_WRITE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
@@ -11688,7 +11761,7 @@ function hostSearchRefusal(input, tool, o, max = HOST_SEARCH_MAX) {
       const p = join23(at2, n);
       let st;
       try {
-        st = lstatSync6(p);
+        st = lstatSync7(p);
       } catch {
         continue;
       }
@@ -11714,7 +11787,7 @@ function resolvedTarget(path, folder) {
 }
 var isLink = (p) => {
   try {
-    return lstatSync6(p).isSymbolicLink();
+    return lstatSync7(p).isSymbolicLink();
   } catch {
     return false;
   }
@@ -12297,7 +12370,7 @@ import { join as join25 } from "node:path";
 
 // packages/server/src/adapters/host-tmux.ts
 import { execFile as execFile3 } from "node:child_process";
-import { chmodSync as chmodSync5, existsSync as existsSync10, mkdirSync as mkdirSync22, readdirSync as readdirSync7, readFileSync as readFileSync6, rmSync as rmSync8, statSync as statSync7, writeFileSync as writeFileSync6 } from "node:fs";
+import { chmodSync as chmodSync5, existsSync as existsSync10, mkdirSync as mkdirSync22, readdirSync as readdirSync7, readFileSync as readFileSync7, rmSync as rmSync8, statSync as statSync7, writeFileSync as writeFileSync6 } from "node:fs";
 import { randomBytes as randomBytes20 } from "node:crypto";
 import { join as join24 } from "node:path";
 var TMUX_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "SHELL"];
@@ -12369,7 +12442,7 @@ function readTranscript(configDir) {
       if (!best || at2 > best.at) best = { path, at: at2 };
     }
   }
-  return best ? { path: best.path, text: readFileSync6(best.path, "utf8") } : { path: "", text: "" };
+  return best ? { path: best.path, text: readFileSync7(best.path, "utf8") } : { path: "", text: "" };
 }
 function hostLaunch(o) {
   return {
@@ -12392,7 +12465,7 @@ function seedClaudeConfig(configDir, folder, sessionKey) {
   const p = join24(configDir, ".claude.json");
   let cur = {};
   try {
-    const v = JSON.parse(readFileSync6(p, "utf8"));
+    const v = JSON.parse(readFileSync7(p, "utf8"));
     if (v && typeof v === "object" && !Array.isArray(v)) cur = v;
   } catch {
   }
@@ -12664,8 +12737,8 @@ function openSqlitePeers(dataDir2, workspaceId2) {
 import { randomUUID as randomUUID5 } from "node:crypto";
 
 // packages/server/src/adapters/peer-identity.ts
-import { createHash as createHash17, createPrivateKey, createPublicKey as createPublicKey3, generateKeyPairSync as generateKeyPairSync2, sign as sign3 } from "node:crypto";
-import { chmodSync as chmodSync7, existsSync as existsSync11, mkdirSync as mkdirSync26, readFileSync as readFileSync7, writeFileSync as writeFileSync8 } from "node:fs";
+import { createHash as createHash17, createPrivateKey as createPrivateKey2, createPublicKey as createPublicKey3, generateKeyPairSync as generateKeyPairSync2, sign as sign3 } from "node:crypto";
+import { chmodSync as chmodSync7, existsSync as existsSync11, mkdirSync as mkdirSync26, readFileSync as readFileSync8, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join28 } from "node:path";
 var len = (n) => n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([129, n]) : Buffer.from([130, n >> 8, n & 255]);
 var tlv = (tag, ...parts) => {
@@ -12703,8 +12776,8 @@ function loadPeerIdentity(dataDir2) {
     writeFileSync8(file, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
   }
   chmodSync7(file, 384);
-  const keyPem = readFileSync7(file, "utf8");
-  const priv = createPrivateKey(keyPem), pub = createPublicKey3(priv);
+  const keyPem = readFileSync8(file, "utf8");
+  const priv = createPrivateKey2(keyPem), pub = createPublicKey3(priv);
   const raw = rawEd25519(pub);
   return { instanceId: instanceIdOf(raw), publicKey: raw, keyPem, certPem: selfSignedCert(priv, pub) };
 }
@@ -15706,6 +15779,7 @@ var SIGN_CLAIM = "orcie-c1-claim\n";
 var SIGN_DELETE = "orcie-c1-delete\n";
 var SIGN_CERT = "orcie-c1-cert\n";
 var SIGN_CERT_GET = "orcie-c1-cert-get\n";
+var SIGN_LAN_ADDRESS = "orcie-d144-lan-address\n";
 var SIGN_D84_REGISTER = "orcie-d84-register\n";
 var REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
 var CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
@@ -15927,13 +16001,26 @@ ${iat}`), o.instanceKey).toString("base64url");
       if (r.status !== 200 || typeof requestId !== "string" || !REQUEST_ID.test(requestId) || !approveUrl || approveUrl.origin !== new URL(base).origin) return { ok: false, code: "refused" };
       return { ok: true, requestId, approveUrl: approveUrl.toString() };
     },
-    async orderCert(name2, csrPem) {
+    async reportLanAddresses(name2, addresses) {
       const instanceId = api.instanceId();
       if (!instanceId) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, nonce: randomBytes23(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
+      const r = await signedPost("/api/v1/names/lan-address", { instance_id: instanceId, name: name2, addresses: [...addresses], nonce: randomBytes23(18).toString("base64url"), iat: o.nowS() }, SIGN_LAN_ADDRESS);
+      if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
+      if (r.status === 200) return { kind: "ok" };
+      if (r.status === 429) {
+        const ra = Number(r.json?.["retry_after"]);
+        return { kind: "rate_limited", retryAfterS: Number.isFinite(ra) && ra > 0 ? Math.min(ra, 86400) : 600 };
+      }
+      return { kind: "refused", code: typeof r.json?.["error"] === "string" ? String(r.json["error"]).slice(0, 40) : `http_${r.status}` };
+    },
+    async orderCert(name2, csrPem, opts) {
+      const instanceId = api.instanceId();
+      if (!instanceId) return { kind: "refused", code: "not_registered" };
+      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, ...opts?.lan ? { lan: true } : {}, nonce: randomBytes23(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       const id2 = r.json?.["order_id"];
-      if (r.status === 202 && typeof id2 === "string" && /^[0-9a-f-]{36}$/.test(id2)) return { kind: "accepted", orderId: id2 };
+      const readyBy = Number(r.json?.["ready_by"]);
+      if (r.status === 202 && typeof id2 === "string" && /^[0-9a-f-]{36}$/.test(id2)) return { kind: "accepted", orderId: id2, ...r.json?.["status"] === "queued" && Number.isFinite(readyBy) ? { readyBy } : {} };
       if (r.status === 409 && r.json?.["error"] === "order_in_progress") return { kind: "busy" };
       if (r.status === 429) {
         const ra = Number(r.json?.["retry_after"]);
@@ -15960,7 +16047,7 @@ ${iat}`), o.instanceKey).toString("base64url")
           if (v && typeof v === "object") j = v;
         } catch {
         }
-        if (r.status === 202) return { kind: "pending" };
+        if (r.status === 202) return j["status"] === "queued" && Number.isFinite(Number(j["ready_by"])) ? { kind: "queued", readyBy: Number(j["ready_by"]) } : { kind: "pending" };
         if (r.status === 200 && typeof j["chain_pem"] === "string") return { kind: "done", chainPem: j["chain_pem"] };
         if (r.status === 404) return { kind: "unknown" };
         if (r.status === 502 || r.status === 504) return { kind: "failed", code: j["error"] === "acme_timeout" ? "acme_timeout" : "acme_failed" };
@@ -16028,13 +16115,13 @@ ${iat}`), o.instanceKey).toString("base64url")
 }
 
 // packages/server/src/adapters/instance-tls-cert.ts
-import { X509Certificate as X509Certificate2, createPrivateKey as createPrivateKey3 } from "node:crypto";
-import { readFileSync as readFileSync9 } from "node:fs";
+import { X509Certificate as X509Certificate3, createPrivateKey as createPrivateKey4 } from "node:crypto";
+import { readFileSync as readFileSync10 } from "node:fs";
 import { dirname as dirname5, join as join31 } from "node:path";
 
 // packages/server/src/adapters/instance-tls-key.ts
-import { createPrivateKey as createPrivateKey2, generateKeyPairSync as generateKeyPairSync3 } from "node:crypto";
-import { existsSync as existsSync12, mkdirSync as mkdirSync28, readFileSync as readFileSync8, writeFileSync as writeFileSync9 } from "node:fs";
+import { createPrivateKey as createPrivateKey3, generateKeyPairSync as generateKeyPairSync3 } from "node:crypto";
+import { existsSync as existsSync12, mkdirSync as mkdirSync28, readFileSync as readFileSync9, writeFileSync as writeFileSync9 } from "node:fs";
 import { dirname as dirname4, join as join30 } from "node:path";
 var TLS_KEY_FILE = "instance-tls.key";
 var defaultTlsKeyPath = (env2 = process.env) => join30(dirname4(defaultKeyPath(env2)), TLS_KEY_FILE);
@@ -16045,10 +16132,10 @@ function ensureInstanceTlsKey(opts) {
   }
   if (existsSync12(path)) {
     if (!isPrivate(path)) makePrivate(path);
-    const pem2 = readFileSync8(path, "utf8");
+    const pem2 = readFileSync9(path, "utf8");
     let key2;
     try {
-      key2 = createPrivateKey2(pem2);
+      key2 = createPrivateKey3(pem2);
     } catch {
       throw new Error(`${TLS_KEY_FILE} is not a private key`);
     }
@@ -16070,10 +16157,10 @@ var defaultTlsDir = (env2 = process.env) => dirname5(defaultKeyPath(env2));
 function instanceCertSource(dir = defaultTlsDir(), now = () => /* @__PURE__ */ new Date()) {
   return () => {
     try {
-      const cert = readFileSync9(join31(dir, TLS_CERT_FILE), "utf8");
-      const key2 = readFileSync9(join31(dir, TLS_KEY_FILE), "utf8");
-      const x = new X509Certificate2(cert);
-      if (!x.checkPrivateKey(createPrivateKey3(key2))) return void 0;
+      const cert = readFileSync10(join31(dir, TLS_CERT_FILE), "utf8");
+      const key2 = readFileSync10(join31(dir, TLS_KEY_FILE), "utf8");
+      const x = new X509Certificate3(cert);
+      if (!x.checkPrivateKey(createPrivateKey4(key2))) return void 0;
       const t = now().getTime();
       if (t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return void 0;
       return { cert, key: key2 };
@@ -16084,8 +16171,8 @@ function instanceCertSource(dir = defaultTlsDir(), now = () => /* @__PURE__ */ n
 }
 
 // packages/server/src/adapters/instance-tls-order.ts
-import { X509Certificate as X509Certificate3, createHash as createHash20, createPrivateKey as createPrivateKey4, createPublicKey as createPublicKey8 } from "node:crypto";
-import { chmodSync as chmodSync8, existsSync as existsSync13, readFileSync as readFileSync10, rmSync as rmSync10, writeFileSync as writeFileSync10 } from "node:fs";
+import { X509Certificate as X509Certificate4, createHash as createHash20, createPrivateKey as createPrivateKey5, createPublicKey as createPublicKey8 } from "node:crypto";
+import { chmodSync as chmodSync8, existsSync as existsSync13, readFileSync as readFileSync11, rmSync as rmSync10, writeFileSync as writeFileSync10 } from "node:fs";
 import { join as join32 } from "node:path";
 
 // packages/server/src/adapters/instance-tls-csr.ts
@@ -16120,7 +16207,7 @@ ${b642}
 // packages/server/src/adapters/instance-tls-order.ts
 var GIVE_UP_MS = 20 * 6e4;
 var RETRY_MS = 36e5;
-var spkiFingerprint = (certPem) => createHash20("sha256").update(new X509Certificate3(certPem).publicKey.export({ type: "spki", format: "der" })).digest("hex");
+var spkiFingerprint = (certPem) => createHash20("sha256").update(new X509Certificate4(certPem).publicKey.export({ type: "spki", format: "der" })).digest("hex");
 function createCertOrderer(o) {
   const now = o.now ?? Date.now, pollMs = o.pollMs ?? 5e3;
   const sleep2 = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms).unref()));
@@ -16129,8 +16216,8 @@ function createCertOrderer(o) {
   const fqdn = (n) => `${n}.${o.nameDomain}`;
   const current = (n) => {
     try {
-      const pem = readFileSync10(certPath, "utf8"), x = new X509Certificate3(pem);
-      if (!x.checkHost(fqdn(n)) || !x.checkPrivateKey(createPrivateKey4(readFileSync10(keyPath, "utf8")))) return void 0;
+      const pem = readFileSync11(certPath, "utf8"), x = new X509Certificate4(pem);
+      if (!x.checkHost(fqdn(n)) || !x.checkPrivateKey(createPrivateKey5(readFileSync11(keyPath, "utf8")))) return void 0;
       return { x, pem };
     } catch {
       return void 0;
@@ -16161,7 +16248,7 @@ function createCertOrderer(o) {
     running = true;
     try {
       last = { state: have ? "renewing" : "ordering", ...have ? describe(have) : {} };
-      const key2 = createPrivateKey4(readFileSync10(keyPath, "utf8"));
+      const key2 = createPrivateKey5(readFileSync11(keyPath, "utf8"));
       const r = await o.cloud.orderCert(n, buildCsr(key2, fqdn(n)));
       if (r.kind === "cloud_unreachable") return fail2("cloud_unreachable");
       if (r.kind === "rate_limited") return fail2("rate_limited", r.retryAfterS * 1e3);
@@ -16172,8 +16259,8 @@ function createCertOrderer(o) {
         if (o.name() !== n) return last = { state: "none" };
         const p = await o.cloud.pollCert(r.orderId);
         if (p.kind === "done") {
-          const x = new X509Certificate3(p.chainPem);
-          const mine = createPublicKey8(createPrivateKey4(readFileSync10(keyPath, "utf8"))).export({ type: "spki", format: "der" });
+          const x = new X509Certificate4(p.chainPem);
+          const mine = createPublicKey8(createPrivateKey5(readFileSync11(keyPath, "utf8"))).export({ type: "spki", format: "der" });
           const t = now();
           if (!x.checkHost(fqdn(n)) || x.subjectAltName?.split(",").length !== 1 || !x.publicKey.export({ type: "spki", format: "der" }).equals(mine) || t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return fail2("cert_mismatch");
           const tmp = `${certPath}.${process.pid}.tmp`;
@@ -16209,14 +16296,147 @@ function createCertOrderer(o) {
   return { ensure, forget, state: () => last };
 }
 
+// packages/server/src/adapters/lan-tls-order.ts
+import { X509Certificate as X509Certificate5, createPrivateKey as createPrivateKey6, createPublicKey as createPublicKey9, generateKeyPairSync as generateKeyPairSync4 } from "node:crypto";
+import { chmodSync as chmodSync9, mkdirSync as mkdirSync29, readFileSync as readFileSync12, renameSync as renameSync4, rmSync as rmSync11, writeFileSync as writeFileSync11 } from "node:fs";
+import { join as join33 } from "node:path";
+var LAN_KEY_FILE = "key.pem";
+var LAN_CHAIN_FILE = "chain.pem";
+var LAN_RENEW_BEFORE_MS = 30 * 864e5;
+var LAN_HEARTBEAT_MS = 24 * 36e5;
+var LAN_RETRY_MS = 36e5;
+function createLanTlsOrderer(o) {
+  const now = o.now ?? Date.now, pollMs = o.pollMs ?? 3e3, firstWaitMs = o.firstWaitMs ?? 9e4;
+  const sleep2 = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms).unref()));
+  const keyPath = join33(o.dir, LAN_KEY_FILE), chainPath = join33(o.dir, LAN_CHAIN_FILE);
+  const fqdn = (n) => `${n}.${o.lanDomain}`;
+  let running = false, failures = 0, retryAt = 0, last = { state: "none" };
+  let reported;
+  let pending;
+  const current = (n) => {
+    try {
+      const x = new X509Certificate5(readFileSync12(chainPath, "utf8"));
+      return x.checkHost(fqdn(n)) && x.checkPrivateKey(createPrivateKey6(readFileSync12(keyPath, "utf8"))) ? x : void 0;
+    } catch {
+      return void 0;
+    }
+  };
+  const due = (x) => !x || new Date(x.validTo).getTime() - now() <= LAN_RENEW_BEFORE_MS;
+  const fail2 = (why, waitMs) => {
+    failures++;
+    const wait = waitMs ?? Math.min(LAN_RETRY_MS * 2 ** Math.min(failures - 1, 3), 6 * LAN_RETRY_MS);
+    retryAt = now() + wait;
+    return last = { state: waitMs !== void 0 ? "waiting" : "error", error: why, retryAt: new Date(retryAt).toISOString() };
+  };
+  const install = (key2, chainPem, n) => {
+    const x = new X509Certificate5(chainPem);
+    const mine = createPublicKey9(key2).export({ type: "spki", format: "der" });
+    const t = now();
+    if (!x.checkHost(fqdn(n)) || x.subjectAltName?.split(",").length !== 1 || !x.publicKey.export({ type: "spki", format: "der" }).equals(mine) || t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return void 0;
+    mkdirSync29(o.dir, { recursive: true, mode: 448 });
+    const kt = `${keyPath}.${process.pid}.tmp`, ct = `${chainPath}.${process.pid}.tmp`;
+    writeFileSync11(kt, key2.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
+    chmodSync9(kt, 384);
+    writeFileSync11(ct, chainPem, { mode: 384 });
+    chmodSync9(ct, 384);
+    renameSync4(kt, keyPath);
+    renameSync4(ct, chainPath);
+    return last = { state: "active", name: fqdn(n), notAfter: new Date(x.validTo).toISOString() };
+  };
+  async function ensure() {
+    const n = o.name();
+    if (!n) {
+      pending = void 0;
+      return last = { state: "none" };
+    }
+    if (running) return last;
+    running = true;
+    try {
+      const have = current(n);
+      const addrs = [...o.addresses()].sort();
+      if (addrs.length === 0 && !have) return last = { state: "no_address", name: fqdn(n) };
+      if (now() < retryAt) return last;
+      const rk = `${n}|${addrs.join(",")}`;
+      if (addrs.length > 0 && (!reported || reported.key !== rk || now() - reported.at >= LAN_HEARTBEAT_MS)) {
+        const r = await o.cloud.reportLanAddresses(n, addrs);
+        if (r.kind === "cloud_unreachable") return fail2("cloud_unreachable");
+        if (r.kind === "rate_limited") return fail2("rate_limited", r.retryAfterS * 1e3);
+        if (r.kind === "refused") return fail2(r.code);
+        reported = { key: rk, at: now() };
+      }
+      if (pending && pending.name !== n) pending = void 0;
+      if (!pending) {
+        if (!due(have)) {
+          failures = 0;
+          return last = { state: "active", name: fqdn(n), notAfter: new Date(have.validTo).toISOString() };
+        }
+        if (!reported) return last = { state: "no_address", name: fqdn(n) };
+        last = { state: have ? "renewing" : "ordering", name: fqdn(n) };
+        const { privateKey } = generateKeyPairSync4("ec", { namedCurve: "prime256v1" });
+        const r = await o.cloud.orderCert(n, buildCsr(privateKey, fqdn(n)), { lan: true });
+        if (r.kind === "cloud_unreachable") return fail2("cloud_unreachable");
+        if (r.kind === "rate_limited") return fail2("rate_limited", r.retryAfterS * 1e3);
+        if (r.kind === "busy") return fail2("order_in_progress", 6e4);
+        if (r.kind === "refused") return fail2(r.code);
+        pending = { orderId: r.orderId, key: privateKey, name: n };
+        if (r.readyBy !== void 0) last = { state: "queued", name: fqdn(n), readyBy: r.readyBy };
+      }
+      const started = now();
+      for (; ; ) {
+        const p = await o.cloud.pollCert(pending.orderId);
+        if (p.kind === "done") {
+          const key2 = pending.key;
+          pending = void 0;
+          const s = install(key2, p.chainPem, n);
+          if (!s) return fail2("cert_mismatch");
+          failures = 0;
+          retryAt = 0;
+          return s;
+        }
+        if (p.kind === "failed") {
+          pending = void 0;
+          return fail2(p.code);
+        }
+        if (p.kind === "unknown") {
+          pending = void 0;
+          return fail2("order_unknown");
+        }
+        if (p.kind === "cloud_unreachable") return fail2("cloud_unreachable");
+        if (p.kind === "queued") return last = { state: "queued", name: fqdn(n), readyBy: p.readyBy };
+        last = { state: have ? "renewing" : "ordering", name: fqdn(n) };
+        if (now() - started >= firstWaitMs) return last;
+        await sleep2(pollMs);
+      }
+    } catch (e) {
+      return fail2(e instanceof Error ? e.message.slice(0, 40) : "error");
+    } finally {
+      running = false;
+    }
+  }
+  function forget() {
+    for (const f of [chainPath, keyPath]) {
+      try {
+        rmSync11(f, { force: true });
+      } catch {
+      }
+    }
+    last = { state: "none" };
+    failures = 0;
+    retryAt = 0;
+    reported = void 0;
+    pending = void 0;
+  }
+  return { ensure, forget, state: () => last };
+}
+
 // packages/server/src/adapters/sqlite-cloud.ts
 import { createRequire as createRequire14 } from "node:module";
-import { existsSync as existsSync14, mkdirSync as mkdirSync29 } from "node:fs";
-import { join as join33 } from "node:path";
+import { existsSync as existsSync14, mkdirSync as mkdirSync30 } from "node:fs";
+import { join as join34 } from "node:path";
 var { DatabaseSync: DatabaseSync17 } = createRequire14(import.meta.url)("node:sqlite");
 function openSqliteCloud(dataDir2) {
-  mkdirSync29(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync17(join33(dataDir2, "orcie.db"));
+  mkdirSync30(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync17(join34(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -16292,7 +16512,7 @@ function openSqliteCloud(dataDir2) {
 }
 
 // packages/server/src/adapters/test-cloud.ts
-import { createPublicKey as createPublicKey10, generateKeyPairSync as generateKeyPairSync4, randomBytes as randomBytes24, sign as sign7, verify as verify7 } from "node:crypto";
+import { createPublicKey as createPublicKey11, generateKeyPairSync as generateKeyPairSync5, randomBytes as randomBytes24, sign as sign7, verify as verify7 } from "node:crypto";
 
 // packages/server/src/domain/google-idtoken.ts
 import { verify as verify5 } from "node:crypto";
@@ -16353,7 +16573,7 @@ function verifyGoogleIdToken(token, o) {
 }
 
 // packages/server/src/adapters/idp-checker.ts
-import { createHash as createHash21, createPublicKey as createPublicKey9, verify as verify6 } from "node:crypto";
+import { createHash as createHash21, createPublicKey as createPublicKey10, verify as verify6 } from "node:crypto";
 var IDP_PROJECT = "automapal-orcie";
 var isIdpToken = (token) => {
   const b = part2(token.split(".")[1] ?? "");
@@ -16439,7 +16659,7 @@ function createIdpChecker(o) {
     for (const k of j.keys ?? []) {
       if (typeof k["kid"] !== "string" || k["kty"] !== "RSA") continue;
       try {
-        keys.set(k["kid"], createPublicKey9({ key: { kty: "RSA", n: k["n"], e: k["e"] }, format: "jwk" }));
+        keys.set(k["kid"], createPublicKey10({ key: { kty: "RSA", n: k["n"], e: k["e"] }, format: "jwk" }));
       } catch {
       }
     }
@@ -16480,10 +16700,10 @@ function jws(typ, payload, key2, kid, extraHeader = {}) {
   return `${head}.${body}.${sign7(null, Buffer.from(`${head}.${body}`), key2).toString("base64url")}`;
 }
 function createTestCloud(nowS, issuer = CLOUD_ISSUER) {
-  const root = generateKeyPairSync4("ed25519");
+  const root = generateKeyPairSync5("ed25519");
   const signing = /* @__PURE__ */ new Map();
   const addKey = (kid = randomBytes24(6).toString("base64url")) => {
-    const k = generateKeyPairSync4("ed25519");
+    const k = generateKeyPairSync5("ed25519");
     signing.set(kid, { priv: k.privateKey, pub: k.publicKey });
     return kid;
   };
@@ -16538,13 +16758,13 @@ function createInProcessCloud(nowS, keep, opts = {}) {
   const cloud = createTestCloud(nowS, opts.issuer);
   const codes = /* @__PURE__ */ new Map();
   const requests = /* @__PURE__ */ new Map();
-  const google = generateKeyPairSync4("rsa", { modulusLength: 2048 });
+  const google = generateKeyPairSync5("rsa", { modulusLength: 2048 });
   const googleKid = randomBytes24(8).toString("hex");
   const googleKeys = {
     check: async (token, c) => verifyGoogleIdToken(token, { keys: /* @__PURE__ */ new Map([[googleKid, google.publicKey]]), clientId: c.clientId, nonce: c.nonce, nowS: c.nowS }),
     fetches: () => 0
   };
-  const securetoken = generateKeyPairSync4("rsa", { modulusLength: 2048 });
+  const securetoken = generateKeyPairSync5("rsa", { modulusLength: 2048 });
   const idpKid = randomBytes24(8).toString("hex");
   const idpToken = (claims) => {
     const head = b64u3({ alg: "RS256", kid: idpKid, typ: "JWT" }), body = b64u3(claims);
@@ -16603,7 +16823,7 @@ function createInProcessCloud(nowS, keep, opts = {}) {
       if (b["sig"] !== void 0) {
         const { name: name2, nonce, iat, sig } = b;
         if (typeof name2 !== "string" || checkName(name2) !== "ok" || typeof nonce !== "string" || nonce.length !== 43 || typeof iat !== "number" || Math.abs(iat - nowS()) > 300 || typeof sig !== "string") return Response.json({ error: "malformed" }, { status: 400 });
-        const key2 = createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" });
+        const key2 = createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" });
         if (!verify7(null, Buffer.from(`orcie-d84-register
 ${pk}
 ${name2}
@@ -16625,7 +16845,7 @@ ${iat}`), key2, Buffer.from(sig, "base64url"))) return Response.json({ error: "b
         sig = void 0;
       }
       if (!r || typeof sig !== "string") return new Response("", { status: 400 });
-      const key2 = createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: r.pk }, format: "jwk" });
+      const key2 = createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: r.pk }, format: "jwk" });
       if (!verify7(null, Buffer.from(`orcie-c0-register
 ${r.challenge}`), key2, Buffer.from(sig, "base64url"))) return new Response("", { status: 404 });
       if (r.d94) {
@@ -16656,7 +16876,7 @@ ${r.challenge}`), key2, Buffer.from(sig, "base64url"))) return new Response("", 
       const sig = new Headers(init?.headers).get("orcie-instance-signature") ?? "";
       if (!pk || typeof b["iat"] !== "number" || Math.abs(b["iat"] - nowS()) > 30 || typeof b["nonce"] !== "string" || nonces.has(b["nonce"])) return void 0;
       if (!verify7(null, Buffer.from(`${label2}
-${raw}`), createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return void 0;
+${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return void 0;
       nonces.add(b["nonce"]);
       return b;
     };
@@ -16697,7 +16917,7 @@ ${raw}`), createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       const sig = new Headers(init.headers).get("orcie-instance-signature") ?? "";
       if (typeof b["iat"] !== "number" || Math.abs(b["iat"] - nowS()) > 300 || typeof b["nonce"] !== "string" || nonces.has(b["nonce"])) return new Response("", { status: 404 });
       if (!verify7(null, Buffer.from(`orcie-c1-delete
-${raw}`), createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return new Response("", { status: 404 });
+${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return new Response("", { status: 404 });
       nonces.add(b["nonce"]);
       if (state.failDelete) return new Response("", { status: 503 });
       instances.delete(id2);
@@ -16726,7 +16946,7 @@ ${raw}`), createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       const method = init?.method ?? "GET", h = new Headers(init?.headers), raw = String(init?.body ?? "");
       const inst = h.get("orcie-instance-id") ?? "", iat = h.get("orcie-iat") ?? "", nonce = h.get("orcie-nonce") ?? "", sig = h.get("orcie-instance-signature") ?? "";
       const pk = instances.get(inst);
-      const auth = pk && /^\d{1,12}$/.test(iat) && nonce.length >= 16 && !inviteNonces.has(`${inst}.${nonce}`) && verify7(null, inviteRequestMessage({ method, path: u.pathname, iat: Number(iat), nonce, body: new TextEncoder().encode(raw) }), createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"));
+      const auth = pk && /^\d{1,12}$/.test(iat) && nonce.length >= 16 && !inviteNonces.has(`${inst}.${nonce}`) && verify7(null, inviteRequestMessage({ method, path: u.pathname, iat: Number(iat), nonce, body: new TextEncoder().encode(raw) }), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"));
       if (!auth) return Response.json({ error: "auth" }, { status: 401 });
       if (Math.abs(nowS() - Number(iat)) > INVITE_REQUEST_SKEW_S) return Response.json({ error: "request_expired" }, { status: 400 });
       inviteNonces.add(`${inst}.${nonce}`);
@@ -16838,7 +17058,7 @@ ${iat}`), opts.relayPublic, Buffer.from(sig, "base64url"))) return Response.json
       if (!pk || !o || o.instanceId !== iid || !/^\d{1,12}$/.test(iat) || Math.abs(nowS() - Number(iat)) > 300 || !verify7(null, Buffer.from(`orcie-c1-cert-get
 ${iid}
 ${cget[1]}
-${iat}`), createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return Response.json({ error: "not_found" }, { status: 404 });
+${iat}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return Response.json({ error: "not_found" }, { status: 404 });
       if (o.state === "pending") return Response.json({ status: "pending" }, { status: 202 });
       return o.state === "done" ? Response.json({ chain_pem: o.chain }) : Response.json({ error: "acme_failed" }, { status: 502 });
     }
@@ -16929,13 +17149,13 @@ ${iat}`), createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
 
 // packages/server/src/adapters/sqlite-netrooms.ts
 import { createRequire as createRequire15 } from "node:module";
-import { mkdirSync as mkdirSync30 } from "node:fs";
-import { join as join34 } from "node:path";
+import { mkdirSync as mkdirSync31 } from "node:fs";
+import { join as join35 } from "node:path";
 var { DatabaseSync: DatabaseSync18 } = createRequire15(import.meta.url)("node:sqlite");
 var ORG_REF = "*";
 function openSqliteNetRooms(dataDir2, workspaceId2) {
-  mkdirSync30(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync18(join34(dataDir2, "orcie.db"));
+  mkdirSync31(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync18(join35(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -17269,7 +17489,7 @@ function safeReturn(v) {
 }
 
 // packages/server/src/adapters/google-keys.ts
-import { createPublicKey as createPublicKey11 } from "node:crypto";
+import { createPublicKey as createPublicKey12 } from "node:crypto";
 var GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 var JWKS_MIN_REFRESH_MS = 6e4;
 var MAX_BYTES4 = 64 * 1024;
@@ -17297,7 +17517,7 @@ function openGoogleKeys(o = {}) {
         if (k["kty"] !== "RSA" || k["alg"] !== void 0 && k["alg"] !== "RS256" || k["use"] !== void 0 && k["use"] !== "sig") continue;
         if (typeof k["kid"] !== "string" || typeof k["n"] !== "string" || typeof k["e"] !== "string") continue;
         try {
-          next.set(k["kid"], createPublicKey11({ key: { kty: "RSA", n: k["n"], e: k["e"] }, format: "jwk" }));
+          next.set(k["kid"], createPublicKey12({ key: { kty: "RSA", n: k["n"], e: k["e"] }, format: "jwk" }));
         } catch {
         }
       }
@@ -17316,7 +17536,7 @@ function openGoogleKeys(o = {}) {
 }
 
 // packages/server/src/adapters/local-cloud.ts
-import { createPublicKey as createPublicKey12 } from "node:crypto";
+import { createPublicKey as createPublicKey13 } from "node:crypto";
 var LOOPBACK3 = /^https?:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})(\/[A-Za-z0-9/_.-]*)?$/;
 function parseLocalCloud(raw, testLogin) {
   if (raw === void 0) return void 0;
@@ -17341,7 +17561,7 @@ function parseLocalCloud(raw, testLogin) {
   for (const k of ["cloud", "googleCerts"]) if (String(v?.[k] ?? "").startsWith("https:")) throw new Error(`ORCIE_TEST_LOCAL_CLOUD.${k} must be http://127.0.0.1:<port>`);
   const x = v?.["root"];
   if (typeof x !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(x)) throw new Error("ORCIE_TEST_LOCAL_CLOUD.root must be a base64url Ed25519 public key");
-  return { base: url("cloud", false), relay: relayUrl, ...ca !== void 0 ? { relayCa: ca } : {}, googleCerts: url("googleCerts", true), root: createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" }) };
+  return { base: url("cloud", false), relay: relayUrl, ...ca !== void 0 ? { relayCa: ca } : {}, googleCerts: url("googleCerts", true), root: createPublicKey13({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" }) };
 }
 function localCloudCerts(lc) {
   return (async (input, init) => {
@@ -17757,12 +17977,12 @@ function usageView(range, rows, since, agent, person) {
 
 // packages/server/src/adapters/sqlite-usage.ts
 import { createRequire as createRequire16 } from "node:module";
-import { mkdirSync as mkdirSync31 } from "node:fs";
-import { join as join35 } from "node:path";
+import { mkdirSync as mkdirSync32 } from "node:fs";
+import { join as join36 } from "node:path";
 var { DatabaseSync: DatabaseSync19 } = createRequire16(import.meta.url)("node:sqlite");
 function openSqliteUsage(dataDir2, workspaceId2) {
-  mkdirSync31(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync19(join35(dataDir2, "orcie.db"));
+  mkdirSync32(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync19(join36(dataDir2, "orcie.db"));
   db.exec(`PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS usage_names (workspace_id TEXT NOT NULL, person_key TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (workspace_id, person_key));`);
@@ -17891,8 +18111,8 @@ function createHiring(d) {
 
 // packages/server/src/adapters/sqlite-vault.ts
 import { createRequire as createRequire17 } from "node:module";
-import { chmodSync as chmodSync9, existsSync as existsSync15, mkdirSync as mkdirSync32 } from "node:fs";
-import { join as join36 } from "node:path";
+import { chmodSync as chmodSync10, existsSync as existsSync15, mkdirSync as mkdirSync33 } from "node:fs";
+import { join as join37 } from "node:path";
 import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, randomBytes as randomBytes25 } from "node:crypto";
 var { DatabaseSync: DatabaseSync20 } = createRequire17(import.meta.url)("node:sqlite");
 var VaultRefused = class extends Error {
@@ -17944,10 +18164,10 @@ function plusTagBase(requested) {
   const m = /^([^@+\s]+)\+([^@+\s]+)@([^@\s]+)$/.exec(requested);
   return m ? `${m[1]}@${m[3]}` : void 0;
 }
-var vaultDbPath = (dataDir2) => join36(dataDir2, "vault.db");
+var vaultDbPath = (dataDir2) => join37(dataDir2, "vault.db");
 function lockDown(dataDir2) {
   for (const f of [vaultDbPath(dataDir2), `${vaultDbPath(dataDir2)}-wal`, `${vaultDbPath(dataDir2)}-shm`, `${vaultDbPath(dataDir2)}-journal`]) {
-    if (existsSync15(f)) chmodSync9(f, 384);
+    if (existsSync15(f)) chmodSync10(f, 384);
   }
 }
 var prefixList = (raw) => {
@@ -17966,7 +18186,7 @@ var cleanPrefixes = (v) => {
 function openSqliteVault(opts) {
   const { dataDir: dataDir2, workspaceId: workspaceId2 } = opts;
   const now = () => (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString();
-  mkdirSync32(dataDir2, { recursive: true, mode: 448 });
+  mkdirSync33(dataDir2, { recursive: true, mode: 448 });
   const path = vaultDbPath(dataDir2);
   const oldUmask = process.umask(63);
   let db;
@@ -18523,13 +18743,13 @@ function createCodeHost(o) {
 
 // packages/server/src/adapters/sqlite-reminders.ts
 import { createRequire as createRequire18 } from "node:module";
-import { mkdirSync as mkdirSync33 } from "node:fs";
-import { join as join37 } from "node:path";
+import { mkdirSync as mkdirSync34 } from "node:fs";
+import { join as join38 } from "node:path";
 import { randomBytes as randomBytes26 } from "node:crypto";
 var { DatabaseSync: DatabaseSync21 } = createRequire18(import.meta.url)("node:sqlite");
 function openSqliteReminders(dataDir2, workspaceId2) {
-  mkdirSync33(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync21(join37(dataDir2, "orcie.db"));
+  mkdirSync34(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync21(join38(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -18604,13 +18824,13 @@ function openSqliteReminders(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-tasks.ts
 import { createRequire as createRequire19 } from "node:module";
-import { mkdirSync as mkdirSync34 } from "node:fs";
-import { join as join38 } from "node:path";
+import { mkdirSync as mkdirSync35 } from "node:fs";
+import { join as join39 } from "node:path";
 import { randomBytes as randomBytes27 } from "node:crypto";
 var { DatabaseSync: DatabaseSync22 } = createRequire19(import.meta.url)("node:sqlite");
 function openSqliteTasks(dataDir2, workspaceId2) {
-  mkdirSync34(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync22(join38(dataDir2, "orcie.db"));
+  mkdirSync35(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync22(join39(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -18791,8 +19011,8 @@ function createTaskTools(d) {
 
 // packages/server/src/adapters/sqlite-requests.ts
 import { createRequire as createRequire20 } from "node:module";
-import { mkdirSync as mkdirSync35 } from "node:fs";
-import { join as join39 } from "node:path";
+import { mkdirSync as mkdirSync36 } from "node:fs";
+import { join as join40 } from "node:path";
 
 // packages/server/src/domain/requests.ts
 import { createHash as createHash23 } from "node:crypto";
@@ -18904,8 +19124,8 @@ var { DatabaseSync: DatabaseSync23 } = createRequire20(import.meta.url)("node:sq
 var PASSWORD_SAVED_ANSWER = "login saved in Passwords";
 var HOUR = 36e5;
 function openSqliteRequests(dataDir2, workspaceId2) {
-  mkdirSync35(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync23(join39(dataDir2, "orcie.db"));
+  mkdirSync36(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync23(join40(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -19097,12 +19317,12 @@ function openSqliteRequests(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-control.ts
 import { createRequire as createRequire21 } from "node:module";
-import { mkdirSync as mkdirSync36 } from "node:fs";
-import { join as join40 } from "node:path";
+import { mkdirSync as mkdirSync37 } from "node:fs";
+import { join as join41 } from "node:path";
 var { DatabaseSync: DatabaseSync24 } = createRequire21(import.meta.url)("node:sqlite");
 function openSqliteControl(dataDir2, workspaceId2) {
-  mkdirSync36(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync24(join40(dataDir2, "orcie.db"));
+  mkdirSync37(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync24(join41(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -19221,12 +19441,12 @@ function openSqliteControl(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-activity.ts
 import { createRequire as createRequire22 } from "node:module";
-import { mkdirSync as mkdirSync37 } from "node:fs";
-import { join as join41 } from "node:path";
+import { mkdirSync as mkdirSync38 } from "node:fs";
+import { join as join42 } from "node:path";
 var { DatabaseSync: DatabaseSync25 } = createRequire22(import.meta.url)("node:sqlite");
 function openSqliteActivity(dataDir2, workspaceId2) {
-  mkdirSync37(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync25(join41(dataDir2, "orcie.db"));
+  mkdirSync38(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync25(join42(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -19348,12 +19568,12 @@ function openSqliteActivity(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-delivery.ts
 import { createRequire as createRequire23 } from "node:module";
-import { mkdirSync as mkdirSync38 } from "node:fs";
-import { join as join42 } from "node:path";
+import { mkdirSync as mkdirSync39 } from "node:fs";
+import { join as join43 } from "node:path";
 var { DatabaseSync: DatabaseSync26 } = createRequire23(import.meta.url)("node:sqlite");
 function openSqliteDelivery(dataDir2, workspaceId2) {
-  mkdirSync38(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync26(join42(dataDir2, "orcie.db"));
+  mkdirSync39(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync26(join43(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -19531,14 +19751,14 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-memory.ts
 import { createRequire as createRequire24 } from "node:module";
-import { mkdirSync as mkdirSync39 } from "node:fs";
-import { join as join43 } from "node:path";
+import { mkdirSync as mkdirSync40 } from "node:fs";
+import { join as join44 } from "node:path";
 var { DatabaseSync: DatabaseSync27 } = createRequire24(import.meta.url)("node:sqlite");
 var MAX_NOTES = 2e4;
 var keywords = (text4, minLength = 4) => [...new Set(text4.toLowerCase().match(new RegExp(`[\\p{L}\\p{N}]{${minLength},}`, "gu")) ?? [])].slice(0, 30);
 function openSqliteMemory(dataDir2, workspaceId2) {
-  mkdirSync39(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync27(join43(dataDir2, "orcie.db"));
+  mkdirSync40(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync27(join44(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -19681,12 +19901,12 @@ function inviteRefusal(e) {
 
 // packages/server/src/adapters/sqlite-mirrors.ts
 import { createRequire as createRequire25 } from "node:module";
-import { mkdirSync as mkdirSync40 } from "node:fs";
-import { join as join44 } from "node:path";
+import { mkdirSync as mkdirSync41 } from "node:fs";
+import { join as join45 } from "node:path";
 var { DatabaseSync: DatabaseSync28 } = createRequire25(import.meta.url)("node:sqlite");
 function openSqliteMirrors(dataDir2, workspaceId2) {
-  mkdirSync40(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync28(join44(dataDir2, "orcie.db"));
+  mkdirSync41(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync28(join45(dataDir2, "orcie.db"));
   db.exec(`CREATE TABLE IF NOT EXISTS net_mirrors (
     workspace_id TEXT NOT NULL, conversation_id TEXT NOT NULL, peer_id TEXT NOT NULL, room_id TEXT NOT NULL, room_name TEXT NOT NULL,
     host_org TEXT NOT NULL, state TEXT NOT NULL, ended TEXT, created_at TEXT NOT NULL,
@@ -20089,6 +20309,8 @@ var DOCTOR_CACHE_MS = 1e4;
 var LOOPBACK_BIND = /* @__PURE__ */ new Set(["127.0.0.1", "::1", "localhost"]);
 var LAN_COOKIE = "orcie_lan_sid";
 var LAN_SESSION_HOST = "lan";
+var LAN_TLS_COOKIE = "orcie_lan_tls_sid";
+var LAN_TLS_SESSION_HOST = "lan-tls";
 var TS_COOKIE = "orcie_ts_sid";
 var tsSessionHost = (name2) => `ts:${name2}`;
 var TAILSCALE_SIGNIN = { method: "GET", pattern: "/api/tailscale-signin", access: "public" };
@@ -20248,25 +20470,29 @@ async function startServer(given) {
   const publicReqs = /* @__PURE__ */ new WeakSet();
   const isPub = (req) => publicReqs.has(req);
   const lanReqs = /* @__PURE__ */ new WeakSet();
+  const tlsCfg = opts.lan?.tls ?? opts.lanTls;
   const isLan = (req) => lanReqs.has(req);
+  const lanTlsReqs = /* @__PURE__ */ new WeakSet();
+  const isLanTls = (req) => lanTlsReqs.has(req);
   const tsReqs = /* @__PURE__ */ new WeakSet();
   const isTs = (req) => tsReqs.has(req);
   let tsName = opts.tailscale?.on && TAILSCALE_NAME_RE.test(opts.tailscale.name.toLowerCase()) ? opts.tailscale.name.toLowerCase() : void 0;
   if (opts.tailscale?.on && !tsName) throw new Error("refusing to start: Tailscale is on but its name is not a tailnet name (run `orcie public tailscale on` again)");
   let tsGate = createStatusGate({ port: opts.tailscale?.port ?? 0, name: tsName ?? "" });
   const tsCap = createSigninCap();
-  const viaOf = (req) => isTs(req) ? "tailscale" : isLan(req) ? "lan" : isPub(req) ? "public" : "local";
+  const viaOf = (req) => isTs(req) ? "tailscale" : isLanTls(req) ? "public" : isLan(req) ? "lan" : isPub(req) ? "public" : "local";
   const sessionIdleMs = opts.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
   const sessionMaxMs = opts.sessionMaxMs ?? DEFAULT_SESSION_MAX_MS;
   const localCookieAttrs = sessionCookieAttrs({ publicMode: false, maxAgeSec: Math.floor(sessionMaxMs / 1e3) });
   const publicCookieAttrs = sessionCookieAttrs({ publicMode: true, maxAgeSec: Math.floor(sessionMaxMs / 1e3) });
   const lanCookieAttrs = `Path=/; HttpOnly; SameSite=Strict; Max-Age=${LAN_SESSION_MAX_MS / 1e3}`;
+  const lanTlsCookieAttrs = `Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${LAN_SESSION_MAX_MS / 1e3}`;
   const tsCookieAttrs = `Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.floor(sessionMaxMs / 1e3)}`;
-  const cookieAttrsOf = (req) => isTs(req) ? tsCookieAttrs : isLan(req) ? lanCookieAttrs : isPub(req) ? publicCookieAttrs : localCookieAttrs;
+  const cookieAttrsOf = (req) => isTs(req) ? tsCookieAttrs : isLanTls(req) ? lanTlsCookieAttrs : isLan(req) ? lanCookieAttrs : isPub(req) ? publicCookieAttrs : localCookieAttrs;
   const workspaceId2 = opts.workspaceId ?? "default";
-  const exportsDir = join45(opts.dataDir, "exports");
-  rmSync11(exportsDir, { recursive: true, force: true });
-  mkdirSync41(exportsDir, { recursive: true, mode: 448 });
+  const exportsDir = join46(opts.dataDir, "exports");
+  rmSync12(exportsDir, { recursive: true, force: true });
+  mkdirSync42(exportsDir, { recursive: true, mode: 448 });
   const exportsById = /* @__PURE__ */ new Map();
   const exportNeeds2fa = (res) => {
     audit.record({ kind: "export.refused", detail: "two-step sign-in not set up or not passed" }, clock.now());
@@ -20281,7 +20507,7 @@ async function startServer(given) {
   const sweepExports = () => {
     const now = clock.now().getTime();
     for (const [k, e] of exportsById) if (e.view.expiresAt && Date.parse(e.view.expiresAt) <= now) {
-      rmSync11(e.file, { force: true });
+      rmSync12(e.file, { force: true });
       exportsById.delete(k);
     }
   };
@@ -20680,7 +20906,7 @@ async function startServer(given) {
     return createCloudSignIn({
       store: cloudStore,
       root: testCloud ? testCloud.cloud.rootPublic : localCloud2 ? localCloud2.root : profile ? profile.root : pinnedCloudRoot(),
-      instanceKey: createPrivateKey5(id2.keyPem),
+      instanceKey: createPrivateKey7(id2.keyPem),
       instancePublic: id2.publicKey,
       nowS: () => Math.floor(cloudMs() / 1e3),
       nowMs: cloudMs,
@@ -20694,7 +20920,7 @@ async function startServer(given) {
   const pairingStore = opts.pairing ?? (pairingRecord ? (() => {
     const base = localCloud2 ? localCloud2.base : profile ? profile.cloud : CLOUD_URL;
     const root = localCloud2 ? localCloud2.root : profile ? profile.root : pinnedCloudRoot();
-    const key2 = createPrivateKey5(peerId.keyPem);
+    const key2 = createPrivateKey7(peerId.keyPem);
     const nowS = () => Math.floor(cloudMs() / 1e3);
     const p = createPairingStore({
       record: pairingRecord,
@@ -20704,7 +20930,7 @@ async function startServer(given) {
       sign: (m) => edSign(null, m, key2),
       verify: (k, m, sg) => {
         try {
-          return edVerify(null, m, createPublicKey13({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(k).toString("base64url") }, format: "jwk" }), sg);
+          return edVerify(null, m, createPublicKey14({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(k).toString("base64url") }, format: "jwk" }), sg);
         } catch {
           return false;
         }
@@ -20842,6 +21068,7 @@ async function startServer(given) {
     hits.set(key2, list2);
     return count2 ? list2.length > max : list2.length >= max;
   };
+  const twoStepSkipFile = join46(opts.dataDir, "twofa-skipped");
   const twofa = createTwoFactor({
     store: twofaStore,
     clock,
@@ -21024,7 +21251,7 @@ async function startServer(given) {
       }
       let logBytes2;
       try {
-        logBytes2 = (await stat(join45(opts.dataDir, "server.log"))).size;
+        logBytes2 = (await stat(join46(opts.dataDir, "server.log"))).size;
       } catch {
       }
       diskCache = { at: now, diskFreeBytes: diskFreeBytes2, logBytes: logBytes2 };
@@ -21544,10 +21771,10 @@ async function startServer(given) {
   sessions.purge(clock.now().getTime(), sessionIdleMs, sessionMaxMs);
   const touchEvery = Math.min(6e4, Math.floor(sessionIdleMs / 100));
   const hash2 = (t) => createHash24("sha256").update(t).digest("hex");
-  mkdirSync41(opts.dataDir, { recursive: true, mode: 448 });
+  mkdirSync42(opts.dataDir, { recursive: true, mode: 448 });
   const serviceToken = randomBytes28(32).toString("base64url");
-  writeFileSync11(join45(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
-  chmodSync10(join45(opts.dataDir, "service-token"), 384);
+  writeFileSync12(join46(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
+  chmodSync11(join46(opts.dataDir, "service-token"), 384);
   const signInTokens = /* @__PURE__ */ new Map();
   const streams = /* @__PURE__ */ new Set();
   const streamsByKey = /* @__PURE__ */ new Map();
@@ -21678,8 +21905,8 @@ async function startServer(given) {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(data) });
     res.end(data);
   };
-  const sidOf = (req) => isTs(req) ? TS_COOKIE : isLan(req) ? LAN_COOKIE : sessionCookieName(isPub(req));
-  const sessionHostOf = (req) => isTs(req) ? tsSessionHost(tsName ?? "") : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "\0" : "";
+  const sidOf = (req) => isTs(req) ? TS_COOKIE : isLanTls(req) ? LAN_TLS_COOKIE : isLan(req) ? LAN_COOKIE : sessionCookieName(isPub(req));
+  const sessionHostOf = (req) => isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? LAN_TLS_SESSION_HOST : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "\0" : "";
   const secureReq = (req) => isPub(req) || isTs(req);
   const cookieToken = (req) => readCookie(req.headers.cookie, sidOf(req));
   const sessionOf = (req) => {
@@ -21800,18 +22027,18 @@ async function startServer(given) {
     if (!webRoot || req.method !== "GET" && req.method !== "HEAD") return notFound(res);
     let file;
     if (isSafeStaticPath(path)) {
-      const candidate = resolve3(join45(webRoot, decodeURIComponent(path)));
+      const candidate = resolve3(join46(webRoot, decodeURIComponent(path)));
       if (candidate.startsWith(webRoot + sep4) && existsSync16(candidate) && statSync8(candidate).isFile()) {
         const real2 = realpathSync5.native(candidate);
         if (real2.startsWith(webRoot + sep4)) file = real2;
       }
     }
     const hashed = file !== void 0 && isHashedAsset(path);
-    file ??= join45(webRoot, "index.html");
+    file ??= join46(webRoot, "index.html");
     if (!existsSync16(file)) return notFound(res);
     const enc = hashed ? pickEncoding(req.headers["accept-encoding"]) : void 0;
     const packed = enc ? precompressed(webRoot, file, enc) : void 0;
-    const data = readFileSync11(packed ?? file);
+    const data = readFileSync13(packed ?? file);
     res.writeHead(200, {
       "Content-Type": MIME[extname(file)] ?? "application/octet-stream",
       "Content-Length": data.length,
@@ -22039,7 +22266,7 @@ data: ${json2}
       deviceNew = !sessions.knownDevice(personId, hash2(dev), now, !secureReq(req));
       device = deviceLabel(req.headers["user-agent"]);
     }
-    sessions.add(hash2(sid), { csrf, created: carry?.created ?? now, last: now, passed, personId, publicId: randomBytes28(16).toString("base64url"), host: isTs(req) ? tsSessionHost(tsName ?? "") : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "" : "", device: device ?? "", deviceNew: deviceNew === true }, MAX_SESSIONS);
+    sessions.add(hash2(sid), { csrf, created: carry?.created ?? now, last: now, passed, personId, publicId: randomBytes28(16).toString("base64url"), host: isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? LAN_TLS_SESSION_HOST : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "" : "", device: device ?? "", deviceNew: deviceNew === true }, MAX_SESSIONS);
     return devCookie;
   };
   const liveViews = /* @__PURE__ */ new Map();
@@ -22078,14 +22305,17 @@ data: ${json2}
   };
   const lanSignInTokens = /* @__PURE__ */ new Map();
   const mintLanSignInLink = () => {
-    const first = lanManager?.status().addresses[0];
-    if (!first) return void 0;
+    const st = lanManager?.status();
+    const first = st?.addresses[0];
+    if (!st || !first) return void 0;
+    const tls2 = !!st.tls;
     const now = clock.now().getTime();
-    for (const [k, exp] of lanSignInTokens) if (exp < now) lanSignInTokens.delete(k);
+    for (const [k, t] of lanSignInTokens) if (t.exp < now) lanSignInTokens.delete(k);
     while (lanSignInTokens.size >= MAX_PENDING_LINKS) lanSignInTokens.delete(lanSignInTokens.keys().next().value);
     const token = randomBytes28(32).toString("base64url");
-    lanSignInTokens.set(hash2(token), now + PUBLIC_SIGNIN_TTL_MS);
-    return `${first}/api/lan-signin?token=${token}`;
+    lanSignInTokens.set(hash2(token), { exp: now + PUBLIC_SIGNIN_TTL_MS, tls: tls2 });
+    const base = tls2 ? `https://${st.tls.name}:${st.port}` : first;
+    return `${base}/api/lan-signin?token=${token}`;
   };
   let linkHost = () => "127.0.0.1";
   const handle = async (req, res) => {
@@ -22121,6 +22351,7 @@ data: ${json2}
           req.resume();
           return send(res, 421, { error: "bad_host" });
         }
+        if (isLanTls(req)) res.setHeader("Strict-Transport-Security", "max-age=31536000");
         if (req.method !== "GET" && req.method !== "HEAD" && req.headers.origin === void 0) {
           req.resume();
           return send(res, 403, { error: "bad_origin" });
@@ -22182,7 +22413,7 @@ data: ${json2}
       }
       if (!path.startsWith("/api/") && path !== "/api") return serveStatic(req, res, path);
       const origin = req.headers.origin;
-      if (origin !== void 0 && origin !== (pub ? `https://${publicHost}` : ts ? `https://${tsName}` : `http://${hostHeader}`)) return send(res, 403, { error: "bad_origin" });
+      if (origin !== void 0 && origin !== (pub ? `https://${publicHost}` : ts ? `https://${tsName}` : `${isLanTls(req) ? "https" : "http"}://${hostHeader}`)) return send(res, 403, { error: "bad_origin" });
       const hit = registry.lookup(method, path);
       const session = sessionOf(req);
       if (session && isCoOwner(session.person)) auditActor.enterWith({ id: session.person.id });
@@ -22209,7 +22440,7 @@ data: ${json2}
         req.resume();
         return notFound(res);
       }
-      if (lan && hit) {
+      if (lan && !isLanTls(req) && hit) {
         const ref = lanRefusal(method, hit.policy.pattern, session?.person);
         if (ref) {
           req.resume();
@@ -22245,10 +22476,12 @@ data: ${json2}
         }
       }
       if ((pub || lan || ts) && session && session.person.id === OWNER_ID) {
+        if (twofa.enrolled() && existsSync16(twoStepSkipFile)) rmSync12(twoStepSkipFile, { force: true });
+        const cloudNoTwoStep = pub && !twofa.enrolled() && existsSync16(twoStepSkipFile);
         const pat = hit?.policy.pattern ?? "";
         const before2fa = pat === "/api/session" || pat === "/api/session/logout" || pat === "/api/auth/methods";
         const setupRoute = pat === "/api/2fa" || pat === "/api/2fa/enroll" || pat === "/api/2fa/confirm";
-        const lanLinkOnly = lan && !twofa.enrolled();
+        const lanLinkOnly = lan && !twofa.enrolled() && (!isLanTls(req) || tlsCfg?.twoStep !== "required") || cloudNoTwoStep;
         if (!twofa.enrolled() && !before2fa && !setupRoute && !lanLinkOnly) {
           req.resume();
           return send(res, 403, { error: "set up two-step sign-in first: run `orcie 2fa setup-code` on this machine", code: "2fa_setup_required" });
@@ -22375,6 +22608,7 @@ data: ${json2}
             await stopLan("orcie lan on: another port");
             try {
               await startLan(lanWant);
+              lanTlsEnsure();
             } catch (e) {
               failed["lan"] = e.message;
             }
@@ -22401,11 +22635,15 @@ data: ${json2}
             audit.record({ kind: "tailscale.signin_link", detail: "a one-time link for the Tailscale address was made" }, clock.now());
             return send(res, 200, { link: mintTsSignInLink() });
           }
+          if (url.searchParams.get("lan-tls") === "1") {
+            lanTlsEnsure();
+            return send(res, 200, { on: !!lanManager, https: !!lanManager?.status().tls, tls: lanTlsOrderer?.state() ?? { state: "none" }, ...lanManager ? { port: lanPort } : {} });
+          }
           if (url.searchParams.get("lan") === "1") {
             const link = mintLanSignInLink();
             if (!link) return send(res, 409, { error: "home network access is off", code: "lan_off" });
             audit.record({ kind: "lan.signin_link", detail: "a one-time link for the home network was made" }, clock.now());
-            return send(res, 200, { link, twofa: twofa.enrolled() });
+            return send(res, 200, { link, twofa: twofa.enrolled(), https: link.startsWith("https://") });
           }
           if (url.searchParams.get("public") === "1") {
             if (!publicHost) return send(res, 409, { error: "public mode is off", code: "public_off" });
@@ -22441,8 +22679,9 @@ data: ${json2}
           if (!lan) return notFound(res);
           const token = url.searchParams.get("token") ?? "";
           const k = hash2(token);
-          const expiry = lanSignInTokens.get(k);
-          if (token === "" || expiry === void 0 || expiry < clock.now().getTime()) return send(res, 401);
+          const minted = lanSignInTokens.get(k);
+          if (token === "" || minted === void 0 || minted.exp < clock.now().getTime()) return send(res, 401);
+          if (minted.tls !== isLanTls(req)) return send(res, 401);
           lanSignInTokens.delete(k);
           const sid = randomBytes28(32).toString("base64url");
           addSession(req, sid, randomBytes28(24).toString("base64url"));
@@ -23766,6 +24005,11 @@ data: ${json2}
             return send(res, 409, { error: "request_expired", code: "request_expired" });
           }
           flow.device.confirm = void 0;
+          const cb = await readJson(req);
+          if (cb.ok && typeof cb.value === "object" && cb.value !== null && cb.value["twoStep"] === "skip" && !twofa.enrolled()) {
+            writeFileSync12(twoStepSkipFile, "skip\n", { mode: 384 });
+            audit.record({ kind: "2fa.skipped_at_connect", detail: "owner chose cloud sign-in without two-step" }, clock.now());
+          }
           await bindConnected(flow, cf.instanceId, cf.name, cf.sub, cf.email);
           if (flow.failed) return send(res, 409, { error: flow.failed, code: flow.failed });
           return send(res, 200, { state: "done", name: cf.name });
@@ -23801,6 +24045,7 @@ data: ${json2}
           const r = twofa.confirm(code, { session: "local-enroll", client: "local" });
           if (!r.ok) return twofaRefuse(res, r.refusal);
           sessions.deleteOthers("", false);
+          rmSync12(twoStepSkipFile, { force: true });
           audit.record({ kind: "2fa.local_enrolled", detail: "orcie 2fa enroll" }, clock.now());
           return send(res, 200, { recoveryCodes: r.recoveryCodes });
         }
@@ -24967,10 +25212,10 @@ data: ${json2}
             if (a.providerId === HOST_PROVIDER) await hostSessions?.stop(a.id).catch(() => void 0);
             let archive;
             if (b["archive"] === true && a.providerId !== EXTERNAL_PROVIDER && a.providerId !== HOST_PROVIDER) {
-              const dir = opts.containers?.storageDir(a.id) ?? join45(opts.dataDir, "agents", a.id);
-              const outDir = join45(opts.dataDir, "archives");
-              mkdirSync41(outDir, { recursive: true, mode: 448 });
-              mkdirSync41(dir, { recursive: true, mode: 448 });
+              const dir = opts.containers?.storageDir(a.id) ?? join46(opts.dataDir, "agents", a.id);
+              const outDir = join46(opts.dataDir, "archives");
+              mkdirSync42(outDir, { recursive: true, mode: 448 });
+              mkdirSync42(dir, { recursive: true, mode: 448 });
               const name2 = `${a.id}-${clock.now().toISOString().replace(/[:.]/g, "-")}.tar.gz`;
               if (opts.containers && a.providerId !== EXTERNAL_PROVIDER) {
                 try {
@@ -24982,12 +25227,12 @@ data: ${json2}
               let ok2;
               try {
                 const packed = await opts.containers?.archive?.(a.id, outDir, name2) ?? false;
-                ok2 = packed ? await listsBack(join45(outDir, name2)) : await packArchive(dir, join45(outDir, name2));
+                ok2 = packed ? await listsBack(join46(outDir, name2)) : await packArchive(dir, join46(outDir, name2));
               } catch {
                 ok2 = false;
               }
               if (!ok2) {
-                rmSync11(join45(outDir, name2), { force: true });
+                rmSync12(join46(outDir, name2), { force: true });
                 if (opts.containers && a.providerId !== EXTERNAL_PROVIDER) {
                   try {
                     await opts.containers.ensure(a.id);
@@ -25315,7 +25560,7 @@ data: ${json2}
           const id3 = randomBytes28(16).toString("base64url");
           const createdAt = clock.now().toISOString();
           const view = { id: id3, state: "running", scope: "agents", agents: ids.length, createdAt, progress: { done: 0, total: 0 } };
-          const file = join45(exportsDir, `${id3}.orcie-bundle`);
+          const file = join46(exportsDir, `${id3}.orcie-bundle`);
           exportsById.set(id3, { view, file });
           const passphrase = parsed.value.passphrase;
           void exportAgents({
@@ -25384,7 +25629,8 @@ data: ${json2}
         }
         case "GET /api/lan": {
           const st = lanManager?.status();
-          return send(res, 200, st ?? { on: false, port: lanPort ?? 0, addresses: [], names: [], skipped: [], dropped: 0 });
+          const tlsState = lanTlsOrderer ? { tlsOrder: lanTlsOrderer.state() } : {};
+          return send(res, 200, { ...st ?? { on: false, port: lanPort ?? 0, addresses: [], names: [], skipped: [], dropped: 0 }, ...tlsState });
         }
         case "GET /api/exports": {
           if (!secondStepPassed(session)) return exportNeeds2fa(res);
@@ -25419,7 +25665,7 @@ data: ${json2}
           const e = exportsById.get(id2);
           if (!e) return notFound(res);
           if (e.view.state === "running") return send(res, 409, { error: "export_running" });
-          rmSync11(e.file, { force: true });
+          rmSync12(e.file, { force: true });
           exportsById.delete(id2);
           return send(res, 200, { ok: true });
         }
@@ -25489,7 +25735,7 @@ data: ${json2}
       if (pub && target2 === PEER_RELAY_PATH && peers?.relayUpgrade(req.headers.upgrade, req.headers[PEER_RELAY_AUTH_HEADER], sock, head)) return;
       const m = /^\/api\/agents\/([^/?#]+)\/browser\/live$/.exec(target2);
       if (!m || !isValidId(m[1])) return refuseUpgrade(sock, 404);
-      if (req.headers.origin !== (pub ? `https://${publicHost}` : ts ? `https://${tsName}` : `http://${hostHeader}`)) return refuseUpgrade(sock, 403);
+      if (req.headers.origin !== (pub ? `https://${publicHost}` : ts ? `https://${tsName}` : `${isLanTls(req) ? "https" : "http"}://${hostHeader}`)) return refuseUpgrade(sock, 403);
       const session = sessionOf(req);
       if (!session) return refuseUpgrade(sock, 401);
       if (session.person.role !== "owner") return refuseUpgrade(sock, 404);
@@ -25505,7 +25751,7 @@ data: ${json2}
       if (!ws) return pipe.close();
       const viewKey = `${session.key}\0${a.id}`;
       liveViews.get(viewKey)?.ws.close(BROWSER_LIVE_REPLACED);
-      const filter = new RfbClientFilter(() => !lan && browserHolder.get(a.id) === "owner");
+      const filter = new RfbClientFilter(() => (!lan || isLanTls(req)) && browserHolder.get(a.id) === "owner");
       let checking2 = false;
       const check = setInterval(() => {
         if (checking2) return;
@@ -25581,15 +25827,40 @@ data: ${json2}
     publicPortBound = ps.address().port;
   }
   let lanPort;
+  let lanTlsTimer;
+  let lanTlsWhy;
+  const lanTlsDir = tlsCfg?.dir ?? join46(opts.dataDir, "lan-tls");
+  const lanDomain = tlsCfg?.domain ?? "lan.orcie.automapal.com";
+  const lanTlsName = () => {
+    const t = tlsCfg;
+    if (!t) return void 0;
+    if (t.name) return t.name;
+    const a = cloudStore.nameState().active;
+    return a ? `${a}.${lanDomain}` : void 0;
+  };
+  const lanTlsCreds = () => {
+    const t = tlsCfg;
+    const name2 = lanTlsName();
+    if (!t || !name2) return void 0;
+    const r = loadLanTls({ keyFile: t.keyFile ?? join46(lanTlsDir, "key.pem"), certFile: t.certFile ?? join46(lanTlsDir, "chain.pem"), name: name2, now: clock.now().getTime() });
+    const why = r.ok ? void 0 : r.why;
+    if (why !== lanTlsWhy) {
+      lanTlsWhy = why;
+      if (why) audit.record({ kind: "lan.tls_refused", detail: why }, clock.now());
+    }
+    return r.ok ? r.creds : void 0;
+  };
   const startLan = async (port) => {
     const m = createLanManager({
       ifaces: opts.testLogin && opts.lan?.test ? opts.lan.test.ifaces : () => networkInterfaces(),
       ...opts.testLogin && opts.lan?.test ? { sourceCheck: opts.lan.test.sourceCheck, listenOn: opts.lan.test.listenOn } : {},
       port,
       names: opts.lan?.names,
-      tag: (req) => {
+      tag: (req, tls2) => {
         lanReqs.add(req);
+        if (tls2) lanTlsReqs.add(req);
       },
+      ...tlsCfg ? { tls: { name: lanTlsName, creds: lanTlsCreds } } : {},
       handle: (req, res) => {
         void handle(req, res);
       },
@@ -25599,6 +25870,12 @@ data: ${json2}
     await m.start();
     lanManager = m;
     lanPort = port;
+    if (tlsCfg) {
+      lanTlsTimer = setInterval(() => {
+        void m.reloadTls();
+      }, tlsCfg.reloadMs ?? 6e4);
+      lanTlsTimer.unref();
+    }
     audit.record({ kind: "lan.on", detail: `port ${port}, ${m.status().addresses.length} address(es)` }, clock.now());
   };
   const stopLan = async (why) => {
@@ -25608,6 +25885,11 @@ data: ${json2}
     lanPort = void 0;
     lanSignInTokens.clear();
     cutStreams(sessions.deleteHost(LAN_SESSION_HOST));
+    cutStreams(sessions.deleteHost(LAN_TLS_SESSION_HOST));
+    if (lanTlsTimer) {
+      clearInterval(lanTlsTimer);
+      lanTlsTimer = void 0;
+    }
     await m.stop();
     audit.record({ kind: "lan.off", detail: why }, clock.now());
   };
@@ -25691,16 +25973,29 @@ data: ${json2}
     return publicPortBound;
   };
   const c1Cert = instanceCertSource(opts.instanceTlsDir);
-  const c1Limits = new InstanceLimits({ file: join45(opts.dataDir, "unauth-budget.json") });
+  const c1Limits = new InstanceLimits({ file: join46(opts.dataDir, "unauth-budget.json") });
   const certsOn = opts.instanceCerts ?? process.env["ORCIE_INSTANCE_CERTS"] === "1";
   const certDir = opts.instanceTlsDir ?? defaultTlsDir();
   const c1Orderer = certsOn && cloud ? createCertOrderer({ dir: certDir, cloud, nameDomain, name: () => cloud?.instanceId() ? cloudStore.nameState().active : void 0 }) : void 0;
+  const lanTlsOrderer = tlsCfg && cloud ? createLanTlsOrderer({
+    dir: lanTlsDir,
+    cloud,
+    lanDomain,
+    name: () => cloud?.instanceId() ? cloudStore.nameState().active : void 0,
+    addresses: () => (lanManager?.status().addresses ?? []).map((a) => new URL(a).hostname).filter((h) => /^\d{1,3}(\.\d{1,3}){3}$/.test(h))
+  }) : void 0;
+  const lanTlsEnsure = () => {
+    if (!lanTlsOrderer || !lanManager || c1Stopped) return;
+    void lanTlsOrderer.ensure().then(() => lanManager?.reloadTls()).catch(() => void 0);
+  };
+  let lanTlsTimer2;
   let c1CertTimer;
   let c1CertServing = false;
   const c1CertEnsure = () => {
+    lanTlsEnsure();
     if (!c1Orderer || c1Stopped) return;
     try {
-      ensureInstanceTlsKey({ dataDir: opts.dataDir, ...opts.repoDir ? { repoDir: opts.repoDir } : {}, path: join45(certDir, TLS_KEY_FILE) });
+      ensureInstanceTlsKey({ dataDir: opts.dataDir, ...opts.repoDir ? { repoDir: opts.repoDir } : {}, path: join46(certDir, TLS_KEY_FILE) });
     } catch {
       return;
     }
@@ -25718,6 +26013,8 @@ data: ${json2}
   };
   const c1CertForget = () => {
     c1Orderer?.forget();
+    lanTlsOrderer?.forget();
+    void lanManager?.reloadTls();
     c1CertServing = false;
   };
   let c1Tunnel;
@@ -25749,7 +26046,7 @@ data: ${json2}
       ...relay.ca ? { ca: relay.ca } : {},
       name: name2,
       instanceId: cloud.instanceId(),
-      key: createPrivateKey5(loadPeerIdentity(opts.dataDir).keyPem),
+      key: createPrivateKey7(loadPeerIdentity(opts.dataDir).keyPem),
       target: { host: "127.0.0.1", port },
       publicHost: c1PublicHost(name2),
       passthrough: c1Cert,
@@ -25939,6 +26236,11 @@ data: ${json2}
     c1CertTimer = setInterval(c1CertEnsure, 10 * 6e4);
     c1CertTimer.unref();
   }
+  if (lanTlsOrderer) {
+    lanTlsEnsure();
+    lanTlsTimer2 = setInterval(lanTlsEnsure, tlsCfg?.orderEveryMs ?? 10 * 6e4);
+    lanTlsTimer2.unref();
+  }
   c1DeregisterLater();
   c1Stop = () => {
     c1Stopped = true;
@@ -25946,6 +26248,7 @@ data: ${json2}
     clearTimeout(c1Timer);
     clearTimeout(c1DelTimer);
     clearTimeout(c1CertTimer);
+    clearInterval(lanTlsTimer2);
     c1Reset();
   };
   peers = createPeerLink({
@@ -26193,7 +26496,7 @@ function isSafeStaticPath(path) {
 // packages/server/src/adapters/colima-vm.ts
 import { execFile as execFile5 } from "node:child_process";
 import { existsSync as existsSync17 } from "node:fs";
-import { join as join46 } from "node:path";
+import { join as join47 } from "node:path";
 var COLIMA_PROFILE2 = "orcie";
 var COLIMA_CONTEXT = `colima-${COLIMA_PROFILE2}`;
 var BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
@@ -26214,8 +26517,8 @@ function openColimaVm(o = {}) {
   const exec = o.exec ?? realExec;
   const exists = o.exists ?? existsSync17;
   const restartMs = o.restartMs ?? 10 * 6e4;
-  const colima = BIN_DIRS.map((d) => join46(d, "colima")).find((p) => exists(p));
-  const docker = BIN_DIRS.map((d) => join46(d, "docker")).find((p) => exists(p)) ?? "docker";
+  const colima = BIN_DIRS.map((d) => join47(d, "colima")).find((p) => exists(p));
+  const docker = BIN_DIRS.map((d) => join47(d, "docker")).find((p) => exists(p)) ?? "docker";
   const profile = async () => {
     if (!colima) return void 0;
     const r = await exec(colima, ["list", "--json"], 15e3);
@@ -26273,9 +26576,9 @@ function pick(k, v) {
 }
 
 // packages/server/src/adapters/data-dir-lock.ts
-import { closeSync as closeSync4, linkSync, openSync as openSync4, readFileSync as readFileSync12, rmSync as rmSync12, statSync as statSync9, writeSync as writeSync2 } from "node:fs";
+import { closeSync as closeSync4, linkSync, openSync as openSync4, readFileSync as readFileSync14, rmSync as rmSync13, statSync as statSync9, writeSync as writeSync2 } from "node:fs";
 import { uptime } from "node:os";
-import { join as join47 } from "node:path";
+import { join as join48 } from "node:path";
 var DataDirLockedError = class extends Error {
   constructor(pid, dataDir2) {
     super(`another Orcie server (pid ${pid}) is already using ${dataDir2}. Stop it first (orcie down), or point this one at its own data directory.`);
@@ -26285,7 +26588,7 @@ var DataDirLockedError = class extends Error {
   pid;
   dataDir;
 };
-var lockPath = (dataDir2) => join47(dataDir2, "server.lock");
+var lockPath = (dataDir2) => join48(dataDir2, "server.lock");
 var pidAlive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -26336,22 +26639,22 @@ function acquireDataDirLock(dataDir2, opts = {}) {
       }
       place(tmp, `${pid}
 `);
-      rmSync12(tmp, { force: true });
+      rmSync13(tmp, { force: true });
       return { release: () => {
         try {
-          if (Number(readFileSync12(path, "utf8").trim()) === pid) rmSync12(path, { force: true });
+          if (Number(readFileSync14(path, "utf8").trim()) === pid) rmSync13(path, { force: true });
         } catch {
         }
       } };
     } catch (e) {
-      rmSync12(tmp, { force: true });
+      rmSync13(tmp, { force: true });
       if (e.code !== "EEXIST") throw e;
     }
     let other = NaN;
     let mtime = 0;
     let text4 = "";
     try {
-      text4 = readFileSync12(path, "utf8").trim();
+      text4 = readFileSync14(path, "utf8").trim();
       other = Number(text4);
       mtime = statSync9(path).mtimeMs;
     } catch {
@@ -26375,18 +26678,18 @@ function acquireDataDirLock(dataDir2, opts = {}) {
     }
     let got = "";
     try {
-      got = readFileSync12(mine, "utf8").trim();
+      got = readFileSync14(mine, "utf8").trim();
     } catch {
     }
     if (got === "") {
       sleep2(100);
       try {
-        got = readFileSync12(mine, "utf8").trim();
+        got = readFileSync14(mine, "utf8").trim();
       } catch {
       }
     }
     if (got === String(other) || got === "") {
-      rmSync12(mine, { force: true });
+      rmSync13(mine, { force: true });
       continue;
     }
     try {
@@ -26394,13 +26697,13 @@ function acquireDataDirLock(dataDir2, opts = {}) {
 `);
     } catch {
     }
-    rmSync12(mine, { force: true });
+    rmSync13(mine, { force: true });
   }
   throw new Error(`could not take the lock on ${dataDir2}`);
 }
 
 // packages/server/src/adapters/cloud-profile.ts
-import { createPublicKey as createPublicKey14 } from "node:crypto";
+import { createPublicKey as createPublicKey15 } from "node:crypto";
 var HTTPS_ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
 var LOOPBACK_HTTP = /^http:\/\/(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$/;
 var DOMAIN = /^(?=.{3,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -26423,7 +26726,7 @@ function parseCloudProfile(env2) {
   if (idp !== void 0 && !IDP_PROJECT_ID.test(idp)) throw new Error("ORCIE_IDP_PROJECT is not an Identity Platform project id");
   let root;
   try {
-    root = createPublicKey14({ key: { kty: "OKP", crv: "Ed25519", x: rootX }, format: "jwk" });
+    root = createPublicKey15({ key: { kty: "OKP", crv: "Ed25519", x: rootX }, format: "jwk" });
   } catch {
     throw new Error("ORCIE_CLOUD_ROOT_PUBLIC is not an Ed25519 public key");
   }
@@ -26431,7 +26734,7 @@ function parseCloudProfile(env2) {
 }
 
 // packages/server/src/cli/update.ts
-import { basename, dirname as dirname6, join as join48 } from "node:path";
+import { basename, dirname as dirname6, join as join49 } from "node:path";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
 function newer(a, b) {
@@ -26441,20 +26744,20 @@ function newer(a, b) {
 }
 function installKind(p) {
   if (p.exists(p.serverEnv)) return "server";
-  if (!p.exists(join48(p.root, "RELEASE"))) return "clone";
+  if (!p.exists(join49(p.root, "RELEASE"))) return "clone";
   try {
-    if (JSON.parse(p.read(join48(p.root, "package.json")) ?? "").name === "orcie") return "npm";
+    if (JSON.parse(p.read(join49(p.root, "package.json")) ?? "").name === "orcie") return "npm";
   } catch {
   }
   if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
   return "release";
 }
 function currentVersion(read, root) {
-  const v = (read(join48(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
+  const v = (read(join49(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
   return validVersion(v) ? v : void 0;
 }
 var CHECK_EVERY_MS = 24 * 36e5;
-var cacheFile = (dataDir2) => join48(dataDir2, "update-check.json");
+var cacheFile = (dataDir2) => join49(dataDir2, "update-check.json");
 function parseCache(text4) {
   try {
     const j = JSON.parse(text4 ?? "");
@@ -26483,17 +26786,17 @@ function startUpdateChecks(d) {
 
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile6, spawn as spawn2 } from "node:child_process";
-import { existsSync as existsSync18, mkdirSync as mkdirSync42, readFileSync as readFileSync13, writeFileSync as writeFileSync12 } from "node:fs";
-import { dirname as dirname7, join as join49 } from "node:path";
+import { existsSync as existsSync18, mkdirSync as mkdirSync43, readFileSync as readFileSync15, writeFileSync as writeFileSync13 } from "node:fs";
+import { dirname as dirname7, join as join50 } from "node:path";
 import { fileURLToPath } from "node:url";
 function readCacheText(dataDir2) {
   try {
-    return readFileSync13(cacheFile(dataDir2), "utf8");
+    return readFileSync15(cacheFile(dataDir2), "utf8");
   } catch {
     return void 0;
   }
 }
-function refreshInBackground(dataDir2, script2 = join49(dirname7(fileURLToPath(import.meta.url)), "update-check.js")) {
+function refreshInBackground(dataDir2, script2 = join50(dirname7(fileURLToPath(import.meta.url)), "update-check.js")) {
   try {
     const p = spawn2(process.execPath, ["--no-warnings", script2, dataDir2], { detached: true, stdio: "ignore", windowsHide: true });
     p.on("error", () => {
@@ -26507,13 +26810,13 @@ function refreshInBackground(dataDir2, script2 = join49(dirname7(fileURLToPath(i
 var env = process.env;
 var releaseRoot = resolve4(dirname8(fileURLToPath2(import.meta.url)), "../../..");
 var testSwitches = Object.keys(env).filter((k) => k.startsWith("ORCIE_TEST_")).sort();
-if (testSwitches.length > 0 && existsSync19(join50(releaseRoot, "RELEASE"))) {
+if (testSwitches.length > 0 && existsSync19(join51(releaseRoot, "RELEASE"))) {
   console.error(`orcie: not starting: ${testSwitches.join(", ")} ${testSwitches.length === 1 ? "is a test-only setting" : "are test-only settings"}, and this is a release build. Unset ${testSwitches.length === 1 ? "it" : "them"} and start again.`);
   process.exit(1);
 }
 var dataDir = resolve4(env["ORCIE_DATA_DIR"] ?? ".data/local");
 var workspaceId = env["ORCIE_WORKSPACE"] ?? "default";
-mkdirSync43(dataDir, { recursive: true });
+mkdirSync44(dataDir, { recursive: true });
 var dataLock;
 try {
   dataLock = acquireDataDirLock(dataDir);
@@ -26692,14 +26995,14 @@ var hostClaude = env["ORCIE_CLAUDE_BIN"] ?? onPath("claude");
 var hostAgents = real && process.platform === "darwin" && env["ORCIE_SERVER_MODE"] !== "1" && hostTmux && hostClaude ? { tmux: hostTmux, claude: hostClaude, node: process.execPath } : void 0;
 var updateKind = installKind({ root: releaseRoot, exists: existsSync19, read: (p) => {
   try {
-    return readFileSync14(p, "utf8");
+    return readFileSync16(p, "utf8");
   } catch {
     return void 0;
   }
 }, serverEnv: env["ORCIE_SERVER_ENV_FILE"] ?? "/etc/orcie/orcie.env" });
 var updateCurrent = currentVersion((p) => {
   try {
-    return readFileSync14(p, "utf8");
+    return readFileSync16(p, "utf8");
   } catch {
     return void 0;
   }
@@ -26710,7 +27013,7 @@ var stopUpdateChecks = startUpdateChecks({
   disabled: updateOff,
   cache: () => parseCache(readCacheText(dataDir)),
   now: Date.now,
-  refresh: () => refreshInBackground(dataDir, join50(releaseRoot, "packages/server/dist/cli/update-check.js")),
+  refresh: () => refreshInBackground(dataDir, join51(releaseRoot, "packages/server/dist/cli/update-check.js")),
   every: (fn, ms) => {
     const t = setInterval(fn, ms);
     t.unref();
@@ -26756,6 +27059,8 @@ var server = await startServer({
   ...env["ORCIE_PUBLIC_PORT"] ? { publicPort: Number(env["ORCIE_PUBLIC_PORT"]) } : {},
   // D136: home-network access, only with the port `orcie lan on` saved.
   ...env["ORCIE_LAN_PORT"] && Number.isInteger(Number(env["ORCIE_LAN_PORT"])) ? { lan: { on: true, port: Number(env["ORCIE_LAN_PORT"]) } } : {},
+  // D144: TLS on the home network's port once the cloud has issued the certificate for `<cloud name>.lan.…`; the server's own key and the chain live in <data>/lan-tls.
+  lanTls: { dir: join51(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
   // D107: the Tailscale listener, only with the port and tailnet name `orcie public tailscale on` saved (the server refuses a bad name).
   ...env["ORCIE_TAILSCALE_PORT"] && Number.isInteger(Number(env["ORCIE_TAILSCALE_PORT"])) && env["ORCIE_TAILSCALE_NAME"] ? { tailscale: { on: true, port: Number(env["ORCIE_TAILSCALE_PORT"]), name: env["ORCIE_TAILSCALE_NAME"] } } : {},
   // L2.3: member posting is off unless this is 1; each person also needs the owner's can-send grant.
