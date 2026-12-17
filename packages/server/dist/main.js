@@ -5551,6 +5551,14 @@ function guestWake(text4, guests, localNames, guestOrg, from = "person") {
 }
 var clashNotice = (name2, theirOrg) => `Two agents are named ${name2}. @${name2} means yours; use @${name2}@${theirOrg} for theirs.`;
 
+// packages/server/src/domain/taint-guard.ts
+function guarded(ctx) {
+  return ctx.tainted && ctx.relaxed !== true;
+}
+function auditTaint(audit, clock, ctx, tool, why = "tainted") {
+  audit?.record({ kind: "tool.refused", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `${tool.slice(0, 40)}: ${why}` }, clock.now());
+}
+
 // packages/server/src/domain/browser-off.ts
 function createBrowserOffNotice(d) {
   const noticed = /* @__PURE__ */ new Set();
@@ -5811,9 +5819,13 @@ function roomByName(memory, ctx, raw) {
   if (hits.length > 1) throw new Error(`${hits.length} of your rooms are named "${want.slice(0, 80)}"; give its conversationId (list_rooms shows them)`);
   return hits[0].id;
 }
-function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests, vault, pair, files, stillWorking, taskTools, report) {
+function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests, vault, pair, files, stillWorking, taskTools, report, audit) {
   return (ctx) => async (name2, args, io) => {
-    if (ctx.tainted && ctx.relaxed !== true && GATED.has(name2) && !(ctx.memberDm === true && MEMBER_DM_TOOLS.has(name2))) throw new Error("not available while handling untrusted input");
+    if (guarded(ctx) && GATED.has(name2) && !(ctx.memberDm === true && MEMBER_DM_TOOLS.has(name2))) throw new Error("not available while handling untrusted input");
+    const refuseTainted = (why, message = "not available while handling untrusted input") => {
+      auditTaint(audit, clock, ctx, name2, why);
+      throw new Error(message);
+    };
     switch (name2) {
       case "request_browser_help": {
         const a = obj(args, ["reason"]);
@@ -5864,7 +5876,7 @@ ${msgs.map((m) => `#${m.seq} ${line(m)}`).join("\n")}` : "no messages";
         if (a["to"] !== void 0 && text2(a["to"], "to", 80).trim().toLowerCase() === "owner") {
           id2 = memory.dmOf(ctx.agentId, ctx.conversationId);
         } else if (a["to"] !== void 0) {
-          if (ctx.tainted) throw new Error("not available while handling untrusted input");
+          if (guarded(ctx)) refuseTainted("tainted (chat with another agent)");
           const found = pair?.(ctx.agentId, text2(a["to"], "to", 80));
           if (found === "self") throw new Error("that is you; to is another agent's name");
           if (found === void 0) throw new Error("no agent with that name");
@@ -5872,7 +5884,7 @@ ${msgs.map((m) => `#${m.seq} ${line(m)}`).join("\n")}` : "no messages";
         }
         const toOwner = a["to"] !== void 0 && text2(a["to"], "to", 80).trim().toLowerCase() === "owner";
         const known = typeof id2 === "string" && isValidId(id2) && (toOwner || memory.conversationIds(ctx.agentId, ctx.conversationId).includes(id2));
-        if (known && id2 !== ctx.conversationId && id2 !== memory.dmOf(ctx.agentId, ctx.conversationId) && (ctx.taintOrgs?.().length ?? 0) > 0) throw new Error("not available while handling untrusted input");
+        if (known && id2 !== ctx.conversationId && id2 !== memory.dmOf(ctx.agentId, ctx.conversationId) && (ctx.taintOrgs?.().length ?? 0) > 0 && ctx.relaxed !== true) refuseTainted("tainted (another Orcie's text to a third conversation)");
         const ok2 = send !== void 0 && known && send(ctx.agentId, id2, body, ctx.tainted);
         if (!ok2) throw new Error("not a conversation you are part of");
         return "sent";
@@ -5890,7 +5902,8 @@ ${msgs.map((m) => `#${m.seq} ${line(m)}`).join("\n")}` : "no messages";
         const a = obj(args, ["minutes"]);
         const m = a["minutes"];
         if (typeof m !== "number" || !Number.isInteger(m) || m < 5 || m > 120) throw new Error("minutes must be a whole number from 5 to 120");
-        if (ctx.tainted || memory.dmOf(ctx.agentId, ctx.conversationId) !== ctx.conversationId) throw new Error("only in your direct message with the owner, in a turn that has not read the web");
+        if (memory.dmOf(ctx.agentId, ctx.conversationId) !== ctx.conversationId && ctx.relaxed !== true) throw new Error("only in your direct message with the owner, in a turn that has not read the web");
+        if (guarded(ctx)) refuseTainted("tainted (idle wake)", "only in your direct message with the owner, in a turn that has not read the web");
         stillWorking(ctx.agentId, m, ctx.conversationId);
         return `ok, you will be woken in about ${m} minutes unless the owner writes first`;
       }
@@ -6124,7 +6137,7 @@ function createBrowserHelp(d) {
   const sent = /* @__PURE__ */ new Map();
   return async (ctx, reason) => {
     if (!d.hasBrowser(ctx.agentId)) throw new Error("you have no browser");
-    const tainted = ctx.tainted === true || d.agentTainted(ctx.agentId);
+    const tainted = (ctx.tainted === true || d.agentTainted(ctx.agentId)) && ctx.relaxed !== true;
     const down = () => new Error("your browser isn't answering; try again later");
     const st = browserStateOf(await d.control(ctx.agentId, { cmd: "state" }, 1e4));
     if (!st) throw down();
@@ -11007,7 +11020,7 @@ function createFileTools(d) {
     return `Saved ${f.name} (${sizeText2(bytes.length)}) to ${path}`;
   }
   async function shareFile(ctx, args, io) {
-    if (ctx.tainted && ctx.relaxed !== true) throw new Error("not available while handling untrusted input");
+    if (guarded(ctx)) throw new Error("not available while handling untrusted input");
     const path = arg(args, "path", 1e3);
     const caption = arg(args, "caption", 2e3, false);
     const now = d.clock.now();
@@ -13137,7 +13150,7 @@ function createRouter(d) {
       return false;
     }
     if (d.delivery.trailingAgentRun(dm) >= LOOP_LIMITS["owner-dm"] - 1) return false;
-    if (stats.lastAgentTainted) return false;
+    if (stats.lastAgentTainted && d.relaxed?.(dm, agentId) !== true) return false;
     if (d.delivery.unseen(agentId, dm, 1).length > 0) return false;
     d.store.append({ conversationId: dm, senderId: "wake", senderName: "System", senderRole: "system", text: trigger === "still_running" ? `Wake-up: your last reply said work was still running. Check it and tell the owner what happened, or reply NO_REPLY if there is nothing new.` : `Wake-up: you have open promises and this chat has been quiet. Work on the next one and tell the owner, or reply NO_REPLY if there is nothing to do.` });
     d.audit.record({ kind: "agent.wake", agentId, conversationId: dm, detail: trigger }, d.clock.now());
@@ -13317,7 +13330,8 @@ function createRouter(d) {
       const threadSeq = [...unseen].reverse().find((m) => m.senderRole !== "system")?.parentSeq;
       const lastPerson = [...unseen].reverse().find((m) => m.senderRole === "owner" || m.senderRole === "member");
       const language = lastPerson ? d.personLocale?.(lastPerson.senderId) : void 0;
-      const prompt = memberTurn ? buildTurnPrompt({ language, note: MEMBER_DM_NOTE, memoryBlock: block, messages: unseen, omitted: { count: omitted, conversationId } }) : rt !== void 0 ? buildTurnPrompt({ language, note: RESTRICTED_NOTE, memoryBlock: "", messages: unseen, omitted: { count: omitted, conversationId } }) : buildTurnPrompt({ language, note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked, ...threadSeq !== void 0 ? { thread: threadSeq } : {}, ...retry ? { retry: retryLine(attempt, earlier) } : {} }), memoryBlock: block, history, messages: unseen, omitted: { count: omitted, conversationId }, roster: rosterBlock(d.roster?.(conversationId) ?? []), ...tainted ? {} : { rooms: roomsBlock(roomLines(d.memory.rooms(agentId, conversationId))) } });
+      const relaxedTurn = d.relaxed?.(conversationId, agentId) === true && rt === void 0 && (RELAXED_LINKED_ORCIES || (/* @__PURE__ */ new Set([...orgs2, ...agentOrgs(agentId)])).size === 0);
+      const prompt = memberTurn ? buildTurnPrompt({ language, note: MEMBER_DM_NOTE, memoryBlock: block, messages: unseen, omitted: { count: omitted, conversationId } }) : rt !== void 0 ? buildTurnPrompt({ language, note: RESTRICTED_NOTE, memoryBlock: "", messages: unseen, omitted: { count: omitted, conversationId } }) : buildTurnPrompt({ language, note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked, ...threadSeq !== void 0 ? { thread: threadSeq } : {}, ...retry ? { retry: retryLine(attempt, earlier) } : {} }), memoryBlock: block, history, messages: unseen, omitted: { count: omitted, conversationId }, roster: rosterBlock(d.roster?.(conversationId) ?? []), ...tainted && !relaxedTurn ? {} : { rooms: roomsBlock(roomLines(d.memory.rooms(agentId, conversationId))) } });
       let usedTools = false;
       let refusedRestricted = false;
       let refusedGuestTool = false;
@@ -18059,14 +18073,14 @@ function createHiring(d) {
       if (caller?.role !== "hr") return refuse2(ctx, name2, "only the HR agent can do that");
       if (name2 === "propose_plan") {
         if (!d.plans) return refuse2(ctx, name2, "unknown tool");
-        if (ctx.conversationId !== caller.dmId) return refuse2(ctx, name2, "only in HR's direct message with the owner");
+        if (ctx.conversationId !== caller.dmId && ctx.relaxed !== true) return refuse2(ctx, name2, "only in HR's direct message with the owner");
         const p = parseHirePlan(args);
         if (!p.ok) return refuse2(ctx, name2, p.error);
         d.plans.propose({ conversationId: caller.dmId, agentId: caller.id, plan: p.plan, at: d.clock.now().toISOString(), tainted: ctx.tainted });
         d.audit.record({ kind: "hr.plan", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: Object.keys(p.plan).join(",") }, d.clock.now());
         return "the plan is shown to the owner beside this chat; they edit it and send it back to you when it's right";
       }
-      if (ctx.conversationId !== caller.dmId || ctx.ownerOnly !== true) return refuse2(ctx, name2, "only for a request in the owner's own message in HR's direct message");
+      if (ctx.relaxed !== true && (ctx.conversationId !== caller.dmId || ctx.ownerOnly !== true)) return refuse2(ctx, name2, "only for a request in the owner's own message in HR's direct message");
       if (name2 === "hire_agent") {
         if (typeof args === "object" && args !== null && "web" in args) return refuse2(ctx, name2, "only the owner can switch web access");
         if (typeof args === "object" && args !== null && "browser" in args) return refuse2(ctx, name2, "only the owner can switch the browser");
@@ -18625,7 +18639,7 @@ function createVaultTools(o) {
         }
         return fillCall(ctx, args);
       }
-      if (ctx.tainted && ctx.relaxed !== true) {
+      if (guarded(ctx)) {
         record(ctx, "tool.refused", `${name2}: tainted`);
         throw new Error(VAULT_TAINTED);
       }
@@ -18717,7 +18731,7 @@ function createCodeHost(o) {
         return void 0;
       };
       if (!o.enabled) return refuse2("vault_off");
-      if (ctx.tainted) return refuse2("tainted");
+      if (guarded(ctx)) return refuse2("tainted");
       const agent = o.agent(ctx.agentId);
       if (!agent) return refuse2("no_agent");
       const el = eligible(agent);
@@ -18967,7 +18981,10 @@ function createTaskTools(d) {
       switch (name2) {
         case "task_next": {
           KEYS(a, []);
-          if (ctx.tainted) return "no task: this turn is handling input from a member or the web; the owner's own turn can take tasks";
+          if (guarded(ctx)) {
+            d.audit.record({ kind: "task.refused", agentId: ctx.agentId, detail: "task_next: tainted" }, now);
+            return "no task: this turn is handling input from a member or the web; the owner's own turn can take tasks";
+          }
           const why = d.blocked(ctx.agentId);
           if (why) return `no task: ${why}`;
           const t = d.tasks.take(ctx.agentId, now);
@@ -18984,7 +19001,7 @@ function createTaskTools(d) {
             if (!Number.isFinite(ms)) throw new Error("dueAt must be a UTC time like 2026-12-06T09:00Z");
             due = new Date(ms);
           }
-          const held = ctx.tainted;
+          const held = guarded(ctx);
           const r = d.tasks.add({ agentId: ctx.agentId, source: "agent", title, text: text4, dueAt: due, held }, now);
           if (r === "limit") throw new Error(`you already have ${TASK_LIMITS.queuedPerAgent} open tasks`);
           d.audit.record({ kind: "task.created", agentId: ctx.agentId, detail: `${r.id} source agent${held ? " held" : ""}` }, now);
@@ -21438,7 +21455,7 @@ async function startServer(given) {
         }
         const agent = store.agent(ctx.agentId);
         if (!agent) throw new Error("unknown agent");
-        if (ctx.tainted) {
+        if (guarded(ctx)) {
           audit.record({ kind: "tool.refused", agentId: ctx.agentId, detail: "vault_request: tainted" }, now);
           throw new Error("not available while handling untrusted input");
         }
@@ -21518,7 +21535,8 @@ async function startServer(given) {
       control.setReport(ctx.agentId, { text: text4, at: now.toISOString() });
       publishAgent(ctx.agentId);
       return "saved";
-    }
+    },
+    audit
   );
   const browserStatusOf = (a) => {
     if (a.providerId === EXTERNAL_PROVIDER) return void 0;
@@ -22131,7 +22149,9 @@ async function startServer(given) {
     const md = store.memberDmOf(cid);
     if (md !== void 0) return md.personId === p.id && memberDmGranted(p, md.agentId);
     if (!people.grants(p.id).rooms.includes(cid)) return false;
-    return store.conversation(cid)?.kind === "room" && !mirrors.byConversation(cid);
+    const conv = store.conversation(cid);
+    if (conv?.archived) return false;
+    return conv?.kind === "room" && !mirrors.byConversation(cid);
   };
   const rosterOf = (cid) => [
     ...people.list().filter((p) => p.role === "owner").map((p) => ({ id: p.id, name: ownerName(p), role: "owner" })),
@@ -25348,6 +25368,7 @@ data: ${json2}
           const room = store.updateRoom(id2, parsed.value);
           if (!room) return notFound(res);
           if (room === "not-member") return send(res, 400, { error: "ownerFacing must be an agent in this room", code: "not_member" });
+          if (parsed.value.archived !== void 0) store.publishEvent({ type: "resync" });
           audit.record({ kind: "room.updated", detail: `${id2}: ${Object.keys(parsed.value).sort().join(", ")}` }, clock.now());
           if (parsed.value.ownerFacing !== void 0) audit.record({ kind: "room.owner_facing", detail: `${id2}: ${parsed.value.ownerFacing ?? "earliest agent"}` }, clock.now());
           return send(res, 200, withC4(room));
@@ -25700,7 +25721,7 @@ data: ${json2}
           if (before !== void 0 && (!Number.isSafeInteger(before) || before < 1)) return send(res, 400, { error: "bad_query" });
           const only = url.searchParams.get("conversationId") ?? void 0;
           const v = reqViewer();
-          const canSee2 = (cid) => v.role === "owner" ? !v.hides?.(cid) : v.canSeeConversation(cid);
+          const canSee2 = (cid) => v.role === "owner" ? !v.hides?.(cid) && (cid === only || !store.conversation(cid)?.archived) : v.canSeeConversation(cid);
           if (only !== void 0 && !canSee2(only)) return send(res, 200, { results: [] });
           return send(res, 200, store.search(qtext, { limit, ...before !== void 0 ? { before } : {}, ...only !== void 0 ? { conversationId: only } : {}, showTaint: v.role === "owner", canSee: canSee2 }));
         }
