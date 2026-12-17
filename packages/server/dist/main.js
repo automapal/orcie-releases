@@ -219,6 +219,8 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/2fa/local-enroll", access: "local" },
   /** D141: `orcie 2fa enroll`, second step: the code from the phone confirms it and returns the recovery codes. */
   { method: "POST", pattern: "/api/2fa/local-confirm", access: "local" },
+  /** `orcie lan on`: whether two-step is set up (read-only, service token), so the CLI can say what the home network will ask. */
+  { method: "POST", pattern: "/api/2fa/local-status", access: "local" },
   { method: "GET", pattern: "/api/events", access: "viewer" },
   { method: "GET", pattern: "/api/conversations", access: "viewer" },
   /** D125: the caller's managed agents (org-managers.ts OrgBody); any approved person, filtered: a non-manager gets an empty list. */
@@ -1870,6 +1872,7 @@ function wakeNote(input) {
 ${note}` : note;
 }
 var FILES_NOTE = "[platform note] A [file <id>: <name>, <size>] line means a file is attached to that message. Images (PNG, JPEG, GIF or WebP, up to 5 MB, at most 4 per turn) come with this turn so you can see them. To open any other file, save it into your storage with fetch_file and its id, then read it there. To send a file back, use share_file with its path.";
+var languageNote = (locale) => locale === "zh-CN" ? "[platform note] The person who wrote last uses Simplified Chinese (\u7B80\u4F53\u4E2D\u6587). Write your replies to them in Simplified Chinese; keep code, commands, file names and tool names as they are." : "";
 var TURN_IMAGES_MAX = 4;
 var TURN_IMAGE_BYTES = 5 * 1024 * 1024;
 var IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -1896,7 +1899,7 @@ function buildTurnPrompt(parts) {
   const files = parts.messages.some((m) => (m.files?.length ?? 0) > 0) ? FILES_NOTE : "";
   const o = parts.omitted, first = parts.messages[0]?.seq;
   const older = o && o.count > 0 && first !== void 0 ? `${o.count} older message${o.count === 1 ? "" : "s"} not shown; use read_room "${o.conversationId}" with before ${first} to read them.` : "";
-  return [older, parts.note, parts.roster ?? "", parts.rooms ?? "", parts.memoryBlock, parts.history ?? "", files, "New messages:", parts.messages.map(messageLine).join("\n")].filter((s) => s !== "").join("\n\n");
+  return [older, parts.note, parts.roster ?? "", parts.rooms ?? "", parts.memoryBlock, parts.history ?? "", files, languageNote(parts.language), "New messages:", parts.messages.map(messageLine).join("\n")].filter((s) => s !== "").join("\n\n");
 }
 var WAKE_MAX_MESSAGES = 30;
 var WAKE_MAX_CHARS = 12e3;
@@ -7818,11 +7821,13 @@ function doctorChecks(f) {
   const out = [];
   if (f.containers) {
     if (f.signedIn.length === 0) {
-      out.push({ id: "providers", name: "AI providers", level: "fail", detail: "none signed in, so no agent can answer", fix: "Sign in under Settings \u2192 AI providers.", action: "providers" });
+      out.push({ id: "providers", code: "providers.none_signed_in", name: "AI providers", level: "fail", detail: "none signed in, so no agent can answer", fix: "Sign in under Settings \u2192 AI providers.", action: "providers" });
     } else if (f.signedOutAgents.length > 0) {
       const providers = [...new Set(f.signedOutAgents.map((a) => a.provider))];
       out.push({
         id: "providers",
+        code: "providers.agents_signed_out",
+        params: { providers, agents: f.signedOutAgents.map((a) => a.name) },
         name: "AI providers",
         level: "fail",
         detail: `${list(providers)} ${providers.length === 1 ? "is" : "are"} not signed in, so ${list(f.signedOutAgents.map((a) => a.name))} can't answer`,
@@ -7830,17 +7835,19 @@ function doctorChecks(f) {
         action: "providers"
       });
     } else {
-      out.push({ id: "providers", name: "AI providers", level: "ok", detail: list(f.signedIn) });
+      out.push({ id: "providers", code: "providers.ok", params: { providers: f.signedIn }, name: "AI providers", level: "ok", detail: list(f.signedIn) });
     }
     out.push(f.startFailed.length > 0 ? {
       id: "agents",
+      code: "agents.start_failed",
+      params: { agents: f.startFailed.map((a) => a.name) },
       name: "Agents",
       level: "fail",
       detail: `the agent's container didn't start for ${list(f.startFailed.map((a) => a.name))}`,
       fix: "Restart the agent. If it still doesn't start, see `orcie logs`.",
       action: "restart-agents",
       agentIds: f.startFailed.map((a) => a.id)
-    } : { id: "agents", name: "Agents", level: "ok", detail: `${f.agentCount} agent${f.agentCount === 1 ? "" : "s"}, none stuck` });
+    } : { id: "agents", code: "agents.ok", params: { count: f.agentCount }, name: "Agents", level: "ok", detail: `${f.agentCount} agent${f.agentCount === 1 ? "" : "s"}, none stuck` });
     if (f.hostBlock) {
       const h = f.hostBlock;
       const parts = [
@@ -7848,8 +7855,10 @@ function doctorChecks(f) {
         ...h.failed.length ? [`the host block couldn't be set for ${list(h.failed)}, so ${h.failed.length === 1 ? "it doesn't" : "they don't"} start`] : [],
         ...h.waiting.length ? [`waiting for host block: ${list(h.waiting)}`] : []
       ];
-      out.push(parts.length === 0 ? { id: "agents-localhost", name: "Agents and localhost", level: "ok", detail: "every agent is blocked from this computer before it starts" } : {
+      out.push(parts.length === 0 ? { id: "agents-localhost", code: "agents-localhost.ok", name: "Agents and localhost", level: "ok", detail: "every agent is blocked from this computer before it starts" } : {
         id: "agents-localhost",
+        code: "agents-localhost.problem",
+        params: { reachable: h.reachable, failed: h.failed, waiting: h.waiting },
         name: "Agents and localhost",
         level: h.reachable.length || h.failed.length ? "fail" : "warn",
         detail: parts.join("; "),
@@ -7865,6 +7874,8 @@ function doctorChecks(f) {
       ];
       out.push({
         id: "browser-sandbox",
+        code: "browser-sandbox.off",
+        params: { noBrowser: profile, notStarted: failed },
         name: "Browser sandbox",
         level: "warn",
         detail: parts.join("; "),
@@ -7876,6 +7887,8 @@ function doctorChecks(f) {
     const gb = f.diskFreeBytes / GB;
     out.push({
       id: "disk",
+      code: "disk.free",
+      params: { gb: Math.round(gb * 10) / 10 },
       name: "Disk",
       level: gb < 2 ? "fail" : gb < 10 ? "warn" : "ok",
       detail: `${gb.toFixed(1)} GB free for the data folder`,
@@ -7883,7 +7896,7 @@ function doctorChecks(f) {
     });
   }
   if (f.logBytes !== void 0 && f.logBytes > 200 * MB2) {
-    out.push({ id: "server-log", name: "Server log", level: "warn", detail: `${Math.round(f.logBytes / MB2)} MB`, fix: "It is safe to empty the server log in the data folder while Orcie is stopped." });
+    out.push({ id: "server-log", code: "server-log.big", params: { mb: Math.round(f.logBytes / MB2) }, name: "Server log", level: "warn", detail: `${Math.round(f.logBytes / MB2)} MB`, fix: "It is safe to empty the server log in the data folder while Orcie is stopped." });
   }
   return out;
 }
@@ -10139,6 +10152,7 @@ var LAN_SECRET = /* @__PURE__ */ new Set([
   "POST /api/2fa/reset",
   "POST /api/2fa/setup-code",
   "POST /api/2fa/local-enroll",
+  "POST /api/2fa/local-status",
   "POST /api/2fa/local-confirm",
   "POST /api/agents/:id/browser/type",
   "POST /api/agents/:id/browser/take",
@@ -13219,7 +13233,9 @@ function createRouter(d) {
       const history = rt === void 0 && prior === void 0 && d.delivery.recentBefore ? buildHistoryBlock(d.delivery.recentBefore(conversationId, unseen[0].seq, HISTORY_MAX_MESSAGES), { agentId }) : missed && missedNew.length > 0 ? buildHistoryBlock({ messages: missedNew, older: missedNew.length < missed.messages.length ? 0 : missed.older }, { agentId }) : "";
       const earlier = retry ? d.activity?.calls(turnKey, agentId, conversationId) ?? [] : [];
       const threadSeq = [...unseen].reverse().find((m) => m.senderRole !== "system")?.parentSeq;
-      const prompt = memberTurn ? buildTurnPrompt({ note: MEMBER_DM_NOTE, memoryBlock: block, messages: unseen, omitted: { count: omitted, conversationId } }) : rt !== void 0 ? buildTurnPrompt({ note: RESTRICTED_NOTE, memoryBlock: "", messages: unseen, omitted: { count: omitted, conversationId } }) : buildTurnPrompt({ note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked, ...threadSeq !== void 0 ? { thread: threadSeq } : {}, ...retry ? { retry: retryLine(attempt, earlier) } : {} }), memoryBlock: block, history, messages: unseen, omitted: { count: omitted, conversationId }, roster: rosterBlock(d.roster?.(conversationId) ?? []), ...tainted ? {} : { rooms: roomsBlock(roomLines(d.memory.rooms(agentId, conversationId))) } });
+      const lastPerson = [...unseen].reverse().find((m) => m.senderRole === "owner" || m.senderRole === "member");
+      const language = lastPerson ? d.personLocale?.(lastPerson.senderId) : void 0;
+      const prompt = memberTurn ? buildTurnPrompt({ language, note: MEMBER_DM_NOTE, memoryBlock: block, messages: unseen, omitted: { count: omitted, conversationId } }) : rt !== void 0 ? buildTurnPrompt({ language, note: RESTRICTED_NOTE, memoryBlock: "", messages: unseen, omitted: { count: omitted, conversationId } }) : buildTurnPrompt({ language, note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked, ...threadSeq !== void 0 ? { thread: threadSeq } : {}, ...retry ? { retry: retryLine(attempt, earlier) } : {} }), memoryBlock: block, history, messages: unseen, omitted: { count: omitted, conversationId }, roster: rosterBlock(d.roster?.(conversationId) ?? []), ...tainted ? {} : { rooms: roomsBlock(roomLines(d.memory.rooms(agentId, conversationId))) } });
       let usedTools = false;
       let refusedRestricted = false;
       let refusedGuestTool = false;
@@ -19971,7 +19987,7 @@ var hostCount2 = (raw) => {
   return n;
 };
 var PUBLIC_ACCESS = /* @__PURE__ */ new Set(["health", "public", "session", "viewer", "member", "owner"]);
-var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/2fa/local-enroll", "/api/2fa/local-confirm", "/api/local/stop", "/api/owner/password/reset"];
+var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/2fa/local-enroll", "/api/2fa/local-confirm", "/api/2fa/local-status", "/api/local/stop", "/api/owner/password/reset"];
 var publicRouteAllowed = (p) => PUBLIC_ACCESS.has(p.access) && !PUBLIC_DENY.some((d) => p.pattern === d || p.pattern.startsWith(`${d}/`));
 var PASSWORD_PUBLIC_POSTS = /* @__PURE__ */ new Set(["/api/join/:token/password", "/api/auth/password", "/api/reset/:token"]);
 var FIRST_OWNER_ONLY = (_method, pattern) => pattern === "/api/auth/google/link" || pattern.startsWith("/api/auth/google/link/") || pattern === "/api/auth/google/unlink";
@@ -21276,6 +21292,7 @@ async function startServer(given) {
       const p = people.get(pid);
       return p ? memberLabel(p) : "a member";
     },
+    personLocale: (pid) => people.get(pid)?.locale,
     imageData,
     egress,
     store,
@@ -22077,7 +22094,7 @@ data: ${json2}
         const allowed2 = access === "local" ? local || !!session && session.person.role === "owner" : !!session;
         if (!allowed2) return send(res, 401);
       }
-      if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && hit.policy !== LISTENERS && hit.policy !== FLEET_RECREATE && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && (hit.policy.pattern === "/api/2fa/reset" || hit.policy.pattern === "/api/2fa/setup-code" || hit.policy.pattern === "/api/2fa/local-enroll" || hit.policy.pattern === "/api/2fa/local-confirm" || hit.policy.pattern === "/api/local/stop" || hit.policy.pattern === "/api/owner/password/reset" || PASSWORD_PUBLIC_POSTS.has(hit.policy.pattern)))) {
+      if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && hit.policy !== LISTENERS && hit.policy !== FLEET_RECREATE && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && (hit.policy.pattern === "/api/2fa/reset" || hit.policy.pattern === "/api/2fa/setup-code" || hit.policy.pattern === "/api/2fa/local-enroll" || hit.policy.pattern === "/api/2fa/local-confirm" || hit.policy.pattern === "/api/2fa/local-status" || hit.policy.pattern === "/api/local/stop" || hit.policy.pattern === "/api/owner/password/reset" || PASSWORD_PUBLIC_POSTS.has(hit.policy.pattern)))) {
         const tok = req.headers["x-csrf-token"];
         if (!session || typeof tok !== "string" || !sameToken(tok, session.csrf)) return send(res, 403, { error: "csrf" });
       }
@@ -23508,6 +23525,13 @@ data: ${json2}
           enrollingSession = void 0;
           audit.record({ kind: "2fa.setup_code_issued", detail: "" }, clock.now());
           return send(res, 200, { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt: new Date(until).toISOString() });
+        }
+        case "POST /api/2fa/local-status": {
+          req.resume();
+          const auth = req.headers.authorization ?? "";
+          const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+          if (!local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
+          return send(res, 200, { enrolled: twofa.enrolled() });
         }
         case "POST /api/2fa/local-enroll":
         case "POST /api/2fa/local-confirm": {

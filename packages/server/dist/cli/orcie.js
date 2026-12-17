@@ -4350,9 +4350,15 @@ async function lanCommand(d, args) {
       writeSettings(d, { ...s, lanPort: port });
       d.log(`Home-network access set on port ${port}.`);
       await applyListener(d, s, "lan", { port });
-      d.log("Next, `orcie lan link` for a sign-in link.");
+      let tok = "";
+      try {
+        tok = readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
+      } catch {
+      }
+      const st = tok ? await d.post(`${url(s.port)}/api/2fa/local-status`, { authorization: `Bearer ${tok}` }) : void 0;
+      const enrolled = st?.status === 200 ? st.body.enrolled : void 0;
       d.log("It is plain http: anyone on your network can read what you see and type there, so passwords, tokens and owner-power actions are refused over it. Owners only.");
-      d.log("Two-step sign-in: if it is not set up, the link alone signs you in on the home network. Run `orcie 2fa enroll` to set it up here in the terminal, and the home network will ask for the code too.");
+      d.log(enrolled === true ? "Next, `orcie lan link` for a sign-in link." : `Two-step sign-in is needed over the home network: run sudo orcie 2fa enroll first. Then \`orcie lan link\` gives you the link.`);
       return 0;
     }
     case "off": {
@@ -4399,8 +4405,11 @@ async function lanCommand(d, args) {
         d.log(r?.status === 409 ? "The running Orcie has no home-network address open: run `orcie lan on` again, and check you are on a private network." : "Could not get a link: is Orcie running? (`orcie up`)");
         return 1;
       }
-      const asked = twofa === false ? "this link alone signs you in, because two-step sign-in isn't set up; run `orcie 2fa enroll` to add a code" : "your two-step code is asked next";
-      d.log(`One-time link for the home network (10 minutes, works once; ${asked}; plain http, open it on your own device):
+      if (twofa === false) {
+        d.log(`Two-step sign-in is needed over the home network: run sudo orcie 2fa enroll first; no link until then.`);
+        return 1;
+      }
+      d.log(`One-time link for the home network (10 minutes, works once; your two-step code is asked next; plain http, open it on your own device):
 ${link}`);
       return 0;
     }
