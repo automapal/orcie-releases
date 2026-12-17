@@ -215,6 +215,10 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/local/stop", access: "local" },
   /** D85: `orcie 2fa setup-code` (service token): a single-use code, valid for 10 minutes, that first-time two-step setup on the public address needs. */
   { method: "POST", pattern: "/api/2fa/setup-code", access: "local" },
+  /** D141: `orcie 2fa enroll` at the machine (service token): starts two-step enrolment and returns the secret for the terminal. Never from a browser, never over the network. */
+  { method: "POST", pattern: "/api/2fa/local-enroll", access: "local" },
+  /** D141: `orcie 2fa enroll`, second step: the code from the phone confirms it and returns the recovery codes. */
+  { method: "POST", pattern: "/api/2fa/local-confirm", access: "local" },
   { method: "GET", pattern: "/api/events", access: "viewer" },
   { method: "GET", pattern: "/api/conversations", access: "viewer" },
   /** D125: the caller's managed agents (org-managers.ts OrgBody); any approved person, filtered: a non-manager gets an empty list. */
@@ -10134,6 +10138,8 @@ var LAN_SECRET = /* @__PURE__ */ new Set([
   "POST /api/2fa/enroll",
   "POST /api/2fa/reset",
   "POST /api/2fa/setup-code",
+  "POST /api/2fa/local-enroll",
+  "POST /api/2fa/local-confirm",
   "POST /api/agents/:id/browser/type",
   "POST /api/agents/:id/browser/take",
   "PUT /api/owner/password",
@@ -19965,7 +19971,7 @@ var hostCount2 = (raw) => {
   return n;
 };
 var PUBLIC_ACCESS = /* @__PURE__ */ new Set(["health", "public", "session", "viewer", "member", "owner"]);
-var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/local/stop", "/api/owner/password/reset"];
+var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/2fa/local-enroll", "/api/2fa/local-confirm", "/api/local/stop", "/api/owner/password/reset"];
 var publicRouteAllowed = (p) => PUBLIC_ACCESS.has(p.access) && !PUBLIC_DENY.some((d) => p.pattern === d || p.pattern.startsWith(`${d}/`));
 var PASSWORD_PUBLIC_POSTS = /* @__PURE__ */ new Set(["/api/join/:token/password", "/api/auth/password", "/api/reset/:token"]);
 var FIRST_OWNER_ONLY = (_method, pattern) => pattern === "/api/auth/google/link" || pattern.startsWith("/api/auth/google/link/") || pattern === "/api/auth/google/unlink";
@@ -22071,7 +22077,7 @@ data: ${json2}
         const allowed2 = access === "local" ? local || !!session && session.person.role === "owner" : !!session;
         if (!allowed2) return send(res, 401);
       }
-      if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && hit.policy !== LISTENERS && hit.policy !== FLEET_RECREATE && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && (hit.policy.pattern === "/api/2fa/reset" || hit.policy.pattern === "/api/2fa/setup-code" || hit.policy.pattern === "/api/local/stop" || hit.policy.pattern === "/api/owner/password/reset" || PASSWORD_PUBLIC_POSTS.has(hit.policy.pattern)))) {
+      if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && hit.policy !== LISTENERS && hit.policy !== FLEET_RECREATE && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && (hit.policy.pattern === "/api/2fa/reset" || hit.policy.pattern === "/api/2fa/setup-code" || hit.policy.pattern === "/api/2fa/local-enroll" || hit.policy.pattern === "/api/2fa/local-confirm" || hit.policy.pattern === "/api/local/stop" || hit.policy.pattern === "/api/owner/password/reset" || PASSWORD_PUBLIC_POSTS.has(hit.policy.pattern)))) {
         const tok = req.headers["x-csrf-token"];
         if (!session || typeof tok !== "string" || !sameToken(tok, session.csrf)) return send(res, 403, { error: "csrf" });
       }
@@ -22201,7 +22207,7 @@ data: ${json2}
             const link = mintLanSignInLink();
             if (!link) return send(res, 409, { error: "home network access is off", code: "lan_off" });
             audit.record({ kind: "lan.signin_link", detail: "a one-time link for the home network was made" }, clock.now());
-            return send(res, 200, { link });
+            return send(res, 200, { link, twofa: twofa.enrolled() });
           }
           if (url.searchParams.get("public") === "1") {
             if (!publicHost) return send(res, 409, { error: "public mode is off", code: "public_off" });
@@ -23502,6 +23508,33 @@ data: ${json2}
           enrollingSession = void 0;
           audit.record({ kind: "2fa.setup_code_issued", detail: "" }, clock.now());
           return send(res, 200, { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt: new Date(until).toISOString() });
+        }
+        case "POST /api/2fa/local-enroll":
+        case "POST /api/2fa/local-confirm": {
+          const auth = req.headers.authorization ?? "";
+          const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+          if (!local || !given2 || !sameToken(given2, serviceToken)) {
+            req.resume();
+            return send(res, 401);
+          }
+          if (twofa.enrolled()) {
+            req.resume();
+            return send(res, 409, { error: "already_enrolled", code: "already_enrolled" });
+          }
+          if (key2 === "POST /api/2fa/local-enroll") {
+            req.resume();
+            const r2 = twofa.enroll();
+            audit.record({ kind: "2fa.local_enroll_started", detail: "orcie 2fa enroll" }, clock.now());
+            return r2.ok ? send(res, 200, { secret: r2.secret, otpauthUri: r2.otpauthUri }) : twofaRefuse(res, r2.refusal);
+          }
+          const body = await readJson(req);
+          const b = body.ok && typeof body.value === "object" && body.value !== null && !Array.isArray(body.value) ? body.value : void 0;
+          const code = b && Object.keys(b).join() === "code" ? b["code"] : void 0;
+          const r = twofa.confirm(code, { session: "local-enroll", client: "local" });
+          if (!r.ok) return twofaRefuse(res, r.refusal);
+          sessions.deleteOthers("", false);
+          audit.record({ kind: "2fa.local_enrolled", detail: "orcie 2fa enroll" }, clock.now());
+          return send(res, 200, { recoveryCodes: r.recoveryCodes });
         }
         case "POST /api/local/stop": {
           const auth = req.headers.authorization ?? "";

@@ -3679,6 +3679,34 @@ ${link}`);
   d.log("Later: `./orcie status`, `./orcie down`, `./orcie up`, `./orcie signin`.");
   return 0;
 }
+async function awaitServer(d, ms = 6e4) {
+  const s = readSettings(d);
+  if (!s) return false;
+  for (let waited = 0; ; waited += 1e3) {
+    if ((await d.get(`${url(s.port)}/api/health`))?.status === 200) return true;
+    if (waited >= ms) return false;
+    await d.sleep(1e3);
+  }
+}
+async function waitCommand(d, args) {
+  const s = readSettings(d);
+  if (!s) {
+    d.log("Not set up yet. Run `orcie setup` first.");
+    return 1;
+  }
+  const t = args.find((a) => a.startsWith("--timeout="));
+  const secs2 = t ? Number(t.slice(10)) : 60;
+  if (!Number.isInteger(secs2) || secs2 < 1 || secs2 > 600) {
+    d.log("--timeout must be 1 to 600 seconds.");
+    return 1;
+  }
+  if (!await awaitServer(d, secs2 * 1e3)) {
+    d.log(`Orcie did not answer within ${secs2} seconds. See why with: journalctl -u orcie.service -n 50 --no-pager`);
+    return 1;
+  }
+  d.log(`Orcie is running: ${url(s.port)}`);
+  return 0;
+}
 async function signInLink(d) {
   const s = readSettings(d);
   if (!s) return void 0;
@@ -4272,12 +4300,16 @@ async function ownerPasswordCommand(d, args) {
   return 0;
 }
 async function applyListener(d, s, what, want) {
-  let token = "";
-  try {
-    token = readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
-  } catch {
-  }
-  const r = token ? await d.post(`${url(s.port)}/api/listeners`, { authorization: `Bearer ${token}` }, { json: { [what]: want } }) : void 0;
+  const readToken = () => {
+    try {
+      return readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
+    } catch {
+      return "";
+    }
+  };
+  const post = async (token) => token ? await d.post(`${url(s.port)}/api/listeners`, { authorization: `Bearer ${token}` }, { json: { [what]: want } }) : void 0;
+  let r = await post(readToken());
+  if (!r && d.serverMode === true && !existsSync7(stoppedMark(d)) && await awaitServer(d)) r = await post(readToken());
   if (!r) {
     d.log("Orcie isn't running: it applies this at the next start (`orcie up`).");
     return;
@@ -4320,6 +4352,7 @@ async function lanCommand(d, args) {
       await applyListener(d, s, "lan", { port });
       d.log("Next, `orcie lan link` for a sign-in link.");
       d.log("It is plain http: anyone on your network can read what you see and type there, so passwords, tokens and owner-power actions are refused over it. Owners only.");
+      d.log("Two-step sign-in: if it is not set up, the link alone signs you in on the home network. Run `orcie 2fa enroll` to set it up here in the terminal, and the home network will ask for the code too.");
       return 0;
     }
     case "off": {
@@ -4361,11 +4394,13 @@ async function lanCommand(d, args) {
       }
       const r = await d.post(`${url(s.port)}/api/local-signin/new?lan=1`, { authorization: `Bearer ${token}` });
       const link = r?.status === 200 ? r.body.link : void 0;
+      const twofa = r?.status === 200 ? r.body.twofa : void 0;
       if (typeof link !== "string") {
         d.log(r?.status === 409 ? "The running Orcie has no home-network address open: run `orcie lan on` again, and check you are on a private network." : "Could not get a link: is Orcie running? (`orcie up`)");
         return 1;
       }
-      d.log(`One-time link for the home network (10 minutes, works once; your two-step code is asked next; plain http, open it on your own device):
+      const asked = twofa === false ? "this link alone signs you in, because two-step sign-in isn't set up; run `orcie 2fa enroll` to add a code" : "your two-step code is asked next";
+      d.log(`One-time link for the home network (10 minutes, works once; ${asked}; plain http, open it on your own device):
 ${link}`);
       return 0;
     }
@@ -6666,6 +6701,7 @@ var deps = {
   },
   os: process.platform,
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  serverMode: process.env["ORCIE_SERVER_MODE"] === "1",
   nodeVersion: process.version,
   now: () => Date.now(),
   engineEnv: {
@@ -6873,6 +6909,8 @@ var run = async () => {
       return setup(deps, { ...flag("--fake") ? { fake: true } : flag("--docker") ? { fake: false } : {}, yes: flag("--yes"), ...portValue !== void 0 ? { port: portValue } : {} });
     case "up":
       return withNotice(up(deps));
+    case "wait":
+      return waitCommand(deps, rest);
     case "down":
       return down(deps);
     case "status":
