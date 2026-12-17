@@ -8754,12 +8754,17 @@ var FakeProvider = class {
   login = "ok";
   turns = [];
   /** Test control surface (served over HTTP only with the test flag): scripted replies and a gate for the next turn. */
+  /** Replies in order; one with `forAgent` is taken only by that agent's turn (e2e: a stray turn of another agent must not eat it). */
   scripted = [];
   gate;
   waiting;
   n = 0;
-  script(replies) {
-    this.scripted.push(...replies);
+  script(replies, forAgent) {
+    this.scripted.push(...replies.map((reply) => forAgent === void 0 ? { reply } : { reply, forAgent }));
+  }
+  takeFor(agentId) {
+    const i = this.scripted.findIndex((e) => e.forAgent === void 0 || e.forAgent === agentId);
+    return i < 0 ? void 0 : this.scripted.splice(i, 1)[0].reply;
   }
   blockNext() {
     if (this.gate) return;
@@ -8800,7 +8805,7 @@ var FakeProvider = class {
     this.gate = void 0;
     if (gate) this.waiting = gate;
     const self = this;
-    const early = gate ? void 0 : this.scripted.shift();
+    const early = gate ? void 0 : this.takeFor(input.agentId);
     const plan = (next) => {
       const fail2 = typeof next === "object" && "fail" in next ? next.fail : void 0;
       const reply = typeof next === "string" ? next : (next && "text" in next ? next.text : void 0) ?? `echo: ${lastMessageText(input.prompt)}`;
@@ -8817,7 +8822,7 @@ var FakeProvider = class {
       session: Promise.resolve(session),
       async *[Symbol.asyncIterator]() {
         if (gate) await gate.promise;
-        const { fail: fail2, calls, events } = plan(gate ? self.scripted.shift() : early);
+        const { fail: fail2, calls, events } = plan(gate ? self.takeFor(input.agentId) : early);
         if (fail2 === "model_not_found") throw new ProviderTurnError("the provider reports that this model doesn't exist", "model_not_found");
         if (fail2 === "stopped_vault") throw new ProviderTurnError("stopped: another turn signed in with a password", "stopped_vault");
         if (fail2 === "container_down") throw new ProviderTurnError("agent container is not running", "container_down");
@@ -22293,10 +22298,11 @@ data: ${json2}
             const okCall = (c) => typeof c === "object" && c !== null && !Array.isArray(c) && ["args,name", "args,hold,name"].includes(Object.keys(c).sort().join()) && (c.hold ?? true) === true && typeof c.name === "string" && /^(?:[a-z_]{1,40}|WebSearch|WebFetch|Bash|Write|Edit|Read)$/.test(c.name) && typeof c.args === "object" && c.args !== null && !Array.isArray(c.args);
             const okFail = (x) => typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).join() === "fail" && ["model_not_found", "transient", "restricted_unsupported", "container_down", "provider_limit"].includes(x.fail);
             const okReply = (x) => okText(x) || okFail(x) || typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).every((k) => k === "text" || k === "tools") && (x.text === void 0 || okText(x.text)) && Array.isArray(x.tools) && x.tools.length >= 1 && x.tools.length <= 5 && x.tools.every(okCall);
-            if (!b || Object.keys(b).join() !== "replies" || !Array.isArray(r) || r.length > 20 || !r.every(okReply)) {
+            const forAgent = b && typeof b === "object" ? b["agentId"] : void 0;
+            if (!b || !["replies", "agentId,replies"].includes(Object.keys(b).sort().join()) || forAgent !== void 0 && !(typeof forAgent === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(forAgent)) || !Array.isArray(r) || r.length > 20 || !r.every(okReply)) {
               return send(res, 400, { error: "replies must be up to 20 entries: a string, { fail: model_not_found | transient }, or { text?, tools: [{ name, args, hold? }] } with 1 to 5 calls" });
             }
-            defaultFake.script(r);
+            defaultFake.script(r, forAgent);
             return send(res, 200, { queued: r.length });
           }
           if (key2 === "POST /api/test/provider-login") {

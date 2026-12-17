@@ -1,5 +1,34 @@
 import { createRequire as __orcieCreateRequire } from "node:module"; const require = __orcieCreateRequire(import.meta.url);
 
+// packages/server/src/cli/mirrors.ts
+var NODE_IMAGE_TAG = "node:22.23.4-slim";
+var NODE_IMAGE_DIGEST = "sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d";
+var URL_OK = /^https?:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?(?:\/[A-Za-z0-9._~%+-]+)*\/?$/;
+var IMAGE_OK = new RegExp(`^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?(?:/[a-z0-9._-]+)*/${NODE_IMAGE_TAG.replace(/[.]/g, "\\.")}$`);
+function mirrorsFromEnv(env) {
+  const m = {};
+  const url3 = (key, field) => {
+    const v = env[key]?.trim();
+    if (!v) return void 0;
+    if (v.length > 300 || !URL_OK.test(v)) return `${key} must be a plain http(s) address, like https://mirror.example.org/path`;
+    m[field] = v.replace(/\/+$/, "");
+    return void 0;
+  };
+  const errs = [url3("ORCIE_NPM_REGISTRY", "npmRegistry"), url3("ORCIE_APT_MIRROR", "aptMirror"), url3("ORCIE_PROTOC_BASE", "protocBase")];
+  const img = env["ORCIE_NODE_IMAGE"]?.trim();
+  if (img) {
+    if (img.length > 300 || !IMAGE_OK.test(img)) errs.push(`ORCIE_NODE_IMAGE must be a registry path ending in /${NODE_IMAGE_TAG}, like registry.example.org/library/${NODE_IMAGE_TAG}`);
+    else m.nodeImage = img;
+  }
+  const error = errs.find((e) => e !== void 0);
+  return error ? { ok: false, error } : { ok: true, mirrors: m };
+}
+function mirrorBuildArgs(m) {
+  if (!m) return [];
+  const pairs = [["NODE_IMAGE", m.nodeImage ? `${m.nodeImage}@${NODE_IMAGE_DIGEST}` : void 0], ["NPM_REGISTRY", m.npmRegistry], ["APT_MIRROR", m.aptMirror], ["PROTOC_BASE", m.protocBase]];
+  return pairs.flatMap(([k, v]) => v ? ["--build-arg", `${k}=${v}`] : []);
+}
+
 // packages/server/src/adapters/chatgpt-login.ts
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
@@ -3148,7 +3177,11 @@ async function imageBuild(d, image) {
   return v && v !== "<no value>" ? v : void 0;
 }
 async function buildImages(d, hadCodex, hadGemini = false) {
-  const label = d.buildId ? ["--label", `${IMAGE_BUILD_LABEL}=${d.buildId}`] : [];
+  if (d.mirrors && !d.mirrors.ok) {
+    d.log(`Not building the images: ${d.mirrors.error}.`);
+    return { agent: false, codex: false, gemini: false };
+  }
+  const label = [...d.buildId ? ["--label", `${IMAGE_BUILD_LABEL}=${d.buildId}`] : [], ...mirrorBuildArgs(d.mirrors?.mirrors)];
   const img = imagesFor(d.buildId);
   const r = await d.run("docker", ["build", "-f", "packages/agent/Dockerfile", "-t", img.agent, ...label, "."], { cwd: d.root, inherit: true });
   if (r.code !== 0) {
@@ -3164,10 +3197,10 @@ async function buildImages(d, hadCodex, hadGemini = false) {
   return { agent: true, codex: c.code === 0, gemini: g.code === 0 };
 }
 async function addMissingImages(d, s0) {
-  if (s0.mode !== "docker" || !d.buildId) return { s: s0, added: [] };
+  if (s0.mode !== "docker" || !d.buildId || d.mirrors && !d.mirrors.ok) return { s: s0, added: [] };
   let s = s0;
   const img = imagesFor(d.buildId);
-  const label = ["--label", `${IMAGE_BUILD_LABEL}=${d.buildId}`];
+  const label = ["--label", `${IMAGE_BUILD_LABEL}=${d.buildId}`, ...mirrorBuildArgs(d.mirrors?.ok ? d.mirrors.mirrors : void 0)];
   const want = [
     ...!s.codexImage ? [{ key: "codex", name: "Codex (OpenAI)", file: "packages/agent/Dockerfile.codex", tag: img.codex, record: { codexImage: CODEX_IMAGE } }] : [],
     ...!s.geminiImage ? [{ key: "gemini", name: "Gemini", file: "packages/agent/Dockerfile.gemini", tag: img.gemini, record: { geminiImage: GEMINI_IMAGE } }] : []
@@ -6513,6 +6546,8 @@ function buildIdOf(dir) {
 }
 var deps = {
   buildId: buildIdOf(root),
+  // D139(c): ORCIE_NODE_IMAGE, ORCIE_NPM_REGISTRY, ORCIE_APT_MIRROR, ORCIE_PROTOC_BASE for the image builds.
+  mirrors: mirrorsFromEnv(process.env),
   root,
   prebuilt: existsSync17(join20(root, "RELEASE")),
   testBuild: existsSync17(join20(root, "TEST-BUILD")),
