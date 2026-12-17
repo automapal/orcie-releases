@@ -15338,7 +15338,7 @@ function createInviteClient(o) {
       res = await o.fetch(o.base.replace(/\/+$/, "") + path, {
         method,
         signal: (o.signal ?? (() => AbortSignal.timeout(15e3)))(),
-        headers: { ...inviteRequestHeaders(id2, parts, sig), ...body === void 0 ? {} : { "content-type": "application/json" } },
+        headers: { ...inviteRequestHeaders(id2, parts, sig), ...o.client ? { "orcie-version": o.client.version, "orcie-os": o.client.os } : {}, ...body === void 0 ? {} : { "content-type": "application/json" } },
         ...body === void 0 ? {} : { body: Buffer.from(raw) }
       });
     } catch {
@@ -20435,7 +20435,7 @@ async function startServer(given) {
     const nowS = () => Math.floor(cloudMs() / 1e3);
     const p = createPairingStore({
       record: pairingRecord,
-      client: createInviteClient({ base, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key2), nowS, nonce: () => randomBytes28(16).toString("base64url") }),
+      client: createInviteClient({ base, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key2), nowS, nonce: () => randomBytes28(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
       myName: () => cloudStore.nameState().active,
       myKey: () => peerId.publicKey,
       sign: (m) => edSign(null, m, key2),
