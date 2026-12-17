@@ -6385,11 +6385,11 @@ async function serverSetup(io, flags = {}) {
     if (pick === "1") say("Orcie answers on this machine only (127.0.0.1). Later: `sudo orcie lan on` for your home network, or `sudo orcie connect` to link your account.");
     else {
       await asUser(["wait"]);
+      const linked = (await asUser(["connect", ...flags.name !== void 0 ? [`--name=${flags.name}`] : []])).code === 0;
+      if (!linked) say("Not linked. The server keeps running and answers on this machine only (127.0.0.1); run `sudo orcie connect` when you are ready.");
       if (pick === "2") {
-        if ((await asUser(["lan", "on", "--wait"])).code !== 0) say("Home network access is not on. The server answers on this machine only (127.0.0.1); run `sudo orcie lan on` when you are ready.");
+        if ((await asUser(["lan", "on", "--wait"])).code !== 0) say("Home network access is not on. Run `sudo orcie lan on` when you are ready.");
         else await asUser(["lan", "link"]);
-      } else if ((await asUser(["connect", ...flags.name !== void 0 ? [`--name=${flags.name}`] : []])).code !== 0) {
-        say("Not linked. The server keeps running and answers on this machine only (127.0.0.1); run `sudo orcie connect` when you are ready.");
       }
     }
   }
