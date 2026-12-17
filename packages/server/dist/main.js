@@ -344,6 +344,8 @@ var M1_ROUTES = [
   { method: "GET", pattern: "/api/activity/:id/detail", access: "owner" },
   { method: "POST", pattern: "/api/files", access: "owner" },
   // D131 slice 2: export (owner only; owner access means two-step passed when enrolled).
+  { method: "GET", pattern: "/api/lan", access: "owner" },
+  { method: "GET", pattern: "/api/lan-signin", access: "public" },
   { method: "POST", pattern: "/api/exports", access: "owner" },
   { method: "GET", pattern: "/api/exports", access: "owner" },
   { method: "GET", pattern: "/api/exports/:id", access: "owner" },
@@ -6075,7 +6077,7 @@ ${note}` : "The owner handed your browser back. Carry on.";
 
 // packages/server/src/adapters/http/server.ts
 import { execFile as execFile3 } from "node:child_process";
-import { createServer as createServer3 } from "node:http";
+import { createServer as createServer4 } from "node:http";
 
 // packages/server/src/adapters/peer-relay-open.ts
 import { request as httpRequest2 } from "node:http";
@@ -9882,6 +9884,397 @@ function createFakeIdp(clock) {
   return idp;
 }
 
+// packages/server/src/domain/lan-routes.ts
+var LAN_SECRET = /* @__PURE__ */ new Set([
+  "POST /api/exports",
+  "GET /api/exports/:id/file",
+  "POST /api/imports",
+  "POST /api/imports/:id/preview",
+  "GET /api/reset/:token",
+  "PATCH /api/vault/:id",
+  "POST /api/2fa/confirm",
+  "POST /api/2fa/enroll",
+  "POST /api/2fa/reset",
+  "POST /api/2fa/setup-code",
+  "POST /api/agents/:id/browser/type",
+  "POST /api/agents/:id/browser/take",
+  "POST /api/agents/:id/token",
+  "POST /api/agents/external",
+  "POST /api/auth/password",
+  "POST /api/invite-links",
+  "POST /api/join/:token/password",
+  "POST /api/members/:id/password-reset",
+  "POST /api/peers/accept",
+  "POST /api/peers/codes",
+  "POST /api/peers/invites/:id/accept",
+  "POST /api/providers/:id/signin",
+  "POST /api/reset/:token",
+  "POST /api/vault",
+  "PUT /api/me/password",
+  "PUT /api/providers/:id",
+  "PUT /api/providers/:id/signin",
+  "PUT /api/settings/google"
+]);
+var LAN_POWER = /* @__PURE__ */ new Set([
+  "POST /api/imports/:id/apply",
+  "DELETE /api/agents/:id/report",
+  "DELETE /api/agents/:id/token",
+  "DELETE /api/cloud",
+  "DELETE /api/conversations/:id/messages/:seq",
+  "DELETE /api/conversations/:id/mirror/agents/:agentId",
+  "DELETE /api/conversations/:id/peers/:peerId",
+  "DELETE /api/conversations/:id/remote-members/:peerId/:agentId",
+  "DELETE /api/invite-links/:id",
+  "DELETE /api/invites/:id",
+  "DELETE /api/peers/:id",
+  "DELETE /api/peers/codes/:id",
+  "DELETE /api/peers/invites/:id",
+  "DELETE /api/providers/:id",
+  "DELETE /api/providers/:id/signin",
+  "DELETE /api/rooms/:id/members/:agentId",
+  "DELETE /api/rooms/:id/trust",
+  "DELETE /api/vault/:id",
+  "GET /api/auth/google/link",
+  "PATCH /api/people/:id",
+  "PATCH /api/rooms/:id",
+  "POST /api/agents",
+  "POST /api/agents/:id/layoff",
+  "POST /api/auth/google/link/complete",
+  "POST /api/auth/google/unlink",
+  "POST /api/cloud/name",
+  "POST /api/cloud/register",
+  "POST /api/conversations/:id/mirror/agents",
+  "POST /api/conversations/:id/mirror/leave",
+  "POST /api/conversations/:id/peers",
+  "POST /api/invites",
+  "POST /api/local/stop",
+  "POST /api/members/:id/two-factor-reset",
+  "POST /api/org/agents",
+  "POST /api/peers/:id/confirm",
+  "POST /api/peers/:id/reject",
+  "POST /api/peers/invites",
+  "POST /api/peers/invites/:id/decline",
+  "POST /api/people/:id/approve",
+  "POST /api/people/:id/deny",
+  "POST /api/requests/:id/answer",
+  "POST /api/rooms",
+  "POST /api/rooms/:id/agents",
+  "POST /api/rooms/:id/members",
+  "POST /api/sessions/:id/revoke",
+  "POST /api/tasks/:id/approve",
+  "POST /api/tasks/:id/retry",
+  "PUT /api/agents/:id/autonomy",
+  "PUT /api/agents/:id/deny",
+  "PUT /api/agents/:id/limits",
+  "PUT /api/agents/:id/resources",
+  "PUT /api/agents/:id/sudo",
+  "PUT /api/conversations/:id/relaxed",
+  "PUT /api/invites/:id",
+  "PUT /api/people/:id/access",
+  "PUT /api/people/:id/dm-cap",
+  "PUT /api/rooms/:id/trust",
+  "PUT /api/safety/host-agents",
+  "PUT /api/safety/relaxed",
+  "PUT /api/settings/room-name",
+  "PUT /api/system/vm",
+  "PUT /api/vault/:id/grants"
+]);
+var LAN_OK = /* @__PURE__ */ new Set([
+  "GET /api/lan",
+  "GET /api/lan-signin",
+  "GET /api/exports",
+  "GET /api/exports/:id",
+  "DELETE /api/exports/:id",
+  "DELETE /api/imports/:id",
+  "GET /api/health",
+  "GET /api/status",
+  "GET /api/version",
+  "GET /api/session",
+  "POST /api/session/logout",
+  "GET /api/2fa",
+  "POST /api/2fa/verify",
+  "GET /api/auth/methods",
+  "GET /api/auth/google/start",
+  "GET /api/auth/google/callback",
+  "GET /api/auth/cloud/callback",
+  "GET /api/invite-links",
+  "GET /api/join/:token",
+  "GET /api/system/vm",
+  "GET /api/cloud",
+  "GET /api/connect/name",
+  "GET /api/update",
+  "GET /api/notices",
+  "POST /api/notices/:id/dismiss",
+  "GET /api/settings/google",
+  "GET /api/vault",
+  "GET /api/people",
+  "GET /api/people/requests",
+  "GET /api/invites",
+  "GET /api/sessions",
+  "GET /api/events",
+  "GET /api/conversations",
+  "GET /api/org",
+  "PATCH /api/org/agents/:id",
+  "GET /api/conversations/:id",
+  "GET /api/conversations/:id/messages",
+  "POST /api/conversations/:id/messages",
+  "GET /api/conversations/:id/threads/:seq",
+  "GET /api/conversations/:id/hire-plan",
+  "GET /api/search",
+  "GET /api/providers",
+  "GET /api/providers/:id/signin/:flow",
+  "DELETE /api/providers/:id/signin/:flow",
+  "GET /api/agents",
+  "POST /api/agents/:id/stop",
+  "PATCH /api/agents/:id",
+  "POST /api/agents/:id/restart",
+  "GET /api/reminders",
+  "DELETE /api/reminders/:id",
+  "GET /api/promises",
+  "GET /api/tasks",
+  "POST /api/tasks",
+  "POST /api/tasks/:id/cancel",
+  "GET /api/resources",
+  "GET /api/doctor",
+  "GET /api/models",
+  "GET /api/peers/codes/:id",
+  "GET /api/peers/invites",
+  "GET /api/peers",
+  "GET /api/peers/listener",
+  "GET /api/agents/:id/browser",
+  "POST /api/agents/:id/browser/release",
+  "POST /api/agents/:id/browser/restart",
+  "GET /api/agents/:id/browser/screenshot",
+  "GET /api/agents/:id/browser/live",
+  "GET /api/agents/:id/deny",
+  "GET /api/external",
+  "GET /api/agents/:id/limits",
+  "GET /api/usage",
+  "POST /api/agents/:id/pause",
+  "POST /api/agents/:id/resume",
+  "GET /api/pause",
+  "GET /api/safety/relaxed",
+  "GET /api/safety/host-agents",
+  "GET /api/settings/room-name",
+  "POST /api/pause",
+  "POST /api/resume",
+  "GET /api/audit",
+  "GET /api/requests",
+  "POST /api/requests/:id/snooze",
+  "POST /api/requests/:id/dismiss",
+  "GET /api/activity",
+  "GET /api/activity/:id/detail",
+  "POST /api/files",
+  "GET /api/files/:id"
+]);
+var lanClassOf = (method, pattern) => {
+  const k = `${method} ${pattern}`;
+  return LAN_SECRET.has(k) ? "secret" : LAN_POWER.has(k) ? "power" : LAN_OK.has(k) ? "ok" : "unclassified";
+};
+function lanRefusal(method, pattern, person) {
+  const c = lanClassOf(method, pattern);
+  if (c === "secret" || c === "unclassified") return { status: 403, code: "needs_encrypted_connection" };
+  if (c === "power") return { status: 403, code: "lan_owner_power" };
+  if (person && person.role !== "owner") return { status: 403, code: "lan_owner_only" };
+  return void 0;
+}
+
+// packages/server/src/adapters/http/lan-manager.ts
+import { createServer as createServer2 } from "node:http";
+
+// packages/server/src/domain/lan-net.ts
+import { BlockList, isIPv4, isIPv6 } from "node:net";
+var PRIVATE = (() => {
+  const b = new BlockList();
+  for (const [n, p] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16]]) b.addSubnet(n, p, "ipv4");
+  b.addSubnet("fc00::", 7, "ipv6");
+  return b;
+})();
+var LOOPBACK2 = (() => {
+  const b = new BlockList();
+  b.addSubnet("127.0.0.0", 8, "ipv4");
+  b.addAddress("::1", "ipv6");
+  b.addSubnet("0.0.0.0", 8, "ipv4");
+  b.addAddress("::", "ipv6");
+  return b;
+})();
+var AGENT_NETWORKS = ["172.17.0.0/16", "192.168.5.0/24", "192.168.106.0/24"];
+var VIRTUAL = /^(lo\d*|docker\d*|br-.*|bridge\d*|veth.*|utun\d*|tun\d*|tap\d*|tailscale\d*|vmnet\d*|vboxnet\d*|virbr\d*|lima.*|col.*|wsl.*|vEthernet.*|zt.*|wg\d*|ppp\d*|awdl\d*|llw\d*|anpi\d*|ap\d*|gif\d*|stf\d*)$/i;
+function unwrap(addr) {
+  const a = addr.replace(/%.*$/, "");
+  const m = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(a);
+  return m ? m[1] : a;
+}
+var familyOf = (a) => isIPv4(a) ? 4 : isIPv6(a) ? 6 : void 0;
+var listOf = (nets) => {
+  const b = new BlockList();
+  for (const n of nets) {
+    const [ip, p] = n.split("/");
+    const f = familyOf(ip ?? "");
+    if (f && p !== void 0 && /^\d{1,3}$/.test(p)) b.addSubnet(ip, Number(p), f === 4 ? "ipv4" : "ipv6");
+  }
+  return b;
+};
+var maskPrefix = (netmask) => {
+  if (isIPv4(netmask)) return netmask.split(".").reduce((n, o) => n + (Number(o) >>> 0).toString(2).replace(/0/g, "").length, 0);
+  return netmask.split(":").reduce((n, g) => n + (parseInt(g || "0", 16) >>> 0).toString(2).replace(/0/g, "").length, 0);
+};
+var inNet = (addr, ip, prefix) => {
+  const f = familyOf(ip);
+  const b = new BlockList();
+  b.addSubnet(ip, prefix, f === 4 ? "ipv4" : "ipv6");
+  return familyOf(addr) === f && b.check(addr, f === 4 ? "ipv4" : "ipv6");
+};
+var checkIn = (b, a) => {
+  const f = familyOf(a);
+  return f !== void 0 && b.check(a, f === 4 ? "ipv4" : "ipv6");
+};
+function selectBinds(ifaces, extraDeny = []) {
+  const deny = listOf([...AGENT_NETWORKS, ...extraDeny]);
+  const binds = [], skipped = [];
+  for (const [name2, list2] of Object.entries(ifaces)) for (const x of list2 ?? []) {
+    const skip = (why) => skipped.push({ iface: name2, address: x.address, why });
+    const addr = unwrap(x.address), f = familyOf(addr);
+    if (!f) {
+      skip("bad_address");
+      continue;
+    }
+    if (x.internal || checkIn(LOOPBACK2, addr)) {
+      skip("internal");
+      continue;
+    }
+    if (VIRTUAL.test(name2)) {
+      skip("virtual_interface");
+      continue;
+    }
+    if (f === 6 && /^fe[89ab]/i.test(addr)) {
+      skip("link_local_v6");
+      continue;
+    }
+    if (!checkIn(PRIVATE, addr)) {
+      skip("not_private");
+      continue;
+    }
+    if (checkIn(deny, addr)) {
+      skip("agent_network");
+      continue;
+    }
+    binds.push({ address: addr, family: f, iface: name2, prefix: maskPrefix(x.netmask) });
+  }
+  return { binds, skipped };
+}
+function sourceAllowed(remote, bind, own, extraDeny = []) {
+  const a = unwrap(remote ?? ""), f = familyOf(a);
+  if (!f) return { ok: false, why: "bad_address" };
+  if (checkIn(LOOPBACK2, a)) return { ok: false, why: "loopback" };
+  if (own.has(a)) return { ok: false, why: "own_address" };
+  if (!checkIn(PRIVATE, a)) return { ok: false, why: "not_private" };
+  if (checkIn(listOf([...AGENT_NETWORKS, ...extraDeny]), a)) return { ok: false, why: "agent_network" };
+  if (f !== bind.family || !inNet(a, bind.address, bind.prefix)) return { ok: false, why: "not_on_link" };
+  return { ok: true };
+}
+function ownAddresses(ifaces) {
+  const s = /* @__PURE__ */ new Set();
+  for (const list2 of Object.values(ifaces)) for (const x of list2 ?? []) s.add(unwrap(x.address));
+  return s;
+}
+function hostAllowed(host, binds, port, names = []) {
+  if (typeof host !== "string") return false;
+  const m = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]{1,253})(?::(\d{1,5}))?$/.exec(host);
+  if (!m) return false;
+  if (Number(m[2] ?? 80) !== port) return false;
+  const h = m[1].replace(/^\[|\]$/g, "").toLowerCase();
+  if (binds.some((b) => b.address.toLowerCase() === h)) return true;
+  return names.some((n) => n.toLowerCase() === h);
+}
+function diffBinds(prev, next) {
+  const key2 = (b) => `${b.address}/${b.prefix}`;
+  const p = new Set(prev.map(key2)), n = new Set(next.map(key2));
+  return { add: next.filter((b) => !p.has(key2(b))), remove: prev.filter((b) => !n.has(key2(b))) };
+}
+
+// packages/server/src/adapters/http/lan-manager.ts
+function createLanManager(o) {
+  const reqBind = /* @__PURE__ */ new WeakMap();
+  const servers = /* @__PURE__ */ new Map();
+  let skipped = [];
+  let dropped2 = 0;
+  let on = false;
+  let timer;
+  const key2 = (b) => `${b.address}/${b.prefix}`;
+  const binds = () => [...servers.values()].map((s) => s.bind);
+  const own = () => ownAddresses(o.ifaces());
+  const open2 = (bind) => new Promise((ok2) => {
+    const server2 = createServer2((req, res) => {
+      reqBind.set(req, bind);
+      o.tag(req);
+      o.handle(req, res);
+    });
+    server2.on("upgrade", (req, sock, head) => {
+      reqBind.set(req, bind);
+      o.tag(req);
+      o.upgrade(req, sock, head);
+    });
+    server2.on("connection", (sock) => {
+      const r = (o.sourceCheck ?? sourceAllowed)(sock.remoteAddress, bind, own());
+      if (!r.ok) {
+        dropped2++;
+        sock.destroy();
+      }
+    });
+    o.keepAlive?.(server2);
+    server2.once("error", () => {
+      skipped.push({ iface: bind.iface, address: bind.address, why: "bad_address" });
+      ok2();
+    });
+    server2.listen(o.port, o.listenOn ? o.listenOn(bind) : bind.address, () => {
+      servers.set(key2(bind), { bind, server: server2 });
+      ok2();
+    });
+  });
+  const close = async (k) => {
+    const s = servers.get(k);
+    if (!s) return;
+    servers.delete(k);
+    s.server.closeAllConnections();
+    await new Promise((ok2) => s.server.close(() => ok2()));
+  };
+  const refresh = async () => {
+    if (!on) return;
+    const sel = selectBinds(o.ifaces());
+    skipped = sel.skipped;
+    const d = diffBinds(binds(), sel.binds);
+    for (const b of d.remove) await close(key2(b));
+    for (const b of d.add) await open2(b);
+  };
+  return {
+    async start() {
+      on = true;
+      await refresh();
+      timer = setInterval(() => {
+        void refresh();
+      }, o.refreshMs ?? 3e4);
+      timer.unref();
+    },
+    async stop() {
+      on = false;
+      if (timer) clearInterval(timer);
+      for (const k of [...servers.keys()]) await close(k);
+    },
+    status: () => ({ on, port: o.port, addresses: binds().map((b) => `http://${b.family === 6 ? `[${b.address}]` : b.address}:${o.port}`), names: o.names ?? [], skipped: skipped.map((s) => ({ iface: s.iface, why: s.why })), dropped: dropped2 }),
+    // The address the connection arrived at decides: a Host for another bound address is a different (rebinding) name.
+    hostOk(req) {
+      const mine = reqBind.get(req);
+      const hosts = req.rawHeaders.filter((v, i) => i % 2 === 0 && v.toLowerCase() === "host").length;
+      return !!mine && hosts === 1 && hostAllowed(req.headers.host, [mine], o.port, o.names ?? []);
+    },
+    refresh
+  };
+}
+
+// packages/server/src/adapters/http/server.ts
+import { networkInterfaces } from "node:os";
+
 // packages/server/src/adapters/http/cookies.ts
 var sessionCookieName = (publicMode) => publicMode ? "__Host-sid" : "sid";
 var preSigninCookieName = (publicMode) => publicMode ? "__Host-orcie_pre" : "orcie_pre";
@@ -12051,7 +12444,7 @@ import { constants as cryptoConstants } from "node:crypto";
 import tls from "node:tls";
 
 // packages/server/src/adapters/http/external-api.ts
-import { createServer as createServer2 } from "node:http";
+import { createServer as createServer3 } from "node:http";
 import { isIP as isIP2 } from "node:net";
 
 // packages/server/src/domain/scrub-tokens.ts
@@ -13459,7 +13852,7 @@ async function startExternalApi(d) {
     }
     return out(404, { error: "not found", code: "not_found" });
   }
-  const server2 = createServer2((req, res) => {
+  const server2 = createServer3((req, res) => {
     handle(req, res).catch((e) => {
       console.error("external listener error:", e instanceof Error ? e.message : "unknown error");
       try {
@@ -16500,7 +16893,7 @@ function openGoogleKeys(o = {}) {
 
 // packages/server/src/adapters/local-cloud.ts
 import { createPublicKey as createPublicKey11 } from "node:crypto";
-var LOOPBACK2 = /^https?:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})(\/[A-Za-z0-9/_.-]*)?$/;
+var LOOPBACK3 = /^https?:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})(\/[A-Za-z0-9/_.-]*)?$/;
 function parseLocalCloud(raw, testLogin) {
   if (raw === void 0) return void 0;
   if (!testLogin) throw new Error("ORCIE_TEST_LOCAL_CLOUD is a test-only setting and needs ORCIE_TEST_LOGIN=1");
@@ -16512,7 +16905,7 @@ function parseLocalCloud(raw, testLogin) {
   }
   const url = (k, path) => {
     const u = v?.[k];
-    const m = typeof u === "string" ? LOOPBACK2.exec(u) : null;
+    const m = typeof u === "string" ? LOOPBACK3.exec(u) : null;
     if (!m || Number(m[1]) > 65535 || !path && m[2] && m[2] !== "/") throw new Error(`ORCIE_TEST_LOCAL_CLOUD.${k} must be http://127.0.0.1:<port>${path ? "/<path>" : ""}`);
     return path ? u : u.replace(/\/$/, "");
   };
@@ -19270,6 +19663,10 @@ var NAME_TEXT = {
 var BROWSER_HELD = { error: "the browser isn't available in this version yet", code: "browser_unavailable" };
 var DOCTOR_CACHE_MS = 1e4;
 var LOOPBACK_BIND = /* @__PURE__ */ new Set(["127.0.0.1", "::1", "localhost"]);
+var LAN_COOKIE = "orcie_lan_sid";
+var LAN_SESSION_HOST = "lan";
+var LAN_SESSION_MAX_MS = 2 * 36e5;
+var LAN_SESSION_IDLE_MS = 20 * 6e4;
 var LOCAL_HOSTNAMES = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
 var LOCAL_PORT_ONLY = "this is the local port, for 127.0.0.1 and localhost only; point the tunnel at ORCIE_PUBLIC_PORT instead";
 var CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
@@ -19422,11 +19819,15 @@ async function startServer(given) {
   const clock = opts.clock ?? (opts.testLogin ? { now: () => new Date(Date.now() + clockOffsetMs) } : { now: () => /* @__PURE__ */ new Date() });
   const publicReqs = /* @__PURE__ */ new WeakSet();
   const isPub = (req) => publicReqs.has(req);
+  const lanReqs = /* @__PURE__ */ new WeakSet();
+  const isLan = (req) => lanReqs.has(req);
+  const viaOf = (req) => isLan(req) ? "lan" : isPub(req) ? "public" : "local";
   const sessionIdleMs = opts.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
   const sessionMaxMs = opts.sessionMaxMs ?? DEFAULT_SESSION_MAX_MS;
   const localCookieAttrs = sessionCookieAttrs({ publicMode: false, maxAgeSec: Math.floor(sessionMaxMs / 1e3) });
   const publicCookieAttrs = sessionCookieAttrs({ publicMode: true, maxAgeSec: Math.floor(sessionMaxMs / 1e3) });
-  const cookieAttrsOf = (req) => isPub(req) ? publicCookieAttrs : localCookieAttrs;
+  const lanCookieAttrs = `Path=/; HttpOnly; SameSite=Strict; Max-Age=${LAN_SESSION_MAX_MS / 1e3}`;
+  const cookieAttrsOf = (req) => isLan(req) ? lanCookieAttrs : isPub(req) ? publicCookieAttrs : localCookieAttrs;
   const workspaceId2 = opts.workspaceId ?? "default";
   const exportsDir = join44(opts.dataDir, "exports");
   rmSync11(exportsDir, { recursive: true, force: true });
@@ -20819,7 +21220,7 @@ async function startServer(given) {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(data) });
     res.end(data);
   };
-  const sidOf = (req) => sessionCookieName(isPub(req));
+  const sidOf = (req) => isLan(req) ? LAN_COOKIE : sessionCookieName(isPub(req));
   const cookieToken = (req) => readCookie(req.headers.cookie, sidOf(req));
   const sessionOf = (req) => {
     const t = cookieToken(req);
@@ -20827,9 +21228,10 @@ async function startServer(given) {
     const key2 = hash2(t);
     const s = sessions.get(key2);
     if (!s) return void 0;
-    if ((s.host ?? "") !== (isPub(req) ? publicHost ?? "\0" : "")) return void 0;
+    if ((s.host ?? "") !== (isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "\0" : "")) return void 0;
     const now = clock.now().getTime();
-    if (now - s.last > sessionIdleMs || now - s.created > sessionMaxMs) {
+    const lan = isLan(req);
+    if (now - s.last > (lan ? Math.min(sessionIdleMs, LAN_SESSION_IDLE_MS) : sessionIdleMs) || now - s.created > (lan ? Math.min(sessionMaxMs, LAN_SESSION_MAX_MS) : sessionMaxMs)) {
       sessions.delete(key2);
       return void 0;
     }
@@ -21172,7 +21574,7 @@ data: ${json2}
       deviceNew = !sessions.knownDevice(personId, hash2(dev), now, !isPub(req));
       device = deviceLabel(req.headers["user-agent"]);
     }
-    sessions.add(hash2(sid), { csrf, created: carry?.created ?? now, last: now, passed, personId, publicId: randomBytes28(16).toString("base64url"), host: isPub(req) ? publicHost ?? "" : "", device: device ?? "", deviceNew: deviceNew === true }, MAX_SESSIONS);
+    sessions.add(hash2(sid), { csrf, created: carry?.created ?? now, last: now, passed, personId, publicId: randomBytes28(16).toString("base64url"), host: isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "" : "", device: device ?? "", deviceNew: deviceNew === true }, MAX_SESSIONS);
     return devCookie;
   };
   const liveViews = /* @__PURE__ */ new Map();
@@ -21200,6 +21602,17 @@ data: ${json2}
     publicSignInTokens.set(hash2(token), now + PUBLIC_SIGNIN_TTL_MS);
     return `https://${publicHost}/api/public-signin?token=${token}`;
   };
+  const lanSignInTokens = /* @__PURE__ */ new Map();
+  const mintLanSignInLink = () => {
+    const first = lanManager?.status().addresses[0];
+    if (!first) return void 0;
+    const now = clock.now().getTime();
+    for (const [k, exp] of lanSignInTokens) if (exp < now) lanSignInTokens.delete(k);
+    while (lanSignInTokens.size >= MAX_PENDING_LINKS) lanSignInTokens.delete(lanSignInTokens.keys().next().value);
+    const token = randomBytes28(32).toString("base64url");
+    lanSignInTokens.set(hash2(token), now + PUBLIC_SIGNIN_TTL_MS);
+    return `${first}/api/lan-signin?token=${token}`;
+  };
   let linkHost = () => "127.0.0.1";
   const handle = async (req, res) => {
     baseHeaders(res);
@@ -21207,7 +21620,17 @@ data: ${json2}
       const target2 = req.url ?? "";
       const hostHeader = req.headers.host ?? "";
       const pub = isPub(req);
-      if (pub) {
+      const lan = isLan(req);
+      if (lan) {
+        if (!target2.startsWith("/") || target2.startsWith("//") || !lanManager?.hostOk(req)) {
+          req.resume();
+          return send(res, 421, { error: "bad_host" });
+        }
+        if (req.method !== "GET" && req.method !== "HEAD" && req.headers.origin === void 0) {
+          req.resume();
+          return send(res, 403, { error: "bad_origin" });
+        }
+      } else if (pub) {
         if (!target2.startsWith("/") || target2.startsWith("//") || hostCount2(req.rawHeaders) !== 1 || hostHeader.toLowerCase() !== publicHost) return send(res, 421, { error: "bad_host" });
         res.setHeader("Strict-Transport-Security", "max-age=31536000");
         if (!relayClient(req)) {
@@ -21287,9 +21710,17 @@ data: ${json2}
           }
         });
       }
-      if (pub && hit && !publicRouteAllowed(hit.policy)) {
+      if ((pub || lan) && hit && !publicRouteAllowed(hit.policy)) {
         req.resume();
         return notFound(res);
+      }
+      if (lan && hit) {
+        const ref = lanRefusal(method, hit.policy.pattern, session?.person);
+        if (ref) {
+          req.resume();
+          audit.record({ kind: "lan.refused", detail: `${method} ${hit.policy.pattern}: ${ref.code}` }, clock.now());
+          return send(res, ref.status, { error: ref.code, code: ref.code });
+        }
       }
       const reqViewer = () => viewerFor(session?.person);
       if (session && !session.passed && session.person.id !== OWNER_ID && (session.person.role === "owner" || pub && opts.passwordSecondFactor === true && passwords.has(session.person.id)) && !(hit && (hit.policy.pattern === "/api/session" || hit.policy.pattern === "/api/session/logout" || hit.policy.pattern.startsWith("/api/2fa") || hit.policy.access === "public"))) {
@@ -21318,7 +21749,7 @@ data: ${json2}
           }
         }
       }
-      if (pub && session && session.person.id === OWNER_ID) {
+      if ((pub || lan) && session && session.person.id === OWNER_ID) {
         const pat = hit?.policy.pattern ?? "";
         const before2fa = pat === "/api/session" || pat === "/api/session/logout" || pat === "/api/auth/methods";
         const setupRoute = pat === "/api/2fa" || pat === "/api/2fa/enroll" || pat === "/api/2fa/confirm";
@@ -21336,7 +21767,7 @@ data: ${json2}
         return send(res, 403, { error: "2fa_required" });
       }
       if (!hit) return session ? notFound(res) : send(res, 401);
-      const local = !pub && isLocalRequest({
+      const local = !pub && !lan && isLocalRequest({
         remoteAddress: req.socket.remoteAddress,
         host: hostHeader,
         headers: req.headers,
@@ -21432,12 +21863,31 @@ data: ${json2}
           const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
           if (!local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
           req.resume();
+          if (url.searchParams.get("lan") === "1") {
+            const link = mintLanSignInLink();
+            if (!link) return send(res, 409, { error: "home network access is off", code: "lan_off" });
+            audit.record({ kind: "lan.signin_link", detail: "a one-time link for the home network was made" }, clock.now());
+            return send(res, 200, { link });
+          }
           if (url.searchParams.get("public") === "1") {
             if (!publicHost) return send(res, 409, { error: "public mode is off", code: "public_off" });
             audit.record({ kind: "signin.public_link", detail: "a one-time link for the public address was made" }, clock.now());
             return send(res, 200, { link: mintPublicSignInLink() });
           }
           return send(res, 200, { link: mintSignInLink() });
+        }
+        case "GET /api/lan-signin": {
+          if (!lan) return notFound(res);
+          const token = url.searchParams.get("token") ?? "";
+          const k = hash2(token);
+          const expiry = lanSignInTokens.get(k);
+          if (token === "" || expiry === void 0 || expiry < clock.now().getTime()) return send(res, 401);
+          lanSignInTokens.delete(k);
+          const sid = randomBytes28(32).toString("base64url");
+          addSession(req, sid, randomBytes28(24).toString("base64url"));
+          audit.record({ kind: "lan.signin", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
+          res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`], "Content-Length": 0 });
+          return res.end();
         }
         case "GET /api/public-signin": {
           if (!pub) return notFound(res);
@@ -22559,10 +23009,11 @@ data: ${json2}
             ...!isOwner && status === "approved" ? { canSend: me.role === "member" && me.canSend } : {},
             ...deniedUntil ? { retryAfter: Math.max(1, Math.ceil((deniedUntil - clock.now().getTime()) / 1e3)) } : {},
             // Route groups served here. The page calls one only when its flag is on (no 501s at start-up).
-            features: { requests: true, files: true, browser: browserAvailable && !!opts.containers, vault: VAULT_ENABLED, vm: isOwner && await vmRuntime() === "colima", invites: isOwner && !!pairingStore, exports: isOwner },
+            features: { requests: true, files: true, browser: browserAvailable && !!opts.containers, vault: VAULT_ENABLED, vm: isOwner && await vmRuntime() === "colima", invites: isOwner && !!pairingStore, exports: isOwner, ...isOwner && lanManager ? { lan: true } : {} },
             // the same pair the browser routes check; D98: invites only once the pairing record is wired
             // The page asks for a lighter live browser stream here (bundle ruling, 2026-12-06).
             publicAddress: isPub(req),
+            via: viaOf(req),
             // D94: who is signed in, for everyone; who owns this Orcie and how it is connected, for the owner only. A member's or
             // viewer's body carries no address but their own (the keys are left out, never sent empty).
             ...me.email ? { me: { email: me.email, role: me.role } } : {},
@@ -24217,6 +24668,10 @@ data: ${json2}
           const r = imports.delete(id2);
           return r.ok ? send(res, 200, r.value) : r.code === "not_found" ? notFound(res) : send(res, r.status, { error: r.code, code: r.code });
         }
+        case "GET /api/lan": {
+          const st = lanManager?.status();
+          return send(res, 200, st ?? { on: false, port: opts.lan?.port ?? 0, addresses: [], names: [], skipped: [], dropped: 0 });
+        }
         case "GET /api/exports": {
           if (!secondStepPassed(session)) return exportNeeds2fa(res);
           sweepExports();
@@ -24296,7 +24751,7 @@ data: ${json2}
       if (!res.headersSent) send(res, 500, { error: "internal" });
     }
   };
-  const server2 = createServer3(handle);
+  const server2 = createServer4(handle);
   for (const r of crossProviderModels(store.agents())) {
     const a = store.agent(r.agentId);
     if (!a) continue;
@@ -24309,7 +24764,8 @@ data: ${json2}
       const target2 = req.url ?? "";
       const hostHeader = req.headers.host ?? "";
       const pub = isPub(req);
-      if (pub ? hostCount2(req.rawHeaders) !== 1 || hostHeader.toLowerCase() !== publicHost : !LOCAL_HOSTNAMES.has(hostHeader.replace(/:\d+$/, ""))) return refuseUpgrade(sock, 421);
+      const lan = isLan(req);
+      if (lan ? !lanManager?.hostOk(req) : pub ? hostCount2(req.rawHeaders) !== 1 || hostHeader.toLowerCase() !== publicHost : !LOCAL_HOSTNAMES.has(hostHeader.replace(/:\d+$/, ""))) return refuseUpgrade(sock, 421);
       if (pub && !relayClient(req)) return refuseUpgrade(sock, 400);
       if (pub && target2 === PEER_RELAY_PATH && peers?.relayUpgrade(req.headers.upgrade, req.headers[PEER_RELAY_AUTH_HEADER], sock, head)) return;
       const m = /^\/api\/agents\/([^/?#]+)\/browser\/live$/.exec(target2);
@@ -24330,7 +24786,7 @@ data: ${json2}
       if (!ws) return pipe.close();
       const viewKey = `${session.key}\0${a.id}`;
       liveViews.get(viewKey)?.ws.close(BROWSER_LIVE_REPLACED);
-      const filter = new RfbClientFilter(() => browserHolder.get(a.id) === "owner");
+      const filter = new RfbClientFilter(() => !lan && browserHolder.get(a.id) === "owner");
       let checking2 = false;
       const check = setInterval(() => {
         if (checking2) return;
@@ -24385,10 +24841,11 @@ data: ${json2}
   const urlHost = host === "::1" ? "[::1]" : host;
   linkHost = () => `${urlHost}:${addr.port}`;
   uiPort = addr.port;
+  let lanManager;
   let publicServer;
   let publicPortBound;
   if (publicHost !== void 0) {
-    publicServer = createServer3((req, res) => {
+    publicServer = createServer4((req, res) => {
       publicReqs.add(req);
       void handle(req, res);
     });
@@ -24404,11 +24861,29 @@ data: ${json2}
     });
     publicPortBound = ps.address().port;
   }
+  if (opts.lan?.on) {
+    lanManager = createLanManager({
+      ifaces: opts.testLogin && opts.lan.test ? opts.lan.test.ifaces : () => networkInterfaces(),
+      ...opts.testLogin && opts.lan.test ? { sourceCheck: opts.lan.test.sourceCheck, listenOn: opts.lan.test.listenOn } : {},
+      port: opts.lan.port,
+      names: opts.lan.names,
+      tag: (req) => {
+        lanReqs.add(req);
+      },
+      handle: (req, res) => {
+        void handle(req, res);
+      },
+      upgrade: (req, sock, head) => upgrade(req, sock, head),
+      keepAlive
+    });
+    await lanManager.start();
+    audit.record({ kind: "lan.on", detail: `port ${opts.lan.port}, ${lanManager.status().addresses.length} address(es)` }, clock.now());
+  }
   const c1PublicHost = (name2) => `${name2}.${nameDomain}`;
   if (!staticPublic && cloudStore.nameState().active) publicHost = c1PublicHost(cloudStore.nameState().active);
   const ensurePublic = async () => {
     if (publicServer && publicPortBound !== void 0) return publicPortBound;
-    const ps = createServer3((req, res) => {
+    const ps = createServer4((req, res) => {
       publicReqs.add(req);
       void handle(req, res);
     });
@@ -24876,6 +25351,10 @@ data: ${json2}
       for (const s of streams) s.end();
       server2.closeAllConnections();
       await new Promise((ok2) => server2.close(() => ok2()));
+      if (lanManager) {
+        await lanManager.stop();
+        audit.record({ kind: "lan.off", detail: "stopped" }, clock.now());
+      }
       if (publicServer) {
         const ps = publicServer;
         ps.closeAllConnections();
@@ -25482,6 +25961,8 @@ var server = await startServer({
   // L2.5: the public name and the loopback port a tunnel points at; both or neither (the server refuses one without the other).
   ...env["ORCIE_PUBLIC_HOST"] ? { publicHost: env["ORCIE_PUBLIC_HOST"] } : {},
   ...env["ORCIE_PUBLIC_PORT"] ? { publicPort: Number(env["ORCIE_PUBLIC_PORT"]) } : {},
+  // D136: home-network access, only with the port `orcie lan on` saved.
+  ...env["ORCIE_LAN_PORT"] && Number.isInteger(Number(env["ORCIE_LAN_PORT"])) ? { lan: { on: true, port: Number(env["ORCIE_LAN_PORT"]) } } : {},
   // L2.3: member posting is off unless this is 1; each person also needs the owner's can-send grant.
   // Owner 2FA (spec 04 section 2): required once enrolled, or from the start with ORCIE_REQUIRE_2FA=1.
   require2fa: env["ORCIE_REQUIRE_2FA"] === "1",

@@ -3370,6 +3370,7 @@ async function up(d) {
       ...s.geminiImage ? { ORCIE_GEMINI_IMAGE: img.gemini } : {},
       ...s.dockerNamespace ? { ORCIE_DOCKER_NAMESPACE: s.dockerNamespace } : {}
     } : {},
+    ...s.lanPort ? { ORCIE_LAN_PORT: String(s.lanPort) } : {},
     ...s.publicHost && s.publicPort ? { ORCIE_PUBLIC_HOST: s.publicHost, ORCIE_PUBLIC_PORT: String(s.publicPort) } : {},
     // The server reports these in /api/status and refuses to start an agent from an image labelled with another build.
     ...d.buildId ? { ORCIE_BUILD: d.buildId, ORCIE_VERSION: d.buildId.split("+")[0] } : {}
@@ -3958,6 +3959,80 @@ ${link}`);
     }
     default:
       d.log("Usage: orcie public on <name> [--port=N] | off | status | link");
+      return 1;
+  }
+}
+var LAN_DEFAULT_PORT = 7787;
+async function lanCommand(d, args) {
+  const s = readSettings(d);
+  if (!s) {
+    d.log("Not set up yet. Run `orcie setup` first.");
+    return 1;
+  }
+  const sub = args[0] ?? "status";
+  switch (sub) {
+    case "on": {
+      const pf = args.find((a) => a.startsWith("--port="));
+      let port = pf ? Number(pf.slice(7)) : s.lanPort ?? 0;
+      if (!pf && !port) {
+        for (let p = LAN_DEFAULT_PORT; p < LAN_DEFAULT_PORT + 20; p++) if (await d.portFree(p)) {
+          port = p;
+          break;
+        }
+      }
+      if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === s.port || port === s.publicPort) {
+        d.log(pf ? "--port must be 1024 to 65535 and not one of Orcie's own ports." : `No free port from ${LAN_DEFAULT_PORT} to ${LAN_DEFAULT_PORT + 19}: pass --port=N.`);
+        return 1;
+      }
+      writeSettings(d, { ...s, lanPort: port });
+      d.log(`Home-network access set on port ${port}. Run \`orcie restart\` to apply it, then \`orcie lan link\` for a sign-in link.`);
+      d.log("It is plain http: anyone on your network can read what you see and type there, so passwords, tokens and owner-power actions are refused over it. Owners only.");
+      return 0;
+    }
+    case "off": {
+      const { lanPort: _l, ...rest2 } = s;
+      writeSettings(d, rest2);
+      d.log(s.lanPort ? "Home-network access removed. Run `orcie restart` to close it." : "Home-network access was not on.");
+      return 0;
+    }
+    case "status": {
+      if (!s.lanPort) {
+        d.log("Home-network access: off. `orcie lan on` turns it on.");
+        return 0;
+      }
+      let token = "";
+      try {
+        token = readFileSync5(join6(d.dataDir, "service-token"), "utf8").trim();
+      } catch {
+      }
+      d.log(`Home-network access: on, port ${s.lanPort} (after \`orcie restart\` if it was just set). See Settings -> Connections for the addresses.`);
+      void token;
+      return 0;
+    }
+    case "link": {
+      if (!s.lanPort) {
+        d.log("Home-network access is off.");
+        return 1;
+      }
+      let token = "";
+      try {
+        token = readFileSync5(join6(d.dataDir, "service-token"), "utf8").trim();
+      } catch {
+        d.log("No service token: is Orcie set up here?");
+        return 1;
+      }
+      const r = await d.post(`${url(s.port)}/api/local-signin/new?lan=1`, { authorization: `Bearer ${token}` });
+      const link = r?.status === 200 ? r.body.link : void 0;
+      if (typeof link !== "string") {
+        d.log(r?.status === 409 ? "The running server has no home-network address yet: run `orcie restart`, and check you are on a private network." : "Could not get a link: is Orcie running? (`orcie up`)");
+        return 1;
+      }
+      d.log(`One-time link for the home network (10 minutes, works once; your two-step code is asked next; plain http, open it on your own device):
+${link}`);
+      return 0;
+    }
+    default:
+      d.log("Usage: orcie lan on [--port=N] | off | status | link");
       return 1;
   }
 }
@@ -6512,6 +6587,8 @@ var run = async () => {
       return providerCommand(deps, rest);
     case "public":
       return publicCommand(deps, rest);
+    case "lan":
+      return lanCommand(deps, rest);
     case "images":
       return imagesCommand(deps, rest);
     case "browser-profile":
@@ -6578,7 +6655,7 @@ var run = async () => {
       if (flag("--server")) return serverUninstall(serverIo(), serverFlags());
       return uninstall(deps, process.env["ORCIE_SERVER_KEY"] ? {} : { keyPath: defaultKeyPath() });
     default:
-      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|remove claude|openai|openrouter | images [list|prune] | uninstall | reset [--offline]");
+      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N]|off|status|link | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|remove claude|openai|openrouter | images [list|prune] | uninstall | reset [--offline]");
       return cmd === void 0 || cmd === "help" ? 0 : 1;
   }
 };
