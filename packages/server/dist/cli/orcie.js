@@ -1235,9 +1235,9 @@ var cleanOpenRouterKey = (raw) => {
 
 // packages/server/src/cli/orcie.ts
 import { execFileSync as execFileSync2, spawn as spawn3 } from "node:child_process";
-import { closeSync as closeSync2, existsSync as existsSync16, mkdirSync as mkdirSync12, openSync as openSync2, readFileSync as readFileSync13 } from "node:fs";
+import { closeSync as closeSync2, existsSync as existsSync17, mkdirSync as mkdirSync12, openSync as openSync2, readFileSync as readFileSync13 } from "node:fs";
 import { createServer as createServer2 } from "node:net";
-import { dirname as dirname7, join as join19, resolve as resolve3 } from "node:path";
+import { dirname as dirname7, join as join20, resolve as resolve3 } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { Writable } from "node:stream";
@@ -2730,9 +2730,9 @@ function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
 // packages/server/src/cli/ops.ts
 import { createHash as createHash5 } from "node:crypto";
 import { uptime } from "node:os";
-import { existsSync as existsSync6, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync5, realpathSync as realpathSync3, rmSync as rmSync5, statSync as statSync5, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync7, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync5, realpathSync as realpathSync3, rmSync as rmSync5, statSync as statSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join as join6, relative, isAbsolute, resolve } from "node:path";
+import { basename, join as join7, relative, isAbsolute, resolve } from "node:path";
 
 // packages/server/src/cli/engine.ts
 import { chmodSync as chmodSync3, existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync3, realpathSync as realpathSync2, rmSync as rmSync4, statSync as statSync4, writeFileSync as writeFileSync4 } from "node:fs";
@@ -3037,6 +3037,53 @@ function readVmHardening(dataDir2) {
   }
 }
 
+// packages/server/src/adapters/tailscale-cli.ts
+import { existsSync as existsSync6 } from "node:fs";
+import { delimiter, join as join6 } from "node:path";
+var MAC_APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+function findTailscale(env = process.env, platform2 = process.platform, exists = existsSync6) {
+  for (const dir of (env["PATH"] ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const p = join6(dir, platform2 === "win32" ? "tailscale.exe" : "tailscale");
+    if (exists(p)) return p;
+  }
+  if (platform2 === "darwin" && exists(MAC_APP_CLI)) return MAC_APP_CLI;
+  return void 0;
+}
+
+// packages/server/src/domain/tailscale.ts
+function proxyPort(target) {
+  if (typeof target !== "string") return void 0;
+  let t = target.trim().toLowerCase();
+  if (/^\d{1,5}$/.test(t)) return Number(t);
+  t = t.replace(/^https?(\+insecure)?:\/\//, "");
+  t = t.replace(/\/.*$/, "");
+  const m = /^(127\.0\.0\.1|localhost|\[::1\]):(\d{1,5})$/.exec(t);
+  return m ? Number(m[2]) : void 0;
+}
+var obj = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : void 0;
+function servedPointsAt(status2, port) {
+  const web = obj(obj(status2)?.["Web"]);
+  if (!web) return [];
+  const out = [];
+  for (const [hostPort, v] of Object.entries(web)) {
+    const handlers = obj(obj(v)?.["Handlers"]);
+    if (!handlers) continue;
+    if (Object.values(handlers).some((h) => proxyPort(obj(h)?.["Proxy"]) === port)) out.push(hostPort);
+  }
+  return out;
+}
+function funnelReaches(status2, port) {
+  const allow = obj(obj(status2)?.["AllowFunnel"]);
+  if (!allow) return false;
+  const ours = new Set(servedPointsAt(status2, port));
+  return Object.entries(allow).some(([hostPort, on]) => on === true && ours.has(hostPort));
+}
+function pointsHere(status2, name2, port) {
+  return servedPointsAt(status2, port).includes(`${name2}:443`);
+}
+var TAILSCALE_NAME_RE = /^(?=.{8,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2,}ts\.net$/;
+
 // packages/server/src/domain/agent-containers.ts
 var IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
 
@@ -3077,7 +3124,7 @@ function canonicalPath(p) {
   let cur = resolve(p);
   for (; ; ) {
     try {
-      return join6(realpathSync3(cur), ...rest2.reverse());
+      return join7(realpathSync3(cur), ...rest2.reverse());
     } catch {
     }
     const up2 = resolve(cur, "..");
@@ -3132,19 +3179,19 @@ async function addMissingImages(d, s0) {
   }
   return { s, added };
 }
-var settingsFile = (d) => join6(d.dataDir, "settings.json");
-var pidFile = (d) => join6(d.dataDir, "server.pid");
+var settingsFile = (d) => join7(d.dataDir, "settings.json");
+var pidFile = (d) => join7(d.dataDir, "server.pid");
 var lockHolder = (d) => {
   try {
-    const f = join6(d.dataDir, "server.lock");
+    const f = join7(d.dataDir, "server.lock");
     const n = Number(readFileSync5(f, "utf8").trim());
     return Number.isInteger(n) && n > 0 && statSync5(f).mtimeMs >= Date.now() - uptime() * 1e3 ? n : void 0;
   } catch {
     return void 0;
   }
 };
-var logFile = (d) => join6(d.dataDir, "server.log");
-var stoppedMark = (d) => join6(d.dataDir, "stopped");
+var logFile = (d) => join7(d.dataDir, "server.log");
+var stoppedMark = (d) => join7(d.dataDir, "stopped");
 var url = (port) => `http://127.0.0.1:${port}`;
 function readSettings(d) {
   try {
@@ -3211,7 +3258,7 @@ async function status(d) {
   if (running) {
     const token = (() => {
       try {
-        return readFileSync5(join6(d.dataDir, "service-token"), "utf8").trim();
+        return readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
       } catch {
         return "";
       }
@@ -3307,7 +3354,7 @@ async function up(d) {
     d.log(`Port ${s0.port} is in use by something else. Run \`./orcie setup\` to choose another port.`);
     return 1;
   }
-  if (!existsSync6(join6(d.root, "packages/server/dist/main.js"))) {
+  if (!existsSync7(join7(d.root, "packages/server/dist/main.js"))) {
     d.log("The server is not built. Run `./orcie setup`.");
     return 1;
   }
@@ -3360,7 +3407,7 @@ async function up(d) {
     ORCIE_HOST: "127.0.0.1",
     ORCIE_DATA_DIR: d.dataDir,
     ORCIE_WORKSPACE: d.workspaceId,
-    ORCIE_WEB_DIR: join6(d.root, "apps/web/dist"),
+    ORCIE_WEB_DIR: join7(d.root, "apps/web/dist"),
     ORCIE_MODEL: s.model,
     ORCIE_HR: "1",
     ...s.mode === "docker" ? {
@@ -3371,6 +3418,7 @@ async function up(d) {
       ...s.dockerNamespace ? { ORCIE_DOCKER_NAMESPACE: s.dockerNamespace } : {}
     } : {},
     ...s.lanPort ? { ORCIE_LAN_PORT: String(s.lanPort) } : {},
+    ...s.tailscalePort && s.tailscaleName ? { ORCIE_TAILSCALE_PORT: String(s.tailscalePort), ORCIE_TAILSCALE_NAME: s.tailscaleName } : {},
     ...s.publicHost && s.publicPort ? { ORCIE_PUBLIC_HOST: s.publicHost, ORCIE_PUBLIC_PORT: String(s.publicPort) } : {},
     // The server reports these in /api/status and refuses to start an agent from an image labelled with another build.
     ...d.buildId ? { ORCIE_BUILD: d.buildId, ORCIE_VERSION: d.buildId.split("+")[0] } : {}
@@ -3411,7 +3459,7 @@ async function down(d, graceMs = 15e3) {
   if (serverRan) {
     const token = (() => {
       try {
-        return readFileSync5(join6(d.dataDir, "service-token"), "utf8").trim();
+        return readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
       } catch {
         return "";
       }
@@ -3582,7 +3630,7 @@ async function signInLink(d) {
   if (!s) return void 0;
   let token = "";
   try {
-    token = readFileSync5(join6(d.dataDir, "service-token"), "utf8").trim();
+    token = readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
   } catch {
     return void 0;
   }
@@ -3645,7 +3693,7 @@ function dataFolderRefusal(dataDir2, o) {
   if (p === "/" || p === resolve("/")) return "it is the root of the disk";
   if (within(home, p)) return p === home ? "it is your home folder" : "it holds your home folder";
   if (within(root2, p)) return "it holds this Orcie install";
-  if (!DATA_MARKERS.some((f) => existsSync6(join6(p, f)))) return `it has none of Orcie's files (${DATA_MARKERS.join(", ")})`;
+  if (!DATA_MARKERS.some((f) => existsSync7(join7(p, f)))) return `it has none of Orcie's files (${DATA_MARKERS.join(", ")})`;
   return void 0;
 }
 async function uninstall(d, o = {}) {
@@ -3685,7 +3733,7 @@ async function uninstall(d, o = {}) {
       if (removed < images.length) kept.push(`${images.length - removed} image(s) still in use`);
     } else kept.push("the images");
   } else d.log(ls.code === 0 ? "2/4 No Orcie images here." : "2/4 Docker isn't reachable, so images are left as they are.");
-  if (existsSync6(d.dataDir)) {
+  if (existsSync7(d.dataDir)) {
     const refusal = dataFolderRefusal(d.dataDir, { home: d.home ?? homedir(), root: d.root });
     const target = real(d.dataDir);
     const link = lstatSync2(d.dataDir).isSymbolicLink();
@@ -3709,7 +3757,7 @@ async function uninstall(d, o = {}) {
       }
     }
   }
-  if (o.keyPath && existsSync6(o.keyPath)) {
+  if (o.keyPath && existsSync7(o.keyPath)) {
     d.log(`4/4 Kept the server key: ${o.keyPath}. Every Orcie on this machine shares it (a clone, a second install, a test stack),`);
     d.log("    and deleting it would sign each of them out of two-step sign-in (orcie 2fa-reset). If no other Orcie is left here,");
     d.log("    you can delete that file yourself.");
@@ -3729,7 +3777,7 @@ async function reset(d, r, o = {}) {
   d.log("  - its cloud name and registration (the name is released), and the login item");
   d.log(`  - Orcie's images, the server key${d.prebuilt ? `, and Orcie's Docker VM (Colima profile "orcie")` : ""}`);
   d.log(`  data folder: ${d.dataDir}${s ? ` (port ${s.port})` : ""}`);
-  const refusal = existsSync6(d.dataDir) ? dataFolderRefusal(d.dataDir, { home: d.home ?? homedir(), root: d.root }) : void 0;
+  const refusal = existsSync7(d.dataDir) ? dataFolderRefusal(d.dataDir, { home: d.home ?? homedir(), root: d.root }) : void 0;
   if (refusal) {
     d.log(`Not resetting: ${d.dataDir} won't be deleted, because ${refusal}. Nothing changed.`);
     return 1;
@@ -3753,7 +3801,7 @@ async function reset(d, r, o = {}) {
     d.log(`Orcie is still running${s ? ` on port ${s.port}` : ""}, so nothing was removed (the login item was turned off; orcie autostart on turns it back on). Stop it, then run orcie reset again.`);
     return 1;
   }
-  const cloud = existsSync6(d.dataDir) ? await r.deregister().catch((e) => ({ retry: String(e) })) : "none";
+  const cloud = existsSync7(d.dataDir) ? await r.deregister().catch((e) => ({ retry: String(e) })) : "none";
   if (typeof cloud === "object") {
     if (!o.offline) {
       d.log(`The cloud didn't confirm the release of this Orcie's name (${cloud.retry}). The server was stopped (and the login item turned off) and nothing was removed:`);
@@ -3771,14 +3819,14 @@ async function reset(d, r, o = {}) {
   let removed = 0;
   for (const n of images) if ((await d.run("docker", ["image", "rm", n])).code === 0) removed++;
   if (images.length) done.push(`${removed} of ${images.length} image(s) removed`);
-  if (existsSync6(d.dataDir)) {
+  if (existsSync7(d.dataDir)) {
     const target = real(d.dataDir);
     const link = lstatSync2(d.dataDir).isSymbolicLink();
     rmSync5(target, { recursive: true, force: true });
     if (link) rmSync5(d.dataDir, { force: true });
     done.push("data folder deleted (agents, conversations, vault, sign-ins, two-step)");
   }
-  if (r.keyPath && existsSync6(r.keyPath)) {
+  if (r.keyPath && existsSync7(r.keyPath)) {
     rmSync5(r.keyPath, { force: true });
     done.push("server key deleted");
   }
@@ -3908,6 +3956,7 @@ async function publicCommand(d, args) {
     return 1;
   }
   const sub = args[0] ?? "status";
+  if (sub === "tailscale") return tailscaleCommand(d, s, args.slice(1));
   switch (sub) {
     case "on": {
       const host = (args[1] ?? "").toLowerCase();
@@ -3942,7 +3991,7 @@ async function publicCommand(d, args) {
       }
       let token = "";
       try {
-        token = readFileSync5(join6(d.dataDir, "service-token"), "utf8").trim();
+        token = readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
       } catch {
         d.log("No service token: is Orcie set up here?");
         return 1;
@@ -3958,7 +4007,160 @@ ${link}`);
       return 0;
     }
     default:
-      d.log("Usage: orcie public on <name> [--port=N] | off | status | link");
+      d.log("Usage: orcie public on <name> [--port=N] | off | status | link, or orcie public tailscale on [--port=N] | off | status | link");
+      return 1;
+  }
+}
+var TAILSCALE_DEFAULT_PORT = 7797;
+var TS_DENIED = /access denied|permission denied|--operator|run.*sudo|must be root/i;
+var tsText = (r) => `${r.stderr}
+${r.stdout}`.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !/^Warning: client version /i.test(l)).join("\n");
+async function tsCall(d, bin, args, change) {
+  if (args.includes("funnel")) throw new Error("orcie never runs tailscale funnel");
+  const r = await d.run(bin, args, { timeoutMs: 15e3 });
+  if (r.code === 0 || !change || !TS_DENIED.test(tsText(r))) return r;
+  d.log(`Tailscale needs administrator rights for this step: running \`sudo tailscale ${args.join(" ")}\`.`);
+  return d.run("sudo", [bin, ...args], { inherit: true, timeoutMs: 12e4 });
+}
+var tsJson = (r) => {
+  if (r.code !== 0) return void 0;
+  try {
+    const v = JSON.parse(r.stdout.trim() === "" ? "{}" : r.stdout);
+    return v && typeof v === "object" && !Array.isArray(v) ? v : void 0;
+  } catch {
+    return void 0;
+  }
+};
+function tsBusy(status2, name2, port) {
+  const web = status2["Web"] ?? {};
+  const here = web[`${name2}:443`]?.Handlers;
+  if (here && Object.values(here).some((h) => proxyPort(h?.Proxy) !== port)) return true;
+  const tcp = (status2["TCP"] ?? {})["443"];
+  return tcp?.TCPForward !== void 0;
+}
+async function tailscaleCommand(d, s, args) {
+  const sub = args[0] ?? "status";
+  const bin = (d.tailscaleBin ?? findTailscale)();
+  switch (sub) {
+    case "on": {
+      if (!bin) {
+        d.log("tailscale_missing: the Tailscale CLI isn't installed here (https://tailscale.com/download).");
+        return 1;
+      }
+      const self = tsJson(await d.run(bin, ["status", "--json"], { timeoutMs: 15e3 }));
+      if (!self || self["BackendState"] !== "Running") {
+        d.log("tailscale_logged_out: Tailscale isn't running or signed in on this machine. Run `tailscale up`, then try again.");
+        return 1;
+      }
+      const name2 = String(self["Self"]?.DNSName ?? "").replace(/\.$/, "").toLowerCase();
+      if (!TAILSCALE_NAME_RE.test(name2)) {
+        d.log("tailscale_no_name: this machine has no tailnet name; turn on MagicDNS in the Tailscale admin console.");
+        return 1;
+      }
+      const pf = args.find((a) => a.startsWith("--port="));
+      let port = pf ? Number(pf.slice(7)) : s.tailscalePort ?? 0;
+      if (!pf && !port) {
+        for (let p = TAILSCALE_DEFAULT_PORT; p < TAILSCALE_DEFAULT_PORT + 20; p++) if (await d.portFree(p)) {
+          port = p;
+          break;
+        }
+      }
+      if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === s.port || port === s.publicPort || port === s.lanPort) {
+        d.log(pf ? "--port must be 1024 to 65535 and not one of Orcie's own ports." : `No free port from ${TAILSCALE_DEFAULT_PORT} to ${TAILSCALE_DEFAULT_PORT + 19}: pass --port=N.`);
+        return 1;
+      }
+      const serve = tsJson(await d.run(bin, ["serve", "status", "--json"], { timeoutMs: 15e3 }));
+      if (!serve) {
+        d.log("tailscale_status_unknown: could not read `tailscale serve status`; nothing was changed.");
+        return 1;
+      }
+      const allow = serve["AllowFunnel"] ?? {};
+      if (allow[`${name2}:443`] === true || funnelReaches(serve, port)) {
+        d.log("tailscale_funnel_on: Tailscale Funnel is on for this address, which would put Orcie on the public internet. Turn it off (`tailscale funnel --https=443 off`), then try again. Nothing was changed.");
+        return 1;
+      }
+      if (tsBusy(serve, name2, port)) {
+        d.log(`tailscale_port_busy: \`tailscale serve\` already serves something else on https://${name2}. Remove it first (\`tailscale serve status\`). Nothing was changed.`);
+        return 1;
+      }
+      if (!pointsHere(serve, name2, port)) {
+        const r = await tsCall(d, bin, ["serve", "--bg", "--https=443", `http://127.0.0.1:${port}`], true);
+        const after = tsJson(await d.run(bin, ["serve", "status", "--json"], { timeoutMs: 15e3 }));
+        if (!after || !pointsHere(after, name2, port) || funnelReaches(after, port)) {
+          const link = /https:\/\/login\.tailscale\.com\/f\/serve\?[A-Za-z0-9=&._~%-]+/.exec(tsText(r))?.[0];
+          if (/serve is not enabled on your tailnet/i.test(tsText(r))) {
+            d.log(`tailscale_serve_disabled: Serve is not enabled on your tailnet. ${link ? `Enable it here: ${link}` : "Enable it in the Tailscale admin console (Settings, Serve)."}
+Then run \`orcie public tailscale on\` again. Nothing was saved.`);
+            return 1;
+          }
+          const why = tsText(r) || (r.code === 124 ? "it did not finish within 15 seconds" : `exit code ${r.code}`);
+          d.log(`Tailscale did not set up serve for Orcie (exit ${r.code}): ${why}
+Nothing was saved.`);
+          return 1;
+        }
+      }
+      writeSettings(d, { ...s, tailscalePort: port, tailscaleName: name2 });
+      d.log(`Tailscale access set: https://${name2}, served by \`tailscale serve\` (inside your tailnet only, never Funnel) to 127.0.0.1:${port}.`);
+      d.log("Run `orcie restart` to apply it, then `orcie public tailscale link` for a sign-in link. Two-step sign-in is required there.");
+      return 0;
+    }
+    case "off": {
+      if (!s.tailscalePort) {
+        d.log("Tailscale access was not on.");
+        return 0;
+      }
+      const { tailscalePort: _p, tailscaleName: _n, ...rest2 } = s;
+      writeSettings(d, rest2);
+      const r = bin ? await tsCall(d, bin, ["serve", "--https=443", "off"], true) : void 0;
+      d.log(r?.code === 0 ? "Tailscale access removed and its serve entry deleted. Run `orcie restart` to close the listener." : "Tailscale access removed from Orcie (`orcie restart` closes the listener), but the serve entry could not be deleted: run `tailscale serve --https=443 off`.");
+      return 0;
+    }
+    case "status": {
+      if (!s.tailscalePort || !s.tailscaleName) {
+        d.log("Tailscale access: off. `orcie public tailscale on` turns it on.");
+        return 0;
+      }
+      const serve = bin ? tsJson(await d.run(bin, ["serve", "status", "--json"], { timeoutMs: 15e3 })) : void 0;
+      d.log(`Tailscale access: on, https://${s.tailscaleName} -> 127.0.0.1:${s.tailscalePort} (after \`orcie restart\` if it was just set).`);
+      if (!serve) d.log("Could not read `tailscale serve status`: the listener refuses requests until it can (tailscale_status_unknown).");
+      else {
+        if (funnelReaches(serve, s.tailscalePort)) d.log("Funnel is on for it: the listener refuses every request (tailscale_funnel_on) until Funnel is off.");
+        if (!pointsHere(serve, s.tailscaleName, s.tailscalePort)) d.log("`tailscale serve` no longer points at Orcie: run `orcie public tailscale on` again.");
+      }
+      let token = "";
+      try {
+        token = readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
+      } catch {
+      }
+      const v = token ? await d.get(`${url(s.port)}/api/tailscale`, { authorization: `Bearer ${token}` }) : void 0;
+      const until = v?.status === 200 ? v.body.lockedUntil : void 0;
+      if (typeof until === "string") d.log(`Sign-in over Tailscale is locked until ${until} after too many failed attempts. This computer and your cloud address still work.`);
+      return 0;
+    }
+    case "link": {
+      if (!s.tailscalePort) {
+        d.log("Tailscale access is off.");
+        return 1;
+      }
+      let token = "";
+      try {
+        token = readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
+      } catch {
+        d.log("No service token: is Orcie set up here?");
+        return 1;
+      }
+      const r = await d.post(`${url(s.port)}/api/local-signin/new?tailscale=1`, { authorization: `Bearer ${token}` });
+      const link = r?.status === 200 ? r.body.link : void 0;
+      if (typeof link !== "string") {
+        d.log(r?.status === 409 ? "The running server has no Tailscale address yet: run `orcie restart`." : r?.status === 429 ? "Sign-in over Tailscale is locked after too many failed attempts: see `orcie public tailscale status`." : "Could not get a link: is Orcie running? (`orcie up`)");
+        return 1;
+      }
+      d.log(`One-time link for your tailnet address (10 minutes, works once, only there; your two-step code is asked next):
+${link}`);
+      return 0;
+    }
+    default:
+      d.log("Usage: orcie public tailscale on [--port=N] | off | status | link");
       return 1;
   }
 }
@@ -4002,7 +4204,7 @@ async function lanCommand(d, args) {
       }
       let token = "";
       try {
-        token = readFileSync5(join6(d.dataDir, "service-token"), "utf8").trim();
+        token = readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
       } catch {
       }
       d.log(`Home-network access: on, port ${s.lanPort} (after \`orcie restart\` if it was just set). See Settings -> Connections for the addresses.`);
@@ -4016,7 +4218,7 @@ async function lanCommand(d, args) {
       }
       let token = "";
       try {
-        token = readFileSync5(join6(d.dataDir, "service-token"), "utf8").trim();
+        token = readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
       } catch {
         d.log("No service token: is Orcie set up here?");
         return 1;
@@ -4077,13 +4279,13 @@ import { createPrivateKey as createPrivateKey3 } from "node:crypto";
 
 // packages/server/src/adapters/sqlite-cloud.ts
 import { createRequire } from "node:module";
-import { existsSync as existsSync7, mkdirSync as mkdirSync6 } from "node:fs";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync8, mkdirSync as mkdirSync6 } from "node:fs";
+import { join as join8 } from "node:path";
 import { pathToFileURL } from "node:url";
 var { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 function openSqliteCloud(dataDir2) {
   mkdirSync6(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync(join7(dataDir2, "orcie.db"));
+  const db = new DatabaseSync(join8(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -4158,11 +4360,11 @@ function openSqliteCloud(dataDir2) {
   };
 }
 function readCloudName(dataDir2) {
-  const path = join7(dataDir2, "orcie.db");
-  if (!existsSync7(path)) return void 0;
+  const path = join8(dataDir2, "orcie.db");
+  if (!existsSync8(path)) return void 0;
   let db;
   try {
-    const target = existsSync7(`${path}-wal`) ? path : `${pathToFileURL(path).href}?immutable=1`;
+    const target = existsSync8(`${path}-wal`) ? path : `${pathToFileURL(path).href}?immutable=1`;
     db = new DatabaseSync(target, { readOnly: true });
     const row = db.prepare("SELECT v FROM cloud_state WHERE k = 'c1_name'").get();
     const v = row ? JSON.parse(row.v) : void 0;
@@ -4179,8 +4381,8 @@ function readCloudName(dataDir2) {
 
 // packages/server/src/adapters/peer-identity.ts
 import { createHash as createHash6, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
-import { chmodSync as chmodSync4, existsSync as existsSync8, mkdirSync as mkdirSync7, readFileSync as readFileSync6, writeFileSync as writeFileSync7 } from "node:fs";
-import { join as join8 } from "node:path";
+import { chmodSync as chmodSync4, existsSync as existsSync9, mkdirSync as mkdirSync7, readFileSync as readFileSync6, writeFileSync as writeFileSync7 } from "node:fs";
+import { join as join9 } from "node:path";
 var len = (n) => n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([129, n]) : Buffer.from([130, n >> 8, n & 255]);
 var tlv = (tag, ...parts) => {
   const b = Buffer.concat(parts);
@@ -4211,8 +4413,8 @@ var rawEd25519 = (k) => k.export({ type: "spki", format: "der" }).subarray(12);
 var instanceIdOf = (raw) => createHash6("sha256").update(raw).digest().subarray(0, 16).toString("hex");
 function loadPeerIdentity(dataDir2) {
   mkdirSync7(dataDir2, { recursive: true, mode: 448 });
-  const file = join8(dataDir2, "peer-key.pem");
-  if (!existsSync8(file)) {
+  const file = join9(dataDir2, "peer-key.pem");
+  if (!existsSync9(file)) {
     const { privateKey } = generateKeyPairSync("ed25519");
     writeFileSync7(file, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
   }
@@ -4225,20 +4427,20 @@ function loadPeerIdentity(dataDir2) {
 
 // packages/server/src/adapters/instance-tls-order.ts
 import { X509Certificate, createHash as createHash8, createPrivateKey as createPrivateKey2, createPublicKey as createPublicKey2 } from "node:crypto";
-import { chmodSync as chmodSync5, existsSync as existsSync10, readFileSync as readFileSync8, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
-import { join as join11 } from "node:path";
+import { chmodSync as chmodSync5, existsSync as existsSync11, readFileSync as readFileSync8, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
+import { join as join12 } from "node:path";
 
 // packages/server/src/adapters/server-key.ts
-import { existsSync as existsSync9, mkdirSync as mkdirSync8, readFileSync as readFileSync7, writeFileSync as writeFileSync8 } from "node:fs";
+import { existsSync as existsSync10, mkdirSync as mkdirSync8, readFileSync as readFileSync7, writeFileSync as writeFileSync8 } from "node:fs";
 import { homedir as homedir2, platform } from "node:os";
-import { dirname as dirname2, join as join9, relative as relative2, resolve as resolve2, isAbsolute as isAbsolute2, win32 as win323 } from "node:path";
+import { dirname as dirname2, join as join10, relative as relative2, resolve as resolve2, isAbsolute as isAbsolute2, win32 as win323 } from "node:path";
 import { createHash as createHash7, createHmac as createHmac2, randomBytes as randomBytes4 } from "node:crypto";
 function defaultKeyPath(env = process.env, os = platform()) {
   const local = env["LOCALAPPDATA"];
   if (os === "win32" && !env["XDG_CONFIG_HOME"] && local && win323.isAbsolute(local)) return win323.join(local, "Orcie", "config", "server.key");
   const xdg = env["XDG_CONFIG_HOME"];
-  const base = xdg && isAbsolute2(xdg) ? xdg : os === "darwin" ? join9(homedir2(), "Library", "Application Support") : join9(homedir2(), ".config");
-  return join9(base, "automapal-orcie", "server.key");
+  const base = xdg && isAbsolute2(xdg) ? xdg : os === "darwin" ? join10(homedir2(), "Library", "Application Support") : join10(homedir2(), ".config");
+  return join10(base, "automapal-orcie", "server.key");
 }
 var inside = (child, parent) => {
   const r = relative2(resolve2(parent), resolve2(child));
@@ -4258,7 +4460,7 @@ function openServerKey(opts) {
         if (k2.length !== 32) throw new Error("ORCIE_SERVER_KEY must be 32 bytes, base64");
         return cached = k2;
       }
-      if (existsSync9(path)) {
+      if (existsSync10(path)) {
         if (!isPrivate(path)) makePrivate(path);
         const k2 = Buffer.from(readFileSync7(path, "utf8").trim(), "base64");
         if (k2.length !== 32) return void 0;
@@ -4278,7 +4480,7 @@ var derive = (key, purpose) => createHmac2("sha256", key).update(`orcie/${purpos
 var keyFingerprint = (key) => createHash7("sha256").update(derive(key, "fingerprint")).digest("hex").slice(0, 32);
 
 // packages/server/src/adapters/instance-tls-cert.ts
-import { dirname as dirname3, join as join10 } from "node:path";
+import { dirname as dirname3, join as join11 } from "node:path";
 var TLS_CERT_FILE = "instance-tls.crt";
 var defaultTlsDir = (env = process.env) => dirname3(defaultKeyPath(env));
 
@@ -4287,7 +4489,7 @@ var GIVE_UP_MS = 20 * 6e4;
 var spkiFingerprint = (certPem) => createHash8("sha256").update(new X509Certificate(certPem).publicKey.export({ type: "spki", format: "der" })).digest("hex");
 function readInstanceCert(dir = defaultTlsDir()) {
   try {
-    const pem = readFileSync8(join11(dir, TLS_CERT_FILE), "utf8");
+    const pem = readFileSync8(join12(dir, TLS_CERT_FILE), "utf8");
     return { fingerprint: spkiFingerprint(pem), notAfter: new Date(new X509Certificate(pem).validTo).toISOString() };
   } catch {
     return void 0;
@@ -4785,12 +4987,12 @@ function parseCloudProfile(env) {
 
 // packages/server/src/cli/vault-leaks.ts
 import { readdirSync as readdirSync2, readFileSync as readFileSync9, lstatSync as lstatSync3 } from "node:fs";
-import { join as join13, relative as relative3, sep } from "node:path";
+import { join as join14, relative as relative3, sep } from "node:path";
 
 // packages/server/src/adapters/sqlite-vault.ts
 import { createRequire as createRequire2 } from "node:module";
-import { chmodSync as chmodSync6, existsSync as existsSync11, mkdirSync as mkdirSync9 } from "node:fs";
-import { join as join12 } from "node:path";
+import { chmodSync as chmodSync6, existsSync as existsSync12, mkdirSync as mkdirSync9 } from "node:fs";
+import { join as join13 } from "node:path";
 import { createCipheriv, createDecipheriv, randomBytes as randomBytes6 } from "node:crypto";
 var { DatabaseSync: DatabaseSync2 } = createRequire2(import.meta.url)("node:sqlite");
 var VaultRefused = class extends Error {
@@ -4842,10 +5044,10 @@ function plusTagBase(requested) {
   const m = /^([^@+\s]+)\+([^@+\s]+)@([^@\s]+)$/.exec(requested);
   return m ? `${m[1]}@${m[3]}` : void 0;
 }
-var vaultDbPath = (dataDir2) => join12(dataDir2, "vault.db");
+var vaultDbPath = (dataDir2) => join13(dataDir2, "vault.db");
 function lockDown(dataDir2) {
   for (const f of [vaultDbPath(dataDir2), `${vaultDbPath(dataDir2)}-wal`, `${vaultDbPath(dataDir2)}-shm`, `${vaultDbPath(dataDir2)}-journal`]) {
-    if (existsSync11(f)) chmodSync6(f, 384);
+    if (existsSync12(f)) chmodSync6(f, 384);
   }
 }
 var prefixList = (raw) => {
@@ -5113,7 +5315,7 @@ function scanForSecrets(dir, secrets) {
       return;
     }
     for (const n of names) {
-      const p = join13(d, n);
+      const p = join14(d, n);
       let st;
       try {
         st = lstatSync3(p);
@@ -5185,17 +5387,17 @@ function vaultLeaks(d, env = process.env) {
 }
 
 // packages/server/src/cli/fleet.ts
-import { existsSync as existsSync13, readFileSync as readFileSync10, statSync as statSync6 } from "node:fs";
-import { join as join15 } from "node:path";
+import { existsSync as existsSync14, readFileSync as readFileSync10, statSync as statSync6 } from "node:fs";
+import { join as join16 } from "node:path";
 
 // packages/server/src/cli/member-reach.ts
-import { existsSync as existsSync12 } from "node:fs";
+import { existsSync as existsSync13 } from "node:fs";
 import { createRequire as createRequire3 } from "node:module";
-import { join as join14 } from "node:path";
+import { join as join15 } from "node:path";
 var { DatabaseSync: DatabaseSync3 } = createRequire3(import.meta.url)("node:sqlite");
 function memberReach(dataDir2, workspaceId2) {
-  const file = join14(dataDir2, "orcie.db");
-  if (!existsSync12(file)) return void 0;
+  const file = join15(dataDir2, "orcie.db");
+  if (!existsSync13(file)) return void 0;
   let db;
   try {
     db = new DatabaseSync3(file, { readOnly: true });
@@ -5229,7 +5431,7 @@ var WINDOWS_ISOLATION_NOTE = "On Windows the agent's browser runs in its own loc
 var url2 = (port) => `http://127.0.0.1:${port}`;
 var serviceToken = (d) => {
   try {
-    return readFileSync10(join15(d.dataDir, "service-token"), "utf8").trim();
+    return readFileSync10(join16(d.dataDir, "service-token"), "utf8").trim();
   } catch {
     return "";
   }
@@ -5237,7 +5439,7 @@ var serviceToken = (d) => {
 var BUSY_STATUSES = ["working", "browsing", "queued"];
 async function logs(d, o = {}) {
   const f = logFile(d);
-  if (!existsSync13(f)) {
+  if (!existsSync14(f)) {
     d.log(`No server log yet in ${d.dataDir}. Start Orcie with \`orcie up\`.`);
     return 1;
   }
@@ -5463,11 +5665,11 @@ async function browserFix(d) {
 }
 
 // packages/server/src/cli/autostart.ts
-import { chmodSync as chmodSync7, existsSync as existsSync14, mkdirSync as mkdirSync10, readFileSync as readFileSync11, rmSync as rmSync7, writeFileSync as writeFileSync10 } from "node:fs";
-import { join as join16 } from "node:path";
+import { chmodSync as chmodSync7, existsSync as existsSync15, mkdirSync as mkdirSync10, readFileSync as readFileSync11, rmSync as rmSync7, writeFileSync as writeFileSync10 } from "node:fs";
+import { join as join17 } from "node:path";
 var labelFor = (d) => `com.automapal.orcie.${readSettings(d)?.dockerNamespace ?? namespaceFor(d.dataDir)}`;
-var plistFor = (a, label) => join16(a.home, "Library/LaunchAgents", `${label}.plist`);
-var watchLog = (d) => join16(d.dataDir, "watch.log");
+var plistFor = (a, label) => join17(a.home, "Library/LaunchAgents", `${label}.plist`);
+var watchLog = (d) => join17(d.dataDir, "watch.log");
 var xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function plist(d, a, label) {
   const env = { ORCIE_DATA_DIR: d.dataDir, ORCIE_WORKSPACE: d.workspaceId, PATH: a.path, HOME: a.home };
@@ -5493,7 +5695,7 @@ ${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</str
 `;
 }
 var unitNameFor = (d) => `orcie-${readSettings(d)?.dockerNamespace ?? namespaceFor(d.dataDir)}.service`;
-var unitFileFor = (a, name2) => join16(a.home, ".config/systemd/user", name2);
+var unitFileFor = (a, name2) => join17(a.home, ".config/systemd/user", name2);
 var unsafeForUnit = (v) => /["\\$%`\s]/.test(v);
 function unit(d, a) {
   const env = { ORCIE_DATA_DIR: d.dataDir, ORCIE_WORKSPACE: d.workspaceId, PATH: a.path, HOME: a.home };
@@ -5525,8 +5727,8 @@ async function autostartLinux(d, a, sub) {
         return 1;
       }
       chmodSync7(d.dataDir, 448);
-      if (existsSync14(join16(d.dataDir, "service-token"))) chmodSync7(join16(d.dataDir, "service-token"), 384);
-      mkdirSync10(join16(a.home, ".config/systemd/user"), { recursive: true });
+      if (existsSync15(join17(d.dataDir, "service-token"))) chmodSync7(join17(d.dataDir, "service-token"), 384);
+      mkdirSync10(join17(a.home, ".config/systemd/user"), { recursive: true });
       writeFileSync10(file, unit(d, a), { mode: 420 });
       await sc("daemon-reload");
       const r = await sc("enable", "--now", name2);
@@ -5552,7 +5754,7 @@ async function autostartLinux(d, a, sub) {
       return 0;
     }
     case "off": {
-      const had = existsSync14(file);
+      const had = existsSync15(file);
       if (had) await sc("disable", "--now", name2);
       rmSync7(file, { force: true });
       if (had) await sc("daemon-reload");
@@ -5560,7 +5762,7 @@ async function autostartLinux(d, a, sub) {
       return 0;
     }
     case "status": {
-      const on = existsSync14(file), live = on && (await sc("is-active", "--quiet", name2)).code === 0;
+      const on = existsSync15(file), live = on && (await sc("is-active", "--quiet", name2)).code === 0;
       d.log(on ? `Autostart: on${live ? ", watchdog running" : ", watchdog not running (run `orcie autostart on`)"}.` : "Autostart: off. Run `orcie autostart on` to start Orcie at boot and keep it running.");
       return 0;
     }
@@ -5571,7 +5773,7 @@ async function autostartLinux(d, a, sub) {
 }
 var taskNameFor = (d) => `Orcie-${readSettings(d)?.dockerNamespace ?? namespaceFor(d.dataDir)}`;
 function taskXml(d, w) {
-  const script = join16(w.root, "packages", "server", "dist", "cli", "login-start.js");
+  const script = join17(w.root, "packages", "server", "dist", "cli", "login-start.js");
   const args = [script, d.dataDir, d.workspaceId].map((v) => `"${v}"`).join(" ");
   return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -5604,7 +5806,7 @@ async function autostartWindows(d, a, sub) {
         d.log(`Not turning autostart on: a path has a character a Windows task can't hold (${JSON.stringify(bad)}). Nothing changed.`);
         return 1;
       }
-      const file = join16(w.tmp, `${name2}.xml`);
+      const file = join17(w.tmp, `${name2}.xml`);
       writeFileSync10(file, Buffer.concat([Buffer.from([255, 254]), Buffer.from(taskXml(d, w), "utf16le")]), { mode: 384 });
       try {
         const r = await d.run("schtasks", ["/Create", "/TN", name2, "/XML", file, "/F"]);
@@ -5673,7 +5875,7 @@ async function autostart(d, a, args) {
   switch (sub) {
     case "on": {
       if (await loaded()) await d.run("launchctl", ["bootout", `${domain}/${label}`]);
-      mkdirSync10(join16(a.home, "Library/LaunchAgents"), { recursive: true });
+      mkdirSync10(join17(a.home, "Library/LaunchAgents"), { recursive: true });
       writeFileSync10(file, plist(d, a, label), { mode: 420 });
       const r = await d.run("launchctl", ["bootstrap", domain, file]);
       if (r.code !== 0) {
@@ -5687,13 +5889,13 @@ async function autostart(d, a, args) {
     case "off": {
       const was = await loaded();
       if (was) await d.run("launchctl", ["bootout", `${domain}/${label}`]);
-      const had = existsSync14(file);
+      const had = existsSync15(file);
       rmSync7(file, { force: true });
       d.log(was || had ? "Autostart is off. Orcie keeps running until `orcie down`." : "Autostart was not on.");
       return 0;
     }
     case "status": {
-      const on = existsSync14(file), live = await loaded();
+      const on = existsSync15(file), live = await loaded();
       d.log(on ? `Autostart: on${live ? ", watchdog running" : ", watchdog not running (it starts at the next login, or run `orcie autostart on`)"}.` : "Autostart: off. Run `orcie autostart on` to start Orcie when you log in.");
       return 0;
     }
@@ -5712,7 +5914,7 @@ async function watch(d, o = {}) {
   const stamp = (l) => d.log(`${(/* @__PURE__ */ new Date()).toISOString()} ${l}`);
   const healthy = async () => (await d.get(`http://127.0.0.1:${s.port}/api/health`))?.status === 200;
   stamp(`watchdog started for ${d.dataDir} (port ${s.port})`);
-  const ownerStopped = () => existsSync14(stoppedMark(d));
+  const ownerStopped = () => existsSync15(stoppedMark(d));
   if (ownerStopped()) {
     if (!await healthy()) stamp("Orcie was stopped with `orcie down`: not starting it (`orcie up` starts it, and the watchdog keeps it up again)");
   } else {
@@ -5723,7 +5925,7 @@ async function watch(d, o = {}) {
   while (!(o.stopped?.() ?? false) && (o.maxChecks === void 0 || checks < o.maxChecks)) {
     await d.sleep(interval);
     if (o.stopped?.()) break;
-    if (o.ownFile && !existsSync14(o.ownFile)) {
+    if (o.ownFile && !existsSync15(o.ownFile)) {
       stamp("this Orcie was upgraded or removed: the watchdog exits (launchd starts the new one)");
       return 0;
     }
@@ -5750,13 +5952,13 @@ async function watch(d, o = {}) {
 }
 function launcherFrom(env, root2, os = process.platform) {
   const l = env["ORCIE_LAUNCHER"];
-  if (l && existsSync14(l)) {
+  if (l && existsSync15(l)) {
     try {
       if (readFileSync11(l, "utf8").startsWith("#!")) return l;
     } catch {
     }
   }
-  return os === "win32" ? join16(root2, "bin", "orcie.cjs") : join16(root2, "orcie");
+  return os === "win32" ? join17(root2, "bin", "orcie.cjs") : join17(root2, "orcie");
 }
 
 // packages/server/src/cli/server-install.ts
@@ -5970,10 +6172,10 @@ async function serverUninstall(io, flags = {}) {
 // packages/server/src/cli/orcie.ts
 import { chmodSync as chmodSync8, rmSync as rmSyncFs, statSync as statSync7, writeFileSync as writeFileSync12 } from "node:fs";
 import { cpus, homedir as homedir3, release, tmpdir as tmpdir2, totalmem, userInfo } from "node:os";
-import { delimiter } from "node:path";
+import { delimiter as delimiter2 } from "node:path";
 
 // packages/server/src/cli/update.ts
-import { basename as basename2, dirname as dirname5, join as join17 } from "node:path";
+import { basename as basename2, dirname as dirname5, join as join18 } from "node:path";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
 function newer(a, b) {
@@ -5983,9 +6185,9 @@ function newer(a, b) {
 }
 function installKind(p) {
   if (p.exists(p.serverEnv)) return "server";
-  if (!p.exists(join17(p.root, "RELEASE"))) return "clone";
+  if (!p.exists(join18(p.root, "RELEASE"))) return "clone";
   try {
-    if (JSON.parse(p.read(join17(p.root, "package.json")) ?? "").name === "orcie") return "npm";
+    if (JSON.parse(p.read(join18(p.root, "package.json")) ?? "").name === "orcie") return "npm";
   } catch {
   }
   if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
@@ -5998,7 +6200,7 @@ function npmPrefixOf(root2, platform2) {
   return basename2(above) === "lib" ? dirname5(above) : void 0;
 }
 function currentVersion(read, root2) {
-  const v = (read(join17(root2, "RELEASE")) ?? "").split("\n")[0]?.trim();
+  const v = (read(join18(root2, "RELEASE")) ?? "").split("\n")[0]?.trim();
   return validVersion(v) ? v : void 0;
 }
 var OTHER = {
@@ -6073,7 +6275,7 @@ async function update(d, o = {}) {
   return 1;
 }
 var CHECK_EVERY_MS = 24 * 36e5;
-var cacheFile = (dataDir2) => join17(dataDir2, "update-check.json");
+var cacheFile = (dataDir2) => join18(dataDir2, "update-check.json");
 function parseCache(text) {
   try {
     const j = JSON.parse(text ?? "");
@@ -6101,15 +6303,15 @@ async function waitHealthy(probe2, sleep, o = {}) {
 
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
-import { existsSync as existsSync15, mkdirSync as mkdirSync11, readFileSync as readFileSync12, writeFileSync as writeFileSync11 } from "node:fs";
-import { dirname as dirname6, join as join18 } from "node:path";
+import { existsSync as existsSync16, mkdirSync as mkdirSync11, readFileSync as readFileSync12, writeFileSync as writeFileSync11 } from "node:fs";
+import { dirname as dirname6, join as join19 } from "node:path";
 import { fileURLToPath } from "node:url";
-function npmCommand(execPath = process.execPath, platform2 = process.platform, exists = existsSync15) {
+function npmCommand(execPath = process.execPath, platform2 = process.platform, exists = existsSync16) {
   if (platform2 === "win32") {
-    const local2 = join18(dirname6(execPath), "npm.cmd");
+    const local2 = join19(dirname6(execPath), "npm.cmd");
     return { cmd: exists(local2) ? `"${local2}"` : "npm.cmd", shell: true };
   }
-  const local = join18(dirname6(execPath), "npm");
+  const local = join19(dirname6(execPath), "npm");
   return { cmd: exists(local) ? local : "npm", shell: false };
 }
 function npmLatest(timeoutMs = 15e3) {
@@ -6153,7 +6355,7 @@ function writeCache(dataDir2, c) {
   } catch {
   }
 }
-function refreshInBackground(dataDir2, script = join18(dirname6(fileURLToPath(import.meta.url)), "update-check.js")) {
+function refreshInBackground(dataDir2, script = join19(dirname6(fileURLToPath(import.meta.url)), "update-check.js")) {
   try {
     const p = spawn2(process.execPath, ["--no-warnings", script, dataDir2], { detached: true, stdio: "ignore", windowsHide: true });
     p.on("error", () => {
@@ -6166,16 +6368,16 @@ function refreshInBackground(dataDir2, script = join18(dirname6(fileURLToPath(im
 // packages/server/src/cli/orcie.ts
 var root = resolve3(dirname7(fileURLToPath2(import.meta.url)), "../../../..");
 if (process.platform === "darwin") {
-  const have = (process.env["PATH"] ?? "").split(delimiter);
-  process.env["PATH"] = [...have, ...BREW_BIN_DIRS.filter((d) => !have.includes(d))].filter(Boolean).join(delimiter);
+  const have = (process.env["PATH"] ?? "").split(delimiter2);
+  process.env["PATH"] = [...have, ...BREW_BIN_DIRS.filter((d) => !have.includes(d))].filter(Boolean).join(delimiter2);
 }
 var workspaceId = process.env["ORCIE_WORKSPACE"] ?? "default";
-var dataDir = resolve3(process.env["ORCIE_DATA_DIR"] ?? join19(root, ".data/local"));
+var dataDir = resolve3(process.env["ORCIE_DATA_DIR"] ?? join20(root, ".data/local"));
 var prefix = process.env["ORCIE_PREFIX"];
 var credentials = openFileCredentials(dataDir, workspaceId);
 var dockerNamespace = (() => {
   try {
-    const j = JSON.parse(readFileSync13(join19(dataDir, "settings.json"), "utf8"));
+    const j = JSON.parse(readFileSync13(join20(dataDir, "settings.json"), "utf8"));
     if (typeof j.dockerNamespace === "string" && /^[a-z0-9]{1,40}$/.test(j.dockerNamespace)) return j.dockerNamespace;
   } catch {
   }
@@ -6206,8 +6408,8 @@ async function askHidden(prompt = "Paste the token printed by the Claude tool, t
   }
 }
 function buildIdOf(dir) {
-  const rel = join19(dir, "RELEASE");
-  if (existsSync16(rel)) {
+  const rel = join20(dir, "RELEASE");
+  if (existsSync17(rel)) {
     const [v, c] = readFileSync13(rel, "utf8").split("\n").map((x) => x.trim());
     return /^[0-9A-Za-z.-]{1,40}$/.test(v ?? "") && /^[0-9a-f]{7,40}$/.test(c ?? "") ? `${v}+${c}` : void 0;
   }
@@ -6221,8 +6423,8 @@ function buildIdOf(dir) {
 var deps = {
   buildId: buildIdOf(root),
   root,
-  prebuilt: existsSync16(join19(root, "RELEASE")),
-  testBuild: existsSync16(join19(root, "TEST-BUILD")),
+  prebuilt: existsSync17(join20(root, "RELEASE")),
+  testBuild: existsSync17(join20(root, "TEST-BUILD")),
   dataDir,
   workspaceId,
   credentials,
@@ -6249,7 +6451,7 @@ var deps = {
     }
   },
   run: (cmd2, args, opts = {}) => new Promise((res) => {
-    const plan = spawnPlan(cmd2, args, process.platform, (n) => findOnPath(n, { os: process.platform, path: process.env["PATH"] ?? "", pathext: process.env["PATHEXT"], exists: existsSync16 }));
+    const plan = spawnPlan(cmd2, args, process.platform, (n) => findOnPath(n, { os: process.platform, path: process.env["PATH"] ?? "", pathext: process.env["PATHEXT"], exists: existsSync17 }));
     if (!plan) {
       res({ code: 126, stdout: "", stderr: `${cmd2}: refused, an argument has characters the Windows command shell would read
 ` });
@@ -6287,7 +6489,7 @@ var deps = {
   spawnServer: (env) => {
     mkdirSync12(dataDir, { recursive: true, mode: 448 });
     const fd = openSync2(logFile(deps), "a", 384);
-    const child = spawn3(process.execPath, ["--no-warnings", join19(root, "packages/server/dist/main.js")], {
+    const child = spawn3(process.execPath, ["--no-warnings", join20(root, "packages/server/dist/main.js")], {
       // windowsHide: a detached child gets its own console window on Windows otherwise (Windows audit B4).
       cwd: root,
       detached: true,
@@ -6334,7 +6536,7 @@ var deps = {
     host: { cpus: cpus().length, memGiB: totalmem() / 1024 ** 3 },
     home: homedir3(),
     path: process.env["PATH"] ?? "",
-    exists: existsSync16,
+    exists: existsSync17,
     ...process.platform === "linux" ? { osRelease: (() => {
       try {
         return readFileSync13("/etc/os-release", "utf8");
@@ -6429,7 +6631,7 @@ var serverIo = () => ({
   launcher: launcherFrom(process.env, root),
   root,
   path: [.../* @__PURE__ */ new Set(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", dirname7(process.execPath)])].join(":"),
-  exists: (p) => existsSync16(p),
+  exists: (p) => existsSync17(p),
   stat: (p) => {
     try {
       const st = statSync7(p);
@@ -6475,7 +6677,7 @@ var readText = (p) => {
     return void 0;
   }
 };
-var kind = installKind({ root, exists: existsSync16, read: readText, serverEnv: process.env["ORCIE_SERVER_ENV_FILE"] ?? "/etc/orcie/orcie.env" });
+var kind = installKind({ root, exists: existsSync17, read: readText, serverEnv: process.env["ORCIE_SERVER_ENV_FILE"] ?? "/etc/orcie/orcie.env" });
 var version = currentVersion(readText, root);
 var notice = () => updateNotice({
   kind,
@@ -6564,7 +6766,7 @@ var run = async () => {
       for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => {
         stop = true;
       });
-      return watch(deps, { stopped: () => stop, ownFile: join19(root, "packages/server/dist/cli/orcie.js") });
+      return watch(deps, { stopped: () => stop, ownFile: join20(root, "packages/server/dist/cli/orcie.js") });
     }
     case "autostart": {
       const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname7(process.execPath)];
@@ -6600,7 +6802,7 @@ var run = async () => {
         // The cloud release, signed with this Orcie's own key, as Disconnect does (C1). Only reads what is there: never makes a
         // database or a key.
         deregister: async () => {
-          if (!existsSync16(join19(dataDir, "orcie.db")) || !existsSync16(join19(dataDir, "peer-key.pem"))) return "none";
+          if (!existsSync17(join20(dataDir, "orcie.db")) || !existsSync17(join20(dataDir, "peer-key.pem"))) return "none";
           const store = openSqliteCloud(dataDir);
           try {
             const id = store.registration()?.instanceId ?? store.pendingDelete();
@@ -6623,7 +6825,7 @@ var run = async () => {
           }
         },
         autostartOff: async () => {
-          if (process.platform !== "darwin" && process.platform !== "linux" || !existsSync16(join19(dataDir, "settings.json"))) return;
+          if (process.platform !== "darwin" && process.platform !== "linux" || !existsSync17(join20(dataDir, "settings.json"))) return;
           await autostart(deps, {
             platform: process.platform,
             home: homedir3(),
