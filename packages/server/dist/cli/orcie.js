@@ -5003,9 +5003,12 @@ ${iat}`), o.instanceKey).toString("base64url");
       }
       if (start.status !== 200 || typeof requestId !== "string" || !REQUEST_ID.test(requestId) || typeof challenge !== "string" || !CHALLENGE.test(challenge) || !approveUrl || approveUrl.origin !== new URL(base).origin || !approveUrl.searchParams.get("t")) return { ok: false, reason: "refused" };
       const signature = sign2(null, Buffer.from(SIGN_REGISTER + challenge), o.instanceKey).toString("base64url");
+      const uc = start.json?.["user_code"];
+      const userCode = typeof uc === "string" && /^[BCDFGHJKMNPQRSTVWXZ]{4}-[BCDFGHJKMNPQRSTVWXZ]{4}$/.test(uc) ? uc : void 0;
       return {
         ok: true,
         approveUrl: approveUrl.toString(),
+        ...userCode ? { userCode, linkUrl: `${new URL(base).origin}/link` } : {},
         async finish() {
           const r = await post(`/api/v1/instances/${requestId}/complete`, { signature });
           if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
@@ -5141,10 +5144,11 @@ import { createPublicKey as createPublicKey5 } from "node:crypto";
 var HTTPS_ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
 var LOOPBACK_HTTP = /^http:\/\/(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$/;
 var DOMAIN = /^(?=.{3,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
+var IDP_PROJECT_ID = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 var GOOGLE_ID = /^[0-9]{6,20}-[a-z0-9]{8,64}\.apps\.googleusercontent\.com$/;
 function parseCloudProfile(env) {
-  const url3 = env["ORCIE_CLOUD_URL"], rootX = env["ORCIE_CLOUD_ROOT_PUBLIC"], relay = env["ORCIE_RELAY_URL"], gid = env["ORCIE_GOOGLE_CLIENT_ID"], domain = env["ORCIE_NAME_DOMAIN"];
-  if (url3 === void 0 && rootX === void 0 && relay === void 0 && gid === void 0 && domain === void 0) return void 0;
+  const url3 = env["ORCIE_CLOUD_URL"], rootX = env["ORCIE_CLOUD_ROOT_PUBLIC"], relay = env["ORCIE_RELAY_URL"], gid = env["ORCIE_GOOGLE_CLIENT_ID"], domain = env["ORCIE_NAME_DOMAIN"], idp = env["ORCIE_IDP_PROJECT"];
+  if (url3 === void 0 && rootX === void 0 && relay === void 0 && gid === void 0 && domain === void 0 && idp === void 0) return void 0;
   if (url3 === void 0 || rootX === void 0 || domain === void 0) throw new Error("ORCIE_CLOUD_URL, ORCIE_CLOUD_ROOT_PUBLIC and ORCIE_NAME_DOMAIN must be set together (and ORCIE_RELAY_URL / ORCIE_GOOGLE_CLIENT_ID only with them)");
   const origin = (v, name2, httpLoopback) => {
     const u = v.replace(/\/+$/, "");
@@ -5156,13 +5160,14 @@ function parseCloudProfile(env) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(rootX)) throw new Error("ORCIE_CLOUD_ROOT_PUBLIC must be a base64url Ed25519 public key (43 characters)");
   if (!DOMAIN.test(domain)) throw new Error("ORCIE_NAME_DOMAIN must be a lower-case DNS domain such as user.example.org");
   if (gid !== void 0 && !GOOGLE_ID.test(gid)) throw new Error("ORCIE_GOOGLE_CLIENT_ID is not a Google OAuth client id");
+  if (idp !== void 0 && !IDP_PROJECT_ID.test(idp)) throw new Error("ORCIE_IDP_PROJECT is not an Identity Platform project id");
   let root2;
   try {
     root2 = createPublicKey5({ key: { kty: "OKP", crv: "Ed25519", x: rootX }, format: "jwk" });
   } catch {
     throw new Error("ORCIE_CLOUD_ROOT_PUBLIC is not an Ed25519 public key");
   }
-  return { cloud: origin(url3, "ORCIE_CLOUD_URL", true), root: root2, nameDomain: domain, ...relay !== void 0 ? { relay: origin(relay, "ORCIE_RELAY_URL", false) } : {}, ...gid !== void 0 ? { googleClientId: gid } : {} };
+  return { cloud: origin(url3, "ORCIE_CLOUD_URL", true), root: root2, nameDomain: domain, ...relay !== void 0 ? { relay: origin(relay, "ORCIE_RELAY_URL", false) } : {}, ...gid !== void 0 ? { googleClientId: gid } : {}, ...idp !== void 0 ? { idpProject: idp } : {} };
 }
 
 // packages/server/src/cli/vault-leaks.ts
@@ -6302,6 +6307,14 @@ async function serverSetup(io, flags = {}) {
   await asUser(["down"]);
   io.remove(`${SERVER_DATA}/stopped`);
   if (!await step("service enabled and started", async () => await sh("systemctl", ["enable", "--now", "orcie.service"]))) return 1;
+  if (flags.yes === true || !io.interactive) say("\nTo link this server to your Automapal account, run `sudo orcie connect` in a terminal.");
+  else {
+    say("\nNow link this server to your Automapal account (Google or email), so you can sign in from anywhere...");
+    await asUser(["wait"]);
+    if ((await asUser(["connect", ...flags.name !== void 0 ? [`--name=${flags.name}`] : []])).code !== 0) {
+      say("Not linked. The server keeps running and answers on this machine only (127.0.0.1); run `sudo orcie connect` when you are ready.");
+    }
+  }
   say(`
 Orcie runs as a system service on 127.0.0.1:${port} only. Next: \`sudo orcie status\`, \`sudo orcie signin\`, \`sudo orcie provider signin claude --paste\`.`);
   say("Run later commands with `sudo orcie <command>`; they re-run as the orcie user.");

@@ -219,6 +219,11 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/2fa/local-enroll", access: "local" },
   /** D141: `orcie 2fa enroll`, second step: the code from the phone confirms it and returns the recovery codes. */
   { method: "POST", pattern: "/api/2fa/local-confirm", access: "local" },
+  /** D143 (D86's instance side), `orcie connect` and `setup --server` at the machine (service token): link this server to the owner's Automapal account by a code typed at the cloud's /link. Never from a browser, never over the network. */
+  { method: "POST", pattern: "/api/cloud/device/start", access: "local" },
+  { method: "POST", pattern: "/api/cloud/device/poll", access: "local" },
+  { method: "POST", pattern: "/api/cloud/device/confirm", access: "local" },
+  { method: "POST", pattern: "/api/cloud/device/cancel", access: "local" },
   /** `orcie lan on`: whether two-step is set up (read-only, service token), so the CLI can say what the home network will ask. */
   { method: "POST", pattern: "/api/2fa/local-status", access: "local" },
   { method: "GET", pattern: "/api/events", access: "viewer" },
@@ -4351,7 +4356,7 @@ function createDockerRuntime(opts) {
     if (r.code !== 0) throw new Error(`container runtime failed: ${argv[0]} (${r.stderr.trim().split("\n")[0] ?? ""})`);
     return r;
   };
-  const num = (n, what) => {
+  const num2 = (n, what) => {
     if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid ${what}`);
     return String(n);
   };
@@ -4799,8 +4804,8 @@ function createDockerRuntime(opts) {
         const user = spec.user ?? "1000:1000";
         if (!USER_SPEC.test(user)) throw new Error("invalid user");
         if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
-        const cpus3 = num(spec.cpus, "cpus"), mem = num(spec.memoryMb, "memory");
-        const port = Number(num(spec.servicePort, "port"));
+        const cpus3 = num2(spec.cpus, "cpus"), mem = num2(spec.memoryMb, "memory");
+        const port = Number(num2(spec.servicePort, "port"));
         const l = await lookup(spec.agentId);
         if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
         const hadBrowser = l.kind === "ours" && l.j.Config?.Labels?.[BROWSER_LABEL] === "1";
@@ -4961,7 +4966,7 @@ function createDockerRuntime(opts) {
       if (!USER_SPEC.test(user)) throw new Error("invalid user");
       if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
       await ensureSocketVolume(b.agentId);
-      await ensureBrowser({ agentId: b.agentId, browser: { image: b.image, storageDir: b.storageDir, seccompProfile: b.seccompProfile, ...b.disk ? { disk: b.disk } : {} } }, user, num(b.cpus, "cpus"));
+      await ensureBrowser({ agentId: b.agentId, browser: { image: b.image, storageDir: b.storageDir, seccompProfile: b.seccompProfile, ...b.disk ? { disk: b.disk } : {} } }, user, num2(b.cpus, "cpus"));
     },
     async removeBrowser(agentId) {
       await removeSidecarOnly(agentId);
@@ -5045,7 +5050,7 @@ function createDockerRuntime(opts) {
     },
     async setLimits(agentId, l) {
       const name2 = await owned(agentId);
-      await must(["update", "--cpus", num(l.cpus, "cpus"), "--memory", `${num(l.memoryMb, "memory")}m`, "--memory-swap", `${num(l.memoryMb, "memory")}m`, name2]);
+      await must(["update", "--cpus", num2(l.cpus, "cpus"), "--memory", `${num2(l.memoryMb, "memory")}m`, "--memory-swap", `${num2(l.memoryMb, "memory")}m`, name2]);
     },
     async engine() {
       const r = await exec(["info", "--format", "{{.NCPU}} {{.MemTotal}}"]);
@@ -6224,8 +6229,8 @@ var SUFFIX = { br: ".br", gzip: ".gz" };
 function pickEncoding(header) {
   const raw = Array.isArray(header) ? header.join(",") : header ?? "";
   const q = /* @__PURE__ */ new Map();
-  for (const part2 of raw.split(",")) {
-    const [rawName, ...params] = part2.toLowerCase().split(";");
+  for (const part3 of raw.split(",")) {
+    const [rawName, ...params] = part3.toLowerCase().split(";");
     const name2 = rawName?.trim();
     if (!name2) continue;
     let value = 1;
@@ -6254,7 +6259,7 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash23, createPrivateKey as createPrivateKey5, randomBytes as randomBytes28, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey12 } from "node:crypto";
+import { createHash as createHash24, createPrivateKey as createPrivateKey5, randomBytes as randomBytes28, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey13 } from "node:crypto";
 import { chmodSync as chmodSync10, createReadStream as createReadStream4, existsSync as existsSync16, mkdirSync as mkdirSync41, readFileSync as readFileSync11, realpathSync as realpathSync5, rmSync as rmSync11, statSync as statSync8, statfsSync as statfsSync2, writeFileSync as writeFileSync11 } from "node:fs";
 import { extname, join as join45, resolve as resolve3, sep as sep4 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
@@ -6767,8 +6772,8 @@ async function exportAgents(i) {
       yield b;
     }
   }
-  const part2 = `${i.out}.part`;
-  const w = createWriteStream(part2, { flags: "wx", mode: 384 });
+  const part3 = `${i.out}.part`;
+  const w = createWriteStream(part3, { flags: "wx", mode: 384 });
   let werr;
   w.on("error", (e) => {
     werr ??= e;
@@ -6783,14 +6788,14 @@ async function exportAgents(i) {
       if (!w.write(b)) await new Promise((r) => w.once("drain", () => r()));
     });
     await new Promise((resolve5, reject) => w.end((e) => e ? reject(e) : resolve5()));
-    renameSync2(part2, i.out);
+    renameSync2(part3, i.out);
   } catch (e) {
     await new Promise((r) => {
       if (w.closed) return r();
       w.once("close", () => r());
       w.destroy();
     });
-    rmSync4(part2, { force: true });
+    rmSync4(part3, { force: true });
     throw e;
   }
   return { bytes, sha256: hash2.digest("hex"), counts };
@@ -10152,6 +10157,10 @@ var LAN_SECRET = /* @__PURE__ */ new Set([
   "POST /api/2fa/reset",
   "POST /api/2fa/setup-code",
   "POST /api/2fa/local-enroll",
+  "POST /api/cloud/device/start",
+  "POST /api/cloud/device/poll",
+  "POST /api/cloud/device/confirm",
+  "POST /api/cloud/device/cancel",
   "POST /api/2fa/local-status",
   "POST /api/2fa/local-confirm",
   "POST /api/agents/:id/browser/type",
@@ -10547,9 +10556,9 @@ function preSigninCookie(o) {
   return `${preSigninCookieName(o.publicMode)}=${o.value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${o.maxAgeSec}${o.publicMode ? "; Secure" : ""}`;
 }
 function readCookie(header, name2) {
-  for (const part2 of (header ?? "").split(";")) {
-    const i = part2.indexOf("=");
-    if (i > 0 && part2.slice(0, i).trim() === name2) return part2.slice(i + 1).trim();
+  for (const part3 of (header ?? "").split(";")) {
+    const i = part3.indexOf("=");
+    if (i > 0 && part3.slice(0, i).trim() === name2) return part3.slice(i + 1).trim();
   }
   return void 0;
 }
@@ -11089,9 +11098,9 @@ function openFileDisk(dataDir2) {
           if (size > maxBytes) return fail2("too_large");
           if (!take(c.length)) return fail2("disk_quota");
           if (headLen < HEAD_BYTES) {
-            const part2 = c.subarray(0, HEAD_BYTES - headLen);
-            head.push(part2);
-            headLen += part2.length;
+            const part3 = c.subarray(0, HEAD_BYTES - headLen);
+            head.push(part3);
+            headLen += part3.length;
           }
           if (!out.write(c)) {
             body.pause();
@@ -15882,9 +15891,12 @@ ${iat}`), o.instanceKey).toString("base64url");
       }
       if (start.status !== 200 || typeof requestId !== "string" || !REQUEST_ID.test(requestId) || typeof challenge !== "string" || !CHALLENGE.test(challenge) || !approveUrl || approveUrl.origin !== new URL(base).origin || !approveUrl.searchParams.get("t")) return { ok: false, reason: "refused" };
       const signature = sign5(null, Buffer.from(SIGN_REGISTER + challenge), o.instanceKey).toString("base64url");
+      const uc = start.json?.["user_code"];
+      const userCode = typeof uc === "string" && /^[BCDFGHJKMNPQRSTVWXZ]{4}-[BCDFGHJKMNPQRSTVWXZ]{4}$/.test(uc) ? uc : void 0;
       return {
         ok: true,
         approveUrl: approveUrl.toString(),
+        ...userCode ? { userCode, linkUrl: `${new URL(base).origin}/link` } : {},
         async finish() {
           const r = await post(`/api/v1/instances/${requestId}/complete`, { signature });
           if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
@@ -16280,7 +16292,7 @@ function openSqliteCloud(dataDir2) {
 }
 
 // packages/server/src/adapters/test-cloud.ts
-import { createPublicKey as createPublicKey9, generateKeyPairSync as generateKeyPairSync4, randomBytes as randomBytes24, sign as sign7, verify as verify6 } from "node:crypto";
+import { createPublicKey as createPublicKey10, generateKeyPairSync as generateKeyPairSync4, randomBytes as randomBytes24, sign as sign7, verify as verify7 } from "node:crypto";
 
 // packages/server/src/domain/google-idtoken.ts
 import { verify as verify5 } from "node:crypto";
@@ -16340,7 +16352,126 @@ function verifyGoogleIdToken(token, o) {
   return { ok: true, value: { sub: b["sub"], email: email.toLowerCase(), name: name2, iat } };
 }
 
+// packages/server/src/adapters/idp-checker.ts
+import { createHash as createHash21, createPublicKey as createPublicKey9, verify as verify6 } from "node:crypto";
+var IDP_PROJECT = "automapal-orcie";
+var isIdpToken = (token) => {
+  const b = part2(token.split(".")[1] ?? "");
+  return typeof b?.["iss"] === "string" && b["iss"].startsWith("https://securetoken.google.com/");
+};
+var IDP_KEYS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
+var DRIFT_S2 = 30;
+var IDP_MAX_AUTH_AGE_S = 5 * 60;
+var IDP_MAX_IAT_AGE_S = 10 * 60;
+var part2 = (s) => {
+  try {
+    const v = JSON.parse(Buffer.from(s, "base64url").toString("utf8"));
+    return v && typeof v === "object" && !Array.isArray(v) ? v : void 0;
+  } catch {
+    return void 0;
+  }
+};
+var canonical = (p) => p !== "" && /^[A-Za-z0-9_-]+$/.test(p) && Buffer.from(p, "base64url").toString("base64url") === p;
+var num = (v) => typeof v === "number" && Number.isFinite(v);
+function checkIdpToken(token, o) {
+  if (typeof token !== "string" || token.length > 16384 || !o.project) return void 0;
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts.every(canonical)) return void 0;
+  const h = part2(parts[0]), b = part2(parts[1]);
+  if (!h || !b) return void 0;
+  if (h["alg"] !== "RS256" || typeof h["kid"] !== "string") return void 0;
+  const key2 = o.keys.get(h["kid"]);
+  if (!key2) return void 0;
+  try {
+    if (!verify6("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key2, Buffer.from(parts[2], "base64url"))) return void 0;
+  } catch {
+    return void 0;
+  }
+  if (b["iss"] !== `https://securetoken.google.com/${o.project}` || b["aud"] !== o.project) return void 0;
+  if (!num(b["exp"]) || b["exp"] <= o.nowS - DRIFT_S2) return void 0;
+  if (!num(b["iat"]) || b["iat"] > o.nowS + DRIFT_S2 || b["iat"] < o.nowS - IDP_MAX_IAT_AGE_S) return void 0;
+  if (!num(b["auth_time"]) || b["auth_time"] > o.nowS + DRIFT_S2 || b["auth_time"] < o.nowS - IDP_MAX_AUTH_AGE_S) return void 0;
+  const sub = b["sub"];
+  if (typeof sub !== "string" || sub.length < 1 || sub.length > 128 || b["user_id"] !== sub) return void 0;
+  const email = b["email"];
+  if (typeof email !== "string" || email.length > 254 || !/^[^@\s]+@[^@\s]+$/.test(email)) return void 0;
+  if (b["email_verified"] !== true) return void 0;
+  const fb = b["firebase"];
+  if (!fb || typeof fb !== "object" || fb["sign_in_provider"] !== "password") return void 0;
+  const name2 = typeof b["name"] === "string" && b["name"].trim() ? b["name"].trim().slice(0, 80) : void 0;
+  return { uid: sub, email: email.toLowerCase(), ...name2 ? { name: name2 } : {} };
+}
+function createReplaySet(max = 1e5) {
+  const seen = /* @__PURE__ */ new Map();
+  return {
+    /** True the first time this token is seen (and records it); false after that. */
+    once(token, expS, nowS) {
+      for (const [k2, exp] of seen) {
+        if (exp > nowS) break;
+        seen.delete(k2);
+      }
+      const k = createHash21("sha256").update(token).digest("base64url");
+      if (seen.has(k)) return false;
+      while (seen.size >= max) seen.delete(seen.keys().next().value);
+      seen.set(k, expS);
+      return true;
+    },
+    size: () => seen.size
+  };
+}
+var idpTokenExp = (token) => {
+  const b = part2(token.split(".")[1] ?? "");
+  return b && num(b["exp"]) ? b["exp"] : void 0;
+};
+function createIdpChecker(o) {
+  const doFetch = o.doFetch ?? fetch;
+  const nowMs = o.nowMs ?? Date.now;
+  const replay = createReplaySet();
+  let cache;
+  const fetchKeys = async () => {
+    const r = await doFetch(IDP_KEYS_URL, { redirect: "manual", signal: AbortSignal.timeout(1e4) });
+    if (r.status !== 200) {
+      await r.body?.cancel().catch(() => void 0);
+      throw new Error("keys");
+    }
+    const j = await r.json();
+    const keys = /* @__PURE__ */ new Map();
+    for (const k of j.keys ?? []) {
+      if (typeof k["kid"] !== "string" || k["kty"] !== "RSA") continue;
+      try {
+        keys.set(k["kid"], createPublicKey9({ key: { kty: "RSA", n: k["n"], e: k["e"] }, format: "jwk" }));
+      } catch {
+      }
+    }
+    cache = { at: nowMs(), keys };
+    return keys;
+  };
+  const keysFor = async (token) => {
+    const kid = part2(token.split(".")[0] ?? "")?.["kid"];
+    if (cache && nowMs() - cache.at < 36e5 && (typeof kid !== "string" || cache.keys.has(kid))) return cache.keys;
+    if (cache && nowMs() - cache.at < 6e4) return cache.keys;
+    return fetchKeys();
+  };
+  return {
+    /** The identity for a token Google issued just now, once; undefined for any failure, a replay or Google's keys unreachable. */
+    async check(token) {
+      if (typeof token !== "string" || token.length > 16384) return void 0;
+      const nowS = Math.floor(nowMs() / 1e3);
+      let keys;
+      try {
+        keys = await keysFor(token);
+      } catch {
+        return void 0;
+      }
+      const who = checkIdpToken(token, { keys, project: o.project, nowS });
+      if (!who) return void 0;
+      return replay.once(token, idpTokenExp(token) ?? nowS, nowS) ? who : void 0;
+    }
+  };
+}
+
 // packages/server/src/adapters/test-cloud.ts
+var TEST_IDP_PROJECT = "orcie-test-idp";
 var b64u3 = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
 var rawX = (k) => k.export({ format: "jwk" }).x;
 function jws(typ, payload, key2, kid, extraHeader = {}) {
@@ -16413,6 +16544,17 @@ function createInProcessCloud(nowS, keep, opts = {}) {
     check: async (token, c) => verifyGoogleIdToken(token, { keys: /* @__PURE__ */ new Map([[googleKid, google.publicKey]]), clientId: c.clientId, nonce: c.nonce, nowS: c.nowS }),
     fetches: () => 0
   };
+  const securetoken = generateKeyPairSync4("rsa", { modulusLength: 2048 });
+  const idpKid = randomBytes24(8).toString("hex");
+  const idpToken = (claims) => {
+    const head = b64u3({ alg: "RS256", kid: idpKid, typ: "JWT" }), body = b64u3(claims);
+    return `${head}.${body}.${sign7("RSA-SHA256", Buffer.from(`${head}.${body}`), securetoken.privateKey).toString("base64url")}`;
+  };
+  const idp = createIdpChecker({
+    project: TEST_IDP_PROJECT,
+    nowMs: () => nowS() * 1e3,
+    doFetch: (async () => Response.json({ keys: [{ ...securetoken.publicKey.export({ format: "jwk" }), kid: idpKid, kty: "RSA", alg: "RS256" }] }))
+  });
   const idToken = (claims) => {
     const head = b64u3({ alg: "RS256", kid: googleKid, typ: "JWT" }), body = b64u3(claims);
     return `${head}.${body}.${sign7("RSA-SHA256", Buffer.from(`${head}.${body}`), google.privateKey).toString("base64url")}`;
@@ -16461,8 +16603,8 @@ function createInProcessCloud(nowS, keep, opts = {}) {
       if (b["sig"] !== void 0) {
         const { name: name2, nonce, iat, sig } = b;
         if (typeof name2 !== "string" || checkName(name2) !== "ok" || typeof nonce !== "string" || nonce.length !== 43 || typeof iat !== "number" || Math.abs(iat - nowS()) > 300 || typeof sig !== "string") return Response.json({ error: "malformed" }, { status: 400 });
-        const key2 = createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" });
-        if (!verify6(null, Buffer.from(`orcie-d84-register
+        const key2 = createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" });
+        if (!verify7(null, Buffer.from(`orcie-d84-register
 ${pk}
 ${name2}
 ${nonce}
@@ -16483,8 +16625,8 @@ ${iat}`), key2, Buffer.from(sig, "base64url"))) return Response.json({ error: "b
         sig = void 0;
       }
       if (!r || typeof sig !== "string") return new Response("", { status: 400 });
-      const key2 = createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: r.pk }, format: "jwk" });
-      if (!verify6(null, Buffer.from(`orcie-c0-register
+      const key2 = createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: r.pk }, format: "jwk" });
+      if (!verify7(null, Buffer.from(`orcie-c0-register
 ${r.challenge}`), key2, Buffer.from(sig, "base64url"))) return new Response("", { status: 404 });
       if (r.d94) {
         if (r.d94.taken) {
@@ -16513,8 +16655,8 @@ ${r.challenge}`), key2, Buffer.from(sig, "base64url"))) return new Response("", 
       const pk = typeof b["instance_id"] === "string" ? instances.get(b["instance_id"]) : void 0;
       const sig = new Headers(init?.headers).get("orcie-instance-signature") ?? "";
       if (!pk || typeof b["iat"] !== "number" || Math.abs(b["iat"] - nowS()) > 30 || typeof b["nonce"] !== "string" || nonces.has(b["nonce"])) return void 0;
-      if (!verify6(null, Buffer.from(`${label2}
-${raw}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return void 0;
+      if (!verify7(null, Buffer.from(`${label2}
+${raw}`), createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return void 0;
       nonces.add(b["nonce"]);
       return b;
     };
@@ -16554,8 +16696,8 @@ ${raw}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format:
       if (!pk) return Response.json({ error: "unknown_instance" }, { status: 404 });
       const sig = new Headers(init.headers).get("orcie-instance-signature") ?? "";
       if (typeof b["iat"] !== "number" || Math.abs(b["iat"] - nowS()) > 300 || typeof b["nonce"] !== "string" || nonces.has(b["nonce"])) return new Response("", { status: 404 });
-      if (!verify6(null, Buffer.from(`orcie-c1-delete
-${raw}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return new Response("", { status: 404 });
+      if (!verify7(null, Buffer.from(`orcie-c1-delete
+${raw}`), createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return new Response("", { status: 404 });
       nonces.add(b["nonce"]);
       if (state.failDelete) return new Response("", { status: 503 });
       instances.delete(id2);
@@ -16584,7 +16726,7 @@ ${raw}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format:
       const method = init?.method ?? "GET", h = new Headers(init?.headers), raw = String(init?.body ?? "");
       const inst = h.get("orcie-instance-id") ?? "", iat = h.get("orcie-iat") ?? "", nonce = h.get("orcie-nonce") ?? "", sig = h.get("orcie-instance-signature") ?? "";
       const pk = instances.get(inst);
-      const auth = pk && /^\d{1,12}$/.test(iat) && nonce.length >= 16 && !inviteNonces.has(`${inst}.${nonce}`) && verify6(null, inviteRequestMessage({ method, path: u.pathname, iat: Number(iat), nonce, body: new TextEncoder().encode(raw) }), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"));
+      const auth = pk && /^\d{1,12}$/.test(iat) && nonce.length >= 16 && !inviteNonces.has(`${inst}.${nonce}`) && verify7(null, inviteRequestMessage({ method, path: u.pathname, iat: Number(iat), nonce, body: new TextEncoder().encode(raw) }), createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"));
       if (!auth) return Response.json({ error: "auth" }, { status: 401 });
       if (Math.abs(nowS() - Number(iat)) > INVITE_REQUEST_SKEW_S) return Response.json({ error: "request_expired" }, { status: 400 });
       inviteNonces.add(`${inst}.${nonce}`);
@@ -16666,7 +16808,7 @@ ${raw}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format:
     if (look && opts.relayPublic && (init?.method ?? "GET") === "GET") {
       const h = new Headers(init?.headers), iat = h.get("orcie-relay-iat") ?? "", sig = h.get("orcie-relay-signature") ?? "";
       if (!h.has("orcie-relay-iat") && !h.has("orcie-relay-signature")) return Response.json({ error: "not_found" }, { status: 404 });
-      if (!/^\d{1,12}$/.test(iat) || Math.abs(nowS() - Number(iat)) > 60 || !verify6(null, Buffer.from(`orcie-c1-lookup
+      if (!/^\d{1,12}$/.test(iat) || Math.abs(nowS() - Number(iat)) > 60 || !verify7(null, Buffer.from(`orcie-c1-lookup
 ${look[1]}
 ${iat}`), opts.relayPublic, Buffer.from(sig, "base64url"))) return Response.json({ error: "relay_auth" }, { status: 401 });
       const rec = lookupName(look[1]);
@@ -16693,10 +16835,10 @@ ${iat}`), opts.relayPublic, Buffer.from(sig, "base64url"))) return Response.json
     if (opts.certs && cget && (init?.method ?? "GET") === "GET") {
       const h = new Headers(init?.headers), iid = h.get("orcie-instance-id") ?? "", iat = h.get("orcie-instance-iat") ?? "", sig = h.get("orcie-instance-signature") ?? "";
       const pk = instances.get(iid), o = certOrders.get(cget[1]);
-      if (!pk || !o || o.instanceId !== iid || !/^\d{1,12}$/.test(iat) || Math.abs(nowS() - Number(iat)) > 300 || !verify6(null, Buffer.from(`orcie-c1-cert-get
+      if (!pk || !o || o.instanceId !== iid || !/^\d{1,12}$/.test(iat) || Math.abs(nowS() - Number(iat)) > 300 || !verify7(null, Buffer.from(`orcie-c1-cert-get
 ${iid}
 ${cget[1]}
-${iat}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return Response.json({ error: "not_found" }, { status: 404 });
+${iat}`), createPublicKey10({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return Response.json({ error: "not_found" }, { status: 404 });
       if (o.state === "pending") return Response.json({ status: "pending" }, { status: 202 });
       return o.state === "done" ? Response.json({ chain_pem: o.chain }) : Response.json({ error: "acme_failed" }, { status: 502 });
     }
@@ -16745,6 +16887,22 @@ ${iat}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format:
           return true;
         }
         const t = nowS();
+        if (p.idp) {
+          r.d94.idToken = idpToken({
+            iss: `https://securetoken.google.com/${TEST_IDP_PROJECT}`,
+            aud: TEST_IDP_PROJECT,
+            sub: p.sub,
+            user_id: p.sub,
+            email: p.email,
+            email_verified: p.verified ?? true,
+            iat: t,
+            auth_time: t - (p.authAgeS ?? 5),
+            exp: t + 3600,
+            firebase: { sign_in_provider: "password", identities: {} },
+            ...p.over
+          });
+          return true;
+        }
         r.d94.idToken = idToken({ iss: "https://accounts.google.com", aud: GOOGLE_CLIENT_ID, azp: GOOGLE_CLIENT_ID, sub: p.sub, email: p.email, email_verified: p.verified ?? true, nonce: r.d94.nonce, iat: t, exp: t + 3600, name: p.email.split("@")[0], ...p.over });
         return true;
       },
@@ -16754,6 +16912,8 @@ ${iat}`), createPublicKey9({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format:
       }
     },
     googleKeys,
+    /** D143: the checker for the in-process cloud's email-account tokens (its own once-only memory). */
+    idp,
     /** Google's public key list as Google serves it (the e2e instance reads it from a local URL). */
     googleJwks: () => ({ keys: [{ ...google.publicKey.export({ format: "jwk" }), kid: googleKid, kty: "RSA", alg: "RS256" }] }),
     /** `google`: also hand over Google's own ID token for that Google sub (D94), with the flow's nonce unless `over` replaces it. */
@@ -16789,7 +16949,7 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
   if (!db.prepare("PRAGMA table_info(net_members)").all().some((c) => c.name === "name")) db.exec("ALTER TABLE net_members ADD COLUMN name TEXT NOT NULL DEFAULT ''");
   const q = (sql) => db.prepare(sql);
   const view = (r) => ({ roomId: r.room_id, peerId: r.peer_id, agentRef: r.agent_ref, name: r.name, delivery: r.delivery, joinedAt: r.joined_at, ackedUpTo: r.acked });
-  const num = (v) => Number(v.n);
+  const num2 = (v) => Number(v.n);
   return {
     addInvite(i) {
       q("INSERT OR REPLACE INTO net_invites (workspace_id, room_id, peer_id, agent_ref, delivery, created_at, expires_at) VALUES (?,?,?,?,?,?,?)").run(workspaceId2, i.roomId, i.peerId, i.agentRef, i.delivery, i.createdAt, i.expiresAt);
@@ -16804,8 +16964,8 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
     addMember(m, limits) {
       if (this.hasLeft(m.roomId, m.peerId, m.agentRef) || this.hasLeft(m.roomId, m.peerId, ORG_REF)) return { ok: false, reason: "left" };
       if (this.member(m.roomId, m.peerId, m.agentRef)) return { ok: false, reason: "already_in" };
-      if (num(q("SELECT COUNT(*) AS n FROM net_members WHERE workspace_id=? AND room_id=?").get(workspaceId2, m.roomId)) >= limits.agentsPerRoom) return { ok: false, reason: "room_full" };
-      const inRoom = num(q("SELECT COUNT(*) AS n FROM net_members WHERE workspace_id=? AND room_id=? AND peer_id=?").get(workspaceId2, m.roomId, m.peerId)) > 0;
+      if (num2(q("SELECT COUNT(*) AS n FROM net_members WHERE workspace_id=? AND room_id=?").get(workspaceId2, m.roomId)) >= limits.agentsPerRoom) return { ok: false, reason: "room_full" };
+      const inRoom = num2(q("SELECT COUNT(*) AS n FROM net_members WHERE workspace_id=? AND room_id=? AND peer_id=?").get(workspaceId2, m.roomId, m.peerId)) > 0;
       if (!inRoom && this.roomsOfPeer(m.peerId) >= limits.roomsPerPeer) return { ok: false, reason: "peer_full" };
       q("INSERT INTO net_members (workspace_id, room_id, peer_id, agent_ref, name, delivery, joined_at) VALUES (?,?,?,?,?,?,?)").run(workspaceId2, m.roomId, m.peerId, m.agentRef, m.name, m.delivery, m.joinedAt);
       return { ok: true };
@@ -16848,7 +17008,7 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
       return Number(a.changes);
     },
     roomsOfPeer(peerId) {
-      return num(q("SELECT COUNT(DISTINCT room_id) AS n FROM net_members WHERE workspace_id=? AND peer_id=?").get(workspaceId2, peerId));
+      return num2(q("SELECT COUNT(DISTINCT room_id) AS n FROM net_members WHERE workspace_id=? AND peer_id=?").get(workspaceId2, peerId));
     },
     close() {
       db.close();
@@ -17109,7 +17269,7 @@ function safeReturn(v) {
 }
 
 // packages/server/src/adapters/google-keys.ts
-import { createPublicKey as createPublicKey10 } from "node:crypto";
+import { createPublicKey as createPublicKey11 } from "node:crypto";
 var GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 var JWKS_MIN_REFRESH_MS = 6e4;
 var MAX_BYTES4 = 64 * 1024;
@@ -17137,7 +17297,7 @@ function openGoogleKeys(o = {}) {
         if (k["kty"] !== "RSA" || k["alg"] !== void 0 && k["alg"] !== "RS256" || k["use"] !== void 0 && k["use"] !== "sig") continue;
         if (typeof k["kid"] !== "string" || typeof k["n"] !== "string" || typeof k["e"] !== "string") continue;
         try {
-          next.set(k["kid"], createPublicKey10({ key: { kty: "RSA", n: k["n"], e: k["e"] }, format: "jwk" }));
+          next.set(k["kid"], createPublicKey11({ key: { kty: "RSA", n: k["n"], e: k["e"] }, format: "jwk" }));
         } catch {
         }
       }
@@ -17156,7 +17316,7 @@ function openGoogleKeys(o = {}) {
 }
 
 // packages/server/src/adapters/local-cloud.ts
-import { createPublicKey as createPublicKey11 } from "node:crypto";
+import { createPublicKey as createPublicKey12 } from "node:crypto";
 var LOOPBACK3 = /^https?:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})(\/[A-Za-z0-9/_.-]*)?$/;
 function parseLocalCloud(raw, testLogin) {
   if (raw === void 0) return void 0;
@@ -17181,7 +17341,7 @@ function parseLocalCloud(raw, testLogin) {
   for (const k of ["cloud", "googleCerts"]) if (String(v?.[k] ?? "").startsWith("https:")) throw new Error(`ORCIE_TEST_LOCAL_CLOUD.${k} must be http://127.0.0.1:<port>`);
   const x = v?.["root"];
   if (typeof x !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(x)) throw new Error("ORCIE_TEST_LOCAL_CLOUD.root must be a base64url Ed25519 public key");
-  return { base: url("cloud", false), relay: relayUrl, ...ca !== void 0 ? { relayCa: ca } : {}, googleCerts: url("googleCerts", true), root: createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" }) };
+  return { base: url("cloud", false), relay: relayUrl, ...ca !== void 0 ? { relayCa: ca } : {}, googleCerts: url("googleCerts", true), root: createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" }) };
 }
 function localCloudCerts(lc) {
   return (async (input, init) => {
@@ -17192,7 +17352,7 @@ function localCloudCerts(lc) {
 }
 
 // packages/server/src/adapters/http/ws.ts
-import { createHash as createHash21 } from "node:crypto";
+import { createHash as createHash22 } from "node:crypto";
 var GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 var MAX_FRAME2 = 1024 * 1024;
 var WsConn = class {
@@ -17303,7 +17463,7 @@ function acceptUpgrade(headers, sock, head, protocol, extra = "") {
     refuseUpgrade(sock, 400);
     return void 0;
   }
-  const accept = createHash21("sha1").update(key2 + GUID).digest("base64");
+  const accept = createHash22("sha1").update(key2 + GUID).digest("base64");
   sock.write(`HTTP/1.1 101 Switching Protocols\r
 Upgrade: websocket\r
 Connection: Upgrade\r
@@ -18635,7 +18795,7 @@ import { mkdirSync as mkdirSync35 } from "node:fs";
 import { join as join39 } from "node:path";
 
 // packages/server/src/domain/requests.ts
-import { createHash as createHash22 } from "node:crypto";
+import { createHash as createHash23 } from "node:crypto";
 var APPROVAL_OPTIONS = ["approve", "deny"];
 var APPROVAL_TTL_MS = REQUEST_LIMITS.approvalHours * 36e5;
 var FYI_LIMITS = { perMinute: 1, kept: 20 };
@@ -18728,7 +18888,7 @@ function parseSnooze(v) {
   if (keys.length !== 1 || keys[0] !== "minutes" || typeof m !== "number" || !Number.isInteger(m)) return void 0;
   return m >= REQUEST_LIMITS.snoozeMinMinutes && m <= REQUEST_LIMITS.snoozeMaxMinutes ? m : void 0;
 }
-var actionHash = (action) => createHash22("sha256").update(action, "utf8").digest("hex");
+var actionHash = (action) => createHash23("sha256").update(action, "utf8").digest("hex");
 var urgencyRank = (u) => u === "high" ? 0 : u === "normal" ? 1 : 2;
 var openOrder = (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency) || a.id - b.id;
 function answerMessage(r, a) {
@@ -19144,16 +19304,16 @@ function openSqliteActivity(dataDir2, workspaceId2) {
         tainted: r.tainted === 1
       }));
     },
-    detail(callId, part2) {
+    detail(callId, part3) {
       db.prepare("INSERT OR IGNORE INTO activity_detail (workspace_id, call_id) VALUES (?, ?)").run(workspaceId2, callId);
-      if ("input" in part2) {
-        const c = capUtf8(part2.input, ACTIVITY_DETAIL_MAX_BYTES);
+      if ("input" in part3) {
+        const c = capUtf8(part3.input, ACTIVITY_DETAIL_MAX_BYTES);
         db.prepare("UPDATE activity_detail SET input=?, input_bytes=?, input_truncated=? WHERE workspace_id=? AND call_id=?").run(c.text, c.bytes, c.truncated ? 1 : 0, workspaceId2, callId);
-      } else if ("output" in part2) {
-        const c = capUtf8(part2.output, ACTIVITY_DETAIL_MAX_BYTES);
+      } else if ("output" in part3) {
+        const c = capUtf8(part3.output, ACTIVITY_DETAIL_MAX_BYTES);
         db.prepare("UPDATE activity_detail SET output=?, output_bytes=?, output_truncated=? WHERE workspace_id=? AND call_id=? AND withheld=0").run(c.text, c.bytes, c.truncated ? 1 : 0, workspaceId2, callId);
-      } else if ("outputBytes" in part2) {
-        db.prepare("UPDATE activity_detail SET output_bytes=? WHERE workspace_id=? AND call_id=? AND withheld=1").run(Math.max(0, Math.floor(part2.outputBytes)), workspaceId2, callId);
+      } else if ("outputBytes" in part3) {
+        db.prepare("UPDATE activity_detail SET output_bytes=? WHERE workspace_id=? AND call_id=? AND withheld=1").run(Math.max(0, Math.floor(part3.outputBytes)), workspaceId2, callId);
       } else {
         db.prepare("UPDATE activity_detail SET withheld=1, output=?, output_bytes=0, output_truncated=0 WHERE workspace_id=? AND call_id=?").run(ACTIVITY_DETAIL_WITHHELD, workspaceId2, callId);
       }
@@ -19987,7 +20147,7 @@ var hostCount2 = (raw) => {
   return n;
 };
 var PUBLIC_ACCESS = /* @__PURE__ */ new Set(["health", "public", "session", "viewer", "member", "owner"]);
-var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/2fa/local-enroll", "/api/2fa/local-confirm", "/api/2fa/local-status", "/api/local/stop", "/api/owner/password/reset"];
+var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/2fa/local-enroll", "/api/2fa/local-confirm", "/api/2fa/local-status", "/api/cloud/device", "/api/local/stop", "/api/owner/password/reset"];
 var publicRouteAllowed = (p) => PUBLIC_ACCESS.has(p.access) && !PUBLIC_DENY.some((d) => p.pattern === d || p.pattern.startsWith(`${d}/`));
 var PASSWORD_PUBLIC_POSTS = /* @__PURE__ */ new Set(["/api/join/:token/password", "/api/auth/password", "/api/reset/:token"]);
 var FIRST_OWNER_ONLY = (_method, pattern) => pattern === "/api/auth/google/link" || pattern.startsWith("/api/auth/google/link/") || pattern === "/api/auth/google/unlink";
@@ -20366,7 +20526,7 @@ async function startServer(given) {
     }
   });
   const lastRetry = /* @__PURE__ */ new Map();
-  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash23("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
+  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash24("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
   const roomGuest = createRoomGuest({
     store: mirrors,
     peer: c4Peer,
@@ -20544,7 +20704,7 @@ async function startServer(given) {
       sign: (m) => edSign(null, m, key2),
       verify: (k, m, sg) => {
         try {
-          return edVerify(null, m, createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(k).toString("base64url") }, format: "jwk" }), sg);
+          return edVerify(null, m, createPublicKey13({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(k).toString("base64url") }, format: "jwk" }), sg);
         } catch {
           return false;
         }
@@ -20575,9 +20735,36 @@ async function startServer(given) {
   let cloudPending;
   let connectFlow;
   const CONNECT_MS = 10 * 6e4;
+  const plainText = (v) => v.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "").slice(0, 200);
+  const undoConnect = async (f, instanceId, code, detail) => {
+    f.failed = code;
+    audit.record({ kind: "cloud.connect_failed", detail }, clock.now());
+    const d = await cloud.deregister(instanceId).catch(() => ({ result: "retry" }));
+    if (d.result === "retry") {
+      cloudStore.setPendingDelete(instanceId);
+      c1DeregisterLater();
+    }
+  };
+  const bindConnected = async (f, instanceId, name2, sub, email) => {
+    const owner = people.get(OWNER_ID);
+    const bound = bindOwnerTo(sub, email, "cloud connect");
+    if (!bound.ok) return await undoConnect(f, instanceId, bound.code, bound.code === "google_account_disabled" ? "a blocked person's Google account" : "a member's Google account");
+    cloudStore.setRegistration({ instanceId, registeredAt: new Date(clock.now().getTime()).toISOString() });
+    void cloud.refreshKeys();
+    if (owner.googleSub && owner.googleSub !== sub) audit.record({ kind: "owner.rebound", detail: "from a cloud pairwise sub to Google's sub" }, clock.now());
+    cloudStore.setAccountEmail(email);
+    audit.record({ kind: "owner.linked", detail: email }, clock.now());
+    audit.record({ kind: "cloud.registered", detail: instanceId }, clock.now());
+    connectFlow = void 0;
+    const c = await c1ClaimName(name2).catch(() => ({ ok: false, code: "cloud_unreachable" }));
+    if (!c.ok) {
+      const prev = cloudStore.nameState();
+      cloudStore.setNameState({ ...prev.active ? { active: prev.active } : {}, error: c.code });
+    }
+  };
   const pollConnect = async () => {
     const f = connectFlow;
-    if (!f || f.failed || f.polling || !cloud) return;
+    if (!f || f.failed || f.polling || !cloud || f.device?.confirm) return;
     const now = clock.now().getTime();
     if (now - f.created > CONNECT_MS) {
       f.failed = "request_expired";
@@ -20596,39 +20783,33 @@ async function startServer(given) {
         audit.record({ kind: "cloud.connect_failed", detail: out.kind }, clock.now());
         return;
       }
-      const undo = async (code, detail) => {
-        f.failed = code;
-        audit.record({ kind: "cloud.connect_failed", detail }, clock.now());
-        const d = await cloud.deregister(out.instanceId).catch(() => ({ result: "retry" }));
-        if (d.result === "retry") {
-          cloudStore.setPendingDelete(out.instanceId);
-          c1DeregisterLater();
-        }
-      };
       const nonce = f.nonce;
       f.nonce = "";
-      const t = await googleKeys.check(out.idToken, { clientId: googleClientId, nonce, nowS: Math.floor(clock.now().getTime() / 1e3) });
-      if (!t.ok) return await undo(t.reason === "stale" ? "token_stale" : t.reason === "email_unverified" ? "email_unverified" : "token_invalid", `token: ${t.reason}`);
-      const owner = people.get(OWNER_ID);
-      if (owner.googleSub && owner.googleSub !== t.value.sub && !owner.googleSub.startsWith("cloud:")) return await undo("owner_linked_elsewhere", "another Google account");
-      const bound = bindOwnerTo(t.value.sub, t.value.email, "cloud connect");
-      if (!bound.ok) return await undo(bound.code, bound.code === "google_account_disabled" ? "a blocked person's Google account" : "a member's Google account");
-      cloudStore.setRegistration({ instanceId: out.instanceId, registeredAt: new Date(clock.now().getTime()).toISOString() });
-      void cloud.refreshKeys();
-      if (owner.googleSub && owner.googleSub !== t.value.sub) audit.record({ kind: "owner.rebound", detail: "from a cloud pairwise sub to Google's sub" }, clock.now());
-      cloudStore.setAccountEmail(t.value.email);
-      audit.record({ kind: "owner.linked", detail: t.value.email }, clock.now());
-      audit.record({ kind: "cloud.registered", detail: out.instanceId }, clock.now());
-      connectFlow = void 0;
-      const c = await c1ClaimName(out.name).catch(() => ({ ok: false, code: "cloud_unreachable" }));
-      if (!c.ok) {
-        const prev = cloudStore.nameState();
-        cloudStore.setNameState({ ...prev.active ? { active: prev.active } : {}, error: c.code });
+      let who;
+      if (isIdpToken(out.idToken)) {
+        if (!f.device) return await undoConnect(f, out.instanceId, "email_unavailable", "token: email account on a browser Connect");
+        if (!emailIdp) return await undoConnect(f, out.instanceId, "email_unavailable", "token: email accounts not set up");
+        const i = await emailIdp.check(out.idToken);
+        if (!i) return await undoConnect(f, out.instanceId, "token_invalid", "token: idp");
+        who = { sub: `idp:${i.uid}`, email: i.email };
+      } else {
+        const t = await googleKeys.check(out.idToken, { clientId: googleClientId, nonce, nowS: Math.floor(clock.now().getTime() / 1e3) });
+        if (!t.ok) return await undoConnect(f, out.instanceId, t.reason === "stale" ? "token_stale" : t.reason === "email_unverified" ? "email_unverified" : "token_invalid", `token: ${t.reason}`);
+        who = { sub: t.value.sub, email: t.value.email };
       }
+      const owner = people.get(OWNER_ID);
+      if (owner.googleSub && owner.googleSub !== who.sub && !owner.googleSub.startsWith("cloud:")) return await undoConnect(f, out.instanceId, "owner_linked_elsewhere", "another account");
+      if (f.device) {
+        f.device.confirm = { sub: who.sub, email: who.email, instanceId: out.instanceId, name: out.name };
+        return;
+      }
+      await bindConnected(f, out.instanceId, out.name, who.sub, who.email);
     } finally {
       f.polling = false;
     }
   };
+  const idpProject = profile?.idpProject ?? IDP_PROJECT;
+  const emailIdp = opts.idp === null ? void 0 : opts.idp ?? testCloud?.idp ?? (idpProject ? createIdpChecker({ project: idpProject }) : void 0);
   const googleKeys = opts.googleKeys ?? testCloud?.googleKeys ?? (localCloud2 ? openGoogleKeys({ fetch: localCloudCerts(localCloud2) }) : openGoogleKeys());
   const cloudRefresh = setInterval(() => {
     if (cloud?.instanceId()) void cloud.refreshKeys().catch(() => void 0);
@@ -21362,7 +21543,7 @@ async function startServer(given) {
   const sessions = openSqliteWebSessions(opts.dataDir, workspaceId2);
   sessions.purge(clock.now().getTime(), sessionIdleMs, sessionMaxMs);
   const touchEvery = Math.min(6e4, Math.floor(sessionIdleMs / 100));
-  const hash2 = (t) => createHash23("sha256").update(t).digest("hex");
+  const hash2 = (t) => createHash24("sha256").update(t).digest("hex");
   mkdirSync41(opts.dataDir, { recursive: true, mode: 448 });
   const serviceToken = randomBytes28(32).toString("base64url");
   writeFileSync11(join45(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
@@ -21535,7 +21716,7 @@ async function startServer(given) {
   const SETUP_CODE_MS = 10 * 6e4, SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   let setupCode;
   let enrollingSession;
-  const setupHash = (c) => createHash23("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
+  const setupHash = (c) => createHash24("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
   const tsLocked = (res, until) => send(res, 429, {
     error: `Sign-in over Tailscale is locked until ${new Date(until).toISOString().slice(11, 16)} UTC after too many failed attempts. This computer and your cloud address still work.`,
     code: "tailscale_locked",
@@ -22094,7 +22275,7 @@ data: ${json2}
         const allowed2 = access === "local" ? local || !!session && session.person.role === "owner" : !!session;
         if (!allowed2) return send(res, 401);
       }
-      if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && hit.policy !== LISTENERS && hit.policy !== FLEET_RECREATE && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && (hit.policy.pattern === "/api/2fa/reset" || hit.policy.pattern === "/api/2fa/setup-code" || hit.policy.pattern === "/api/2fa/local-enroll" || hit.policy.pattern === "/api/2fa/local-confirm" || hit.policy.pattern === "/api/2fa/local-status" || hit.policy.pattern === "/api/local/stop" || hit.policy.pattern === "/api/owner/password/reset" || PASSWORD_PUBLIC_POSTS.has(hit.policy.pattern)))) {
+      if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && hit.policy !== LISTENERS && hit.policy !== FLEET_RECREATE && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && (hit.policy.pattern === "/api/2fa/reset" || hit.policy.pattern === "/api/2fa/setup-code" || hit.policy.pattern === "/api/2fa/local-enroll" || hit.policy.pattern === "/api/2fa/local-confirm" || hit.policy.pattern === "/api/2fa/local-status" || hit.policy.pattern.startsWith("/api/cloud/device/") || hit.policy.pattern === "/api/local/stop" || hit.policy.pattern === "/api/owner/password/reset" || PASSWORD_PUBLIC_POSTS.has(hit.policy.pattern)))) {
         const tok = req.headers["x-csrf-token"];
         if (!session || typeof tok !== "string" || !sameToken(tok, session.csrf)) return send(res, 403, { error: "csrf" });
       }
@@ -23526,6 +23707,69 @@ data: ${json2}
           audit.record({ kind: "2fa.setup_code_issued", detail: "" }, clock.now());
           return send(res, 200, { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt: new Date(until).toISOString() });
         }
+        case "POST /api/cloud/device/start":
+        case "POST /api/cloud/device/poll":
+        case "POST /api/cloud/device/confirm":
+        case "POST /api/cloud/device/cancel": {
+          const auth = req.headers.authorization ?? "";
+          const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+          if (!local || !given2 || !sameToken(given2, serviceToken)) {
+            req.resume();
+            return send(res, 401);
+          }
+          if (!cloud) {
+            req.resume();
+            return send(res, 409, { error: "cloud_unavailable", code: "cloud_unavailable" });
+          }
+          const flow = connectFlow?.device ? connectFlow : void 0;
+          if (key2 === "POST /api/cloud/device/start") {
+            const body = await readJson(req);
+            const rb = body.ok ? body.value : void 0;
+            if (!rb || typeof rb !== "object" || Array.isArray(rb) || Object.keys(rb).some((k) => k !== "name") || typeof rb["name"] !== "string") return send(res, 400, { error: "bad_request", code: "bad_request" });
+            if (cloud.instanceId()) return send(res, 409, { error: "already_registered", code: "already_registered" });
+            if (staticPublic) return send(res, 409, { error: "public_fixed", code: "public_fixed" });
+            const check = checkName(rb["name"]);
+            if (check !== "ok") return send(res, 400, { error: check, code: check });
+            if (cloudStore.pendingDelete() && await c1Deregister() === "pending") return send(res, 409, { error: "disconnect_pending", code: "disconnect_pending" });
+            const nonce = randomBytes28(32).toString("base64url");
+            const c = await cloud.connect(rb["name"], nonce);
+            if (!c.ok) {
+              audit.record({ kind: "cloud.register_failed", detail: c.reason }, clock.now());
+              return send(res, c.reason === "cloud_unreachable" ? 502 : c.reason === "rate_limited" ? 429 : 409, { error: c.reason, code: c.reason });
+            }
+            if (!c.userCode || !c.linkUrl) return send(res, 409, { error: "cloud_not_updated", code: "cloud_not_updated" });
+            connectFlow = { sessionKey: "device", nonce, name: rb["name"], created: clock.now().getTime(), approveUrl: c.approveUrl, lastPoll: -Infinity, polling: false, finish: c.finish, device: { userCode: c.userCode, linkUrl: c.linkUrl } };
+            cloudPending = void 0;
+            audit.record({ kind: "cloud.device_started", detail: rb["name"] }, clock.now());
+            return send(res, 200, { userCode: c.userCode, linkUrl: c.linkUrl, keyPrefix: peerKeyPrefix, expiresIn: 600 });
+          }
+          req.resume();
+          if (key2 === "POST /api/cloud/device/cancel") {
+            const f = flow;
+            connectFlow = f ? void 0 : connectFlow;
+            if (f?.device?.confirm) await undoConnect(f, f.device.confirm.instanceId, "cancelled", "cancelled at the terminal");
+            audit.record({ kind: "cloud.device_cancelled", detail: "" }, clock.now());
+            return send(res, 200, { ok: true });
+          }
+          if (!flow) return key2 === "POST /api/cloud/device/confirm" ? send(res, 409, { error: "not_ready", code: "not_ready" }) : send(res, 200, cloud.instanceId() ? { state: "done" } : { state: "none" });
+          if (key2 === "POST /api/cloud/device/poll") {
+            await pollConnect();
+            if (flow.failed) return send(res, 200, { state: "failed", code: flow.failed });
+            const cf2 = flow.device.confirm;
+            if (cf2) return send(res, 200, { state: "confirm", email: plainText(cf2.email), name: plainText(cf2.name) });
+            return send(res, 200, connectFlow === flow ? { state: "waiting" } : { state: "done" });
+          }
+          const cf = flow.device.confirm;
+          if (flow.failed || !cf) return send(res, 409, { error: "not_ready", code: "not_ready" });
+          if (clock.now().getTime() - flow.created > CONNECT_MS) {
+            await undoConnect(flow, cf.instanceId, "request_expired", "expired before confirm");
+            return send(res, 409, { error: "request_expired", code: "request_expired" });
+          }
+          flow.device.confirm = void 0;
+          await bindConnected(flow, cf.instanceId, cf.name, cf.sub, cf.email);
+          if (flow.failed) return send(res, 409, { error: flow.failed, code: flow.failed });
+          return send(res, 200, { state: "done", name: cf.name });
+        }
         case "POST /api/2fa/local-status": {
           req.resume();
           const auth = req.headers.authorization ?? "";
@@ -24407,8 +24651,8 @@ data: ${json2}
         }
         case "GET /api/audit": {
           const p = url.searchParams;
-          const num = (k) => p.has(k) ? /^[0-9]{1,15}$/.test(p.get(k)) ? Number(p.get(k)) : NaN : void 0;
-          const limit = num("limit"), before = num("before"), kind = p.get("kind") ?? void 0;
+          const num2 = (k) => p.has(k) ? /^[0-9]{1,15}$/.test(p.get(k)) ? Number(p.get(k)) : NaN : void 0;
+          const limit = num2("limit"), before = num2("before"), kind = p.get("kind") ?? void 0;
           if (Number.isNaN(limit) || limit !== void 0 && (limit < 1 || limit > 500)) return send(res, 400, { error: "limit must be 1 to 500" });
           if (Number.isNaN(before)) return send(res, 400, { error: "before must be an entry id" });
           if (kind !== void 0 && !/^[a-z0-9_]+(\.[a-z0-9_]+)*\.?$/.test(kind)) return send(res, 400, { error: "kind is not a valid kind" });
@@ -24420,8 +24664,8 @@ data: ${json2}
         }
         case "GET /api/activity": {
           const p = url.searchParams;
-          const num = (k) => p.has(k) ? /^[0-9]{1,15}$/.test(p.get(k)) ? Number(p.get(k)) : NaN : void 0;
-          const limit = num("limit"), before = num("before"), replySeq = num("replySeq");
+          const num2 = (k) => p.has(k) ? /^[0-9]{1,15}$/.test(p.get(k)) ? Number(p.get(k)) : NaN : void 0;
+          const limit = num2("limit"), before = num2("before"), replySeq = num2("replySeq");
           const agentId = p.get("agentId") ?? void 0, conversationId = p.get("conversationId") ?? void 0;
           if (Number.isNaN(limit) || limit !== void 0 && (limit < 1 || limit > 500)) return send(res, 400, { error: "limit must be 1 to 500" });
           if (Number.isNaN(before)) return send(res, 400, { error: "before must be an entry id" });
@@ -25980,8 +26224,8 @@ function openColimaVm(o = {}) {
       try {
         const p = JSON.parse(line3);
         if (p.name !== COLIMA_PROFILE2) continue;
-        const num = (v) => typeof v === "number" && Number.isFinite(v) ? v : void 0;
-        return { ...typeof p.status === "string" ? { status: p.status } : {}, ...pick("cpus", num(p.cpus)), ...pick("memory", num(p.memory)), ...pick("disk", num(p.disk)) };
+        const num2 = (v) => typeof v === "number" && Number.isFinite(v) ? v : void 0;
+        return { ...typeof p.status === "string" ? { status: p.status } : {}, ...pick("cpus", num2(p.cpus)), ...pick("memory", num2(p.memory)), ...pick("disk", num2(p.disk)) };
       } catch {
       }
     }
@@ -26156,14 +26400,15 @@ function acquireDataDirLock(dataDir2, opts = {}) {
 }
 
 // packages/server/src/adapters/cloud-profile.ts
-import { createPublicKey as createPublicKey13 } from "node:crypto";
+import { createPublicKey as createPublicKey14 } from "node:crypto";
 var HTTPS_ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
 var LOOPBACK_HTTP = /^http:\/\/(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$/;
 var DOMAIN = /^(?=.{3,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
+var IDP_PROJECT_ID = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 var GOOGLE_ID = /^[0-9]{6,20}-[a-z0-9]{8,64}\.apps\.googleusercontent\.com$/;
 function parseCloudProfile(env2) {
-  const url = env2["ORCIE_CLOUD_URL"], rootX = env2["ORCIE_CLOUD_ROOT_PUBLIC"], relay = env2["ORCIE_RELAY_URL"], gid = env2["ORCIE_GOOGLE_CLIENT_ID"], domain = env2["ORCIE_NAME_DOMAIN"];
-  if (url === void 0 && rootX === void 0 && relay === void 0 && gid === void 0 && domain === void 0) return void 0;
+  const url = env2["ORCIE_CLOUD_URL"], rootX = env2["ORCIE_CLOUD_ROOT_PUBLIC"], relay = env2["ORCIE_RELAY_URL"], gid = env2["ORCIE_GOOGLE_CLIENT_ID"], domain = env2["ORCIE_NAME_DOMAIN"], idp = env2["ORCIE_IDP_PROJECT"];
+  if (url === void 0 && rootX === void 0 && relay === void 0 && gid === void 0 && domain === void 0 && idp === void 0) return void 0;
   if (url === void 0 || rootX === void 0 || domain === void 0) throw new Error("ORCIE_CLOUD_URL, ORCIE_CLOUD_ROOT_PUBLIC and ORCIE_NAME_DOMAIN must be set together (and ORCIE_RELAY_URL / ORCIE_GOOGLE_CLIENT_ID only with them)");
   const origin = (v, name2, httpLoopback) => {
     const u = v.replace(/\/+$/, "");
@@ -26175,13 +26420,14 @@ function parseCloudProfile(env2) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(rootX)) throw new Error("ORCIE_CLOUD_ROOT_PUBLIC must be a base64url Ed25519 public key (43 characters)");
   if (!DOMAIN.test(domain)) throw new Error("ORCIE_NAME_DOMAIN must be a lower-case DNS domain such as user.example.org");
   if (gid !== void 0 && !GOOGLE_ID.test(gid)) throw new Error("ORCIE_GOOGLE_CLIENT_ID is not a Google OAuth client id");
+  if (idp !== void 0 && !IDP_PROJECT_ID.test(idp)) throw new Error("ORCIE_IDP_PROJECT is not an Identity Platform project id");
   let root;
   try {
-    root = createPublicKey13({ key: { kty: "OKP", crv: "Ed25519", x: rootX }, format: "jwk" });
+    root = createPublicKey14({ key: { kty: "OKP", crv: "Ed25519", x: rootX }, format: "jwk" });
   } catch {
     throw new Error("ORCIE_CLOUD_ROOT_PUBLIC is not an Ed25519 public key");
   }
-  return { cloud: origin(url, "ORCIE_CLOUD_URL", true), root, nameDomain: domain, ...relay !== void 0 ? { relay: origin(relay, "ORCIE_RELAY_URL", false) } : {}, ...gid !== void 0 ? { googleClientId: gid } : {} };
+  return { cloud: origin(url, "ORCIE_CLOUD_URL", true), root, nameDomain: domain, ...relay !== void 0 ? { relay: origin(relay, "ORCIE_RELAY_URL", false) } : {}, ...gid !== void 0 ? { googleClientId: gid } : {}, ...idp !== void 0 ? { idpProject: idp } : {} };
 }
 
 // packages/server/src/cli/update.ts
