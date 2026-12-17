@@ -156,6 +156,8 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/auth/password", access: "public" },
   { method: "POST", pattern: "/api/members/:id/password-reset", access: "owner" },
   { method: "PUT", pattern: "/api/me/password", access: "session" },
+  { method: "PUT", pattern: "/api/owner/password", access: "owner" },
+  { method: "POST", pattern: "/api/owner/password/reset", access: "local" },
   /** D115: the first owner clears a co-owner's authenticator and recovery codes (and ends their sessions); they enrol again. */
   { method: "POST", pattern: "/api/members/:id/two-factor-reset", access: "owner" },
   { method: "GET", pattern: "/api/reset/:token", access: "public" },
@@ -9798,6 +9800,9 @@ var { DatabaseSync: DatabaseSync11 } = createRequire8(import.meta.url)("node:sql
 var RESET_TTL_MS = 24 * 36e5;
 var EMAIL_FAILS = { max: 5, windowMs: 15 * 6e4 };
 var ADDRESS_FAILS = { max: 20, windowMs: 36e5 };
+var BACKOFF_BASE_MS = 15 * 6e4;
+var BACKOFF_CAP_MS = 24 * 36e5;
+var BACKOFF_RESET_MS = 24 * 36e5;
 var normalizeLogin = (e) => e.trim().toLowerCase();
 var hashToken = (t) => createHash12("sha256").update(t).digest("hex");
 var RESET_TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
@@ -9814,6 +9819,8 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
     CREATE UNIQUE INDEX IF NOT EXISTS password_resets_hash ON password_resets (token_hash);
     CREATE TABLE IF NOT EXISTS password_failures (workspace_id TEXT NOT NULL, scope TEXT NOT NULL, key TEXT NOT NULL, at_ms INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS password_failures_by_key ON password_failures (workspace_id, scope, key, at_ms);
+    CREATE TABLE IF NOT EXISTS owner_login (workspace_id TEXT PRIMARY KEY, email TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS password_backoff (workspace_id TEXT NOT NULL, key TEXT NOT NULL, level INTEGER NOT NULL, until_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, PRIMARY KEY (workspace_id, key));
   `);
   const q = (sql) => db.prepare(sql);
   const count2 = (scope, key2, since) => Number(q("SELECT COUNT(*) AS n FROM password_failures WHERE workspace_id=? AND scope=? AND key=? AND at_ms>?").get(workspaceId2, scope, key2, since).n);
@@ -9843,6 +9850,35 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
     locked: (email, address, at2) => count2("email", normalizeLogin(email), at2.getTime() - EMAIL_FAILS.windowMs) >= EMAIL_FAILS.max || count2("address", address, at2.getTime() - ADDRESS_FAILS.windowMs) >= ADDRESS_FAILS.max,
     clearFailures(email) {
       q("DELETE FROM password_failures WHERE workspace_id=? AND scope='email' AND key=?").run(workspaceId2, normalizeLogin(email));
+    },
+    ownerLogin: () => q("SELECT email FROM owner_login WHERE workspace_id=?").get(workspaceId2)?.email,
+    setOwnerLogin(email) {
+      q("INSERT INTO owner_login (workspace_id, email) VALUES (?,?) ON CONFLICT (workspace_id) DO UPDATE SET email=excluded.email").run(workspaceId2, normalizeLogin(email));
+    },
+    clearOwnerLogin() {
+      q("DELETE FROM owner_login WHERE workspace_id=?").run(workspaceId2);
+      q("DELETE FROM password_backoff WHERE workspace_id=?").run(workspaceId2);
+    },
+    remove(id2) {
+      q("DELETE FROM member_passwords WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
+    },
+    escalate(email, at2) {
+      const key2 = normalizeLogin(email), t = at2.getTime();
+      const cur = q("SELECT level, until_ms, last_ms FROM password_backoff WHERE workspace_id=? AND key=?").get(workspaceId2, key2);
+      if (cur && cur.until_ms > t) return cur.until_ms;
+      if (count2("email", key2, t - EMAIL_FAILS.windowMs) < EMAIL_FAILS.max) return void 0;
+      const level = cur && t - cur.last_ms < BACKOFF_RESET_MS ? cur.level + 1 : 0;
+      const until = t + Math.min(BACKOFF_BASE_MS * 2 ** level, BACKOFF_CAP_MS);
+      q("INSERT INTO password_backoff (workspace_id, key, level, until_ms, last_ms) VALUES (?,?,?,?,?) ON CONFLICT (workspace_id, key) DO UPDATE SET level=excluded.level, until_ms=excluded.until_ms, last_ms=excluded.last_ms").run(workspaceId2, key2, level, until, t);
+      q("DELETE FROM password_failures WHERE workspace_id=? AND scope='email' AND key=?").run(workspaceId2, key2);
+      return until;
+    },
+    lockedUntil(email, at2) {
+      const r = q("SELECT until_ms FROM password_backoff WHERE workspace_id=? AND key=?").get(workspaceId2, normalizeLogin(email));
+      return r && r.until_ms > at2.getTime() ? r.until_ms : void 0;
+    },
+    clearBackoff(email) {
+      q("DELETE FROM password_backoff WHERE workspace_id=? AND key=?").run(workspaceId2, normalizeLogin(email));
     },
     close: () => db.close()
   };
@@ -10020,6 +10056,8 @@ var LAN_SECRET = /* @__PURE__ */ new Set([
   "POST /api/2fa/setup-code",
   "POST /api/agents/:id/browser/type",
   "POST /api/agents/:id/browser/take",
+  "PUT /api/owner/password",
+  "POST /api/owner/password/reset",
   "POST /api/agents/:id/token",
   "POST /api/agents/external",
   "POST /api/auth/password",
@@ -19846,7 +19884,7 @@ var hostCount2 = (raw) => {
   return n;
 };
 var PUBLIC_ACCESS = /* @__PURE__ */ new Set(["health", "public", "session", "viewer", "member", "owner"]);
-var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/local/stop"];
+var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/local/stop", "/api/owner/password/reset"];
 var publicRouteAllowed = (p) => PUBLIC_ACCESS.has(p.access) && !PUBLIC_DENY.some((d) => p.pattern === d || p.pattern.startsWith(`${d}/`));
 var PASSWORD_PUBLIC_POSTS = /* @__PURE__ */ new Set(["/api/join/:token/password", "/api/auth/password", "/api/reset/:token"]);
 var FIRST_OWNER_ONLY = (_method, pattern) => pattern === "/api/auth/google/link" || pattern.startsWith("/api/auth/google/link/") || pattern === "/api/auth/google/unlink";
@@ -21951,7 +21989,7 @@ data: ${json2}
         const allowed2 = access === "local" ? local || !!session && session.person.role === "owner" : !!session;
         if (!allowed2) return send(res, 401);
       }
-      if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && hit.policy !== LISTENERS && hit.policy !== FLEET_RECREATE && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && (hit.policy.pattern === "/api/2fa/reset" || hit.policy.pattern === "/api/2fa/setup-code" || hit.policy.pattern === "/api/local/stop" || PASSWORD_PUBLIC_POSTS.has(hit.policy.pattern)))) {
+      if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && hit.policy !== LISTENERS && hit.policy !== FLEET_RECREATE && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && (hit.policy.pattern === "/api/2fa/reset" || hit.policy.pattern === "/api/2fa/setup-code" || hit.policy.pattern === "/api/local/stop" || hit.policy.pattern === "/api/owner/password/reset" || PASSWORD_PUBLIC_POSTS.has(hit.policy.pattern)))) {
         const tok = req.headers["x-csrf-token"];
         if (!session || typeof tok !== "string" || !sameToken(tok, session.csrf)) return send(res, 403, { error: "csrf" });
       }
@@ -22353,12 +22391,13 @@ data: ${json2}
           const addr2 = clientAddress(req);
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).sort().join() !== "email,password" || typeof b["email"] !== "string" || typeof b["password"] !== "string" || b["email"].length > 254 || b["password"].length > 1024) return send(res, 400, { error: "bad_request", code: "bad_request" });
           const email = normalizeLogin(b["email"]);
-          if (passwords.locked(email, addr2, clock.now())) return send(res, 429, { error: "rate_limited", code: "rate_limited" });
-          const person = people.byEmail(email);
-          const stored = person && person.id !== OWNER_ID ? passwords.hashOf(person.id) : void 0;
+          if (passwords.lockedUntil(email, clock.now()) !== void 0 || passwords.locked(email, addr2, clock.now())) return send(res, 429, { error: "rate_limited", code: "rate_limited" });
+          const person = passwords.ownerLogin() === email ? people.get(OWNER_ID) : people.byEmail(email);
+          const stored = person && (person.id !== OWNER_ID || passwords.ownerLogin() === email) ? passwords.hashOf(person.id) : void 0;
           const matches2 = await verifyPassword(b["password"], stored ?? await dummyHash());
           if (!person || !stored || !matches2) {
             passwords.fail(email, addr2, clock.now());
+            if (passwords.escalate(email, clock.now()) !== void 0) audit.record({ kind: "password.locked", detail: "" }, clock.now());
             audit.record({ kind: "password.signin_failed", detail: "" }, clock.now());
             return send(res, 401, { error: "bad_credentials", code: "bad_credentials" });
           }
@@ -22366,13 +22405,18 @@ data: ${json2}
             audit.record({ kind: "google.signin_refused", detail: `${person.id} is disabled` }, clock.now());
             return send(res, 403, { error: "disabled", code: "disabled" });
           }
+          if (person.id === OWNER_ID && !twofa.enrolled()) {
+            audit.record({ kind: "owner.password_refused", detail: "no two-step" }, clock.now());
+            return send(res, 403, { error: "set up two-step sign-in first", code: "2fa_setup_required" });
+          }
           passwords.clearFailures(email);
-          const needs = passwordNeedsSecondFactor(req, person);
+          passwords.clearBackoff(email);
+          const needs = person.id === OWNER_ID || passwordNeedsSecondFactor(req, person);
           const sid = randomBytes28(32).toString("base64url");
           const dev = addSession(req, sid, randomBytes28(24).toString("base64url"), !needs, person.id);
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           audit.record({ kind: "person.signed_in", detail: `${person.id} with a password` }, clock.now());
-          return send(res, 200, { state: person.state, ...needs ? { secondFactor: memberTwofa(person.id, person.email ?? person.id).enrolled() ? "verify" : "enrol" } : {} });
+          return send(res, 200, { state: person.state, ...needs ? { secondFactor: person.id === OWNER_ID ? "verify" : memberTwofa(person.id, person.email ?? person.id).enrolled() ? "verify" : "enrol" } : {} });
         }
         case "POST /api/members/:id/password-reset": {
           req.resume();
@@ -22389,17 +22433,48 @@ data: ${json2}
           audit.record({ kind: "password.reset_created", detail: person.id }, clock.now());
           return send(res, 201, { url: `${publicHost ? `https://${publicHost}` : `http://${linkHost()}`}/reset/${token}` });
         }
+        case "PUT /api/owner/password": {
+          const body = await readJson(req);
+          const b = body.ok ? body.value : void 0;
+          if (session.person.id !== OWNER_ID) return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
+          if (!secondStepPassed(session)) return send(res, 403, { error: "2fa_setup_required", code: "2fa_setup_required" });
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).sort().join() !== "email,password" || typeof b["email"] !== "string" || typeof b["password"] !== "string" || b["email"].length > 254 || b["password"].length > 1024) return send(res, 400, { error: "bad_request", code: "bad_request" });
+          const email = normalizeLogin(b["email"]);
+          if (!/^[^\s@]{1,64}@[^\s@]{1,190}$/.test(email)) return send(res, 400, { error: "bad_request", code: "bad_request" });
+          if (passwords.has(OWNER_ID)) return send(res, 409, { error: "already_set", code: "already_set" });
+          const taken = people.byEmail(email);
+          if (taken && taken.id !== OWNER_ID) return send(res, 409, { error: "email_taken", code: "email_taken" });
+          const refusal5 = passwordRefusal(b["password"]);
+          if (refusal5) return send(res, 400, { error: refusal5, code: refusal5 });
+          passwords.set(OWNER_ID, await hashPassword(b["password"]), clock.now());
+          passwords.setOwnerLogin(email);
+          audit.record({ kind: "owner.password_set", detail: "" }, clock.now());
+          return send(res, 204);
+        }
+        case "POST /api/owner/password/reset": {
+          const auth = req.headers.authorization ?? "";
+          const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+          req.resume();
+          if (!local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
+          const had = passwords.has(OWNER_ID);
+          passwords.remove(OWNER_ID);
+          passwords.clearOwnerLogin();
+          cutStreams(sessions.deletePerson(OWNER_ID));
+          audit.record({ kind: "owner.password_reset", detail: had ? "removed" : "none was set" }, clock.now());
+          return send(res, 200, { removed: had });
+        }
         case "PUT /api/me/password": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
           const me = session.person;
-          if (me.id === OWNER_ID || !passwords.has(me.id)) return send(res, 404, { error: "not_found", code: "not_found" });
+          if (!passwords.has(me.id) || me.id === OWNER_ID && !secondStepPassed(session)) return send(res, me.id === OWNER_ID && passwords.has(me.id) ? 403 : 404, me.id === OWNER_ID && passwords.has(me.id) ? { error: "2fa_setup_required", code: "2fa_setup_required" } : { error: "not_found", code: "not_found" });
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).sort().join() !== "current,next" || typeof b["current"] !== "string" || typeof b["next"] !== "string" || b["current"].length > 1024) return send(res, 400, { error: "bad_request", code: "bad_request" });
           const addr2 = clientAddress(req);
-          const key3 = normalizeLogin(me.email ?? me.id);
-          if (passwords.locked(key3, addr2, clock.now())) return send(res, 429, { error: "rate_limited", code: "rate_limited" });
+          const key3 = normalizeLogin(me.id === OWNER_ID ? passwords.ownerLogin() ?? me.id : me.email ?? me.id);
+          if (passwords.lockedUntil(key3, clock.now()) !== void 0 || passwords.locked(key3, addr2, clock.now())) return send(res, 429, { error: "rate_limited", code: "rate_limited" });
           if (!await verifyPassword(b["current"], passwords.hashOf(me.id))) {
             passwords.fail(key3, addr2, clock.now());
+            passwords.escalate(key3, clock.now());
             return send(res, 401, { error: "bad_credentials", code: "bad_credentials" });
           }
           const refusal5 = passwordRefusal(b["next"]);

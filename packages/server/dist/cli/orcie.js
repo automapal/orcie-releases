@@ -4166,6 +4166,32 @@ ${link}`);
       return 1;
   }
 }
+async function ownerPasswordCommand(d, args) {
+  const s = readSettings(d);
+  if (!s) {
+    d.log("Not set up yet. Run `orcie setup` first.");
+    return 1;
+  }
+  if ((args[0] ?? "") !== "reset") {
+    d.log("Usage: orcie owner-password reset");
+    return 1;
+  }
+  let token = "";
+  try {
+    token = readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
+  } catch {
+    d.log("No service token: is Orcie set up here?");
+    return 1;
+  }
+  const r = await d.post(`${url(s.port)}/api/owner/password/reset`, { authorization: `Bearer ${token}` });
+  if (r?.status !== 200) {
+    d.log("Could not reset: is Orcie running? (`orcie up`)");
+    return 1;
+  }
+  const removed = r.body.removed === true;
+  d.log(removed ? "The owner's password and login name are removed and every owner session is signed out. Sign in with Google or `orcie signin`, then set a new password in Settings." : "No owner password was set. Every owner session is signed out.");
+  return 0;
+}
 async function applyListener(d, s, what, want) {
   let token = "";
   try {
@@ -6822,6 +6848,8 @@ var run = async () => {
       return publicCommand(deps, rest);
     case "lan":
       return lanCommand(deps, rest);
+    case "owner-password":
+      return ownerPasswordCommand(deps, rest);
     case "images":
       return imagesCommand(deps, rest);
     case "browser-profile":
@@ -6888,7 +6916,7 @@ var run = async () => {
       if (flag("--server")) return serverUninstall(serverIo(), serverFlags());
       return uninstall(deps, process.env["ORCIE_SERVER_KEY"] ? {} : { keyPath: defaultKeyPath() });
     default:
-      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N]|off|status|link | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|remove claude|openai|openrouter | images [list|prune] | uninstall | reset [--offline]");
+      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N]|off|status|link | owner-password reset | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|remove claude|openai|openrouter | images [list|prune] | uninstall | reset [--offline]");
       return cmd === void 0 || cmd === "help" ? 0 : 1;
   }
 };
