@@ -3236,6 +3236,16 @@ var lockHolder = (d) => {
 };
 var logFile = (d) => join7(d.dataDir, "server.log");
 var stoppedMark = (d) => join7(d.dataDir, "stopped");
+var buildingMark = (d) => join7(d.dataDir, "images-building");
+var BUILDING_MAX_MS = 30 * 6e4;
+function imagesBuilding(d, now = Date.now()) {
+  try {
+    const t = Date.parse(readFileSync5(buildingMark(d), "utf8").trim());
+    return Number.isFinite(t) && now - t < BUILDING_MAX_MS;
+  } catch {
+    return false;
+  }
+}
 var url = (port) => `http://127.0.0.1:${port}`;
 function readSettings(d) {
   try {
@@ -3322,7 +3332,7 @@ async function printStatus(d) {
     return 1;
   }
   d.log(`Data:      ${d.dataDir}`);
-  d.log(`Stack:     ${st.running ? "running" : "stopped"}${st.pid ? ` (pid ${st.pid})` : ""}`);
+  d.log(`Stack:     ${st.running ? "running" : imagesBuilding(d) ? "starting: building the agent images (a new version; several minutes)" : "stopped"}${st.pid ? ` (pid ${st.pid})` : ""}`);
   d.log(`Address:   ${st.url ?? `http://127.0.0.1:${st.port} (not running)`}`);
   d.log(`Mode:      ${st.mode === "fake" ? "fake provider (no Docker, no AI account)" : "real agents in containers"}`);
   if (st.version) d.log(`Release:   ${st.version}${st.build ? ` (${st.build})` : ""}`);
@@ -3409,40 +3419,50 @@ async function up(d) {
   }
   const img = imagesFor(d.buildId);
   if (s.mode === "docker" && d.buildId) {
-    const stale = [...s.image.startsWith("orcie-agent:") ? [img.agent] : [], img.browser, ...s.codexImage ? [img.codex] : [], ...s.geminiImage ? [img.gemini] : []];
-    const old = [];
-    for (const i of stale) if (await imageBuild(d, i) !== d.buildId) old.push(i);
-    if (old.length) {
-      d.log(`The agent images are not from this Orcie (${d.buildId}): ${old.join(", ")}. Rebuilding them (this can take a few minutes)...`);
-      const built = await buildImages(d, s.codexImage !== void 0, s.geminiImage !== void 0);
-      if (!built.agent) {
-        d.log("Agents can't start on an image from another build. Run `./orcie setup`.");
-        return 1;
-      }
-      if (s.codexImage && !built.codex) {
-        const { codexImage: _dropped, ...rest2 } = s;
-        s = rest2;
-        writeSettings(d, s);
-      }
-      if (s.geminiImage && !built.gemini) {
-        const { geminiImage: _dropped, ...rest2 } = s;
-        s = rest2;
-        writeSettings(d, s);
-      }
-      if (!built.codex || !built.gemini) {
-        s = { ...s, triedImages: { ...s.triedImages ?? {}, ...!built.codex ? { codex: d.buildId } : {}, ...!built.gemini ? { gemini: d.buildId } : {} } };
-        writeSettings(d, s);
-      }
-      if (!s.codexImage && built.codex) {
-        s = { ...s, codexImage: CODEX_IMAGE };
-        writeSettings(d, s);
-      }
-      if (!s.geminiImage && built.gemini) {
-        s = { ...s, geminiImage: GEMINI_IMAGE };
-        writeSettings(d, s);
-      }
+    try {
+      mkdirSync5(d.dataDir, { recursive: true, mode: 448 });
+      writeFileSync6(buildingMark(d), `${(/* @__PURE__ */ new Date()).toISOString()}
+`, { mode: 384 });
+    } catch {
     }
-    s = (await addMissingImages(d, s)).s;
+    try {
+      const stale = [...s.image.startsWith("orcie-agent:") ? [img.agent] : [], img.browser, ...s.codexImage ? [img.codex] : [], ...s.geminiImage ? [img.gemini] : []];
+      const old = [];
+      for (const i of stale) if (await imageBuild(d, i) !== d.buildId) old.push(i);
+      if (old.length) {
+        d.log(`The agent images are not from this Orcie (${d.buildId}): ${old.join(", ")}. Rebuilding them (this can take a few minutes)...`);
+        const built = await buildImages(d, s.codexImage !== void 0, s.geminiImage !== void 0);
+        if (!built.agent) {
+          d.log("Agents can't start on an image from another build. Run `./orcie setup`.");
+          return 1;
+        }
+        if (s.codexImage && !built.codex) {
+          const { codexImage: _dropped, ...rest2 } = s;
+          s = rest2;
+          writeSettings(d, s);
+        }
+        if (s.geminiImage && !built.gemini) {
+          const { geminiImage: _dropped, ...rest2 } = s;
+          s = rest2;
+          writeSettings(d, s);
+        }
+        if (!built.codex || !built.gemini) {
+          s = { ...s, triedImages: { ...s.triedImages ?? {}, ...!built.codex ? { codex: d.buildId } : {}, ...!built.gemini ? { gemini: d.buildId } : {} } };
+          writeSettings(d, s);
+        }
+        if (!s.codexImage && built.codex) {
+          s = { ...s, codexImage: CODEX_IMAGE };
+          writeSettings(d, s);
+        }
+        if (!s.geminiImage && built.gemini) {
+          s = { ...s, geminiImage: GEMINI_IMAGE };
+          writeSettings(d, s);
+        }
+      }
+      s = (await addMissingImages(d, s)).s;
+    } finally {
+      rmSync5(buildingMark(d), { force: true });
+    }
   }
   mkdirSync5(d.dataDir, { recursive: true, mode: 448 });
   rmSync5(stoppedMark(d), { force: true });
@@ -3682,9 +3702,16 @@ ${link}`);
 async function awaitServer(d, ms = 6e4) {
   const s = readSettings(d);
   if (!s) return false;
+  let told = false;
   for (let waited = 0; ; waited += 1e3) {
     if ((await d.get(`${url(s.port)}/api/health`))?.status === 200) return true;
-    if (waited >= ms) return false;
+    if (waited >= ms) {
+      if (waited >= BUILDING_MAX_MS || !imagesBuilding(d)) return false;
+      if (!told) {
+        told = true;
+        d.log("Orcie is building its agent images before it starts (a new version; this can take several minutes). Waiting...");
+      }
+    }
     await d.sleep(1e3);
   }
 }
