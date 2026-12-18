@@ -3272,8 +3272,8 @@ var readPid = (d) => {
     return void 0;
   }
 };
+var SETUP_PROVIDER_NEXT = "Next: sign in to an AI provider on the page (Settings \u2192 AI providers).";
 var validPort = (n) => Number.isInteger(n) && n >= 1024 && n <= 65535;
-var CLAUDE_CLI_FIX = "Not needed: `orcie provider signin claude` (`sudo orcie provider signin claude` on a server install) uses the Claude command-line tool inside Orcie's agent image, or sign in later on the page.";
 async function checkPrerequisites(d, mode) {
   const major = Number(d.nodeVersion.replace(/^v/, "").split(".")[0]);
   const out = [{ name: "Node.js 22 or newer", ok: major >= 22, detail: d.nodeVersion, fix: "Install Node.js 22 or newer from nodejs.org (or your version manager) and open a new terminal.", required: true }];
@@ -3282,9 +3282,6 @@ async function checkPrerequisites(d, mode) {
     out.push({ name: name2, ok: r.code === 0, detail: r.code === 0 ? r.stdout.trim().split("\n")[0] ?? "" : "not found or not running", fix, required });
   };
   await probe2("git", "git", ["--version"], "Install git (macOS: `xcode-select --install`; Linux: your package manager).", false);
-  if (mode === "docker") {
-    await probe2("Claude command-line tool", "claude", ["--version"], CLAUDE_CLI_FIX, false);
-  }
   return out;
 }
 async function cloneOffers(d, checks, mode, yes) {
@@ -3300,10 +3297,6 @@ async function cloneOffers(d, checks, mode, yes) {
   if (missing("git") && mac && await offer(io, "Install git (Apple's free command line tools) now? A window opens; follow it.")) {
     await d.run("xcode-select", ["--install"]);
     d.log("When that window has finished, git is ready. Setup carries on without it.");
-  }
-  if (mode === "docker" && missing("Claude command-line tool") && !missing("Node.js 22 or newer") && await offer(io, "Install the Claude command-line tool (free, with npm)? You can also sign in on the page instead.")) {
-    const r = await d.run("npm", ["install", "-g", "@anthropic-ai/claude-code"], { inherit: true });
-    if (r.code !== 0) d.log("The Claude command-line tool didn't install. Setup carries on; sign in to Claude on the page instead.");
   }
   return void 0;
 }
@@ -3370,7 +3363,7 @@ async function printStatus(d) {
   if (vm?.shared && vm.consent === true && vm.profile !== "loaded") d.log("Warning:   the agents' browser is off (its security profile isn't loaded in your Colima VM). Run `orcie doctor`.");
   return st.running ? 0 : 1;
 }
-async function up(d) {
+async function up(d, o = {}) {
   const s0 = readSettings(d);
   if (!s0) {
     d.log("Not set up yet. Run `./orcie setup` first.");
@@ -3401,7 +3394,7 @@ async function up(d) {
     const stopped = await down(d);
     if (stopped !== 0) return stopped;
   }
-  if (s0.mode === "docker" && await d.credentials.get("provider", "claude") === void 0) d.log("Claude is not signed in: agents on Claude wait until you sign in (on the page under Settings \u2192 AI providers, or `./orcie provider signin claude`).");
+  if (s0.mode === "docker" && !o.fromSetup && await d.credentials.get("provider", "claude") === void 0) d.log("Claude is not signed in: agents on Claude wait until you sign in (on the page under Settings \u2192 AI providers, or `./orcie provider signin claude`).");
   if (s0.mode === "docker") {
     const e = await ensureEngine(engineIo(d, false), "up");
     if (!e.ok) {
@@ -3579,7 +3572,7 @@ async function setup(d, flags = {}) {
     d.log("Fake mode is for development and tests; this is a release install, so it isn't available. Run `orcie setup` without --fake. Nothing changed.");
     return 1;
   }
-  d.log(mode === "fake" ? "Setup (fake mode: no Docker, no AI account; for trying things out and CI)." : "Setup: this checks your machine, signs you in to your AI provider, builds the agent image and starts Orcie.");
+  d.log(mode === "fake" ? "Setup (fake mode: no Docker, no AI account; for trying things out and CI)." : "Setup: this checks your machine, builds the agent image and starts Orcie.");
   d.log("Nothing is installed with sudo and nothing is deleted.\n");
   let checks = await checkPrerequisites(d, mode);
   if (!d.prebuilt) {
@@ -3626,29 +3619,6 @@ async function setup(d, flags = {}) {
     d.log("This Orcie install is damaged: its RELEASE file doesn't name a valid version and commit. Reinstall Orcie (brew reinstall --cask automapal/tap/orcie).");
     return 1;
   }
-  if (mode === "docker") {
-    const have = d.credentials.get("provider", "claude") !== void 0;
-    let claudeFailed = false;
-    const offer2 = have ? !flags.yes && await d.confirm("Claude is already signed in. Sign in again?", false) : !flags.yes && await d.confirm("Sign in to Claude now? (You can also do it later on the page.)", true);
-    if (offer2) {
-      d.log("\nSigning in to Claude. Follow the instructions of the Claude tool below (it uses your own subscription).");
-      try {
-        await d.signInClaude();
-      } catch (e) {
-        claudeFailed = true;
-        d.log(`Sign-in failed: ${e instanceof Error ? e.message : "unknown error"}`);
-      }
-    }
-    if (d.credentials.get("provider", "claude") === void 0 && d.credentials.get("provider", "deepseek") === void 0 && d.signInDeepSeek && !flags.yes && await d.confirm("Use DeepSeek instead? You paste your own DeepSeek API key (it is not shown); agents then run on DeepSeek, which works where Claude can't be reached.", claudeFailed)) {
-      try {
-        await d.signInDeepSeek();
-        d.log("DeepSeek is signed in. Agents can use it now.");
-      } catch (e) {
-        d.log(`DeepSeek sign-in failed: ${e instanceof Error ? e.message : "unknown error"}. Setup carries on; add it later with \`./orcie provider signin deepseek\`.`);
-      }
-    }
-    if (d.credentials.get("provider", "claude") === void 0 && d.credentials.get("provider", "deepseek") === void 0) d.log("Claude is not signed in yet. Setup carries on: HR waits until you sign in on the page (Settings \u2192 AI providers) or with `./orcie provider signin claude`.");
-  }
   d.log("\nBuilding (this can take a few minutes the first time)...");
   let codexBuilt = false;
   let geminiBuilt = false;
@@ -3665,19 +3635,6 @@ ${r.stderr.trim().split("\n").slice(-8).join("\n")}`);
     if (!built.agent) return 1;
     codexBuilt = built.codex;
     geminiBuilt = built.gemini;
-    if (geminiBuilt && d.credentials.get("provider", "gemini") === void 0) d.log("Gemini agents are available. Sign in with your Google account in Settings \u2192 AI providers, or with `./orcie provider signin gemini`.");
-    if (codexBuilt && d.signInOpenAI) {
-      const signedIn = d.credentials.get("provider", "openai") !== void 0;
-      const want = signedIn ? !flags.yes && await d.confirm("OpenAI is already signed in. Sign in with a different ChatGPT account?", false) : !flags.yes && await d.confirm("Also use OpenAI (Codex) agents? You sign in with your ChatGPT account and a one-time code, in any browser; you can also do it later in Settings.", false);
-      if (want) {
-        try {
-          await d.signInOpenAI();
-          d.log("OpenAI is signed in with your ChatGPT account.");
-        } catch (e) {
-          d.log(`OpenAI sign-in failed: ${e instanceof Error ? e.message : "unknown error"}. Claude agents work; sign in later in Settings \u2192 AI providers.`);
-        }
-      }
-    }
   }
   const next = {
     version: 1,
@@ -3704,7 +3661,7 @@ Restarting Orcie because ${why}. Any agent turn running now is stopped; the agen
     if (stopped !== 0) return stopped;
   }
   writeSettings(d, next);
-  const code = await up(d);
+  const code = await up(d, { fromSetup: true });
   if (code !== 0) return code;
   const link = await signInLink(d);
   d.log(`
@@ -3712,6 +3669,7 @@ Orcie is running: ${url(port)}`);
   if (link) d.log(`Sign in with this one-time link (works once, within 10 minutes, on this machine only):
 ${link}`);
   d.log("Later: `./orcie status`, `./orcie down`, `./orcie up`, `./orcie signin`.");
+  if (mode === "docker") d.log(SETUP_PROVIDER_NEXT);
   return 0;
 }
 async function awaitServer(d, ms = 6e4) {
@@ -6478,7 +6436,7 @@ async function serverSetup(io, flags = {}) {
     }
   }
   say(`
-Orcie runs as a system service on 127.0.0.1:${port} only. Next: \`sudo orcie status\`, \`sudo orcie signin\`, \`sudo orcie provider signin claude --paste\`.`);
+Orcie runs as a system service on 127.0.0.1:${port} only. Next: \`sudo orcie status\`, \`sudo orcie signin\`, then sign in to an AI provider on the page (Settings \u2192 AI providers).`);
   say("Run later commands with `sudo orcie <command>`; they re-run as the orcie user.");
   return 0;
 }
