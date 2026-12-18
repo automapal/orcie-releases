@@ -501,6 +501,7 @@ var PROVIDERS = {
   deepseek: { name: "DeepSeek", models: ["deepseek-flash", "deepseek-v4-pro"], retired: ["deepseek-chat", "deepseek-reasoner"] },
   gemini: { name: "Gemini", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"] }
 };
+var PROVIDER_ORDER = Object.keys(PROVIDERS);
 var CLAUDE_TOKEN_PATTERN = /^sk-ant-oat\d{2}-[A-Za-z0-9_-]{20,}$/;
 var CLAUDE_TOKEN_MAX = 2e3;
 var normalizeClaudeToken = (s) => s.replace(/[ \t\r\n\f\v]+/g, "");
@@ -994,6 +995,24 @@ var RESTRICTED_UNSUPPORTED = "this agent's software is too old for shared agents
 // packages/server/src/adapters/claude-provider.ts
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
+
+// packages/server/src/domain/scrub-tokens.ts
+var PATTERNS = [
+  [/\bsk-ant-[A-Za-z0-9_-]{16,}/g, "[token:anthropic]"],
+  [/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/g, "[token:openai]"],
+  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b/g, "[token:github]"],
+  [/\bgithub_pat_[A-Za-z0-9_]{40,}\b/g, "[token:github]"],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, "[token:slack]"],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[token:aws]"],
+  [/\bAIza[0-9A-Za-z_-]{35}\b/g, "[token:google]"],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "[token:jwt]"],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[private key]"],
+  [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{16,}/gi, "$1 [token]"],
+  // Platform agent and hook tokens are exactly 48 or 64 hex characters. Only those lengths: a 40-character git commit hash
+  // (and anything else of another length) stays readable (QA).
+  [/\b(?:[0-9a-f]{64}|[0-9a-f]{48})\b/gi, "[token:hex]"]
+];
+var CREDENTIAL = PATTERNS.filter(([, to]) => to !== "[token:hex]" && to !== "$1 [token]").map(([re, to]) => [new RegExp(re.source, re.flags.replace("g", "")), to.replace(/^\[(?:token:)?|\]$/g, "")]).concat([[/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}/i, "bearer"]]);
 
 // packages/server/src/domain/activity.ts
 var HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
@@ -3624,6 +3643,7 @@ async function setup(d, flags = {}) {
     for (const c of blocked) d.log(`${c.name}: ${c.fix}`);
     return 1;
   }
+  let vmSize;
   if (mode === "docker") {
     const e = await ensureEngine(engineIo(d, flags.yes === true), "setup");
     if (!e.ok) {
@@ -3631,6 +3651,7 @@ async function setup(d, flags = {}) {
       d.log(e.fix);
       return 1;
     }
+    vmSize = e.size;
     await hardenVm(engineIo(d, flags.yes === true), d.root, d.dataDir, { ask: true });
   }
   const before = prior ? await status(d) : void 0;
@@ -3707,6 +3728,7 @@ Restarting Orcie because ${why}. Any agent turn running now is stopped; the agen
   const link = await signInLink(d);
   d.log(`
 Orcie is running: ${url(port)}`);
+  if (vmSize) d.log(`Docker VM: ${vmSize.cpus} CPUs, ${vmSize.memGiB} GB memory, ${vmSize.diskGiB} GB disk (change it in Settings \u2192 Docker VM).`);
   if (link) d.log(`Sign in with this one-time link (works once, within 10 minutes, on this machine only):
 ${link}`);
   d.log("Later: `./orcie status`, `./orcie down`, `./orcie up`, `./orcie signin`.");
