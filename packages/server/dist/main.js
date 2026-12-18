@@ -1031,7 +1031,6 @@ var NOTICE_REASONS = [
   "wake.cap_in_a_row",
   "wake.cap_today",
   "wake.missed_while_away",
-  "room.replies_paused",
   // Shared rooms and the vault
   "guest.tools_refused",
   "vault.granted_secret_hidden",
@@ -13256,7 +13255,6 @@ var BROWSER_CALLS_MS = 5e3;
 var EXTERNAL_PROVIDER = "external";
 var HOST_AGENT_PROVIDER = "host";
 var WAKE_LIMITS = { inARow: 3, perDay: 48, quietMs: 30 * 6e4 };
-var LOOP_LIMITS = { room: 12, "agent-pair": 10, "owner-dm": 25, "member-dm": 25 };
 var BATCH = 50;
 var WITHHELD = new Set(VAULT_DETAIL_WITHHELD);
 function failureReason(e) {
@@ -13339,7 +13337,6 @@ function createRouter(d) {
       }
       return false;
     }
-    if (d.delivery.trailingAgentRun(dm) >= LOOP_LIMITS["owner-dm"] - 1) return false;
     if (stats.lastAgentTainted && d.relaxed?.(dm, agentId) !== true) return false;
     if (d.delivery.unseen(agentId, dm, 1).length > 0) return false;
     d.store.append({ conversationId: dm, senderId: "wake", senderName: "System", senderRole: "system", text: trigger === "still_running" ? `Wake-up: your last reply said work was still running. Check it and tell the owner what happened, or reply NO_REPLY if there is nothing new.` : `Wake-up: you have open promises and this chat has been quiet. Work on the next one and tell the owner, or reply NO_REPLY if there is nothing to do.` });
@@ -13913,13 +13910,6 @@ function createRouter(d) {
     const kind = d.delivery.kind(conversationId);
     if (!kind || m.senderRole === "system" || d.control?.paused()) return;
     if (d.wakesFromPeerOnly?.(conversationId) === true) return;
-    if (m.senderRole === "agent") {
-      const limit = LOOP_LIMITS[kind];
-      if (d.delivery.trailingAgentRun(conversationId) >= limit) {
-        notice(conversationId, ["room.replies_paused", { limit }], `Automatic replies are paused after ${limit} agent messages in a row. To continue, post a message here (for example "@name carry on"); agents reply again once a person posts.`);
-        return;
-      }
-    }
     if (m.senderRole === "owner" && kind === "owner-dm" || m.senderRole === "member" && kind === "member-dm") for (const x of d.delivery.members(conversationId)) {
       stillRunning.delete(x.id);
       d.delivery.clearWake?.(x.id);
