@@ -382,7 +382,7 @@ function previewOf(text4) {
   const chars = [...flat2];
   return chars.length <= PREVIEW_MAX ? flat2 : chars.slice(0, PREVIEW_MAX - 1).join("").trimEnd() + "\u2026";
 }
-var POST_MESSAGE_FIELDS = ["text", "clientMessageId", "parentSeq", "attachmentIds"];
+var POST_MESSAGE_FIELDS = ["text", "clientMessageId", "parentSeq", "attachmentIds", "allowSecret"];
 var FORBIDDEN_POST_FIELDS = [
   "sender",
   "senderId",
@@ -5560,6 +5560,40 @@ function guarded(ctx) {
 }
 function auditTaint(audit, clock, ctx, tool, why = "tainted") {
   audit?.record({ kind: "tool.refused", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `${tool.slice(0, 40)}: ${why}` }, clock.now());
+}
+
+// packages/server/src/domain/scrub-tokens.ts
+var PATTERNS = [
+  [/\bsk-ant-[A-Za-z0-9_-]{16,}/g, "[token:anthropic]"],
+  [/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/g, "[token:openai]"],
+  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b/g, "[token:github]"],
+  [/\bgithub_pat_[A-Za-z0-9_]{40,}\b/g, "[token:github]"],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, "[token:slack]"],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[token:aws]"],
+  [/\bAIza[0-9A-Za-z_-]{35}\b/g, "[token:google]"],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "[token:jwt]"],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[private key]"],
+  [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{16,}/gi, "$1 [token]"],
+  // Platform agent and hook tokens are exactly 48 or 64 hex characters. Only those lengths: a 40-character git commit hash
+  // (and anything else of another length) stays readable (QA).
+  [/\b(?:[0-9a-f]{64}|[0-9a-f]{48})\b/gi, "[token:hex]"]
+];
+var CREDENTIAL = PATTERNS.filter(([, to]) => to !== "[token:hex]" && to !== "$1 [token]").map(([re, to]) => [new RegExp(re.source, re.flags.replace("g", "")), to.replace(/^\[(?:token:)?|\]$/g, "")]).concat([[/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}/i, "bearer"]]);
+function findCredential(text4) {
+  for (const [re, kind] of CREDENTIAL) if (re.test(text4)) return kind;
+  return void 0;
+}
+function scrubTokens(text4) {
+  let out = text4;
+  for (const [re, to] of PATTERNS) out = out.replace(re, to);
+  return out;
+}
+function capUtf8(text4, max) {
+  const buf = Buffer.from(text4, "utf8");
+  if (buf.length <= max) return { text: text4, bytes: buf.length, truncated: false };
+  let end = max;
+  while (end > 0 && (buf[end] & 192) === 128) end--;
+  return { text: buf.subarray(0, end).toString("utf8"), bytes: buf.length, truncated: true };
 }
 
 // packages/server/src/domain/browser-off.ts
@@ -10819,6 +10853,9 @@ function parsePostBody(raw) {
   if (attachmentIds !== void 0 && (!Array.isArray(attachmentIds) || attachmentIds.length > FILE_LIMITS.attachmentsPerMessage || !attachmentIds.every((x) => typeof x === "string" && FILE_ID_PATTERN.test(x)))) {
     return { ok: false, error: `attachmentIds must be up to ${FILE_LIMITS.attachmentsPerMessage} file ids`, code: "bad_attachment" };
   }
+  if (body["allowSecret"] !== void 0 && typeof body["allowSecret"] !== "boolean") return { ok: false, error: "allowSecret must be true or false" };
+  const kind = body["allowSecret"] === true ? void 0 : findCredential(text4);
+  if (kind) return { ok: false, error: `this looks like a secret (${kind}); save it in Passwords instead, or send it anyway`, code: "looks_like_secret" };
   const ids = attachmentIds ?? [];
   return { ok: true, value: { text: text4, clientMessageId, ...parentSeq !== void 0 ? { parentSeq } : {}, ...ids.length ? { attachmentIds: ids } : {} } };
 }
@@ -12819,35 +12856,6 @@ import tls from "node:tls";
 // packages/server/src/adapters/http/external-api.ts
 import { createServer as createServer3 } from "node:http";
 import { isIP as isIP2 } from "node:net";
-
-// packages/server/src/domain/scrub-tokens.ts
-var PATTERNS = [
-  [/\bsk-ant-[A-Za-z0-9_-]{16,}/g, "[token:anthropic]"],
-  [/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/g, "[token:openai]"],
-  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b/g, "[token:github]"],
-  [/\bgithub_pat_[A-Za-z0-9_]{40,}\b/g, "[token:github]"],
-  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, "[token:slack]"],
-  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[token:aws]"],
-  [/\bAIza[0-9A-Za-z_-]{35}\b/g, "[token:google]"],
-  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "[token:jwt]"],
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[private key]"],
-  [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{16,}/gi, "$1 [token]"],
-  // Platform agent and hook tokens are exactly 48 or 64 hex characters. Only those lengths: a 40-character git commit hash
-  // (and anything else of another length) stays readable (QA).
-  [/\b(?:[0-9a-f]{64}|[0-9a-f]{48})\b/gi, "[token:hex]"]
-];
-function scrubTokens(text4) {
-  let out = text4;
-  for (const [re, to] of PATTERNS) out = out.replace(re, to);
-  return out;
-}
-function capUtf8(text4, max) {
-  const buf = Buffer.from(text4, "utf8");
-  if (buf.length <= max) return { text: text4, bytes: buf.length, truncated: false };
-  let end = max;
-  while (end > 0 && (buf[end] & 192) === 128) end--;
-  return { text: buf.subarray(0, end).toString("utf8"), bytes: buf.length, truncated: true };
-}
 
 // packages/server/src/domain/budget.ts
 var utcDay = (now) => now.toISOString().slice(0, 10);
@@ -24572,6 +24580,11 @@ data: ${json2}
           if (key2 === "POST /api/requests/:id/answer") {
             const a = parseAnswer(body.value, r);
             if (typeof a === "string") return send(res, 400, { error: "bad_answer", detail: a });
+            const secret = "text" in a ? findCredential(a.text) : void 0;
+            if (secret) {
+              audit.record({ kind: "request.answer_refused", agentId: r.agentId, detail: `#${rid} looks like a secret (${secret})` }, now);
+              return send(res, 400, { error: "answer_is_secret", code: "answer_is_secret", detail: `this answer looks like a secret (${secret}); save it in Passwords and grant it to the agent instead` });
+            }
             const done2 = requests.answer(rid, a, now);
             if (done2 === "not_found") return notFound(res);
             if (done2 === "already_answered") return send(res, 409, { error: "already_answered", code: "already_answered", request: requests.get(rid) });
