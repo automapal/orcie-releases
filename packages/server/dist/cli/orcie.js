@@ -4424,7 +4424,8 @@ async function lanCommand(d, args) {
         return 0;
       }
       if (args.includes("--wait")) return 0;
-      d.log(enrolled === true ? "Next, `orcie lan link` for a sign-in link." : `Two-step sign-in is needed over the home network: run sudo orcie 2fa enroll first. Then \`orcie lan link\` gives you the link.`);
+      void enrolled;
+      d.log("Next, `orcie lan link` for a sign-in link.");
       return 0;
     }
     case "off": {
@@ -4475,17 +4476,16 @@ async function lanCommand(d, args) {
         return 1;
       }
       const https = r?.status === 200 && r.body.https === true;
-      if (twofa === false && !https) {
-        d.log(`Two-step sign-in is needed over the home network: run sudo orcie 2fa enroll first; no link until then.`);
-        return 1;
+      if (args.includes("--url")) {
+        d.log(link);
+        return 0;
       }
-      d.log(https ? `One-time link for the home network (10 minutes, works once; encrypted, open it on your own device):
-${link}` : `One-time link for the home network (10 minutes, works once; your two-step code is asked next; plain http, open it on your own device):
+      d.log(`One-time link for the home network (10 minutes, works once; ${https ? "encrypted" : "plain http"}${twofa === true ? "; your two-step code is asked next" : ""}; open it on your own device):
 ${link}`);
       return 0;
     }
     default:
-      d.log("Usage: orcie lan on [--port=N] [--wait] | off | status | link");
+      d.log("Usage: orcie lan on [--port=N] [--wait] | off | status | link [--url]");
       return 1;
   }
 }
@@ -6476,34 +6476,30 @@ async function serverSetup(io, flags = {}) {
   await asUser(["down"]);
   io.remove(`${SERVER_DATA}/stopped`);
   if (!await step("service enabled and started", async () => await sh("systemctl", ["enable", "--now", "orcie.service"]))) return 1;
-  if (flags.yes === true || !io.interactive) say("\nOrcie answers on this machine only for now. To reach it from your home network run `sudo orcie lan on`; to link it to your Automapal account run `sudo orcie connect`.");
-  else {
-    say("\nWho should reach Orcie?\n  1  This machine only\n  2  My home network\n  3  Anywhere (link your Automapal account, Google or email)");
-    let pick = "";
-    for (let tries = 0; tries < 3 && !/^[123]$/.test(pick); tries++) {
-      pick = (await io.ask("Choose 1, 2 or 3 [1]")).trim() || "1";
-      if (!/^[123]$/.test(pick)) say("Please type 1, 2 or 3.");
-    }
-    if (!/^[123]$/.test(pick)) pick = "1";
-    if (pick === "1") say("Orcie answers on this machine only (127.0.0.1). Later: `sudo orcie lan on` for your home network, or `sudo orcie connect` to link your account.");
-    else {
-      await asUser(["wait"]);
-      const linked = (await asUser(["connect", ...flags.name !== void 0 ? [`--name=${flags.name}`] : []])).code === 0;
-      if (!linked && pick === "3") say("Not linked. The server keeps running and answers on this machine only (127.0.0.1); run `sudo orcie connect` when you are ready.");
-      if (pick === "2") {
-        if ((await asUser(["lan", "on", "--wait"])).code !== 0) say("Home network access is not on. Run `sudo orcie lan on` when you are ready.");
-        else await asUser(["lan", "link"]);
-        if (!linked) say("Not linked: run `sudo orcie connect` to get the https link.");
-      }
-    }
+  say("\nWaiting for the Orcie service to answer (up to 60 s)...");
+  if ((await asUser(["wait", "--timeout=60"])).code !== 0) {
+    say("The Orcie service didn't answer within 60 s. See why with `sudo journalctl -u orcie.service -n 50 --no-pager`, then run `sudo orcie restart` and `sudo orcie lan link`.");
+    return 1;
   }
-  say(`
-Orcie runs as a system service on http://127.0.0.1:${port} only.`);
-  say(`On a box with no screen, open it from your own computer: \`sudo orcie lan on\` for your home network, or an SSH tunnel (\`ssh -L ${port}:127.0.0.1:${port} <this box>\`, then http://127.0.0.1:${port}).`);
-  if ((await asUser(["wait"])).code === 0) await asUser(["signin"]);
-  else say("The service didn't answer yet: `sudo orcie status` shows it, and `sudo orcie signin` gives a sign-in link once it does.");
-  say("Next: `sudo orcie status`, `sudo orcie signin` for a new sign-in link, then sign in to an AI provider on the page (Settings \u2192 AI providers).");
-  say("Run later commands with `sudo orcie <command>`; they re-run as the orcie user.");
+  let linked = false;
+  if (flags.yes !== true && io.interactive) {
+    say("\nOptional: link this server to your Automapal account (Google or email) for an encrypted https address on your home network.");
+    linked = (await asUser(["connect", ...flags.name !== void 0 ? [`--name=${flags.name}`] : []])).code === 0;
+    if (!linked) say("Not linked: the link below is plain http. `sudo orcie connect` adds https later.");
+  }
+  const on = (await asUser(["lan", "on", "--wait"])).code === 0;
+  const got = on ? await io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, "lan", "link", "--url"]) : void 0;
+  const link = got?.code === 0 ? got.stdout.trim().split("\n").map((l) => l.trim()).filter((l) => /^https?:\/\/\S+$/.test(l)).at(-1) : void 0;
+  if (link) {
+    say(`
+Open this on any device on your network: ${link}`);
+    say("It works once, within 10 minutes. `sudo orcie lan link` gives a new one." + (linked || link.startsWith("https://") ? "" : " Optional later: `sudo orcie connect` for an https address."));
+  } else {
+    say(`
+Home network access is not on (see above). Orcie runs on http://127.0.0.1:${port}; from another computer use an SSH tunnel (\`ssh -L ${port}:127.0.0.1:${port} <this box>\`), then open this link there:`);
+    await asUser(["signin"]);
+  }
+  say("Next: sign in to an AI provider on the page (Settings \u2192 AI providers). `sudo orcie status` shows the service; run later commands with `sudo orcie <command>`.");
   return 0;
 }
 async function serverUninstall(io, flags = {}) {

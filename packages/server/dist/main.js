@@ -268,6 +268,7 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/rooms/:id/agents", access: "member" },
   { method: "DELETE", pattern: "/api/rooms/:id/members/:agentId", access: "owner" },
   { method: "PATCH", pattern: "/api/rooms/:id", access: "owner" },
+  { method: "DELETE", pattern: "/api/rooms/:id", access: "owner" },
   /** Trust (owner's request #87): PUT trusts the room, DELETE takes it back. Owner only, CSRF, body {}; a mirror or a DM is a 404. Answers { trusted }. */
   { method: "PUT", pattern: "/api/rooms/:id/trust", access: "owner" },
   { method: "DELETE", pattern: "/api/rooms/:id/trust", access: "owner" },
@@ -8682,6 +8683,31 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       q("INSERT OR IGNORE INTO room_members (workspace_id, room_id, agent_id) VALUES (?,?,?)").run(workspaceId2, roomId, agentId);
       return "ok";
     },
+    deleteRoom(roomId) {
+      const c = q("SELECT archived FROM conversations WHERE workspace_id=? AND id=? AND kind='room'").get(workspaceId2, roomId);
+      if (!c) return void 0;
+      if (c.archived !== 1) return "not-archived";
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const fileIds = q("SELECT id FROM files WHERE workspace_id=? AND conversation_id=?").all(workspaceId2, roomId).map((r) => r.id);
+        q("DELETE FROM files WHERE workspace_id=? AND conversation_id=?").run(workspaceId2, roomId);
+        q("DELETE FROM messages_fts WHERE workspace_id=? AND conversation_id=?").run(workspaceId2, roomId);
+        const messages = Number(q("DELETE FROM messages WHERE workspace_id=? AND conversation_id=?").run(workspaceId2, roomId).changes);
+        q("DELETE FROM room_members WHERE workspace_id=? AND room_id=?").run(workspaceId2, roomId);
+        for (const t of ["delivery_positions", "trusted_rooms", "agent_cursors"]) {
+          if (q("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t)) q(`DELETE FROM ${t} WHERE workspace_id=? AND conversation_id=?`).run(workspaceId2, roomId);
+        }
+        q("DELETE FROM conversations WHERE workspace_id=? AND id=?").run(workspaceId2, roomId);
+        db.exec("COMMIT");
+        return { fileIds, messages };
+      } catch (e) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+        }
+        throw e;
+      }
+    },
     updateRoom(roomId, patch) {
       if (!q("SELECT 1 FROM conversations WHERE workspace_id=? AND id=? AND kind='room'").get(workspaceId2, roomId)) return void 0;
       if (typeof patch.ownerFacing === "string" && !q("SELECT 1 FROM room_members r JOIN agents a ON a.workspace_id=r.workspace_id AND a.id=r.agent_id WHERE r.workspace_id=? AND r.room_id=? AND r.agent_id=? AND a.retired=0").get(workspaceId2, roomId, patch.ownerFacing)) return "not-member";
@@ -10417,6 +10443,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "DELETE /api/peers/invites/:id",
   "DELETE /api/providers/:id",
   "DELETE /api/providers/:id/signin",
+  "DELETE /api/rooms/:id",
   "DELETE /api/rooms/:id/members/:agentId",
   "DELETE /api/rooms/:id/trust",
   "DELETE /api/vault/:id",
@@ -25731,6 +25758,23 @@ data: ${json2}
           audit.record({ kind: "room.updated", detail: `${id2}: ${Object.keys(parsed.value).sort().join(", ")}` }, clock.now());
           if (parsed.value.ownerFacing !== void 0) audit.record({ kind: "room.owner_facing", detail: `${id2}: ${parsed.value.ownerFacing ?? "earliest agent"}` }, clock.now());
           return send(res, 200, withC4(room));
+        }
+        // #85 (b): deleting a room is final, so only an archived one (archiving is the reversible step, and an archived room has
+        // no members, so no turn runs there) and never one shared with or from another Orcie. The room, its messages and its files'
+        // rows go in one transaction, then the bytes (unless another workspace of this data folder still has a row for the id).
+        case "DELETE /api/rooms/:id": {
+          req.resume();
+          const c = store.conversation(id2);
+          if (!c || c.kind !== "room" || !store.deleteRoom) return notFound(res);
+          if (roomIsShared(id2)) return send(res, 409, { error: "leave or stop sharing this room first", code: "room_shared" });
+          const r = store.deleteRoom(id2);
+          if (!r) return notFound(res);
+          if (r === "not-archived") return send(res, 409, { error: "archive the room first", code: "not_archived" });
+          for (const fid of r.fileIds) if (store.fileRowExists?.(fid) !== true) fileDisk.remove(fid);
+          audit.record({ kind: "room.deleted", detail: `${id2}: ${r.messages} messages, ${r.fileIds.length} files` }, clock.now());
+          store.publishEvent({ type: "resync" });
+          res.writeHead(204).end();
+          return;
         }
         // C4 release 1 (room-views.ts): share a room with a paired Orcie, take it or one of its agents out (host); add one of your
         // agents to a room shared with you, take it out, or leave (guest). Owner only, 2FA, CSRF; anything not yours is the same 404.
