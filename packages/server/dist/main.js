@@ -23395,7 +23395,7 @@ data: ${json2}
               failed["tailscale"] = e.message;
             }
           }
-          const now = { lan: lanManager ? { on: true, port: lanPort } : { on: false }, tailscale: tsServer ? { on: true, port: tsPort, name: tsName } : { on: false } };
+          const now = { lan: lanManager ? { on: true, port: lanPort, ...lanTlsFacts()?.noLanInterface ? { noLanInterface: true } : {} } : { on: false }, tailscale: tsServer ? { on: true, port: tsPort, name: tsName } : { on: false } };
           return send(res, Object.keys(failed).length ? 409 : 200, Object.keys(failed).length ? { ...now, code: "listener_failed", failed } : now);
         }
         case "POST /api/local-signin/new": {

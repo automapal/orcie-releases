@@ -4395,6 +4395,7 @@ async function applyListener(d, s, what, want) {
     d.log("Orcie isn't running: it applies this at the next start (`orcie up`).");
     return;
   }
+  if (r.status === 200 && what === "lan" && want && r.body?.lan?.noLanInterface === true) return "no_lan";
   if (r.status === 200) {
     d.log(want ? "Applied now: the running Orcie opened it (no restart needed)." : "Applied now: the running Orcie closed it and signed out its sessions there (no restart needed).");
     return;
@@ -4472,8 +4473,14 @@ async function lanCommand(d, args) {
         return 1;
       }
       writeSettings(d, { ...s, lanPort: port });
+      const said = [];
+      if (await applyListener({ ...d, log: (l) => said.push(l) }, s, "lan", { port }) === "no_lan") {
+        d.log(`Home-network access is saved on port ${port}, but nothing is open on it: this machine has no home-network interface.`);
+        if (!args.includes("--wait")) d.log("`orcie lan link` says how to open Orcie instead.");
+        return 0;
+      }
       d.log(`Home-network access set on port ${port}.`);
-      await applyListener(d, s, "lan", { port });
+      for (const l of said) d.log(l);
       let tok = "";
       try {
         tok = readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
