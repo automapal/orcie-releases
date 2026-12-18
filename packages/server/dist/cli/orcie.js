@@ -3423,52 +3423,51 @@ async function up(d) {
     writeSettings(d, s);
   }
   const img = imagesFor(d.buildId);
-  if (s.mode === "docker" && d.buildId) {
-    try {
-      mkdirSync5(d.dataDir, { recursive: true, mode: 448 });
-      writeFileSync6(buildingMark(d), `${(/* @__PURE__ */ new Date()).toISOString()}
-`, { mode: 384 });
-    } catch {
-    }
-    try {
-      const stale = [...s.image.startsWith("orcie-agent:") ? [img.agent] : [], img.browser, ...s.codexImage ? [img.codex] : [], ...s.geminiImage ? [img.gemini] : []];
-      const old = [];
-      for (const i of stale) if (await imageBuild(d, i) !== d.buildId) old.push(i);
-      if (old.length) {
-        d.log(`The agent images are not from this Orcie (${d.buildId}): ${old.join(", ")}. Rebuilding them (this can take a few minutes)...`);
-        const built = await buildImages(d, s.codexImage !== void 0, s.geminiImage !== void 0);
-        if (!built.agent) {
-          d.log("Agents can't start on an image from another build. Run `./orcie setup`.");
-          return 1;
+  const offered = { codex: s.codexImage, gemini: s.geminiImage };
+  const rebuildImages = async () => {
+    if (s.mode === "docker" && d.buildId) {
+      try {
+        const stale = [...s.image.startsWith("orcie-agent:") ? [img.agent] : [], img.browser, ...s.codexImage ? [img.codex] : [], ...s.geminiImage ? [img.gemini] : []];
+        const old = [];
+        for (const i of stale) if (await imageBuild(d, i) !== d.buildId) old.push(i);
+        if (old.length) {
+          d.log(`The agent images are not from this Orcie (${d.buildId}): ${old.join(", ")}. Rebuilding them (this can take a few minutes)...`);
+          const built = await buildImages(d, s.codexImage !== void 0, s.geminiImage !== void 0);
+          if (!built.agent) {
+            d.log("Agents can't start on an image from another build. Run `./orcie setup`.");
+            return 1;
+          }
+          if (s.codexImage && !built.codex) {
+            const { codexImage: _dropped, ...rest2 } = s;
+            s = rest2;
+            writeSettings(d, s);
+          }
+          if (s.geminiImage && !built.gemini) {
+            const { geminiImage: _dropped, ...rest2 } = s;
+            s = rest2;
+            writeSettings(d, s);
+          }
+          if (!built.codex || !built.gemini) {
+            s = { ...s, triedImages: { ...s.triedImages ?? {}, ...!built.codex ? { codex: d.buildId } : {}, ...!built.gemini ? { gemini: d.buildId } : {} } };
+            writeSettings(d, s);
+          }
+          if (!s.codexImage && built.codex) {
+            s = { ...s, codexImage: CODEX_IMAGE };
+            writeSettings(d, s);
+          }
+          if (!s.geminiImage && built.gemini) {
+            s = { ...s, geminiImage: GEMINI_IMAGE };
+            writeSettings(d, s);
+          }
         }
-        if (s.codexImage && !built.codex) {
-          const { codexImage: _dropped, ...rest2 } = s;
-          s = rest2;
-          writeSettings(d, s);
-        }
-        if (s.geminiImage && !built.gemini) {
-          const { geminiImage: _dropped, ...rest2 } = s;
-          s = rest2;
-          writeSettings(d, s);
-        }
-        if (!built.codex || !built.gemini) {
-          s = { ...s, triedImages: { ...s.triedImages ?? {}, ...!built.codex ? { codex: d.buildId } : {}, ...!built.gemini ? { gemini: d.buildId } : {} } };
-          writeSettings(d, s);
-        }
-        if (!s.codexImage && built.codex) {
-          s = { ...s, codexImage: CODEX_IMAGE };
-          writeSettings(d, s);
-        }
-        if (!s.geminiImage && built.gemini) {
-          s = { ...s, geminiImage: GEMINI_IMAGE };
-          writeSettings(d, s);
-        }
+        s = (await addMissingImages(d, s)).s;
+      } finally {
+        rmSync5(buildingMark(d), { force: true });
       }
-      s = (await addMissingImages(d, s)).s;
-    } finally {
-      rmSync5(buildingMark(d), { force: true });
     }
-  }
+    if (s.codexImage !== offered.codex || s.geminiImage !== offered.gemini) d.log("The agent images are ready. Providers added by this build appear after the next restart (`orcie restart`).");
+    return 0;
+  };
   mkdirSync5(d.dataDir, { recursive: true, mode: 448 });
   rmSync5(stoppedMark(d), { force: true });
   const env = {
@@ -3502,21 +3501,31 @@ async function up(d) {
     d.log(refused);
     return 1;
   }
+  if (s.mode === "docker" && d.buildId) {
+    try {
+      writeFileSync6(buildingMark(d), `${(/* @__PURE__ */ new Date()).toISOString()}
+`, { mode: 384 });
+    } catch {
+    }
+  }
   const pid = d.spawnServer(env);
   writeFileSync6(pidFile(d), `${pid}
 `, { mode: 384 });
   for (let i = 0; i < 100; i++) {
     if ((await d.get(`${url(s.port)}/api/health`))?.status === 200) {
       d.log(`Running at ${url(s.port)}`);
-      return 0;
+      const rc = await rebuildImages();
+      return rc;
     }
     if (!d.alive(pid)) {
+      rmSync5(buildingMark(d), { force: true });
       d.log(`The server stopped right after starting. See ${logFile(d)}`);
       rmSync5(pidFile(d), { force: true });
       return 1;
     }
     await d.sleep(300);
   }
+  rmSync5(buildingMark(d), { force: true });
   d.log(`The server did not answer in time. See ${logFile(d)}`);
   return 1;
 }

@@ -7921,6 +7921,16 @@ function doctorChecks(f) {
   if (f.logBytes !== void 0 && f.logBytes > 200 * MB2) {
     out.push({ id: "server-log", code: "server-log.big", params: { mb: Math.round(f.logBytes / MB2) }, name: "Server log", level: "warn", detail: `${Math.round(f.logBytes / MB2)} MB`, fix: "It is safe to empty the server log in the data folder while Orcie is stopped." });
   }
+  if (f.lanTls) {
+    const t = f.lanTls;
+    const days = t.notAfter !== void 0 ? Math.max(0, Math.floor((Date.parse(t.notAfter) - Date.now()) / 864e5)) : void 0;
+    const name2 = "Home network HTTPS";
+    if (t.https) out.push({ id: "lan-https", code: "lan-https.ok", ...days !== void 0 ? { params: { days } } : {}, name: name2, level: "ok", detail: days !== void 0 ? `serving, certificate good for ${days} more days` : "serving" });
+    else if (!t.linked) out.push({ id: "lan-https", code: "lan-https.not_linked", name: name2, level: "warn", detail: "needs this server linked to the Automapal cloud; the plain http link works meanwhile", fix: "Run `sudo orcie connect` on the server." });
+    else if (t.state === "queued") out.push({ id: "lan-https", code: "lan-https.queued", ...t.readyBy !== void 0 ? { params: { readyBy: t.readyBy } } : {}, name: name2, level: "warn", detail: "the certificate is queued (a weekly limit); the plain http link works meanwhile", fix: "Nothing to do: it goes on by itself." });
+    else if (t.state === "error") out.push({ id: "lan-https", code: "lan-https.problem", params: { error: [(t.error ?? "error").slice(0, 40)] }, name: name2, level: "warn", detail: `the certificate isn't ready (${(t.error ?? "error").slice(0, 40)}); the plain http link works meanwhile`, fix: "It retries by itself; `orcie lan status` shows when." });
+    else out.push({ id: "lan-https", code: "lan-https.waiting", params: { state: [t.state] }, name: name2, level: "warn", detail: "the certificate is on its way; the plain http link works meanwhile", fix: "Give it a few minutes; `orcie lan status` shows how it goes." });
+  }
   return out;
 }
 
@@ -13697,6 +13707,7 @@ function createRouter(d) {
     }
     if (e instanceof ProviderTurnError && e.code === "container_down") return notice(conversationId, `${agent.name} could not answer: its container isn't running. Restart it, then send the message again.`, "agent-container-down", true, agent.id);
     if (e instanceof ProviderTurnError && e.code === "provider_limit") return notice(conversationId, `${agent.name} could not answer: its AI provider's usage limit was reached. Try again later.`, "provider-limit", true, agent.id);
+    if (d.imagesBuilding?.()) return notice(conversationId, `${agent.name} could not answer yet: Orcie is still building its agent images after an update (a few minutes). Send the message again then.`, "agent-failed", true, agent.id);
     const why = failureReason(e);
     notice(conversationId, why ? `${agent.name} could not answer: ${why}` : `${agent.name} could not answer. Send the message again or try later.`, "agent-failed", true, agent.id);
   });
@@ -21382,7 +21393,11 @@ async function startServer(given) {
         reachable: agents.filter((a) => starts2.hostBlock(a.id) === "reachable").map((a) => a.name)
       } } : {},
       diskFreeBytes,
-      logBytes
+      logBytes,
+      ...lanManager ? (() => {
+        const t = lanTlsOrderer?.state();
+        return { lanTls: { linked: !!cloud?.instanceId(), https: !!lanManager.status().tls, state: t?.state ?? "none", ...t?.error ? { error: t.error } : {}, ...t?.notAfter ? { notAfter: t.notAfter } : {}, ...t?.readyBy !== void 0 ? { readyBy: t.readyBy } : {} } };
+      })() : {}
     };
   };
   const hireableProviderIds = () => [.../* @__PURE__ */ new Set([...Object.keys(PROVIDERS), ...providers.ids()])].filter((p) => p !== HOST_PROVIDER);
@@ -21842,7 +21857,14 @@ async function startServer(given) {
     // V 1b (07.3): every grantable secret, opened as each turn starts; a vault error fails the turn rather than skip redaction.
     redactionFor: (id2) => vault?.redactionSecrets(id2) ?? [],
     containsLiveToken: (t) => external.containsLiveToken(t),
-    onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error")
+    onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error"),
+    imagesBuilding: () => {
+      try {
+        return Date.now() - Date.parse(readFileSync13(join46(opts.dataDir, "images-building"), "utf8").trim()) < 30 * 6e4;
+      } catch {
+        return false;
+      }
+    }
   });
   const fireDue = () => {
     if (control.paused()) return;
