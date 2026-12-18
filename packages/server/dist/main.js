@@ -23429,9 +23429,10 @@ data: ${json2}
           return send(res, 200, { ...orcieName ? { orcieName } : {}, kind });
         }
         // D107: Google is hidden on the Tailscale name (the cloud accepts only its own callback); the one-time link signs in there.
+        // `lan`: the home-network page. #184: there `google` is true only on its https listener with the cloud (whose callback comes
+        // back to that listener); the plain listener and a local Google client can't finish a sign-in there, so it shows only the link card.
         case "GET /api/auth/methods":
-          return send(res, 200, { google: !ts && googleConfigured(), ...lan ? { lan: true } : {} });
-        // `lan`: the home-network page shows only "sign in with a link from the server"
+          return send(res, 200, { google: !ts && (lan ? isLanTls(req) && viaCloud() : googleConfigured()), ...lan ? { lan: true } : {} });
         case "GET /api/auth/google/start":
         case "GET /api/auth/google/link": {
           req.resume();
