@@ -25,7 +25,7 @@ RELEASE_KEY_FP="SHA256:vYbibmD9o+3NTl1ZX0Hpi2PJNlYHL7R/XyOGpYx3mj0"
 # mirror, nothing older than it, or than the version already installed here (the lead's rule: the newer of the two), is
 # installed without --allow-downgrade: every old release's list stays validly signed, so a mirror could otherwise roll an
 # install back to a version with known holes (QA-2 on 23204e73). Empty in the source tree.
-RELEASE_FLOOR="0.1.135"
+RELEASE_FLOOR="0.1.136"
 VERSION="${ORCIE_VERSION_WANTED:-}"
 DIR="${ORCIE_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/automapal-orcie/install}"
 BIN="${ORCIE_BIN_DIR:-$HOME/.local/bin}"

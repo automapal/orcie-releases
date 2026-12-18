@@ -8024,6 +8024,7 @@ function doctorChecks(f) {
     out.push({ id: "server-log", code: "server-log.big", params: { mb: Math.round(f.logBytes / MB2) }, name: "Server log", level: "warn", detail: `${Math.round(f.logBytes / MB2)} MB`, fix: "It is safe to empty the server log in the data folder while Orcie is stopped." });
   }
   if (f.lanTls) out.push(lanHttpsCheck(f.lanTls));
+  if (f.vm) out.push(vmCheck(f.vm));
   return out;
 }
 function lanHttpsCheck(t, now = Date.now()) {
@@ -8034,6 +8035,49 @@ function lanHttpsCheck(t, now = Date.now()) {
   if (t.state === "queued") return { id: "lan-https", code: "lan-https.queued", ...t.readyBy !== void 0 ? { params: { readyBy: t.readyBy } } : {}, name: name2, level: "warn", detail: "the certificate is queued (a weekly limit); the plain http link works meanwhile", fix: "Nothing to do: it goes on by itself." };
   if (t.state === "error") return { id: "lan-https", code: "lan-https.problem", params: { error: [(t.error ?? "error").slice(0, 40)] }, name: name2, level: "warn", detail: `the certificate isn't ready (${(t.error ?? "error").slice(0, 40)}); the plain http link works meanwhile`, fix: "It retries by itself; `orcie lan status` shows when." };
   return { id: "lan-https", code: "lan-https.waiting", params: { state: [t.state] }, name: name2, level: "warn", detail: "the certificate is on its way; the plain http link works meanwhile", fix: "Give it a few minutes; `orcie lan status` shows how it goes." };
+}
+function vmWarnings(size, memUsedGiB, diskFreeGiB, agentsMemGiB) {
+  const w = [];
+  if (diskFreeGiB < VM_LOW_DISK_GIB) w.push("low_disk");
+  if (memUsedGiB !== void 0 && memUsedGiB >= 0.9 * size.memGiB) w.push("mem_near_vm");
+  if (agentsMemGiB > size.memGiB) w.push("overcommit");
+  return w;
+}
+var VM_WARNING_TEXT = {
+  low_disk: { detail: "Docker's disk is nearly full", fix: "Give the VM more disk in Settings \u2192 Docker VM, or remove images and containers you no longer use." },
+  mem_near_vm: { detail: "memory in use is near the VM's size", fix: "Give the VM more memory in Settings \u2192 Docker VM, or stop an agent you don't need now." },
+  overcommit: { detail: "the agents together may use more memory than the VM has", fix: "Give the VM more memory in Settings \u2192 Docker VM, or lower some agents' memory." }
+};
+var gb1 = (n) => (Math.round(n * 10) / 10).toFixed(1);
+function vmCheck(v) {
+  const name2 = "Docker VM";
+  const r = v.reading;
+  if (v.state === "restarting") return { id: "vm", code: "vm.restarting", name: name2, level: "warn", detail: "restarting at a new size; agents are back when it's done", fix: "Wait a few minutes, then run doctor again." };
+  if (v.state === "failed") {
+    const why = (v.reason ?? "it didn't finish").slice(0, 80);
+    return {
+      id: "vm",
+      code: "vm.resize_failed",
+      params: { error: [why] },
+      name: name2,
+      level: r ? "warn" : "fail",
+      detail: `the last resize didn't finish (${why})`,
+      fix: "Try again in Settings \u2192 Docker VM. If it fails again, run `colima start orcie` to see why."
+    };
+  }
+  if (!r) return { id: "vm", code: "vm.unreadable", name: name2, level: "warn", detail: "the VM didn't say its size or use", fix: "Run `colima status orcie`. If it is stopped, `orcie up` starts it." };
+  const params = { cpus: r.size.cpus, memGiB: r.size.memGiB, diskGiB: r.size.diskGiB, diskFreeGiB: Math.round(r.diskFreeGiB * 10) / 10, ...r.memUsedGiB !== void 0 ? { memUsedGiB: Math.round(r.memUsedGiB * 10) / 10 } : {} };
+  const size = `${r.size.cpus} CPUs, ${r.size.memGiB} GB memory${r.memUsedGiB !== void 0 ? ` (${gb1(r.memUsedGiB)} GB in use)` : ""}, ${r.size.diskGiB} GB disk (${gb1(r.diskFreeGiB)} GB free)`;
+  if (r.warnings.length === 0) return { id: "vm", code: "vm.ok", params, name: name2, level: "ok", detail: size };
+  return {
+    id: "vm",
+    code: "vm.warnings",
+    params: { ...params, warnings: [...r.warnings] },
+    name: name2,
+    level: "warn",
+    detail: [size, ...r.warnings.map((w) => VM_WARNING_TEXT[w].detail)].join("; "),
+    fix: VM_WARNING_TEXT[r.warnings[0]].fix
+  };
 }
 
 // packages/server/src/domain/start-tracking.ts
@@ -21530,6 +21574,7 @@ async function startServer(given) {
       diskCache = { at: now, diskFreeBytes: diskFreeBytes2, logBytes: logBytes2 };
     }
     const { diskFreeBytes, logBytes } = diskCache;
+    const vm = await vmFacts();
     return {
       containers: !!opts.containers,
       signedIn,
@@ -21550,7 +21595,8 @@ async function startServer(given) {
       ...(() => {
         const lanTls = lanTlsFacts();
         return lanTls ? { lanTls } : {};
-      })()
+      })(),
+      ...vm ? { vm } : {}
     };
   };
   const hireableProviderIds = () => [.../* @__PURE__ */ new Set([...Object.keys(PROVIDERS), ...providers.ids()])].filter((p) => p !== HOST_PROVIDER);
@@ -22121,6 +22167,15 @@ async function startServer(given) {
       else others.push({ kind: "container", name: n });
     }
     return [...[...stacks].map(([name2, count2]) => ({ kind: "orcie-stack", name: name2, count: count2 })), ...others];
+  };
+  const vmDiskFreeGiB = (r) => r.diskUsedGiB !== void 0 ? Math.max(0, Math.round((r.size.diskGiB - r.diskUsedGiB) * 10) / 10) : r.size.diskGiB;
+  const vmFacts = async () => {
+    if (!opts.vm || await vmRuntime() !== "colima") return void 0;
+    const st = { state: vmState.state, ...vmState.reason ? { reason: vmState.reason } : {} };
+    const r = vmState.state === "restarting" ? void 0 : await opts.vm.read().catch(() => void 0);
+    if (!r) return st;
+    const diskFreeGiB = vmDiskFreeGiB(r);
+    return { ...st, reading: { size: r.size, ...r.memUsedGiB !== void 0 ? { memUsedGiB: r.memUsedGiB } : {}, diskFreeGiB, warnings: vmWarnings(r.size, r.memUsedGiB, diskFreeGiB, vmAgentsCeiling().memGiB) } };
   };
   const hostDiskFreeGiB = () => {
     try {
@@ -22873,10 +22928,11 @@ data: ${json2}
           const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
           if (!local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
           const lan2 = lanTlsFacts();
+          const vm = url.searchParams.get("vm") === "1" ? await vmFacts() : void 0;
           return send(res, 200, { hostBlock: !!opts.hostBlock && !!starts2, agents: store.agents().map((a) => {
             const hb = opts.hostBlock ? starts2?.hostBlock(a.id) : void 0;
             return { id: a.id, name: a.name, status: router.status(a.id), ...hb ? { hostBlock: hb } : {} };
-          }), ...lan2 ? { lanHttps: lanHttpsCheck(lan2) } : {} });
+          }), ...lan2 ? { lanHttps: lanHttpsCheck(lan2) } : {}, ...vm ? { vm: vmCheck(vm) } : {} });
         }
         case "POST /api/fleet/recreate": {
           const auth = req.headers.authorization ?? "";
@@ -24096,12 +24152,9 @@ data: ${json2}
           const runtime = await vmRuntime();
           const r = runtime === "colima" ? await opts.vm.read().catch(() => void 0) : void 0;
           if (!r) return send(res, 200, { runtime, state: vmState.state, ...vmState.reason ? { reason: vmState.reason } : {}, warnings: [], diskFreeGiB: hostDiskFreeGiB() });
-          const diskFreeGiB = r.diskUsedGiB !== void 0 ? Math.max(0, Math.round((r.size.diskGiB - r.diskUsedGiB) * 10) / 10) : r.size.diskGiB;
+          const diskFreeGiB = vmDiskFreeGiB(r);
           const ceiling = vmAgentsCeiling();
-          const warnings = [];
-          if (diskFreeGiB < VM_LOW_DISK_GIB) warnings.push("low_disk");
-          if (r.memUsedGiB !== void 0 && r.memUsedGiB >= 0.9 * r.size.memGiB) warnings.push("mem_near_vm");
-          if (ceiling.memGiB > r.size.memGiB) warnings.push("overcommit");
+          const warnings = vmWarnings(r.size, r.memUsedGiB, diskFreeGiB, ceiling.memGiB);
           const body = {
             runtime,
             state: vmState.state,

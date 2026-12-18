@@ -5743,16 +5743,16 @@ async function logs(d, o = {}) {
 async function fleet(d, port) {
   return (await fleetOf(d, port))?.agents;
 }
-async function fleetOf(d, port) {
+async function fleetOf(d, port, o = {}) {
   const token = serviceToken(d);
   if (!token) return void 0;
-  const r = await d.get(`${url2(port)}/api/fleet`, { authorization: `Bearer ${token}` });
+  const r = await d.get(`${url2(port)}/api/fleet${o.vm ? "?vm=1" : ""}`, { authorization: `Bearer ${token}` });
   if (r?.status !== 200) return void 0;
   const b = r.body;
-  const lanHttps = lanHttpsRow(b.lanHttps);
-  return Array.isArray(b.agents) ? { hostBlock: b.hostBlock === true, agents: b.agents, ...lanHttps ? { lanHttps } : {} } : void 0;
+  const lanHttps = serverRow(b.lanHttps), vm = serverRow(b.vm);
+  return Array.isArray(b.agents) ? { hostBlock: b.hostBlock === true, agents: b.agents, ...lanHttps ? { lanHttps } : {}, ...vm ? { vm } : {} } : void 0;
 }
-function lanHttpsRow(v) {
+function serverRow(v) {
   if (!v || typeof v !== "object") return void 0;
   const c = v;
   if (typeof c["name"] !== "string" || typeof c["detail"] !== "string" || !["ok", "warn", "fail"].includes(c["level"])) return void 0;
@@ -5866,10 +5866,11 @@ async function doctor(d) {
       if (d.buildId && st.build !== d.buildId) {
         add({ name: "Server build", level: "fail", detail: `running ${st.build ?? "an unknown build"}, installed ${d.buildId}`, fix: "Run `orcie up` (it restarts on the new build)." });
       }
-      const f = await fleetOf(d, s.port);
+      const f = await fleetOf(d, s.port, { vm: true });
       const agents = f?.agents;
       serverBlock = f?.hostBlock === true;
       if (f?.lanHttps) add(f.lanHttps);
+      if (f?.vm) add(f.vm);
       if (agents) {
         const bad = agents.filter((a) => a.status === "unhealthy" || a.status === "provider_signed_out");
         add(bad.length ? { name: "Agents", level: "warn", detail: bad.map((a) => `${a.name}: ${a.status === "unhealthy" ? "not starting" : "its AI provider is not signed in"}`).join("; "), fix: "See `orcie logs` for why an agent doesn't start; sign in under Settings \u2192 AI providers." } : { name: "Agents", level: "ok", detail: `${agents.length} agent${agents.length === 1 ? "" : "s"}, none stuck` });
