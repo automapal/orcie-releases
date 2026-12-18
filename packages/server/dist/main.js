@@ -7955,17 +7955,17 @@ function doctorChecks(f) {
   if (f.logBytes !== void 0 && f.logBytes > 200 * MB2) {
     out.push({ id: "server-log", code: "server-log.big", params: { mb: Math.round(f.logBytes / MB2) }, name: "Server log", level: "warn", detail: `${Math.round(f.logBytes / MB2)} MB`, fix: "It is safe to empty the server log in the data folder while Orcie is stopped." });
   }
-  if (f.lanTls) {
-    const t = f.lanTls;
-    const days = t.notAfter !== void 0 ? Math.max(0, Math.floor((Date.parse(t.notAfter) - Date.now()) / 864e5)) : void 0;
-    const name2 = "Home network HTTPS";
-    if (t.https) out.push({ id: "lan-https", code: "lan-https.ok", ...days !== void 0 ? { params: { days } } : {}, name: name2, level: "ok", detail: days !== void 0 ? `serving, certificate good for ${days} more days` : "serving" });
-    else if (!t.linked) out.push({ id: "lan-https", code: "lan-https.not_linked", name: name2, level: "warn", detail: "needs this server linked to the Automapal cloud; the plain http link works meanwhile", fix: "Run `sudo orcie connect` on the server." });
-    else if (t.state === "queued") out.push({ id: "lan-https", code: "lan-https.queued", ...t.readyBy !== void 0 ? { params: { readyBy: t.readyBy } } : {}, name: name2, level: "warn", detail: "the certificate is queued (a weekly limit); the plain http link works meanwhile", fix: "Nothing to do: it goes on by itself." });
-    else if (t.state === "error") out.push({ id: "lan-https", code: "lan-https.problem", params: { error: [(t.error ?? "error").slice(0, 40)] }, name: name2, level: "warn", detail: `the certificate isn't ready (${(t.error ?? "error").slice(0, 40)}); the plain http link works meanwhile`, fix: "It retries by itself; `orcie lan status` shows when." });
-    else out.push({ id: "lan-https", code: "lan-https.waiting", params: { state: [t.state] }, name: name2, level: "warn", detail: "the certificate is on its way; the plain http link works meanwhile", fix: "Give it a few minutes; `orcie lan status` shows how it goes." });
-  }
+  if (f.lanTls) out.push(lanHttpsCheck(f.lanTls));
   return out;
+}
+function lanHttpsCheck(t, now = Date.now()) {
+  const days = t.notAfter !== void 0 ? Math.max(0, Math.floor((Date.parse(t.notAfter) - now) / 864e5)) : void 0;
+  const name2 = "Home network HTTPS";
+  if (t.https) return { id: "lan-https", code: "lan-https.ok", ...days !== void 0 ? { params: { days } } : {}, name: name2, level: "ok", detail: days !== void 0 ? `serving, certificate good for ${days} more days` : "serving" };
+  if (!t.linked) return { id: "lan-https", code: "lan-https.not_linked", name: name2, level: "warn", detail: "needs this server linked to the Automapal cloud; the plain http link works meanwhile", fix: "Run `sudo orcie connect` on the server." };
+  if (t.state === "queued") return { id: "lan-https", code: "lan-https.queued", ...t.readyBy !== void 0 ? { params: { readyBy: t.readyBy } } : {}, name: name2, level: "warn", detail: "the certificate is queued (a weekly limit); the plain http link works meanwhile", fix: "Nothing to do: it goes on by itself." };
+  if (t.state === "error") return { id: "lan-https", code: "lan-https.problem", params: { error: [(t.error ?? "error").slice(0, 40)] }, name: name2, level: "warn", detail: `the certificate isn't ready (${(t.error ?? "error").slice(0, 40)}); the plain http link works meanwhile`, fix: "It retries by itself; `orcie lan status` shows when." };
+  return { id: "lan-https", code: "lan-https.waiting", params: { state: [t.state] }, name: name2, level: "warn", detail: "the certificate is on its way; the plain http link works meanwhile", fix: "Give it a few minutes; `orcie lan status` shows how it goes." };
 }
 
 // packages/server/src/domain/start-tracking.ts
@@ -21362,6 +21362,11 @@ async function startServer(given) {
     publishAgent(a.id);
     return send(res, 202, { agent: agentView(a) });
   };
+  const lanTlsFacts = () => {
+    if (!lanManager) return void 0;
+    const t = lanTlsOrderer?.state();
+    return { linked: !!cloud?.instanceId(), https: !!lanManager.status().tls, state: t?.state ?? "none", ...t?.error ? { error: t.error } : {}, ...t?.notAfter ? { notAfter: t.notAfter } : {}, ...t?.readyBy !== void 0 ? { readyBy: t.readyBy } : {} };
+  };
   let diskCache;
   const doctorFacts = async () => {
     const agents = store.agents().filter((a) => a.providerId !== EXTERNAL_PROVIDER);
@@ -21402,10 +21407,10 @@ async function startServer(given) {
       } } : {},
       diskFreeBytes,
       logBytes,
-      ...lanManager ? (() => {
-        const t = lanTlsOrderer?.state();
-        return { lanTls: { linked: !!cloud?.instanceId(), https: !!lanManager.status().tls, state: t?.state ?? "none", ...t?.error ? { error: t.error } : {}, ...t?.notAfter ? { notAfter: t.notAfter } : {}, ...t?.readyBy !== void 0 ? { readyBy: t.readyBy } : {} } };
-      })() : {}
+      ...(() => {
+        const lanTls = lanTlsFacts();
+        return lanTls ? { lanTls } : {};
+      })()
     };
   };
   const hireableProviderIds = () => [.../* @__PURE__ */ new Set([...Object.keys(PROVIDERS), ...providers.ids()])].filter((p) => p !== HOST_PROVIDER);
@@ -22724,10 +22729,11 @@ data: ${json2}
           const auth = req.headers.authorization ?? "";
           const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
           if (!local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
+          const lan2 = lanTlsFacts();
           return send(res, 200, { hostBlock: !!opts.hostBlock && !!starts2, agents: store.agents().map((a) => {
             const hb = opts.hostBlock ? starts2?.hostBlock(a.id) : void 0;
             return { id: a.id, name: a.name, status: router.status(a.id), ...hb ? { hostBlock: hb } : {} };
-          }) });
+          }), ...lan2 ? { lanHttps: lanHttpsCheck(lan2) } : {} });
         }
         case "POST /api/fleet/recreate": {
           const auth = req.headers.authorization ?? "";

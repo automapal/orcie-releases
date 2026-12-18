@@ -3273,6 +3273,7 @@ var readPid = (d) => {
   }
 };
 var validPort = (n) => Number.isInteger(n) && n >= 1024 && n <= 65535;
+var CLAUDE_CLI_FIX = "Not needed: `orcie provider signin claude` (`sudo orcie provider signin claude` on a server install) uses the Claude command-line tool inside Orcie's agent image, or sign in later on the page.";
 async function checkPrerequisites(d, mode) {
   const major = Number(d.nodeVersion.replace(/^v/, "").split(".")[0]);
   const out = [{ name: "Node.js 22 or newer", ok: major >= 22, detail: d.nodeVersion, fix: "Install Node.js 22 or newer from nodejs.org (or your version manager) and open a new terminal.", required: true }];
@@ -3282,7 +3283,7 @@ async function checkPrerequisites(d, mode) {
   };
   await probe2("git", "git", ["--version"], "Install git (macOS: `xcode-select --install`; Linux: your package manager).", false);
   if (mode === "docker") {
-    await probe2("Claude command-line tool", "claude", ["--version"], "Optional: install it with `npm install -g @anthropic-ai/claude-code` to sign in to Claude from this terminal, or sign in later on the page.", false);
+    await probe2("Claude command-line tool", "claude", ["--version"], CLAUDE_CLI_FIX, false);
   }
   return out;
 }
@@ -5748,7 +5749,14 @@ async function fleetOf(d, port) {
   const r = await d.get(`${url2(port)}/api/fleet`, { authorization: `Bearer ${token}` });
   if (r?.status !== 200) return void 0;
   const b = r.body;
-  return Array.isArray(b.agents) ? { hostBlock: b.hostBlock === true, agents: b.agents } : void 0;
+  const lanHttps = lanHttpsRow(b.lanHttps);
+  return Array.isArray(b.agents) ? { hostBlock: b.hostBlock === true, agents: b.agents, ...lanHttps ? { lanHttps } : {} } : void 0;
+}
+function lanHttpsRow(v) {
+  if (!v || typeof v !== "object") return void 0;
+  const c = v;
+  if (typeof c["name"] !== "string" || typeof c["detail"] !== "string" || !["ok", "warn", "fail"].includes(c["level"])) return void 0;
+  return { name: c["name"], level: c["level"], detail: c["detail"], ...typeof c["fix"] === "string" ? { fix: c["fix"] } : {} };
 }
 async function restart(d, o = {}) {
   const s = readSettings(d);
@@ -5861,6 +5869,7 @@ async function doctor(d) {
       const f = await fleetOf(d, s.port);
       const agents = f?.agents;
       serverBlock = f?.hostBlock === true;
+      if (f?.lanHttps) add(f.lanHttps);
       if (agents) {
         const bad = agents.filter((a) => a.status === "unhealthy" || a.status === "provider_signed_out");
         add(bad.length ? { name: "Agents", level: "warn", detail: bad.map((a) => `${a.name}: ${a.status === "unhealthy" ? "not starting" : "its AI provider is not signed in"}`).join("; "), fix: "See `orcie logs` for why an agent doesn't start; sign in under Settings \u2192 AI providers." } : { name: "Agents", level: "ok", detail: `${agents.length} agent${agents.length === 1 ? "" : "s"}, none stuck` });
