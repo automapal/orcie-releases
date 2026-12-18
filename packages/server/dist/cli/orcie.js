@@ -2814,6 +2814,24 @@ function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
   };
 }
 
+// packages/server/src/domain/lan-net.ts
+import { BlockList, isIPv4, isIPv6 } from "node:net";
+var NO_LAN_INTERFACE = "Home-network access needs a LAN interface: this machine's network is point-to-point (a cloud VM), so no device can reach it on a home network.";
+var PRIVATE = (() => {
+  const b = new BlockList();
+  for (const [n, p] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16]]) b.addSubnet(n, p, "ipv4");
+  b.addSubnet("fc00::", 7, "ipv6");
+  return b;
+})();
+var LOOPBACK = (() => {
+  const b = new BlockList();
+  b.addSubnet("127.0.0.0", 8, "ipv4");
+  b.addAddress("::1", "ipv6");
+  b.addSubnet("0.0.0.0", 8, "ipv4");
+  b.addAddress("::", "ipv6");
+  return b;
+})();
+
 // packages/server/src/cli/ops.ts
 import { createHash as createHash5 } from "node:crypto";
 import { uptime } from "node:os";
@@ -4516,6 +4534,12 @@ async function lanCommand(d, args) {
       const r = await d.post(`${url(s.port)}/api/local-signin/new?lan=1`, { authorization: `Bearer ${token}` });
       const link = r?.status === 200 ? r.body.link : void 0;
       const twofa = r?.status === 200 ? r.body.twofa : void 0;
+      if (typeof link !== "string" && r?.status === 409 && r.body?.code === "no_lan_interface") {
+        const cloudAt = r.body.cloud;
+        d.log(NO_LAN_INTERFACE + (cloudAt ? ` Open Orcie at ${cloudAt} instead (you sign in with your Automapal account).` : ` On this machine, \`sudo orcie signin\` gives a sign-in link.`));
+        if (cloudAt && args.includes("--url")) d.log(cloudAt);
+        return cloudAt && args.includes("--url") ? 2 : 1;
+      }
       if (typeof link !== "string") {
         d.log(r?.status === 409 ? "The running Orcie has no home-network address open: run `orcie lan on` again, and check you are on a private network." : "Could not get a link: is Orcie running? (`orcie up`)");
         return 1;
@@ -6534,8 +6558,18 @@ async function serverSetup(io, flags = {}) {
   }
   const on = (await asUser(["lan", "on", "--wait"])).code === 0;
   const got = on ? await io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, "lan", "link", "--url"]) : void 0;
+  const urls = (got?.stdout ?? "").trim().split("\n").map((l) => l.trim()).filter((l) => /^https?:\/\/\S+$/.test(l));
+  const noLan = got !== void 0 && got.code !== 0 && got.stdout.includes(NO_LAN_INTERFACE);
   const link = got?.code === 0 ? got.stdout.trim().split("\n").map((l) => l.trim()).filter((l) => /^https?:\/\/\S+$/.test(l)).at(-1) : void 0;
-  if (link) {
+  if (noLan && got?.code === 2 && urls.length) {
+    say(`
+${NO_LAN_INTERFACE}`);
+    say(`Open Orcie from anywhere: ${urls.at(-1)} (you sign in with your Automapal account).`);
+  } else if (noLan) {
+    say(`
+${NO_LAN_INTERFACE} Orcie runs on http://127.0.0.1:${port}; from another computer use an SSH tunnel (\`ssh -L ${port}:127.0.0.1:${port} <this box>\`), then open this link there:`);
+    await asUser(["signin"]);
+  } else if (link) {
     say(`
 Open this on any device on your network: ${link}`);
     say("It works once, within 10 minutes. `sudo orcie lan link` gives a new one." + (linked || link.startsWith("https://") ? "" : " Optional later: `sudo orcie connect` for an https address."));

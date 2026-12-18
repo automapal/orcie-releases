@@ -8003,6 +8003,123 @@ function parseExportRequest(v) {
   return { ok: true, value: { agentIds: ids, passphrase: b["passphrase"] } };
 }
 
+// packages/server/src/domain/lan-net.ts
+import { BlockList, isIPv4, isIPv6 } from "node:net";
+var NO_LAN_INTERFACE = "Home-network access needs a LAN interface: this machine's network is point-to-point (a cloud VM), so no device can reach it on a home network.";
+var PRIVATE = (() => {
+  const b = new BlockList();
+  for (const [n, p] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16]]) b.addSubnet(n, p, "ipv4");
+  b.addSubnet("fc00::", 7, "ipv6");
+  return b;
+})();
+var LOOPBACK = (() => {
+  const b = new BlockList();
+  b.addSubnet("127.0.0.0", 8, "ipv4");
+  b.addAddress("::1", "ipv6");
+  b.addSubnet("0.0.0.0", 8, "ipv4");
+  b.addAddress("::", "ipv6");
+  return b;
+})();
+var AGENT_NETWORKS = ["172.17.0.0/16", "192.168.5.0/24", "192.168.106.0/24"];
+var VIRTUAL = /^(lo\d*|docker\d*|br-.*|bridge\d*|veth.*|utun\d*|tun\d*|tap\d*|tailscale\d*|vmnet\d*|vboxnet\d*|virbr\d*|lima.*|col.*|wsl.*|vEthernet.*|zt.*|wg\d*|ppp\d*|awdl\d*|llw\d*|anpi\d*|ap\d*|gif\d*|stf\d*)$/i;
+function unwrap(addr) {
+  const a = addr.replace(/%.*$/, "");
+  const m = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(a);
+  return m ? m[1] : a;
+}
+var familyOf = (a) => isIPv4(a) ? 4 : isIPv6(a) ? 6 : void 0;
+var listOf = (nets) => {
+  const b = new BlockList();
+  for (const n of nets) {
+    const [ip, p] = n.split("/");
+    const f = familyOf(ip ?? "");
+    if (f && p !== void 0 && /^\d{1,3}$/.test(p)) b.addSubnet(ip, Number(p), f === 4 ? "ipv4" : "ipv6");
+  }
+  return b;
+};
+var maskPrefix = (netmask) => {
+  if (isIPv4(netmask)) return netmask.split(".").reduce((n, o) => n + (Number(o) >>> 0).toString(2).replace(/0/g, "").length, 0);
+  return netmask.split(":").reduce((n, g) => n + (parseInt(g || "0", 16) >>> 0).toString(2).replace(/0/g, "").length, 0);
+};
+var inNet = (addr, ip, prefix) => {
+  const f = familyOf(ip);
+  const b = new BlockList();
+  b.addSubnet(ip, prefix, f === 4 ? "ipv4" : "ipv6");
+  return familyOf(addr) === f && b.check(addr, f === 4 ? "ipv4" : "ipv6");
+};
+var checkIn = (b, a) => {
+  const f = familyOf(a);
+  return f !== void 0 && b.check(a, f === 4 ? "ipv4" : "ipv6");
+};
+function selectBinds(ifaces, extraDeny = []) {
+  const deny = listOf([...AGENT_NETWORKS, ...extraDeny]);
+  const binds = [], skipped = [];
+  for (const [name2, list2] of Object.entries(ifaces)) for (const x of list2 ?? []) {
+    const skip = (why) => skipped.push({ iface: name2, address: x.address, why });
+    const addr = unwrap(x.address), f = familyOf(addr);
+    if (!f) {
+      skip("bad_address");
+      continue;
+    }
+    if (x.internal || checkIn(LOOPBACK, addr)) {
+      skip("internal");
+      continue;
+    }
+    if (VIRTUAL.test(name2)) {
+      skip("virtual_interface");
+      continue;
+    }
+    if (f === 6 && /^fe[89ab]/i.test(addr)) {
+      skip("link_local_v6");
+      continue;
+    }
+    if (!checkIn(PRIVATE, addr)) {
+      skip("not_private");
+      continue;
+    }
+    if (checkIn(deny, addr)) {
+      skip("agent_network");
+      continue;
+    }
+    const prefix = maskPrefix(x.netmask);
+    if (prefix === (f === 4 ? 32 : 128)) {
+      skip("point_to_point");
+      continue;
+    }
+    binds.push({ address: addr, family: f, iface: name2, prefix });
+  }
+  return { binds, skipped };
+}
+function sourceAllowed(remote, bind, own, extraDeny = []) {
+  const a = unwrap(remote ?? ""), f = familyOf(a);
+  if (!f) return { ok: false, why: "bad_address" };
+  if (checkIn(LOOPBACK, a)) return { ok: false, why: "loopback" };
+  if (own.has(a)) return { ok: false, why: "own_address" };
+  if (!checkIn(PRIVATE, a)) return { ok: false, why: "not_private" };
+  if (checkIn(listOf([...AGENT_NETWORKS, ...extraDeny]), a)) return { ok: false, why: "agent_network" };
+  if (f !== bind.family || !inNet(a, bind.address, bind.prefix)) return { ok: false, why: "not_on_link" };
+  return { ok: true };
+}
+function ownAddresses(ifaces) {
+  const s = /* @__PURE__ */ new Set();
+  for (const list2 of Object.values(ifaces)) for (const x of list2 ?? []) s.add(unwrap(x.address));
+  return s;
+}
+function hostAllowed(host, binds, port, names = []) {
+  if (typeof host !== "string") return false;
+  const m = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]{1,253})(?::(\d{1,5}))?$/.exec(host);
+  if (!m) return false;
+  if (Number(m[2] ?? 80) !== port) return false;
+  const h = m[1].replace(/^\[|\]$/g, "").toLowerCase();
+  if (binds.some((b) => b.address.toLowerCase() === h)) return true;
+  return names.some((n) => n.toLowerCase() === h);
+}
+function diffBinds(prev, next) {
+  const key2 = (b) => `${b.address}/${b.prefix}`;
+  const p = new Set(prev.map(key2)), n = new Set(next.map(key2));
+  return { add: next.filter((b) => !p.has(key2(b))), remove: prev.filter((b) => !n.has(key2(b))) };
+}
+
 // packages/server/src/domain/doctor.ts
 var GB = 1024 ** 3;
 var MB2 = 1024 ** 2;
@@ -8095,6 +8212,7 @@ function doctorChecks(f) {
 function lanHttpsCheck(t, now = Date.now()) {
   const days = t.notAfter !== void 0 ? Math.max(0, Math.floor((Date.parse(t.notAfter) - now) / 864e5)) : void 0;
   const name2 = "Home network HTTPS";
+  if (t.noLanInterface === true) return { id: "lan-https", code: "lan-https.no_lan_interface", name: "Home network", level: "warn", detail: NO_LAN_INTERFACE, fix: t.linked ? "Open Orcie at its cloud address (you sign in with your Automapal account)." : "On this machine, `sudo orcie signin` gives a sign-in link; from another computer, use an SSH tunnel." };
   if (t.https) return { id: "lan-https", code: "lan-https.ok", ...days !== void 0 ? { params: { days } } : {}, name: name2, level: "ok", detail: days !== void 0 ? `serving, certificate good for ${days} more days` : "serving" };
   if (!t.linked) return { id: "lan-https", code: "lan-https.not_linked", name: name2, level: "warn", detail: "needs this server linked to the Automapal cloud; the plain http link works meanwhile", fix: "Run `sudo orcie connect` on the server." };
   if (t.state === "queued") return { id: "lan-https", code: "lan-https.queued", ...t.readyBy !== void 0 ? { params: { readyBy: t.readyBy } } : {}, name: name2, level: "warn", detail: "the certificate is queued (a weekly limit); the plain http link works meanwhile", fix: "Nothing to do: it goes on by itself." };
@@ -8294,7 +8412,7 @@ function createRouteRegistry() {
     }
   };
 }
-var LOOPBACK = /* @__PURE__ */ new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+var LOOPBACK2 = /* @__PURE__ */ new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 var LOCAL_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
 var PROXY_HEADERS = [
   "forwarded",
@@ -8306,7 +8424,7 @@ var PROXY_HEADERS = [
 ];
 var isProxyHeader = (name2) => PROXY_HEADERS.includes(name2) || name2.startsWith("x-forwarded-");
 function isLocalRequest(req) {
-  if (!req.remoteAddress || !LOOPBACK.has(req.remoteAddress)) return false;
+  if (!req.remoteAddress || !LOOPBACK2.has(req.remoteAddress)) return false;
   if (!req.host) return false;
   if (typeof req.requestTarget !== "string" || !req.requestTarget.startsWith("/")) return false;
   if (!Array.isArray(req.rawHeaders)) return false;
@@ -10720,119 +10838,6 @@ function loadLanTls(o) {
 // packages/server/src/adapters/http/lan-manager.ts
 import { createServer as createServer2 } from "node:http";
 import { createServer as createTlsServer } from "node:https";
-
-// packages/server/src/domain/lan-net.ts
-import { BlockList, isIPv4, isIPv6 } from "node:net";
-var PRIVATE = (() => {
-  const b = new BlockList();
-  for (const [n, p] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16]]) b.addSubnet(n, p, "ipv4");
-  b.addSubnet("fc00::", 7, "ipv6");
-  return b;
-})();
-var LOOPBACK2 = (() => {
-  const b = new BlockList();
-  b.addSubnet("127.0.0.0", 8, "ipv4");
-  b.addAddress("::1", "ipv6");
-  b.addSubnet("0.0.0.0", 8, "ipv4");
-  b.addAddress("::", "ipv6");
-  return b;
-})();
-var AGENT_NETWORKS = ["172.17.0.0/16", "192.168.5.0/24", "192.168.106.0/24"];
-var VIRTUAL = /^(lo\d*|docker\d*|br-.*|bridge\d*|veth.*|utun\d*|tun\d*|tap\d*|tailscale\d*|vmnet\d*|vboxnet\d*|virbr\d*|lima.*|col.*|wsl.*|vEthernet.*|zt.*|wg\d*|ppp\d*|awdl\d*|llw\d*|anpi\d*|ap\d*|gif\d*|stf\d*)$/i;
-function unwrap(addr) {
-  const a = addr.replace(/%.*$/, "");
-  const m = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(a);
-  return m ? m[1] : a;
-}
-var familyOf = (a) => isIPv4(a) ? 4 : isIPv6(a) ? 6 : void 0;
-var listOf = (nets) => {
-  const b = new BlockList();
-  for (const n of nets) {
-    const [ip, p] = n.split("/");
-    const f = familyOf(ip ?? "");
-    if (f && p !== void 0 && /^\d{1,3}$/.test(p)) b.addSubnet(ip, Number(p), f === 4 ? "ipv4" : "ipv6");
-  }
-  return b;
-};
-var maskPrefix = (netmask) => {
-  if (isIPv4(netmask)) return netmask.split(".").reduce((n, o) => n + (Number(o) >>> 0).toString(2).replace(/0/g, "").length, 0);
-  return netmask.split(":").reduce((n, g) => n + (parseInt(g || "0", 16) >>> 0).toString(2).replace(/0/g, "").length, 0);
-};
-var inNet = (addr, ip, prefix) => {
-  const f = familyOf(ip);
-  const b = new BlockList();
-  b.addSubnet(ip, prefix, f === 4 ? "ipv4" : "ipv6");
-  return familyOf(addr) === f && b.check(addr, f === 4 ? "ipv4" : "ipv6");
-};
-var checkIn = (b, a) => {
-  const f = familyOf(a);
-  return f !== void 0 && b.check(a, f === 4 ? "ipv4" : "ipv6");
-};
-function selectBinds(ifaces, extraDeny = []) {
-  const deny = listOf([...AGENT_NETWORKS, ...extraDeny]);
-  const binds = [], skipped = [];
-  for (const [name2, list2] of Object.entries(ifaces)) for (const x of list2 ?? []) {
-    const skip = (why) => skipped.push({ iface: name2, address: x.address, why });
-    const addr = unwrap(x.address), f = familyOf(addr);
-    if (!f) {
-      skip("bad_address");
-      continue;
-    }
-    if (x.internal || checkIn(LOOPBACK2, addr)) {
-      skip("internal");
-      continue;
-    }
-    if (VIRTUAL.test(name2)) {
-      skip("virtual_interface");
-      continue;
-    }
-    if (f === 6 && /^fe[89ab]/i.test(addr)) {
-      skip("link_local_v6");
-      continue;
-    }
-    if (!checkIn(PRIVATE, addr)) {
-      skip("not_private");
-      continue;
-    }
-    if (checkIn(deny, addr)) {
-      skip("agent_network");
-      continue;
-    }
-    binds.push({ address: addr, family: f, iface: name2, prefix: maskPrefix(x.netmask) });
-  }
-  return { binds, skipped };
-}
-function sourceAllowed(remote, bind, own, extraDeny = []) {
-  const a = unwrap(remote ?? ""), f = familyOf(a);
-  if (!f) return { ok: false, why: "bad_address" };
-  if (checkIn(LOOPBACK2, a)) return { ok: false, why: "loopback" };
-  if (own.has(a)) return { ok: false, why: "own_address" };
-  if (!checkIn(PRIVATE, a)) return { ok: false, why: "not_private" };
-  if (checkIn(listOf([...AGENT_NETWORKS, ...extraDeny]), a)) return { ok: false, why: "agent_network" };
-  if (f !== bind.family || !inNet(a, bind.address, bind.prefix)) return { ok: false, why: "not_on_link" };
-  return { ok: true };
-}
-function ownAddresses(ifaces) {
-  const s = /* @__PURE__ */ new Set();
-  for (const list2 of Object.values(ifaces)) for (const x of list2 ?? []) s.add(unwrap(x.address));
-  return s;
-}
-function hostAllowed(host, binds, port, names = []) {
-  if (typeof host !== "string") return false;
-  const m = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]{1,253})(?::(\d{1,5}))?$/.exec(host);
-  if (!m) return false;
-  if (Number(m[2] ?? 80) !== port) return false;
-  const h = m[1].replace(/^\[|\]$/g, "").toLowerCase();
-  if (binds.some((b) => b.address.toLowerCase() === h)) return true;
-  return names.some((n) => n.toLowerCase() === h);
-}
-function diffBinds(prev, next) {
-  const key2 = (b) => `${b.address}/${b.prefix}`;
-  const p = new Set(prev.map(key2)), n = new Set(next.map(key2));
-  return { add: next.filter((b) => !p.has(key2(b))), remove: prev.filter((b) => !n.has(key2(b))) };
-}
-
-// packages/server/src/adapters/http/lan-manager.ts
 function createLanManager(o) {
   const reqBind = /* @__PURE__ */ new WeakMap();
   const servers = /* @__PURE__ */ new Map();
@@ -21699,7 +21704,9 @@ async function startServer(given) {
   const lanTlsFacts = () => {
     if (!lanManager) return void 0;
     const t = lanTlsOrderer?.state();
-    return { linked: !!cloud?.instanceId(), https: !!lanManager.status().tls, state: t?.state ?? "none", ...t?.error ? { error: t.error } : {}, ...t?.notAfter ? { notAfter: t.notAfter } : {}, ...t?.readyBy !== void 0 ? { readyBy: t.readyBy } : {} };
+    const ls = lanManager.status();
+    const noLan = ls.on && ls.addresses.length === 0 && ls.skipped.some((x) => x.why === "point_to_point");
+    return { linked: !!cloud?.instanceId(), https: !!ls.tls, ...noLan ? { noLanInterface: true } : {}, state: t?.state ?? "none", ...t?.error ? { error: t.error } : {}, ...t?.notAfter ? { notAfter: t.notAfter } : {}, ...t?.readyBy !== void 0 ? { readyBy: t.readyBy } : {} };
   };
   let diskCache;
   const doctorFacts = async () => {
@@ -23201,7 +23208,13 @@ data: ${json2}
           }
           if (url.searchParams.get("lan") === "1") {
             const link = mintLanSignInLink();
-            if (!link) return send(res, 409, { error: "home network access is off", code: "lan_off" });
+            if (!link) {
+              const st = lanManager?.status();
+              if (st?.on && st.addresses.length === 0 && st.skipped.some((x) => x.why === "point_to_point")) {
+                return send(res, 409, { error: "home-network access needs a LAN interface", code: "no_lan_interface", ...cloud?.instanceId() && publicHost ? { cloud: `https://${publicHost}` } : {} });
+              }
+              return send(res, 409, { error: "home network access is off", code: "lan_off" });
+            }
             audit.record({ kind: "lan.signin_link", detail: "a one-time link for the home network was made" }, clock.now());
             return send(res, 200, { link, twofa: twofa.enrolled(), https: link.startsWith("https://") });
           }
@@ -24184,6 +24197,7 @@ data: ${json2}
         case "DELETE /api/cloud": {
           req.resume();
           const r = await cloudDisconnect();
+          if (r.status === 200) recordSensitive(session, "cloud_unlinked");
           return send(res, r.status, r.body);
         }
         case "POST /api/cloud/name": {
