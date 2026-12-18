@@ -2806,9 +2806,10 @@ var appCliDirs = (env) => DOCKER_APPS.flatMap((a) => [join4("/Applications", a.c
 async function ensureEngine(io, mode) {
   const { env } = io;
   let docker = findCommand(env, "docker", env.platform === "win32" ? winDockerDirs(env) : appCliDirs(env));
+  const initialProbe = await probeResult(io, docker ?? "docker");
   const answers = () => probe(io, docker ?? "docker");
-  if (await answers()) return { ok: true, how: "running" };
-  if (env.platform === "linux") return { ok: false, fix: linuxFix(env.osRelease) };
+  if (initialProbe.ok) return { ok: true, how: "running" };
+  if (env.platform === "linux") return { ok: false, fix: linuxFix(env.osRelease, docker !== void 0, initialProbe.stderr) };
   if (env.platform === "win32") return windowsEngine(io, docker, answers);
   if (env.platform !== "darwin") return { ok: false, fix: "Install Docker and start it, then run `orcie setup` again." };
   const colimaAt = findCommand(env, "colima");
@@ -2864,13 +2865,16 @@ async function ensureEngine(io, mode) {
   return { ok: true, how: "colima", ...ownProfile ? {} : { size } };
 }
 async function probe(io, docker) {
+  return (await probeResult(io, docker)).ok;
+}
+async function probeResult(io, docker) {
   let timer;
   const late = new Promise((res) => {
-    timer = setTimeout(() => res(false), PROBE_MS + 1e3);
+    timer = setTimeout(() => res({ ok: false, stderr: "" }), PROBE_MS + 1e3);
     timer.unref?.();
   });
   try {
-    return await Promise.race([io.run(docker, ["version", "--format", "{{.Server.Version}}"], { timeoutMs: PROBE_MS }).then((r) => r.code === 0, () => false), late]);
+    return await Promise.race([io.run(docker, ["version", "--format", "{{.Server.Version}}"], { timeoutMs: PROBE_MS }).then((r) => ({ ok: r.code === 0, stderr: r.stderr }), () => ({ ok: false, stderr: "" })), late]);
   } finally {
     clearTimeout(timer);
   }
@@ -2934,11 +2938,15 @@ function addPluginDir(home, dir) {
   }
   return "added";
 }
-function linuxFix(osRelease = "") {
+function linuxFix(osRelease = "", dockerInstalled = false, dockerError = "") {
   const id = (osRelease.match(/^ID="?([a-z0-9._-]+)"?$/m)?.[1] ?? "").toLowerCase();
   const like = (osRelease.match(/^ID_LIKE="?([^"\n]+)"?$/m)?.[1] ?? "").toLowerCase();
   const is = (x) => id === x || like.split(/\s+/).includes(x);
   const after = "Then log out and back in, and run `./orcie setup` again.";
+  if (dockerInstalled && (is("debian") || is("ubuntu"))) {
+    if (/permission denied|access is denied/i.test(dockerError)) return `Docker is installed, but your user cannot access it. Add yourself to the docker group (sudo usermod -aG docker $USER), then log in again.`;
+    return "Docker is installed but not running. Start Docker, then run `orcie setup` again.";
+  }
   if (is("debian") || is("ubuntu")) return `Orcie needs Docker. Run these yourself (they need your password):
   sudo apt-get update
   sudo apt-get install -y docker.io

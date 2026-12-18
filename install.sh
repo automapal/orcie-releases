@@ -26,7 +26,7 @@ RELEASE_KEY_FP="SHA256:vYbibmD9o+3NTl1ZX0Hpi2PJNlYHL7R/XyOGpYx3mj0"
 # mirror, nothing older than it, or than the version already installed here (the lead's rule: the newer of the two), is
 # installed without --allow-downgrade: every old release's list stays validly signed, so a mirror could otherwise roll an
 # install back to a version with known holes (QA-2 on 23204e73). Empty in the source tree.
-RELEASE_FLOOR="0.1.141"
+RELEASE_FLOOR="0.1.142"
 VERSION="${ORCIE_VERSION_WANTED:-}"
 # #231: as root the defaults are system-wide, the layout `orcie setup --server` needs (root-owned, outside /home and /root);
 # a folder given with ORCIE_INSTALL_DIR, ORCIE_BIN_DIR or --dir still wins. Anyone else: their own home, as before.
@@ -71,7 +71,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # Questions need a terminal; piped into sh, read from /dev/tty. With no terminal and no --yes, the answer is no.
 ask() {
   [ -n "$YES" ] && return 0
-  if [ -r /dev/tty ] && [ -w /dev/tty ]; then printf '%s [y/N] ' "$1" > /dev/tty; read -r a < /dev/tty || a=""; else a=""; fi
+  if (: </dev/tty) 2>/dev/null; then printf '%s [y/N] ' "$1" > /dev/tty; read -r a < /dev/tty || a=""; else a=""; fi
   case "$a" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
 }
 fetch() { # fetch URL-or-path OUT
@@ -197,7 +197,7 @@ else
   if ! "$NODE_DIR/node" -v >/dev/null 2>&1; then
     if "$NODE_DIR/node" -v 2>&1 | grep -q libatomic && have apt-get; then
       sudo=""; [ "$(id -u)" -eq 0 ] || { have sudo && sudo="sudo"; }
-      if ask "Node.js needs libatomic1. Install it now? This runs: $sudo apt-get install -y libatomic1"; then $sudo apt-get install -y libatomic1 || die "installing libatomic1 failed"; fi
+      if ask "Node.js needs libatomic1. Install it now? This runs: $sudo apt-get install -y libatomic1"; then $sudo apt-get install -y libatomic1 || die "installing libatomic1 failed"; else die "Node.js needs libatomic1. Re-run with | sudo sh -s -- --yes, or run apt-get install -y libatomic1."; fi
     fi
     "$NODE_DIR/node" -v >/dev/null 2>&1 || die "Node.js doesn't run here: $("$NODE_DIR/node" -v 2>&1 | head -1)"
   fi

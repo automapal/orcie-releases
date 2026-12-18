@@ -22533,7 +22533,10 @@ async function startServer(given) {
     });
   };
   const agentJoinedRoom = (roomId, agentId) => {
-    if (store.agent(agentId)?.providerId === EXTERNAL_PROVIDER) clearTrust(roomId, "external_agent_added");
+    if (store.agent(agentId)?.providerId === EXTERNAL_PROVIDER) {
+      clearTrust(roomId, "external_agent_added");
+      delivery.advance(agentId, roomId, store.conversation(roomId)?.lastSeq ?? 0);
+    }
     roomLine(roomId, `${store.agent(agentId)?.name ?? agentId} joined the room.`, ["room.agent_joined", { agent: store.agent(agentId)?.name ?? agentId }]);
     const nm = store.agent(agentId)?.name;
     const twin = nm !== void 0 ? netRooms.members(roomId).find((x) => nameKey2(x.name) === nameKey2(nm)) : void 0;

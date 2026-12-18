@@ -50,8 +50,42 @@ COPY --from=reaper /exec-reaper /app/bin/exec-reaper
 COPY --from=codex /codex /usr/local/bin/codex
 COPY --from=codex /codex-code-mode-host /usr/local/bin/codex-code-mode-host
 # D71: the tools an agent with sudo works with (see Dockerfile); sudo only works in a container started with sudo on.
+# #217, Author: automapal-orcie-be-3. Playwright `npx playwright install-deps chromium` dependencies for Debian 12. The direct packages add 83.1 MiB
+# Installed-Size before dependencies (Debian bookworm metadata; image layers are compressed).
 RUN sh /tmp/docker-mirrors.sh && apt-get update \
  && apt-get install -y --no-install-recommends sudo git gh build-essential python3 python3-pip python3-venv ca-certificates openssh-client curl unzip jq \
+    xvfb \
+    fonts-noto-color-emoji \
+    fonts-unifont \
+    libfontconfig1 \
+    libfreetype6 \
+    xfonts-scalable \
+    fonts-liberation \
+    fonts-ipafont-gothic \
+    fonts-wqy-zenhei \
+    fonts-tlwg-loma-otf \
+    fonts-freefont-ttf \
+    libasound2 \
+    libatk-bridge2.0-0 \
+    libatk1.0-0 \
+    libatspi2.0-0 \
+    libcairo2 \
+    libcups2 \
+    libdbus-1-3 \
+    libdrm2 \
+    libgbm1 \
+    libglib2.0-0 \
+    libnspr4 \
+    libnss3 \
+    libpango-1.0-0 \
+    libx11-6 \
+    libxcb1 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxext6 \
+    libxfixes3 \
+    libxkbcommon0 \
+    libxrandr2 \
  && rm -rf /var/lib/apt/lists/* \
  && echo "ALL ALL=(ALL:ALL) NOPASSWD: ALL" > /etc/sudoers.d/orcie-agent && chmod 0440 /etc/sudoers.d/orcie-agent && visudo -cf /etc/sudoers.d/orcie-agent
 # protoc (pinned, SHA-256 checked) through the repository's own tools/fetch-protoc.sh, run in this image with its own curl and
@@ -64,15 +98,21 @@ RUN bin="$(HOME=/tmp/protoc-home ORCIE_PROTOC_BASE="$PROTOC_BASE" sh /tmp/protoc
  && protoc --version && curl --version >/dev/null && unzip -v >/dev/null && jq --version && git --version && gh --version >/dev/null
 # ffmpeg is NOT in the image yet: Debian's package is +158 MB. watch-video says so and exits 1 until a small static build is added.
 COPY packages/agent/bin/watch-video /usr/local/bin/watch-video
+# D66: git's credential helper and the system git config naming it, root-owned like the Claude image's, so a Codex or Gemini
+# agent can push with the token the server gives the running turn (be-3 couldn't push: no helper). Never stored in the container.
+COPY packages/agent/bin/git-credential-orcie /usr/local/bin/git-credential-orcie
+COPY packages/agent/gitconfig /etc/gitconfig
 # Codex's enforced system layer: the PreToolUse hook, root-owned 0644 (the runner's --ignore-user-config skips user config,
 # not this; system hooks need no trust entry). The agent (uid 1000) can't change it, the hook script, or anything on PATH.
 COPY packages/agent/codex-requirements.toml /etc/codex/requirements.toml
-RUN chown -R root:root /app /etc/codex /usr/local/bin/codex /usr/local/bin/codex-code-mode-host \
+RUN chown root:root /etc/gitconfig /usr/local/bin/git-credential-orcie && chmod 0644 /etc/gitconfig && chmod 0755 /usr/local/bin/git-credential-orcie \
+ && chown -R root:root /app /etc/codex /usr/local/bin/codex /usr/local/bin/codex-code-mode-host \
  && chmod -R go-w /app /etc/codex \
  && chmod 0644 /etc/codex/requirements.toml && chmod 0755 /etc/codex /usr/local/bin/codex /usr/local/bin/codex-code-mode-host \
  && mkdir -p /data && chown 1000:1000 /data
 USER 1000:1000
-ENV HOME=/data AGENT_PORT=7000 ORCIE_EXEC_REAPER=/app/bin/exec-reaper
+# GIT_TERMINAL_PROMPT=0 (D66): with no credential git fails at once instead of waiting for a user name nobody will type.
+ENV HOME=/data AGENT_PORT=7000 ORCIE_EXEC_REAPER=/app/bin/exec-reaper GIT_TERMINAL_PROMPT=0
 # D71: what the agent installs itself (pip --user, npm -g, go, cargo) goes into its own storage, and those folders come last
 # on PATH, after every root-owned one, so nothing it installs can stand in for the image's node, sh or git. The hooks run node
 # by absolute path (/usr/local/bin/node) anyway, and the service orders PATH the same way for every process it starts.
