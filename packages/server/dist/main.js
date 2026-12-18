@@ -1956,7 +1956,8 @@ var SHOWN_ARG = {
   read_room: "conversationId",
   send_message: "conversationId",
   hire_agent: "name",
-  create_room: "title"
+  create_room: "title",
+  set_agent_org: "agent"
 };
 var PLATFORM_PREFIX = "mcp__orcie__";
 var SAFE_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -5743,6 +5744,7 @@ var GATED = /* @__PURE__ */ new Set([
   "list_rooms",
   "hire_agent",
   "create_room",
+  "set_agent_org",
   // Reminders and promises (spec 03.3-03.4): refused while handling untrusted input.
   "remind_me",
   "still_working",
@@ -5965,6 +5967,7 @@ ${msgs.map((m) => `#${m.seq} ${line(m)}`).join("\n")}` : "no messages";
       case "hire_agent":
       case "create_room":
       case "propose_plan":
+      case "set_agent_org":
         if (!hiring) throw new Error("unknown tool");
         return hiring.call(ctx, name2, args);
       case "vault_list":
@@ -13979,7 +13982,7 @@ function createRouter(d) {
 }
 var MAX_ATTEMPTS = 3;
 var NO_ACTION_TOOLS = /* @__PURE__ */ new Set(["ToolSearch"]);
-var REPEATABLE_ONCE = /* @__PURE__ */ new Set(["send_message", "remind_me", "promise_add", "remember", "hire_agent", "create_room"]);
+var REPEATABLE_ONCE = /* @__PURE__ */ new Set(["send_message", "remind_me", "promise_add", "remember", "hire_agent", "create_room", "set_agent_org"]);
 function argsKey(args) {
   const s = JSON.stringify(args ?? null);
   let h1 = 3735928559, h2 = 1103547991;
@@ -18112,6 +18115,29 @@ function createHiring(d) {
     throw new Error(reason);
   };
   const perTurn = /* @__PURE__ */ new WeakMap();
+  const orgArg = (v, self) => {
+    if (typeof v !== "object" || v === null || Array.isArray(v)) return { ok: false, error: "org must be an object" };
+    const o = v, out = {};
+    for (const k of Object.keys(o)) {
+      if (k === "managerPerson") return { ok: false, error: "only the owner can make a person an agent's manager" };
+      if (k !== "team" && k !== "manager" && k !== "responsibilities") return { ok: false, error: `org: unknown field ${k.slice(0, 40)}` };
+      if (typeof o[k] !== "string") return { ok: false, error: `org.${k} must be text` };
+    }
+    if (typeof o["team"] === "string") out.team = o["team"];
+    if (typeof o["responsibilities"] === "string") out.responsibilities = o["responsibilities"];
+    if (typeof o["manager"] === "string") {
+      const m = o["manager"].trim();
+      if (m === "" || m.toLowerCase() === "owner" || m.toLowerCase() === "the owner") out.manager = "";
+      else {
+        const a = d.store.agents().find((x) => x.id === m) ?? d.store.agents().find((x) => agentNameKey(x.name) === agentNameKey(m));
+        if (!a) return { ok: false, error: `no agent named ${m.slice(0, 40)}` };
+        if (a.id === self) return { ok: false, error: "an agent can't report to itself" };
+        out.manager = a.id;
+      }
+    }
+    if (Object.keys(out).length === 0) return { ok: false, error: "org: give team, manager or responsibilities" };
+    return { ok: true, org: out };
+  };
   return {
     call(ctx, name2, args) {
       const caller = d.store.agent(ctx.agentId);
@@ -18129,7 +18155,11 @@ function createHiring(d) {
       if (name2 === "hire_agent") {
         if (typeof args === "object" && args !== null && "web" in args) return refuse2(ctx, name2, "only the owner can switch web access");
         if (typeof args === "object" && args !== null && "browser" in args) return refuse2(ctx, name2, "only the owner can switch the browser");
-        const raw = typeof args === "object" && args !== null && !Array.isArray(args) ? { providerId: caller.providerId, ...args } : args;
+        const { org: orgRaw, ...rest } = typeof args === "object" && args !== null && !Array.isArray(args) ? args : { org: void 0 };
+        const org = orgRaw === void 0 ? void 0 : orgArg(orgRaw);
+        if (org && !org.ok) return refuse2(ctx, name2, org.error);
+        if (org && !d.setOrg) return refuse2(ctx, name2, "org can't be set on this Orcie");
+        const raw = typeof args === "object" && args !== null && !Array.isArray(args) ? { providerId: caller.providerId, ...rest } : args;
         const parsed2 = parseCreateAgent(raw, d.providerIds(), d.host);
         if (!parsed2.ok) return refuse2(ctx, name2, parsed2.error);
         const pid = parsed2.value.providerId;
@@ -18153,9 +18183,26 @@ function createHiring(d) {
             d.store.publishEvent({ type: "agent", agentId: a.id, status: "idle", workingIn: [] });
             d.store.publishEvent({ type: "conversation", conversationId: a.dmId, unread: 0 });
             d.started?.(a.id);
-            return `hired ${a.name} (id ${a.id}, ${a.cpus} CPU, ${a.memoryMb} MB); the owner can talk to it in its direct message ${a.dmId}`;
+            const orgRefused = org?.ok ? d.setOrg(a.id, org.org) : void 0;
+            const orgLine = !org?.ok ? "" : orgRefused ? `; its org was not set: ${orgRefused}` : org.org.manager === void 0 ? "; org set" : `; reports to ${org.org.manager ? d.store.agent(org.org.manager)?.name ?? org.org.manager : "the owner"}`;
+            return `hired ${a.name} (id ${a.id}, ${a.cpus} CPU, ${a.memoryMb} MB); the owner can talk to it in its direct message ${a.dmId}${orgLine}`;
           });
         });
+      }
+      if (name2 === "set_agent_org") {
+        if (!d.setOrg) return refuse2(ctx, name2, "unknown tool");
+        if (typeof args !== "object" || args === null || Array.isArray(args)) return refuse2(ctx, name2, "give agent and org");
+        const { agent: who, ...orgFields } = args;
+        if (typeof who !== "string" || !who.trim()) return refuse2(ctx, name2, "agent must be the agent's name or id");
+        const target2 = d.store.agents().find((x) => x.id === who) ?? d.store.agents().find((x) => agentNameKey(x.name) === agentNameKey(who));
+        if (!target2) return refuse2(ctx, name2, `no agent named ${who.slice(0, 40)}`);
+        const org = orgArg(orgFields, target2.id);
+        if (!org.ok) return refuse2(ctx, name2, org.error);
+        const why = d.setOrg(target2.id, org.org);
+        if (why) return refuse2(ctx, name2, why);
+        d.audit.record({ kind: "hr.org_set", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `${target2.id}: ${Object.keys(org.org).join(",")}` }, d.clock.now());
+        const m = org.org.manager;
+        return `${target2.name}: ${Object.keys(org.org).join(", ")} updated${m === void 0 ? "" : `; reports to ${m ? d.store.agent(m)?.name ?? m : "the owner"}`}`;
       }
       const parsed = parseCreateRoom(args);
       if (!parsed.ok) return refuse2(ctx, name2, parsed.error);
@@ -21342,6 +21389,7 @@ async function startServer(given) {
   const hirePlans = createHirePlans((plan) => store.publishEvent({ type: "hire_plan", plan }));
   const hiring = createHiring({
     plans: hirePlans,
+    setOrg: (id2, org) => hrSetOrg(id2, org),
     store,
     providerIds: hireableProviderIds,
     signedIn: providerSignedIn,
@@ -22165,6 +22213,35 @@ async function startServer(given) {
       for (const g of gained) if (grantableAgent(g)) store.ensureMemberDm(g, pid);
       audit.record({ kind: "grant.manager_derived", detail: `${pid} +[${gained.join(" ")}] -[${lost.join(" ")}]` }, clock.now());
     }
+  };
+  const hrSetOrg = (agentId, org) => {
+    const parsed = parseUpdateAgent({ org });
+    if (!parsed.ok) return parsed.error;
+    const cur = store.agent(agentId);
+    if (!cur) return "no such agent";
+    let next = parsed.value.org;
+    if (next.manager !== void 0) next = { ...next, managerPerson: "" };
+    if (next.manager) {
+      const known = new Map(store.agents().map((a) => [a.id, a]));
+      let at2 = next.manager, steps = 0;
+      while (at2) {
+        if (at2 === agentId || !known.has(at2) || ++steps > known.size) return "the manager must be another agent, without a loop";
+        at2 = known.get(at2).org.manager || void 0;
+      }
+    }
+    const before = managedMap();
+    const then = managedMap(store.agents().map((a) => a.id === agentId ? { ...a, org: { ...a.org, ...next } } : a));
+    for (const [pid, ids] of then) {
+      const gained = ids.filter((x) => !(before.get(pid) ?? []).includes(x));
+      if (gained.length) return `that would let a member manage ${gained.map((x) => store.agent(x)?.name ?? x).join(", ")}; the owner confirms that on the agent's profile`;
+    }
+    const updated = store.updateProfile(agentId, {}, void 0, next);
+    if (!updated) return "no such agent";
+    audit.record({ kind: "agent.profile_changed", agentId, detail: `fields: ${Object.keys(next).map((k) => `org.${k}`).join(", ")} (by HR)` }, clock.now());
+    if ((cur.org.managerPerson ?? "") !== (updated.org.managerPerson ?? "")) audit.record({ kind: "agent.manager_person", agentId, detail: `${agentId} -> ${updated.org.managerPerson || "none"}` }, clock.now());
+    reconcileManagers(before);
+    publishAgent(agentId);
+    return void 0;
   };
   const setAccessAudited = (personId, a) => {
     const before = new Set(people.grants(personId).agents);
