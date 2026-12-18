@@ -1712,10 +1712,6 @@ var WHY = {
 var POLL_MS = 5e3;
 var LIFE_MS = 10 * 6e4 + 15e3;
 async function runConnect(io, opts = {}) {
-  if (!io.tty) {
-    io.log("orcie connect asks you to confirm the account, so run it in a terminal. Nothing was changed.");
-    return 1;
-  }
   const st = await io.post("/api/2fa/local-status");
   if (st.status !== 200) {
     io.log(`The server refused (${st.status}). Is it running, and is it the one for this data folder?`);
@@ -1760,7 +1756,7 @@ async function runConnect(io, opts = {}) {
     }
     const code = plain(j?.["code"] ?? j?.["error"]);
     if (r.status === 409 && code === "already_registered") {
-      io.log("This Orcie is already linked to the cloud. Disconnect it in Settings first, then run this again.");
+      io.log("This Orcie is already linked to the cloud. Disconnect it first (Settings, or `sudo orcie disconnect`), then run this again.");
       return 1;
     }
     if (r.status === 400) {
@@ -1807,13 +1803,6 @@ The code works for 10 minutes. The page shows this Orcie's key starting ${starte
     }
     if (pj?.state === "confirm") {
       const who = plain(pj.email), as = plain(pj.name);
-      const a = (await io.ask(`
-Link ${who} as the owner of "${as}"? [y/N] `) ?? "").trim().toLowerCase();
-      if (a !== "y" && a !== "yes") {
-        await io.post("/api/cloud/device/cancel");
-        io.log("Not linked. Nothing was kept.");
-        return 1;
-      }
       const c = await io.post("/api/cloud/device/confirm", skippedTwoStep ? { twoStep: "skip" } : void 0);
       const cj = c.json;
       if (c.status !== 200 || cj?.state !== "done") {
@@ -1821,7 +1810,8 @@ Link ${who} as the owner of "${as}"? [y/N] `) ?? "").trim().toLowerCase();
         return 1;
       }
       io.log(`
-Linked. ${who} is the owner, and this Orcie is named "${as}". Sign in at its cloud address with the same account.`);
+Linked to ${who} as owner of "${as}". Wrong account? Run sudo orcie disconnect.`);
+      io.log("Sign in at its cloud address with the same account.");
       return 0;
     }
     await io.sleep(POLL_MS);
@@ -1841,7 +1831,7 @@ var port = process.env["ORCIE_PORT"] ?? (saved || "8088");
 var nameArg = process.argv.slice(2).find((a) => a.startsWith("--name="))?.slice(7);
 var unknown = process.argv.slice(2).find((a) => !a.startsWith("--name="));
 if (unknown !== void 0) {
-  console.error(`orcie connect: unknown option '${unknown}' (only --name=NAME; nothing confirms the owner but your typed y)`);
+  console.error(`orcie connect: unknown option '${unknown}' (only --name=NAME)`);
   process.exit(2);
 }
 var token;

@@ -5822,6 +5822,38 @@ async function recreate(d, o) {
   }
   return 0;
 }
+async function disconnect(d) {
+  const s = readSettings(d);
+  if (!s) {
+    d.log("Not set up yet. Nothing to disconnect.");
+    return 1;
+  }
+  if (!(await status(d)).running) {
+    d.log(`Orcie is not running on port ${s.port}. Run \`orcie up\` first.`);
+    return 1;
+  }
+  const token = serviceToken(d);
+  const r = token ? await d.post(`${url2(s.port)}/api/cloud/device/disconnect`, { authorization: `Bearer ${token}` }) : void 0;
+  if (!r) {
+    d.log("The server did not answer.");
+    return 1;
+  }
+  const b = r.body ?? {};
+  if (r.status === 409 && b.code === "not_registered") {
+    d.log("This Orcie isn't linked to an Automapal account. Nothing changed.");
+    return 0;
+  }
+  if (r.status === 409 && b.code === "public_fixed") {
+    d.log("This Orcie has a fixed public address, set where it was installed, so it can't be disconnected here.");
+    return 1;
+  }
+  if (r.status !== 200) {
+    d.log(`The server refused (${r.status}).`);
+    return 1;
+  }
+  d.log(b.cloud === "pending" ? "Disconnected: the cloud address and its sign-ins stopped working now. Orcie keeps telling the cloud in the background. Run `sudo orcie connect` to link the right account." : "Disconnected: the cloud address and its sign-ins stopped working, and the cloud released the name. Run `sudo orcie connect` to link the right account.");
+  return 0;
+}
 async function doctor(d) {
   const out = [];
   const add = (c) => out.push(c);
@@ -5942,6 +5974,18 @@ async function browserFix(d) {
   if (vm.kind === "shared") return readConsent(d.dataDir)[vm.profile] === true ? "Agents still answer, with their browser off. Run `orcie up`: it loads the profile in your Colima VM." : "Agents still answer, with their browser off. Run `orcie browser-profile on` to let Orcie load it into your Colima VM (it asks first).";
   if ((d.os ?? process.platform) === "linux") return "Agents still answer, with their browser off. Load the profile with `sudo apparmor_parser -r /etc/apparmor.d/orcie-browser` (`sudo orcie setup --server` puts the file there; run it again if the file is missing).";
   return "Agents still answer, with their browser off. The browser needs Colima; Docker Desktop and OrbStack can't run it safely.";
+}
+
+// packages/server/src/cli/safe-cwd.ts
+function leaveStartFolder(serverMode, home, chdir = process.chdir) {
+  for (const dir of serverMode || !home ? ["/"] : [home, "/"]) {
+    try {
+      chdir(dir);
+      return dir;
+    } catch {
+    }
+  }
+  return void 0;
 }
 
 // packages/server/src/cli/autostart.ts
@@ -7083,6 +7127,7 @@ var run = async () => {
         console.log(SETUP_HELP);
         return 0;
       }
+      leaveStartFolder(flag("--server"), homedir3());
       if (flag("--server")) return serverSetup(serverIo(), serverFlags());
       const refusal = rootDesktopSetupRefusal(process.platform, process.getuid?.());
       if (refusal) {
@@ -7156,6 +7201,8 @@ var run = async () => {
       return publicCommand(deps, rest);
     case "lan":
       return lanCommand(deps, rest);
+    case "disconnect":
+      return disconnect(deps);
     case "owner-password":
       return ownerPasswordCommand(deps, rest);
     case "images":

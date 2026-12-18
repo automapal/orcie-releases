@@ -226,6 +226,8 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/cloud/device/cancel", access: "local" },
   /** Before the code is spent: is the typed name free (the cloud's public answer, or unknown). */
   { method: "POST", pattern: "/api/cloud/device/name-check", access: "local" },
+  /** `orcie disconnect` (service token): Disconnect (C1) from the terminal, the same steps as DELETE /api/cloud. The fix for a wrong account after the link (owner, 2026-12-18). */
+  { method: "POST", pattern: "/api/cloud/device/disconnect", access: "local" },
   /** `orcie lan on`: whether two-step is set up (read-only, service token), so the CLI can say what the home network will ask. */
   { method: "POST", pattern: "/api/2fa/local-status", access: "local" },
   { method: "GET", pattern: "/api/events", access: "viewer" },
@@ -10403,6 +10405,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "DELETE /api/agents/:id/report",
   "DELETE /api/agents/:id/token",
   "DELETE /api/cloud",
+  "POST /api/cloud/device/disconnect",
   "DELETE /api/conversations/:id/messages/:seq",
   "DELETE /api/conversations/:id/mirror/agents/:agentId",
   "DELETE /api/conversations/:id/peers/:peerId",
@@ -23984,25 +23987,8 @@ data: ${json2}
         }
         case "DELETE /api/cloud": {
           req.resume();
-          if (staticPublic) return send(res, 409, { error: "this Orcie has a fixed public address", code: "public_fixed" });
-          const id3 = cloud?.instanceId();
-          if (!id3 && !cloudStore.pendingDelete()) return send(res, 409, { error: "this Orcie is not connected to the cloud", code: "not_registered" });
-          if (id3) {
-            c1Reset();
-            c1CertForget();
-            cloudStore.setPendingDelete(id3);
-            cloudStore.setRegistration(void 0);
-            cloudStore.setNameState({});
-            cloudStore.setAccountEmail(void 0);
-            cloudPending = void 0;
-            publicHost = void 0;
-            const ended = sessions.deletePublic();
-            cutStreams(ended);
-            audit.record({ kind: "cloud.disconnect", detail: `${ended.length} public sign-ins ended` }, clock.now());
-          }
-          const result = await c1Deregister();
-          if (result === "pending") c1DeregisterLater();
-          return send(res, 200, { disconnected: true, cloud: result, ...result === "pending" && c1DelReason ? { reason: c1DelReason } : {} });
+          const r = await cloudDisconnect();
+          return send(res, r.status, r.body);
         }
         case "POST /api/cloud/name": {
           if (!session.passed && twofa.required()) {
@@ -24322,12 +24308,18 @@ data: ${json2}
         case "POST /api/cloud/device/poll":
         case "POST /api/cloud/device/confirm":
         case "POST /api/cloud/device/name-check":
-        case "POST /api/cloud/device/cancel": {
+        case "POST /api/cloud/device/cancel":
+        case "POST /api/cloud/device/disconnect": {
           const auth = req.headers.authorization ?? "";
           const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
           if (!local || !given2 || !sameToken(given2, serviceToken)) {
             req.resume();
             return send(res, 401);
+          }
+          if (key2 === "POST /api/cloud/device/disconnect") {
+            req.resume();
+            const r = await cloudDisconnect();
+            return send(res, r.status, r.body);
           }
           if (!cloud) {
             req.resume();
@@ -26478,6 +26470,28 @@ data: ${json2}
     const fresh = end.kind === "refused" && c1Why === "name_unknown" && clock.now().getTime() - c1ApprovedAt < C1_FRESH_CLAIM_MS;
     c1Again(fresh ? C1_FRESH_RETRY_MS : end.kind === "refused" || c1Why === "cap_reached" ? 5 * 6e4 : c1Backoff);
     c1Backoff = Math.min(c1Backoff * 2, 6e4);
+  };
+  const cloudDisconnect = async () => {
+    const reply = (status, body) => ({ status, body });
+    if (staticPublic) return reply(409, { error: "this Orcie has a fixed public address", code: "public_fixed" });
+    const id2 = cloud?.instanceId();
+    if (!id2 && !cloudStore.pendingDelete()) return reply(409, { error: "this Orcie is not connected to the cloud", code: "not_registered" });
+    if (id2) {
+      c1Reset();
+      c1CertForget();
+      cloudStore.setPendingDelete(id2);
+      cloudStore.setRegistration(void 0);
+      cloudStore.setNameState({});
+      cloudStore.setAccountEmail(void 0);
+      cloudPending = void 0;
+      publicHost = void 0;
+      const ended = sessions.deletePublic();
+      cutStreams(ended);
+      audit.record({ kind: "cloud.disconnect", detail: `${ended.length} public sign-ins ended` }, clock.now());
+    }
+    const result = await c1Deregister();
+    if (result === "pending") c1DeregisterLater();
+    return reply(200, { disconnected: true, cloud: result, ...result === "pending" && c1DelReason ? { reason: c1DelReason } : {} });
   };
   let c1DelReason;
   const c1Deregister = async () => {
