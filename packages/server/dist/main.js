@@ -1011,6 +1011,73 @@ function recommendedVmSize(host) {
   };
 }
 
+// packages/contract/src/notice-reasons.ts
+var NOTICE_REASONS = [
+  // Turns that could not run or failed
+  "turn.provider_unavailable",
+  "turn.provider_signed_out",
+  "turn.model_not_supported",
+  "turn.codex_model_not_supported",
+  "turn.container_down",
+  "turn.provider_limit",
+  "turn.images_building",
+  "turn.failed",
+  "turn.no_answer",
+  "turn.stopped_vault",
+  "turn.restart_gave_up",
+  "turn.model_reset",
+  // Limits and wakes
+  "limit.daily_reached",
+  "wake.cap_in_a_row",
+  "wake.cap_today",
+  "wake.missed_while_away",
+  "room.replies_paused",
+  // Shared rooms and the vault
+  "guest.tools_refused",
+  "vault.granted_secret_hidden",
+  "vault.ungranted_secret_hidden",
+  // The owner's DM with an agent
+  "agent.model_reset",
+  "agent.model_retired",
+  "agent.model_other_provider",
+  "agent.switched_provider",
+  "agent.switch_failed",
+  "agent.web_browser_default_on",
+  "browser.no_capacity",
+  "browser.wrong_profile",
+  "browser.start_failed",
+  "request.expired",
+  "request.dismissed",
+  "task.held_for_approval",
+  "task.blocked",
+  "member.dm_limit",
+  "member.dm_limit_owner",
+  // Rooms, shared rooms (mirrors) and guests
+  "room.agent_joined",
+  "room.agent_left",
+  "room.name_clash",
+  "room.shared_from",
+  "room.shared_with_org",
+  "room.removed_by_host",
+  "room.agent_removed_by_host",
+  "room.pairing_cut",
+  "room.guest_joined",
+  "room.guest_left",
+  "guest.cannot_answer",
+  "guest.owner_cannot_answer"
+];
+var isNoticeReason = (v) => typeof v === "string" && NOTICE_REASONS.includes(v);
+function cleanNoticeParams(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return void 0;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) {
+    if (!/^[a-z][a-zA-Z]{0,30}$/.test(k)) continue;
+    if (typeof x === "string") out[k] = x.slice(0, 200);
+    else if (typeof x === "number" && Number.isFinite(x)) out[k] = x;
+  }
+  return Object.keys(out).length > 0 ? out : void 0;
+}
+
 // packages/contract/src/export-bundle.ts
 var BUNDLE_MAGIC = "orcie-bundle\n";
 var BUNDLE_VERSION = 1;
@@ -2373,6 +2440,7 @@ var InviteError = class extends Error {
   }
   code;
 };
+var reasonFields = (r) => ({ noticeReason: r[0], ...r[1] ? { noticeParams: r[1] } : {} });
 
 // packages/server/src/adapters/claude-provider.ts
 var TOOL_USE_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -5610,7 +5678,7 @@ function createBrowserOffNotice(d) {
     if (!a) return;
     noticed.add(agentId);
     const why = off.code === "wrong_profile" ? "its browser's security profile isn't loaded (wrong_profile). On the computer Orcie runs on, run `orcie up`: with Colima it loads the profile (it asks you once first). Docker Desktop and OrbStack can't run the browser; it needs Colima. Then turn the browser on again." : "its browser stopped right after starting (browser_start_failed). Check the browser container's log, then turn the browser on again.";
-    d.store.append({ conversationId: a.dmId, senderId: "system", senderName: "System", senderRole: "system", text: `${a.name} is working without its browser: ${why}` });
+    d.store.append({ conversationId: a.dmId, senderId: "system", senderName: "System", senderRole: "system", ...reasonFields([off.code === "wrong_profile" ? "browser.wrong_profile" : "browser.start_failed", { agent: a.name }]), text: `${a.name} is working without its browser: ${why}` });
   };
 }
 
@@ -8161,6 +8229,19 @@ function ensureVisibleMessages(db) {
 }
 
 // packages/server/src/adapters/sqlite-store.ts
+var jsonParams = (p) => {
+  const c = cleanNoticeParams(p);
+  return c ? JSON.stringify(c) : null;
+};
+var noticeParamsOf = (raw) => {
+  if (!raw) return {};
+  try {
+    const c = cleanNoticeParams(JSON.parse(raw));
+    return c ? { noticeParams: c } : {};
+  } catch {
+    return {};
+  }
+};
 var EXTERNAL = "external";
 var { DatabaseSync: DatabaseSync4 } = createRequire2(import.meta.url)("node:sqlite");
 function snippetOf(text4, words) {
@@ -8212,6 +8293,8 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "tainted")) db.exec("ALTER TABLE messages ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0");
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "notice_code")) db.exec("ALTER TABLE messages ADD COLUMN notice_code TEXT");
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "notice_agent_id")) db.exec("ALTER TABLE messages ADD COLUMN notice_agent_id TEXT");
+  if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "notice_reason")) db.exec("ALTER TABLE messages ADD COLUMN notice_reason TEXT");
+  if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "notice_params")) db.exec("ALTER TABLE messages ADD COLUMN notice_params TEXT");
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "sender_org")) db.exec("ALTER TABLE messages ADD COLUMN sender_org TEXT");
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "sender_peer")) db.exec("ALTER TABLE messages ADD COLUMN sender_peer TEXT");
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "taint_orgs")) db.exec("ALTER TABLE messages ADD COLUMN taint_orgs TEXT");
@@ -8300,6 +8383,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     // owner views only: the HTTP layer and the stream filter drop it for anyone else
     ...r.notice_code && r.sender_role === "system" ? { noticeCode: r.notice_code } : {},
     ...r.notice_code && r.notice_agent_id && r.sender_role === "system" ? { noticeAgentId: r.notice_agent_id } : {},
+    ...r.sender_role === "system" && isNoticeReason(r.notice_reason) ? { noticeReason: r.notice_reason, ...noticeParamsOf(r.notice_params) } : {},
     ...r.sender_org ? { senderOrg: r.sender_org } : {},
     ...r.delivery ? { delivery: r.delivery } : {},
     ...r.delivery && r.delivery_failure ? { deliveryFailure: r.delivery_failure } : {},
@@ -8701,7 +8785,28 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
         const createdAt = clock.now().toISOString();
         const tainted = m.tainted === true || m.senderRole === "member" || m.senderOrg !== void 0 || (m.taintOrgs?.length ?? 0) > 0;
         const orgs2 = tainted && m.senderRole === "agent" && m.taintOrgs && m.taintOrgs.length > 0 ? JSON.stringify([...new Set(m.taintOrgs)].sort()) : null;
-        q("INSERT INTO messages (workspace_id, conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, parent_seq, client_message_id, tainted, notice_code, sender_org, sender_peer, taint_orgs, taint_local, notice_agent_id, delivery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, m.conversationId, next, m.senderId, m.senderName, m.senderRole, m.text, createdAt, parent ?? null, m.clientMessageId ?? null, tainted ? 1 : 0, m.senderRole === "system" ? m.noticeCode ?? null : null, m.senderOrg ?? null, m.senderOrg !== void 0 ? m.senderPeer ?? null : null, orgs2, tainted && m.senderRole === "agent" && m.taintLocal === true ? 1 : 0, m.senderRole === "system" && m.noticeCode ? m.noticeAgentId ?? null : null, m.delivery ?? null);
+        q("INSERT INTO messages (workspace_id, conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, parent_seq, client_message_id, tainted, notice_code, sender_org, sender_peer, taint_orgs, taint_local, notice_agent_id, delivery, notice_reason, notice_params) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+          workspaceId2,
+          m.conversationId,
+          next,
+          m.senderId,
+          m.senderName,
+          m.senderRole,
+          m.text,
+          createdAt,
+          parent ?? null,
+          m.clientMessageId ?? null,
+          tainted ? 1 : 0,
+          m.senderRole === "system" ? m.noticeCode ?? null : null,
+          m.senderOrg ?? null,
+          m.senderOrg !== void 0 ? m.senderPeer ?? null : null,
+          orgs2,
+          tainted && m.senderRole === "agent" && m.taintLocal === true ? 1 : 0,
+          m.senderRole === "system" && m.noticeCode ? m.noticeAgentId ?? null : null,
+          m.delivery ?? null,
+          m.senderRole === "system" ? m.noticeReason ?? null : null,
+          m.senderRole === "system" && m.noticeReason ? jsonParams(m.noticeParams) : null
+        );
         for (const fid of ids) q("UPDATE files SET message_seq=? WHERE workspace_id=? AND id=?").run(next, workspaceId2, fid);
         const row = q("SELECT * FROM messages WHERE workspace_id=? AND conversation_id=? AND seq=?").get(workspaceId2, m.conversationId, next);
         const thread = parent !== void 0 ? { parentSeq: parent, ...counts(m.conversationId, parent) } : void 0;
@@ -13096,7 +13201,7 @@ var WITHHELD = new Set(VAULT_DETAIL_WITHHELD);
 function failureReason(e) {
   const msg = e instanceof Error ? e.message : typeof e === "string" ? e : "";
   const m = /The '([A-Za-z0-9._:-]{1,60})' model is not supported when using Codex with a ChatGPT account/.exec(msg);
-  if (m) return `the '${m[1]}' model is not supported when using Codex with a ChatGPT account. Choose another model in its Resources, then send the message again.`;
+  if (m) return { reason: "turn.codex_model_not_supported", params: { model: m[1] }, text: `the '${m[1]}' model is not supported when using Codex with a ChatGPT account. Choose another model in its Resources, then send the message again.` };
   return void 0;
 }
 function lastBlock(blocks) {
@@ -13132,7 +13237,7 @@ function createRouter(d) {
     peerLabel: () => void 0
   }) : void 0);
   const gate = createToolGate({ clock: d.clock, audit: d.audit, agentTainted, ...d.toolLimits ? { limits: d.toolLimits } : {} });
-  const notice = (conversationId, text4, noticeCode, perTurn = false, agentId) => {
+  const notice = (conversationId, reason, text4, noticeCode, perTurn = false, agentId) => {
     const recent = perTurn ? d.delivery.noticesSinceLastPost?.(conversationId) ?? d.delivery.recentNotices(conversationId, 10) : d.delivery.recentNotices(conversationId, 10);
     const first = d.store.agents().find((a) => a.dmId === conversationId);
     const targets = first ? d.store.ownerDmsOf(first.id).map((x) => x.conversationId) : [conversationId];
@@ -13140,7 +13245,7 @@ function createRouter(d) {
     for (const c of targets) {
       const seen = c === conversationId ? recent : perTurn ? d.delivery.noticesSinceLastPost?.(c) ?? d.delivery.recentNotices(c, 10) : d.delivery.recentNotices(c, 10);
       if (seen.includes(text4)) continue;
-      d.store.append({ conversationId: c, senderId: "system", senderName: "System", senderRole: "system", text: text4, ...noticeCode ? { noticeCode, ...agentId ? { noticeAgentId: agentId } : {} } : {} });
+      d.store.append({ conversationId: c, senderId: "system", senderName: "System", senderRole: "system", text: text4, ...reasonFields(reason), ...noticeCode ? { noticeCode, ...agentId ? { noticeAgentId: agentId } : {} } : {} });
     }
   };
   const pending = /* @__PURE__ */ new Map();
@@ -13169,7 +13274,7 @@ function createRouter(d) {
     if (stats.sinceOwner >= WAKE_LIMITS.inARow || stats.today >= WAKE_LIMITS.perDay) {
       if (!capNoticed.has(agentId)) {
         capNoticed.add(agentId);
-        notice(dm, `${agent.name} was woken ${stats.sinceOwner >= WAKE_LIMITS.inARow ? `${WAKE_LIMITS.inARow} times` : "the most it can today"} without a reply from you, so automatic wake-ups have stopped. Write to it to continue.`);
+        notice(dm, stats.sinceOwner >= WAKE_LIMITS.inARow ? ["wake.cap_in_a_row", { agent: agent.name, count: WAKE_LIMITS.inARow }] : ["wake.cap_today", { agent: agent.name }], `${agent.name} was woken ${stats.sinceOwner >= WAKE_LIMITS.inARow ? `${WAKE_LIMITS.inARow} times` : "the most it can today"} without a reply from you, so automatic wake-ups have stopped. Write to it to continue.`);
       }
       return false;
     }
@@ -13200,7 +13305,7 @@ function createRouter(d) {
     overBudget.add(agentId);
     const { lim } = limitState(agentId);
     const what = which === "tokens" ? `daily token limit (${lim.tokens.toLocaleString("en-US")})` : `daily action limit (${lim.actions.toLocaleString("en-US")} tool calls)`;
-    notice(agent.dmId, `${agent.name} reached its ${what} for ${utcDay(d.clock.now())} and stopped. It continues at 00:00 UTC, or when you raise the limit.`, "budget-stop", false, agent.id);
+    notice(agent.dmId, ["limit.daily_reached", { agent: agent.name, kind: which, limit: which === "tokens" ? lim.tokens : lim.actions, day: utcDay(d.clock.now()) }], `${agent.name} reached its ${what} for ${utcDay(d.clock.now())} and stopped. It continues at 00:00 UTC, or when you raise the limit.`, "budget-stop", false, agent.id);
   }
   async function runTurn(agentId, conversationId, asked) {
     if (switching.has(agentId)) return;
@@ -13292,11 +13397,11 @@ function createRouter(d) {
     const found = await d.providers.resolve(agent.providerId);
     if (!found.ok) {
       if (retry) putPending(retry);
-      notice(conversationId, `${agent.name} cannot answer: its AI provider is ${found.reason === "unknown-provider" ? "not available" : "not signed in"}.`, "provider_signed_out", false, agent.id);
+      notice(conversationId, [found.reason === "unknown-provider" ? "turn.provider_unavailable" : "turn.provider_signed_out", { agent: agent.name, provider: agent.providerId }], `${agent.name} cannot answer: its AI provider is ${found.reason === "unknown-provider" ? "not available" : "not signed in"}.`, "provider_signed_out", false, agent.id);
       return;
     }
     if (!modelSupported(agent.providerId, agent.model)) {
-      notice(conversationId, `${agent.name} cannot answer: ${modelNotSupportedText(agent.providerId, agent.model)} Change its model under Resources.`, void 0, true, agent.id);
+      notice(conversationId, ["turn.model_not_supported", { agent: agent.name, provider: agent.providerId, model: agent.model }], `${agent.name} cannot answer: ${modelNotSupportedText(agent.providerId, agent.model)} Change its model under Resources.`, void 0, true, agent.id);
       return;
     }
     d.store.publishEvent({ type: "typing", conversationId, agentId, on: true });
@@ -13389,10 +13494,10 @@ function createRouter(d) {
       const redactor = createRedactor(d.redactionFor?.(agentId) ?? [], (s) => {
         if (s.granted && !warnedGranted) {
           warnedGranted = true;
-          notice(agent.dmId, `${agent.name} tried to show the password for ${s.service} in its output; it was hidden.`);
+          notice(agent.dmId, ["vault.granted_secret_hidden", { agent: agent.name, service: s.service }], `${agent.name} tried to show the password for ${s.service} in its output; it was hidden.`);
         } else if (!s.granted && !warnedUngranted) {
           warnedUngranted = true;
-          notice(agent.dmId, `Orcie hid a vault password that is not granted to ${agent.name} in its output. If you did not expect that, check what it is doing.`);
+          notice(agent.dmId, ["vault.ungranted_secret_hidden", { agent: agent.name }], `Orcie hid a vault password that is not granted to ${agent.name} in its output. If you did not expect that, check what it is doing.`);
         }
       });
       const turnGate = gate.begin(ctx);
@@ -13672,9 +13777,9 @@ function createRouter(d) {
       }, false, threadSeq, void 0, orgs2, local);
       else if (asked && !usedTools && text4.trim() === "") {
         d.audit.record({ kind: "agent.empty_turn", agentId, conversationId, detail: "the turn ended with no answer and no error" }, d.clock.now());
-        notice(conversationId, `${agent.name} gave no answer. Send the message again or try later.`);
+        notice(conversationId, ["turn.no_answer", { agent: agent.name }], `${agent.name} gave no answer. Send the message again or try later.`);
       }
-      if (rt !== void 0 && refusedGuestTool) notice(conversationId, `${agent.name} can't use its tools in another Orcie's shared room. Ask it in your own Orcie, in its DM.`, "guest-tools-refused", true, agent.id);
+      if (rt !== void 0 && refusedGuestTool) notice(conversationId, ["guest.tools_refused", { agent: agent.name }], `${agent.name} can't use its tools in another Orcie's shared room. Ask it in your own Orcie, in its DM.`, "guest-tools-refused", true, agent.id);
     } finally {
       browserRelease?.();
       if (rowKey) d.turns?.end(rowKey);
@@ -13704,20 +13809,20 @@ function createRouter(d) {
     if (to && to !== agent.model) {
       d.store.setResources(agent.id, { cpus: agent.cpus, memoryMb: agent.memoryMb, model: to });
       d.audit.record({ kind: "agent.model_reset", agentId: agent.id, conversationId, detail: `${agent.model} -> ${to}: the provider reports the model doesn't exist` }, d.clock.now());
-      d.store.append({ conversationId: agent.dmId, senderId: "system", senderName: "System", senderRole: "system", text: `${agent.name}'s model "${agent.model}" no longer exists at its provider, so it now uses the default model, ${to}. You can pick another in Resources.` });
-      notice(conversationId, `${agent.name} could not answer: its model no longer exists. It now uses ${to}; send the message again.`);
+      d.store.append({ conversationId: agent.dmId, senderId: "system", senderName: "System", senderRole: "system", noticeReason: "agent.model_reset", noticeParams: { agent: agent.name, from: agent.model, model: to }, text: `${agent.name}'s model "${agent.model}" no longer exists at its provider, so it now uses the default model, ${to}. You can pick another in Resources.` });
+      notice(conversationId, ["turn.model_reset", { agent: agent.name, model: to }], `${agent.name} could not answer: its model no longer exists. It now uses ${to}; send the message again.`);
       return;
     }
     if (e instanceof ProviderTurnError && e.code === "stopped_vault") {
       d.audit.record({ kind: "vault.turn_stopped", agentId: agent.id, conversationId, detail: "another turn signed in with a password" }, d.clock.now());
-      notice(conversationId, `${agent.name} stopped: another turn signed in with a password. Send the message again when it is done.`, void 0, true);
+      notice(conversationId, ["turn.stopped_vault", { agent: agent.name }], `${agent.name} stopped: another turn signed in with a password. Send the message again when it is done.`, void 0, true);
       return;
     }
-    if (e instanceof ProviderTurnError && e.code === "container_down") return notice(conversationId, `${agent.name} could not answer: its container isn't running. Restart it, then send the message again.`, "agent-container-down", true, agent.id);
-    if (e instanceof ProviderTurnError && e.code === "provider_limit") return notice(conversationId, `${agent.name} could not answer: its AI provider's usage limit was reached. Try again later.`, "provider-limit", true, agent.id);
-    if (d.imagesBuilding?.()) return notice(conversationId, `${agent.name} could not answer yet: Orcie is still building its agent images after an update (a few minutes). Send the message again then.`, "agent-failed", true, agent.id);
+    if (e instanceof ProviderTurnError && e.code === "container_down") return notice(conversationId, ["turn.container_down", { agent: agent.name }], `${agent.name} could not answer: its container isn't running. Restart it, then send the message again.`, "agent-container-down", true, agent.id);
+    if (e instanceof ProviderTurnError && e.code === "provider_limit") return notice(conversationId, ["turn.provider_limit", { agent: agent.name }], `${agent.name} could not answer: its AI provider's usage limit was reached. Try again later.`, "provider-limit", true, agent.id);
+    if (d.imagesBuilding?.()) return notice(conversationId, ["turn.images_building", { agent: agent.name }], `${agent.name} could not answer yet: Orcie is still building its agent images after an update (a few minutes). Send the message again then.`, "agent-failed", true, agent.id);
     const why = failureReason(e);
-    notice(conversationId, why ? `${agent.name} could not answer: ${why}` : `${agent.name} could not answer. Send the message again or try later.`, "agent-failed", true, agent.id);
+    notice(conversationId, why ? [why.reason, { agent: agent.name, ...why.params }] : ["turn.failed", { agent: agent.name }], why ? `${agent.name} could not answer: ${why.text}` : `${agent.name} could not answer. Send the message again or try later.`, "agent-failed", true, agent.id);
   });
   function post(agentId, conversationId, text4, tainted, agent = d.store.agent(agentId), onSeq, direct = false, parentSeq, attachmentIds, turnOrgs = [], taintLocal = false) {
     if (!agent || d.control?.paused() || held.has(agentId) || blocked(agentId) === "paused") return false;
@@ -13743,7 +13848,7 @@ function createRouter(d) {
     if (m.senderRole === "agent") {
       const limit = LOOP_LIMITS[kind];
       if (d.delivery.trailingAgentRun(conversationId) >= limit) {
-        notice(conversationId, `Automatic replies are paused after ${limit} agent messages in a row. To continue, post a message here (for example "@name carry on"); agents reply again once a person posts.`);
+        notice(conversationId, ["room.replies_paused", { limit }], `Automatic replies are paused after ${limit} agent messages in a row. To continue, post a message here (for example "@name carry on"); agents reply again once a person posts.`);
         return;
       }
     }
@@ -13890,7 +13995,7 @@ function createRouter(d) {
           d.delivery.advance(r.agentId, r.conversationId, r.upto);
           d.turns.end(r.turnKey);
           d.audit.record({ kind: "turn.abandoned", agentId: r.agentId, conversationId: r.conversationId, detail: `turn ${r.turnKey}: ${r.attempt} attempts` }, d.clock.now());
-          notice(r.conversationId, `${agent.name}'s turn was interrupted by a restart ${r.attempt} times and was not retried again. Send the request again if it is still needed.`);
+          notice(r.conversationId, ["turn.restart_gave_up", { agent: agent.name, count: r.attempt }], `${agent.name}'s turn was interrupted by a restart ${r.attempt} times and was not retried again. Send the request again if it is still needed.`);
           continue;
         }
         if (d.wakesFromPeerOnly?.(r.conversationId) === true) {
@@ -13942,7 +14047,7 @@ function createRouter(d) {
         d.delivery.clearWake?.(w.agentId);
         if (nowMs - w.dueAtMs > 24 * 36e5) {
           const ag = d.store.agent(w.agentId);
-          if (ag) notice(ag.dmId, `${ag.name} asked to be woken to check on its work, but the server was away for more than a day, so it was not woken. Write to it to continue.`);
+          if (ag) notice(ag.dmId, ["wake.missed_while_away", { agent: ag.name }], `${ag.name} asked to be woken to check on its work, but the server was away for more than a day, so it was not woken. Write to it to continue.`);
           continue;
         }
         tryWake(w.agentId, "still_running", w.conversationId);
@@ -19116,7 +19221,7 @@ function createTaskTools(d) {
           const r = d.tasks.add({ agentId: ctx.agentId, source: "agent", title, text: text4, dueAt: due, held }, now);
           if (r === "limit") throw new Error(`you already have ${TASK_LIMITS.queuedPerAgent} open tasks`);
           d.audit.record({ kind: "task.created", agentId: ctx.agentId, detail: `${r.id} source agent${held ? " held" : ""}` }, now);
-          if (held) d.noteOwner(ctx.agentId, `${"A task the agent created while handling untrusted input is waiting for your approval"}: ${JSON.stringify(neutralize(flatten(title)))} (${r.id}).`);
+          if (held) d.noteOwner(ctx.agentId, `${"A task the agent created while handling untrusted input is waiting for your approval"}: ${JSON.stringify(neutralize(flatten(title)))} (${r.id}).`, ["task.held_for_approval", { title: JSON.stringify(neutralize(flatten(title))), id: r.id }]);
           return held ? `task ${r.id} created and held: the owner has to approve it before it can start` : `task ${r.id} queued`;
         }
         case "task_finish": {
@@ -19127,7 +19232,7 @@ function createTaskTools(d) {
           if (res === "not_yours") throw new Error("not one of your tasks");
           if (res === "not_running") throw new Error("that task is not running");
           d.audit.record({ kind: res.blocked ? "task.blocked" : a["ok"] ? "task.done" : "task.requeued", agentId: ctx.agentId, detail: `${id2} attempts ${res.task.attempts}` }, now);
-          if (res.blocked) d.noteOwner(ctx.agentId, `A task failed ${TASK_LIMITS.maxAttempts} times and is blocked: ${JSON.stringify(neutralize(flatten(res.task.title)))} (${id2}). You can retry it.`);
+          if (res.blocked) d.noteOwner(ctx.agentId, `A task failed ${TASK_LIMITS.maxAttempts} times and is blocked: ${JSON.stringify(neutralize(flatten(res.task.title)))} (${id2}). You can retry it.`, ["task.blocked", { title: JSON.stringify(neutralize(flatten(res.task.title))), id: id2, count: TASK_LIMITS.maxAttempts }]);
           return res.blocked ? "recorded; the task failed 3 times and is blocked for the owner" : a["ok"] ? "recorded; done" : "recorded; it will be tried again";
         }
         default:
@@ -20217,7 +20322,7 @@ function createRoomGuest(d) {
         const added = f.orgs.map((o) => cleanPeerName(o)).filter((o) => o && !known.has(o.toLowerCase()) && o.toLowerCase() !== mine);
         d.store.setOrgs(m.conversationId, f.orgs);
         for (const org of added) {
-          d.notice(m.conversationId, `${m.hostOrg} shared this room with ${org}, including earlier messages.`);
+          d.notice(m.conversationId, `${m.hostOrg} shared this room with ${org}, including earlier messages.`, ["room.shared_with_org", { host: m.hostOrg, org }]);
           d.notifyOrgAdded({ conversationId: m.conversationId, roomId: m.roomId, roomName: m.roomName, hostOrg: m.hostOrg, newOrg: org });
         }
       },
@@ -20232,13 +20337,13 @@ function createRoomGuest(d) {
         if (f.agentId === void 0) {
           d.store.end(m.conversationId, "removed");
           endPosts(m.conversationId);
-          d.notice(m.conversationId, `Removed by ${m.hostOrg}`);
+          d.notice(m.conversationId, `Removed by ${m.hostOrg}`, ["room.removed_by_host", { host: m.hostOrg }]);
           return;
         }
         const name2 = d.ownAgent(f.agentId)?.name;
         if (!d.store.removeAgent(m.conversationId, f.agentId)) return refuse2(f.peerId, "room.leave", "not_added");
         d.store.markHostRemoved(m.conversationId, f.agentId);
-        d.notice(m.conversationId, `${name2 ?? "An agent"} was removed by ${m.hostOrg}`);
+        d.notice(m.conversationId, `${name2 ?? "An agent"} was removed by ${m.hostOrg}`, ["room.agent_removed_by_host", { host: m.hostOrg, ...name2 ? { agent: name2 } : {} }]);
       }
     },
     isMirror: (roomId, peerId) => d.store.byRoom(peerId, roomId) !== void 0,
@@ -20331,7 +20436,7 @@ function createRoomGuest(d) {
     peerCut(peerId) {
       for (const m of d.store.ofPeer(peerId)) if (m.state === "active" && d.store.end(m.conversationId, "pairing_cut")) {
         endPosts(m.conversationId);
-        d.notice(m.conversationId, "Ended: pairing cut");
+        d.notice(m.conversationId, "Ended: pairing cut", ["room.pairing_cut"]);
       }
       turns.delete(peerId);
     }
@@ -20350,8 +20455,8 @@ function guestRestricted(d) {
       tainted: true,
       refused: () => {
         const name2 = d.agentName(agentId) ?? "The agent";
-        d.say(conversationId, GUEST_ROOM_NOTICE(name2));
-        d.tellOwner(agentId, GUEST_OWNER_NOTICE(name2, m.roomName));
+        d.say(conversationId, GUEST_ROOM_NOTICE(name2), ["guest.cannot_answer", { agent: name2 }]);
+        d.tellOwner(agentId, GUEST_OWNER_NOTICE(name2, m.roomName), ["guest.owner_cannot_answer", { agent: name2, room: m.roomName }]);
       }
     };
   };
@@ -20772,6 +20877,7 @@ async function startServer(given) {
       senderId: "system",
       senderName: "System",
       senderRole: "system",
+      ...reasonFields(["agent.web_browser_default_on", { names: d62.slice(0, 20).map((a) => a.name).join(", "), ...d62.length > 20 ? { more: d62.length - 20 } : {} }]),
       text: `Web access and the browser are now on by default for every agent, so they were switched on for: ${names}. To switch either off for an agent, open its Profile.`
     });
     store.d62Told(d62.map((a) => a.id));
@@ -20821,6 +20927,7 @@ async function startServer(given) {
         senderId: "system",
         senderName: "System",
         senderRole: "system",
+        ...reasonFields(["browser.no_capacity", { agent: a.name }]),
         text: `${a.name} is working without its browser for now: there's no room for another browser on this computer while the others are in use (no_capacity). It gets its browser again as soon as one is free.`
       });
     },
@@ -20907,7 +21014,7 @@ async function startServer(given) {
       return c.id;
     },
     notify: ({ conversationId, hostOrg }) => {
-      roomLine(conversationId, `Shared room from ${hostOrg}. You can read it here; agents you add are listed for ${hostOrg}.`);
+      roomLine(conversationId, `Shared room from ${hostOrg}. You can read it here; agents you add are listed for ${hostOrg}.`, ["room.shared_from", { org: hostOrg }]);
       const r = requests.ask("platform", conversationId, { kind: "fyi", title: `Shared room from ${hostOrg}`, urgency: "normal", conversationId }, true, clock.now());
       if ("request" in r && r.request) publishRequest(r.request);
     },
@@ -20924,7 +21031,7 @@ async function startServer(given) {
       });
     },
     // The notice names the host's org (and, for step 33, an org of the host's choosing): stored tainted, like any peer text.
-    notice: (conversationId, text4) => roomLine(conversationId, text4, true),
+    notice: (conversationId, text4, reason) => roomLine(conversationId, text4, reason, true),
     selfOrg: () => selfOrgLabel(),
     notifyOrgAdded: ({ conversationId, roomId, roomName, hostOrg, newOrg }) => {
       const r = requests.ask("platform", conversationId, { kind: "fyi", title: `${hostOrg} shared this room with ${newOrg}`, urgency: "normal", conversationId, detail: { kind: "room_org_added", roomId, roomName, hostOrg, newOrg, createdAt: clock.now().toISOString(), state: "open" } }, true, clock.now());
@@ -20951,7 +21058,7 @@ async function startServer(given) {
     if (r !== "ok") return r;
     sessionStore.end(agentId, cid);
     audit.record({ kind: "room.member_removed", agentId, detail: cid }, clock.now());
-    roomLine(cid, `${store.agent(agentId)?.name ?? agentId} left the room.`);
+    roomLine(cid, `${store.agent(agentId)?.name ?? agentId} left the room.`, ["room.agent_left", { agent: store.agent(agentId)?.name ?? agentId }]);
     return "ok";
   };
   const withC4 = (c) => {
@@ -21336,6 +21443,7 @@ async function startServer(given) {
               senderId: "system",
               senderName: "System",
               senderRole: "system",
+              ...reasonFields(["agent.switch_failed", { agent: moved.name, provider: to, from: from.providerId, model: from.model }]),
               text: `${moved.name} could not start on ${providerName(to)}, so it stays on ${providerName(from.providerId)} (${from.model}).`
             });
             return;
@@ -21348,6 +21456,7 @@ async function startServer(given) {
           senderId: "system",
           senderName: "System",
           senderRole: "system",
+          ...reasonFields(["agent.switched_provider", { agent: moved.name, provider: to, model }]),
           text: `${moved.name} now runs on ${providerName(to)} (${model}). Its memory, notes, promises, reminders and work carry over.`
         });
       } catch (e) {
@@ -21508,15 +21617,15 @@ async function startServer(given) {
       }
     }
   };
-  const agentNotice = (agentId, text4) => {
+  const agentNotice = (agentId, text4, reason) => {
     const a = store.agent(agentId);
-    if (a) store.append({ conversationId: a.dmId, senderId: "system", senderName: "System", senderRole: "system", text: text4 });
+    if (a) store.append({ conversationId: a.dmId, senderId: "system", senderName: "System", senderRole: "system", ...reasonFields(reason), text: text4 });
   };
   const refreshRequests = () => {
     const { expired, woken } = requests.sweep(clock.now());
     for (const r of expired) {
       audit.record({ kind: "request.expired", agentId: r.agentId, detail: `#${r.id} ${r.kind}` }, clock.now());
-      agentNotice(r.agentId, `Request #${r.id} expired without an answer.`);
+      agentNotice(r.agentId, `Request #${r.id} expired without an answer.`, ["request.expired", { id: r.id }]);
       publishRequest(r);
     }
     for (const r of woken) publishRequest(r);
@@ -21644,9 +21753,9 @@ async function startServer(given) {
         const b = router.blocked(a);
         return control.paused() ? "everything is paused" : b === "paused" ? "you are paused" : b === "tokens" ? "your daily token limit is reached" : b === "actions" ? "your daily action limit is reached" : void 0;
       },
-      noteOwner: (a, text4) => {
+      noteOwner: (a, text4, reason) => {
         const ag = store.agent(a);
-        if (ag) store.append({ conversationId: ag.dmId, senderId: "system", senderName: "System", senderRole: "system", text: text4 });
+        if (ag) store.append({ conversationId: ag.dmId, senderId: "system", senderName: "System", senderRole: "system", ...reasonFields(reason), text: text4 });
       }
     }),
     // D124 report_status: one stored report per agent, replaced by the next, at most one a minute; an agent event tells open pages.
@@ -21739,8 +21848,8 @@ async function startServer(given) {
       ...over ? { overLimit: over } : {}
     };
   };
-  const roomLine = (roomId, text4, tainted = false) => {
-    store.append({ conversationId: roomId, senderId: "system", senderName: "System", senderRole: "system", text: text4, ...tainted ? { tainted: true } : {} });
+  const roomLine = (roomId, text4, reason, tainted = false) => {
+    store.append({ conversationId: roomId, senderId: "system", senderName: "System", senderRole: "system", ...reasonFields(reason), text: text4, ...tainted ? { tainted: true } : {} });
   };
   const signedOut = /* @__PURE__ */ new Set();
   const providerSignedOut = (agentId) => {
@@ -21792,10 +21901,10 @@ async function startServer(given) {
       return m ? { roomName: m.roomName } : void 0;
     },
     agentName: (aid) => store.agent(aid)?.name,
-    say: (cid, text4) => roomLine(cid, text4),
-    tellOwner: (aid, text4) => {
+    say: (cid, text4, reason) => roomLine(cid, text4, reason),
+    tellOwner: (aid, text4, reason) => {
       const a = store.agent(aid);
-      if (a) roomLine(a.dmId, text4);
+      if (a) roomLine(a.dmId, text4, reason);
     }
   });
   const review = createReview({
@@ -22349,10 +22458,13 @@ async function startServer(given) {
   };
   const agentJoinedRoom = (roomId, agentId) => {
     if (store.agent(agentId)?.providerId === EXTERNAL_PROVIDER) clearTrust(roomId, "external_agent_added");
-    roomLine(roomId, `${store.agent(agentId)?.name ?? agentId} joined the room.`);
+    roomLine(roomId, `${store.agent(agentId)?.name ?? agentId} joined the room.`, ["room.agent_joined", { agent: store.agent(agentId)?.name ?? agentId }]);
     const nm = store.agent(agentId)?.name;
     const twin = nm !== void 0 ? netRooms.members(roomId).find((x) => nameKey2(x.name) === nameKey2(nm)) : void 0;
-    if (twin && nm !== void 0) roomLine(roomId, clashNotice(nm, cleanPeerName(peerStore.peer(twin.peerId)?.name ?? "").slice(0, 60)), true);
+    if (twin && nm !== void 0) {
+      const org = cleanPeerName(peerStore.peer(twin.peerId)?.name ?? "").slice(0, 60);
+      roomLine(roomId, clashNotice(nm, org), ["room.name_clash", { name: nm, org }], true);
+    }
   };
   const memberRoomView = (me, c) => {
     const base = { ...c, unread: 0 };
@@ -24387,8 +24499,8 @@ data: ${json2}
             if (!t.ok) {
               limitReached = true;
               if (t.notify) {
-                store.append({ conversationId: id2, senderId: "system", senderName: "System", senderRole: "system", text: "The limit for today is reached" });
-                for (const d of store.ownerDmsOf(md.agentId)) store.append({ conversationId: d.conversationId, senderId: "system", senderName: "System", senderRole: "system", text: `${memberLabel(me)} reached today's limit of ${people.dmCap(me.id)} turns with ${store.agent(md.agentId)?.name ?? "the agent"}; their later posts today are stored but start no turn.` });
+                store.append({ conversationId: id2, senderId: "system", senderName: "System", senderRole: "system", ...reasonFields(["member.dm_limit"]), text: "The limit for today is reached" });
+                for (const d of store.ownerDmsOf(md.agentId)) store.append({ conversationId: d.conversationId, senderId: "system", senderName: "System", senderRole: "system", ...reasonFields(["member.dm_limit_owner", { name: memberLabel(me), limit: people.dmCap(me.id), agent: store.agent(md.agentId)?.name ?? "the agent" }]), text: `${memberLabel(me)} reached today's limit of ${people.dmCap(me.id)} turns with ${store.agent(md.agentId)?.name ?? "the agent"}; their later posts today are stored but start no turn.` });
                 audit.record({ kind: "member_dm.limit_reached", detail: `${me.id}: ${md.agentId}` }, clock.now());
               }
             }
@@ -24622,7 +24734,7 @@ data: ${json2}
           if (done === "answered") return send(res, 409, { error: "already_answered" });
           if (done.changed) {
             audit.record({ kind: "request.dismissed", agentId: r.agentId, detail: `#${rid} ${r.kind}` }, now);
-            if (r.kind !== "fyi") agentNotice(r.agentId, `The owner dismissed request #${rid}.`);
+            if (r.kind !== "fyi") agentNotice(r.agentId, `The owner dismissed request #${rid}.`, ["request.dismissed", { id: rid }]);
             publishRequest(done.request);
           }
           return send(res, 200, done.request);
@@ -25912,7 +26024,7 @@ data: ${json2}
     if (!a) continue;
     store.setResources(a.id, { cpus: a.cpus, memoryMb: a.memoryMb, model: r.to });
     audit.record({ kind: "agent.model_reset", agentId: a.id, detail: `${r.from} -> ${r.to}: ${r.retired ? "retired" : `not a ${PROVIDERS[a.providerId]?.name ?? a.providerId} model`}` }, clock.now());
-    store.append({ conversationId: a.dmId, senderId: "system", senderName: "System", senderRole: "system", text: r.retired ? `${a.name}'s model "${r.from}" is no longer accepted by ${PROVIDERS[a.providerId]?.name ?? a.providerId}, so it now uses ${r.to}. You can pick another of its models in Resources.` : `${a.name}'s model "${r.from}" belongs to another provider, so it now uses ${PROVIDERS[a.providerId]?.name ?? a.providerId}'s default model, ${r.to}. You can pick another of its models in Resources.` });
+    store.append({ conversationId: a.dmId, senderId: "system", senderName: "System", senderRole: "system", ...reasonFields([r.retired ? "agent.model_retired" : "agent.model_other_provider", { agent: a.name, from: r.from, model: r.to, provider: a.providerId }]), text: r.retired ? `${a.name}'s model "${r.from}" is no longer accepted by ${PROVIDERS[a.providerId]?.name ?? a.providerId}, so it now uses ${r.to}. You can pick another of its models in Resources.` : `${a.name}'s model "${r.from}" belongs to another provider, so it now uses ${PROVIDERS[a.providerId]?.name ?? a.providerId}'s default model, ${r.to}. You can pick another of its models in Resources.` });
   }
   const upgrade = (req, sock, head) => {
     void (async () => {
@@ -26476,14 +26588,14 @@ data: ${json2}
     isMirror: (roomId, peerId2) => guestTap.isMirror(roomId, peerId2),
     host: { joined: (j) => {
       audit.record({ kind: "room.agent_joined", detail: `pairing ${j.peerId}: an agent joined a shared room` }, clock.now());
-      roomLine(j.roomId, `${j.name} (${j.org}) joined the room.`, true);
+      roomLine(j.roomId, `${j.name} (${j.org}) joined the room.`, ["room.guest_joined", { name: j.name, org: j.org }], true);
       const k = nameKey2(j.name);
       const clash = localAgentsOf(j.roomId).some((x) => nameKey2(x.name) === k) || netRooms.members(j.roomId).some((x) => !(x.peerId === j.peerId && x.agentRef === j.agentRef) && nameKey2(x.name) === k);
-      if (clash) roomLine(j.roomId, clashNotice(cleanPeerName(j.name).slice(0, 60), cleanPeerName(j.org).slice(0, 60)), true);
+      if (clash) roomLine(j.roomId, clashNotice(cleanPeerName(j.name).slice(0, 60), cleanPeerName(j.org).slice(0, 60)), ["room.name_clash", { name: cleanPeerName(j.name).slice(0, 60), org: cleanPeerName(j.org).slice(0, 60) }], true);
       netRooms.addInvite({ roomId: j.roomId, peerId: j.peerId, agentRef: ORG_REF, delivery: "all", createdAt: clock.now().toISOString(), expiresAt: new Date(clock.now().getTime() + 365 * 864e5).toISOString() });
     }, left: (l) => {
       audit.record({ kind: "room.agent_left", detail: `pairing ${l.peerId}: an agent left a shared room` }, clock.now());
-      roomLine(l.roomId, `${l.name} (${l.org}) left the room.`, true);
+      roomLine(l.roomId, `${l.name} (${l.org}) left the room.`, ["room.guest_left", { name: l.name, org: l.org }], true);
     }, reply: (r) => {
       const name2 = netRooms.member(r.roomId, r.peerId, r.agentRef)?.name ?? "Remote agent";
       const base = {
