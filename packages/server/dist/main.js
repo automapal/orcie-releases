@@ -2393,8 +2393,8 @@ function claudeProviderKeys(credentials) {
 }
 var TOKEN_PATTERN = /sk-ant-[A-Za-z0-9_-]{20,}/;
 var extractToken = (output) => TOKEN_PATTERN.exec(output)?.[0];
-var runCliSignIn = () => new Promise((resolve5, reject) => {
-  const child = spawn("claude", ["setup-token"], { stdio: ["inherit", "pipe", "inherit"] });
+var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve5, reject) => {
+  const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
   let out = "";
   child.stdout.on("data", (d) => {
     out += d.toString();
@@ -2412,7 +2412,7 @@ function createClaudeProvider(opts) {
       let found;
       let failure;
       try {
-        found = extractToken(await (opts.runSignIn ?? runCliSignIn)());
+        found = extractToken(await (opts.runSignIn ?? (() => runCliSignIn(opts.signInCmd)))());
       } catch (e) {
         failure = e;
       }
@@ -16322,14 +16322,35 @@ var LAN_CHAIN_FILE = "chain.pem";
 var LAN_RENEW_BEFORE_MS = 30 * 864e5;
 var LAN_HEARTBEAT_MS = 24 * 36e5;
 var LAN_RETRY_MS = 36e5;
+var LAN_MIN_REORDER_MS = 48 * 36e5;
+var LAN_ORDER_FILE = "order.json";
 function createLanTlsOrderer(o) {
   const now = o.now ?? Date.now, pollMs = o.pollMs ?? 3e3, firstWaitMs = o.firstWaitMs ?? 9e4;
   const sleep2 = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms).unref()));
-  const keyPath = join33(o.dir, LAN_KEY_FILE), chainPath = join33(o.dir, LAN_CHAIN_FILE);
+  const keyPath = join33(o.dir, LAN_KEY_FILE), chainPath = join33(o.dir, LAN_CHAIN_FILE), orderPath = join33(o.dir, LAN_ORDER_FILE);
   const fqdn = (n) => `${n}.${o.lanDomain}`;
   let running = false, failures = 0, retryAt = 0, last = { state: "none" };
   let reported;
   let pending;
+  const readSaved = (n) => {
+    try {
+      const j = JSON.parse(readFileSync12(orderPath, "utf8"));
+      return j.name === n && Number.isFinite(j.lastOrderAt) ? j : void 0;
+    } catch {
+      return void 0;
+    }
+  };
+  const writeSaved = (v) => {
+    try {
+      mkdirSync29(o.dir, { recursive: true, mode: 448 });
+      const t = `${orderPath}.${process.pid}.tmp`;
+      writeFileSync11(t, JSON.stringify(v), { mode: 384 });
+      chmodSync9(t, 384);
+      renameSync4(t, orderPath);
+    } catch {
+    }
+  };
+  let lastOrderMem;
   const current = (n) => {
     try {
       const x = new X509Certificate5(readFileSync12(chainPath, "utf8"));
@@ -16383,11 +16404,24 @@ function createLanTlsOrderer(o) {
       }
       if (pending && pending.name !== n) pending = void 0;
       if (!pending) {
+        const sv = readSaved(n);
+        if (sv?.orderId && sv.keyPem && now() - sv.lastOrderAt < LAN_MIN_REORDER_MS) {
+          try {
+            pending = { orderId: sv.orderId, key: createPrivateKey6(sv.keyPem), name: n };
+          } catch {
+          }
+        }
+      }
+      if (!pending) {
         if (!due(have)) {
           failures = 0;
           return last = { state: "active", name: fqdn(n), notAfter: new Date(have.validTo).toISOString() };
         }
         if (!reported) return last = { state: "no_address", name: fqdn(n) };
+        const prev = Math.max(readSaved(n)?.lastOrderAt ?? 0, lastOrderMem?.name === n ? lastOrderMem.at : 0);
+        if (prev > 0 && now() - prev < LAN_MIN_REORDER_MS) {
+          return fail2("ordered_recently", Math.max(6e4, prev + LAN_MIN_REORDER_MS - now()));
+        }
         last = { state: have ? "renewing" : "ordering", name: fqdn(n) };
         const { privateKey } = generateKeyPairSync4("ec", { namedCurve: "prime256v1" });
         const r = await o.cloud.orderCert(n, buildCsr(privateKey, fqdn(n)), { lan: true });
@@ -16396,14 +16430,22 @@ function createLanTlsOrderer(o) {
         if (r.kind === "busy") return fail2("order_in_progress", 6e4);
         if (r.kind === "refused") return fail2(r.code);
         pending = { orderId: r.orderId, key: privateKey, name: n };
+        lastOrderMem = { name: n, at: now() };
+        writeSaved({ name: n, lastOrderAt: now(), orderId: r.orderId, keyPem: privateKey.export({ type: "pkcs8", format: "pem" }) });
         if (r.readyBy !== void 0) last = { state: "queued", name: fqdn(n), readyBy: r.readyBy };
       }
       const started = now();
+      const settle = () => {
+        pending = void 0;
+        writeSaved({ name: n, lastOrderAt: readSaved(n)?.lastOrderAt ?? lastOrderMem?.at ?? now() });
+      };
       for (; ; ) {
-        const p = await o.cloud.pollCert(pending.orderId);
+        const open2 = pending;
+        if (!open2) return fail2("order_forgotten", 6e4);
+        const p = await o.cloud.pollCert(open2.orderId);
         if (p.kind === "done") {
-          const key2 = pending.key;
-          pending = void 0;
+          const key2 = open2.key;
+          settle();
           const s = install(key2, p.chainPem, n);
           if (!s) return fail2("cert_mismatch");
           failures = 0;
@@ -16411,11 +16453,11 @@ function createLanTlsOrderer(o) {
           return s;
         }
         if (p.kind === "failed") {
-          pending = void 0;
+          settle();
           return fail2(p.code);
         }
         if (p.kind === "unknown") {
-          pending = void 0;
+          settle();
           return fail2("order_unknown");
         }
         if (p.kind === "cloud_unreachable") return fail2("cloud_unreachable");
@@ -22660,7 +22702,7 @@ data: ${json2}
           }
           if (url.searchParams.get("lan-tls") === "1") {
             lanTlsEnsure();
-            return send(res, 200, { on: !!lanManager, https: !!lanManager?.status().tls, tls: lanTlsOrderer?.state() ?? { state: "none" }, ...lanManager ? { port: lanPort } : {} });
+            return send(res, 200, { on: !!lanManager, https: !!lanManager?.status().tls, tls: lanTlsOrderer?.state() ?? { state: "none" }, linked: !!cloud?.instanceId(), ...lanManager ? { port: lanPort } : {} });
           }
           if (url.searchParams.get("lan") === "1") {
             const link = mintLanSignInLink();
@@ -23086,7 +23128,8 @@ data: ${json2}
         }
         // D107: Google is hidden on the Tailscale name (the cloud accepts only its own callback); the one-time link signs in there.
         case "GET /api/auth/methods":
-          return send(res, 200, { google: !ts && googleConfigured() });
+          return send(res, 200, { google: !ts && googleConfigured(), ...lan ? { lan: true } : {} });
+        // `lan`: the home-network page shows only "sign in with a link from the server"
         case "GET /api/auth/google/start":
         case "GET /api/auth/google/link": {
           req.resume();

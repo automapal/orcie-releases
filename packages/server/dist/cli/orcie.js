@@ -996,8 +996,13 @@ var cleanPastedToken = (raw) => {
 };
 var TOKEN_PATTERN = /sk-ant-[A-Za-z0-9_-]{20,}/;
 var extractToken = (output) => TOKEN_PATTERN.exec(output)?.[0];
-var runCliSignIn = () => new Promise((resolve4, reject) => {
-  const child = spawn("claude", ["setup-token"], { stdio: ["inherit", "pipe", "inherit"] });
+function signInCommand(o) {
+  if (o.claudeOnPath) return { cmd: "claude", args: ["setup-token"] };
+  if (o.image) return { cmd: "docker", args: ["run", "--rm", "-it", "--entrypoint", "claude", o.image, "setup-token"] };
+  return void 0;
+}
+var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve4, reject) => {
+  const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
   let out = "";
   child.stdout.on("data", (d) => {
     out += d.toString();
@@ -1015,7 +1020,7 @@ function createClaudeProvider(opts) {
       let found;
       let failure;
       try {
-        found = extractToken(await (opts.runSignIn ?? runCliSignIn)());
+        found = extractToken(await (opts.runSignIn ?? (() => runCliSignIn(opts.signInCmd)))());
       } catch (e) {
         failure = e;
       }
@@ -1274,7 +1279,7 @@ var cleanOpenRouterKey = (raw) => {
 };
 
 // packages/server/src/cli/orcie.ts
-import { execFileSync as execFileSync2, spawn as spawn3 } from "node:child_process";
+import { execFileSync as execFileSync2, spawn as spawn3, spawnSync } from "node:child_process";
 import { closeSync as closeSync2, existsSync as existsSync17, mkdirSync as mkdirSync12, openSync as openSync2, readFileSync as readFileSync13 } from "node:fs";
 import { createServer as createServer2 } from "node:net";
 import { dirname as dirname7, join as join20, resolve as resolve3 } from "node:path";
@@ -4384,7 +4389,7 @@ async function ensureLanTls(d, o = {}) {
       d.log(`HTTPS for the home network isn't ready (${st.tls.error ?? st.tls.state}); the http link works meanwhile, and it retries by itself. \`orcie lan status\` shows when it is.`);
       return false;
     }
-    if (st?.tls.state === "none" && waited >= (o.timeoutS ?? 90)) {
+    if (st?.tls.state === "none" && (st.linked === false || waited >= (o.timeoutS ?? 90))) {
       d.log("HTTPS for the home network needs this server linked to the Automapal cloud (`sudo orcie connect`); the http link works meanwhile.");
       return false;
     }
@@ -6924,14 +6929,24 @@ Google then shows a code. Paste it here.`);
     if (!key) throw new Error("that is not a DeepSeek key; nothing was saved");
     credentials.put("provider", "deepseek", key);
   },
-  signInClaude: (paste) => createClaudeProvider({
-    runtime,
-    credentials,
-    agentToken: () => void 0,
-    askToken: () => askHidden(),
-    ...paste ? { runSignIn: async () => "" } : {}
-    // --paste: do not run the tool, go straight to the prompt
-  }).signIn()
+  signInClaude: (paste) => {
+    const claudeOnPath = spawnSync("claude", ["--version"], { stdio: "ignore" }).error === void 0;
+    const st = readSettings(deps);
+    const image = st && st.mode === "docker" ? st.image.startsWith("orcie-agent:") ? imagesFor(deps.buildId).agent : st.image : void 0;
+    const plan = paste ? void 0 : signInCommand({ claudeOnPath, ...image ? { image } : {} });
+    if (!paste && !claudeOnPath && plan) console.log("The Claude CLI is not on this computer: signing in with the one inside the agent image.");
+    return createClaudeProvider({
+      runtime,
+      credentials,
+      agentToken: () => void 0,
+      askToken: () => askHidden(),
+      ...plan ? { signInCmd: plan } : {},
+      ...paste ? { runSignIn: async () => "" } : {},
+      // --paste: do not run the tool, go straight to the prompt
+      ...!paste && !plan ? { runSignIn: async () => "" } : {}
+      // no CLI and no image: straight to the paste prompt
+    }).signIn();
+  }
 };
 var [cmd, ...rest] = process.argv.slice(2);
 var flag = (f) => rest.includes(f);
