@@ -13287,6 +13287,8 @@ function createRouter(d) {
     return true;
   }
   const overBudget = /* @__PURE__ */ new Set();
+  const buildWaiting = /* @__PURE__ */ new Map();
+  const lastAsked = /* @__PURE__ */ new Map();
   function limitState(agentId) {
     const c = d.control;
     const lim = effectiveLimits(c.agentLimits(agentId));
@@ -13309,6 +13311,7 @@ function createRouter(d) {
   }
   async function runTurn(agentId, conversationId, asked) {
     if (switching.has(agentId)) return;
+    lastAsked.set(pkey(agentId, conversationId), asked);
     entered.set(agentId, (entered.get(agentId) ?? 0) + 1);
     try {
       await turnOnce(agentId, conversationId, asked);
@@ -13820,7 +13823,11 @@ function createRouter(d) {
     }
     if (e instanceof ProviderTurnError && e.code === "container_down") return notice(conversationId, ["turn.container_down", { agent: agent.name }], `${agent.name} could not answer: its container isn't running. Restart it, then send the message again.`, "agent-container-down", true, agent.id);
     if (e instanceof ProviderTurnError && e.code === "provider_limit") return notice(conversationId, ["turn.provider_limit", { agent: agent.name }], `${agent.name} could not answer: its AI provider's usage limit was reached. Try again later.`, "provider-limit", true, agent.id);
-    if (d.imagesBuilding?.()) return notice(conversationId, ["turn.images_building", { agent: agent.name }], `${agent.name} could not answer yet: Orcie is still building its agent images after an update (a few minutes). Send the message again then.`, "agent-failed", true, agent.id);
+    if (d.imagesBuilding?.()) {
+      const k = pkey(agentId, conversationId);
+      buildWaiting.set(k, { agentId, conversationId, asked: (buildWaiting.get(k)?.asked ?? false) || (lastAsked.get(k) ?? false) });
+      return notice(conversationId, ["turn.images_building", { agent: agent.name }], `${agent.name} will answer in a few minutes: Orcie is still building its agent images after an update. Your message is kept, and ${agent.name} answers it once the build is done.`, "agent-failed", true, agent.id);
+    }
     const why = failureReason(e);
     notice(conversationId, why ? [why.reason, { agent: agent.name, ...why.params }] : ["turn.failed", { agent: agent.name }], why ? `${agent.name} could not answer: ${why.text}` : `${agent.name} could not answer. Send the message again or try later.`, "agent-failed", true, agent.id);
   });
@@ -14065,6 +14072,11 @@ function createRouter(d) {
         if (b === "tokens" || b === "actions") continue;
         overBudget.delete(id2);
         if (b === void 0) this.wakeAgent(id2);
+      }
+      if (buildWaiting.size > 0 && !d.imagesBuilding?.()) {
+        const waiting = [...buildWaiting.values()];
+        buildWaiting.clear();
+        for (const w of waiting) if (d.wakesFromPeerOnly?.(w.conversationId) !== true && d.delivery.members(w.conversationId).some((m) => m.id === w.agentId) && d.delivery.unseen(w.agentId, w.conversationId, 1).length > 0) scheduler.wake(w.agentId, w.conversationId, w.asked);
       }
     },
     hold(agentId) {
