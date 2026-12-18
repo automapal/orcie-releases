@@ -4384,7 +4384,7 @@ async function ensureLanTls(d, o = {}) {
       d.log(`HTTPS for the home network isn't ready (${st.tls.error ?? st.tls.state}); the http link works meanwhile, and it retries by itself. \`orcie lan status\` shows when it is.`);
       return false;
     }
-    if (st?.tls.state === "none") {
+    if (st?.tls.state === "none" && waited >= (o.timeoutS ?? 90)) {
       d.log("HTTPS for the home network needs this server linked to the Automapal cloud (`sudo orcie connect`); the http link works meanwhile.");
       return false;
     }
@@ -5939,6 +5939,7 @@ async function browserFix(d) {
   const vm = await currentVm(engineIo(d, false));
   if (vm.kind === "own") return "Agents still answer, with their browser off. Run `orcie up`: it loads the profile in Orcie's VM.";
   if (vm.kind === "shared") return readConsent(d.dataDir)[vm.profile] === true ? "Agents still answer, with their browser off. Run `orcie up`: it loads the profile in your Colima VM." : "Agents still answer, with their browser off. Run `orcie browser-profile on` to let Orcie load it into your Colima VM (it asks first).";
+  if ((d.os ?? process.platform) === "linux") return "Agents still answer, with their browser off. Load the profile with `sudo apparmor_parser -r /etc/apparmor.d/orcie-browser` (`sudo orcie setup --server` puts the file there; run it again if the file is missing).";
   return "Agents still answer, with their browser off. The browser needs Colima; Docker Desktop and OrbStack can't run it safely.";
 }
 
@@ -6240,6 +6241,7 @@ function launcherFrom(env, root2, os = process.platform) {
 }
 
 // packages/server/src/cli/server-install.ts
+import { createHash as createHash9 } from "node:crypto";
 import { dirname as dirname4 } from "node:path";
 var SERVER_USER = "orcie";
 var SERVER_HOME = "/var/lib/orcie";
@@ -6261,6 +6263,7 @@ ORCIE_PORT=${port}
 ORCIE_SERVER_MODE=1
 `;
 }
+var APPARMOR_FILE = "/etc/apparmor.d/orcie-browser";
 function serverUnit(launcher, path) {
   return `[Unit]
 Description=Orcie (team server)
@@ -6275,6 +6278,7 @@ EnvironmentFile=${SERVER_ENV_FILE}
 Environment="HOME=${SERVER_HOME}"
 Environment="XDG_CONFIG_HOME=${SERVER_CONFIG}"
 Environment="PATH=${path}"
+ExecStartPre=-+/usr/sbin/apparmor_parser -r ${APPARMOR_FILE}
 ExecStart="${launcher}" watch
 Restart=always
 RestartSec=10
@@ -6387,6 +6391,14 @@ async function serverSetup(io, flags = {}) {
     io.write(SERVER_UNIT_FILE, unitText, 420);
     return sh("systemctl", ["daemon-reload"]);
   })) return 1;
+  if (io.exists("/sys/kernel/security/apparmor") && !await step(`browser AppArmor profile ${APPARMOR_FILE}`, async () => {
+    const src = `${io.root}/${BROWSER_PROFILE_FILE}`;
+    const bytes = io.read(src);
+    if (bytes === void 0) return "missing  (the browser stays off; reinstall Orcie)";
+    if (createHash9("sha256").update(bytes).digest("hex") !== BROWSER_PROFILE_SHA256) return "refused  (differs from the shipped profile; reinstall Orcie)";
+    if (io.read(APPARMOR_FILE) !== bytes) io.write(APPARMOR_FILE, bytes, 420);
+    return await sh("apparmor_parser", ["-r", APPARMOR_FILE]) ? "loaded  " : "failed  (the browser stays off; run `sudo apparmor_parser -r " + APPARMOR_FILE + "`)";
+  })) say("The browser profile was not loaded; agents answer with their browser off.");
   const asUser = (args) => io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, ...args], { inherit: true });
   await io.run("systemctl", ["stop", "orcie.service"]);
   say("\nNow the first-run steps, as the orcie user (AI sign-in, then the name and two-step)...");

@@ -1745,6 +1745,13 @@ async function runConnect(io, opts = {}) {
         return 1;
       }
     }
+    const nc = await io.post("/api/cloud/device/name-check", { name }).catch(() => ({ status: 0, json: void 0 }));
+    const ncs = nc.status === 200 ? plain(nc.json?.["status"]) : "";
+    if (ncs === "taken" || ncs === "held" || ncs === "reserved" || ncs === "invalid") {
+      io.log(ncs === "held" ? `${plain(name)} is being held; pick another.` : ncs === "taken" ? `${plain(name)} is taken; pick another.` : ncs === "reserved" ? "That name is reserved. Pick another." : "Names are 3 to 32 characters: a-z, 0-9 and inner -. Pick another.");
+      name = void 0;
+      continue;
+    }
     const r = await io.post("/api/cloud/device/start", { name });
     const j = r.json;
     if (r.status === 200 && typeof j?.["userCode"] === "string" && typeof j["linkUrl"] === "string") {

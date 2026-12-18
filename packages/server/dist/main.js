@@ -224,6 +224,8 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/cloud/device/poll", access: "local" },
   { method: "POST", pattern: "/api/cloud/device/confirm", access: "local" },
   { method: "POST", pattern: "/api/cloud/device/cancel", access: "local" },
+  /** Before the code is spent: is the typed name free (the cloud's public answer, or unknown). */
+  { method: "POST", pattern: "/api/cloud/device/name-check", access: "local" },
   /** `orcie lan on`: whether two-step is set up (read-only, service token), so the CLI can say what the home network will ask. */
   { method: "POST", pattern: "/api/2fa/local-status", access: "local" },
   { method: "GET", pattern: "/api/events", access: "viewer" },
@@ -10174,6 +10176,7 @@ var LAN_SECRET = /* @__PURE__ */ new Set([
   "POST /api/cloud/device/poll",
   "POST /api/cloud/device/confirm",
   "POST /api/cloud/device/cancel",
+  "POST /api/cloud/device/name-check",
   "POST /api/2fa/local-status",
   "POST /api/2fa/local-confirm",
   "POST /api/agents/:id/browser/type",
@@ -23969,6 +23972,7 @@ data: ${json2}
         case "POST /api/cloud/device/start":
         case "POST /api/cloud/device/poll":
         case "POST /api/cloud/device/confirm":
+        case "POST /api/cloud/device/name-check":
         case "POST /api/cloud/device/cancel": {
           const auth = req.headers.authorization ?? "";
           const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
@@ -23981,6 +23985,15 @@ data: ${json2}
             return send(res, 409, { error: "cloud_unavailable", code: "cloud_unavailable" });
           }
           const flow = connectFlow?.device ? connectFlow : void 0;
+          if (key2 === "POST /api/cloud/device/name-check") {
+            const body = await readJson(req);
+            const rb = body.ok ? body.value : void 0;
+            if (!rb || typeof rb !== "object" || Array.isArray(rb) || Object.keys(rb).some((k) => k !== "name") || typeof rb["name"] !== "string") return send(res, 400, { error: "bad_request", code: "bad_request" });
+            const local0 = checkName(rb["name"]);
+            if (local0 !== "ok") return send(res, 200, { status: local0 === "name_reserved" ? "reserved" : "invalid" });
+            const a = await cloud.nameAvailable(rb["name"], { anonymous: true }).catch(() => void 0);
+            return send(res, 200, { status: a === void 0 ? "unknown" : a.available ? "free" : a.reason });
+          }
           if (key2 === "POST /api/cloud/device/start") {
             const body = await readJson(req);
             const rb = body.ok ? body.value : void 0;
