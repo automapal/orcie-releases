@@ -854,6 +854,29 @@ function parseMirrorLeaveBody(v) {
   return isObj2(v) && Object.keys(v).length === 0 ? {} : void 0;
 }
 
+// packages/contract/src/shared-agents.ts
+var SHARED_AGENT_LIMITS = {
+  /** Every shared-agent frame. */
+  frameMaxBytes: 32 * 1024,
+  /** Text of an `agent.dm`. */
+  textMaxBytes: 8 * 1024,
+  /** Text of an `agent.reply`: cut at a UTF-8 boundary with REPLY_CUT_MARKER so it always fits frameMaxBytes. */
+  replyMaxBytes: 16 * 1024,
+  listCacheMs: 3e4,
+  /** `agent.dm` frames per minute, all agents of one peer together. */
+  dmPerMinutePerPeer: 20,
+  concurrentTurnsPerPeerAgent: 1,
+  queuedTurnsPerPeerAgent: 3,
+  sharesPerPeerMax: 20,
+  /** Share of the agent's daily budget that one peer's turns together may use, in percent. Set per share. */
+  peerBudgetPctDefault: 25,
+  /** Share of the agent's daily budget that all peers' turns together may use, percent; default 50, per agent, 1..99. */
+  peerBudgetTotalPctDefault: 50,
+  peerBudgetTotalPctMax: 99,
+  /** Refusals from one peer in a minute that are audited once as peer.abuse. */
+  abusePerMinute: 10
+};
+
 // packages/contract/src/browser.ts
 var BROWSER_LIMITS = {
   noteMax: 1e3,
@@ -13311,6 +13334,7 @@ function createRouter(d) {
   const entered = /* @__PURE__ */ new Map();
   const switchWaiters = /* @__PURE__ */ new Map();
   const agentTainted = (agentId) => (taintedInFlight.get(agentId) ?? 0) > 0;
+  const isolatedTurn = (rt) => rt !== void 0 && rt.member !== true && rt.tools.every((t) => t === "still_working");
   const orgsInFlight = /* @__PURE__ */ new Map();
   const agentOrgs = (agentId) => {
     const u = /* @__PURE__ */ new Set();
@@ -13457,26 +13481,30 @@ function createRouter(d) {
     const name2 = agent.name;
     const ownerClears = sessionTainted && !batchTainted && ownerPosts.length > 0 && (sessionOrgs.length === 0 || ownerPosts.some((m) => namedWithAt(m.text, [{ id: agentId, name: name2 }], { self: d.selfOrgs?.() ?? [] }).length > 0));
     const profileTainted = memberWrittenFields(agent).length > 0;
-    const tainted = batchTainted || sessionTainted && !ownerClears || retry?.tainted === true || d.restricted?.(conversationId, agentId)?.tainted === true || profileTainted;
+    const rtAtStart = d.restricted?.(conversationId, agentId);
+    const tainted = batchTainted || sessionTainted && !ownerClears || retry?.tainted === true || rtAtStart?.tainted === true || profileTainted;
+    const agentWide = !isolatedTurn(rtAtStart);
     const orgs2 = new Set(tainted ? [...rv?.orgs ?? [], ...sessionTainted && !ownerClears ? sessionOrgs : [], ...retry?.taintOrgs ?? []] : []);
     if (retry?.tainted) {
       const saved = d.sessions.get(agentId, conversationId, agent.providerId);
       if (saved?.ref && !saved.taintFresh) d.sessions.put(agentId, conversationId, saved.ref, true, saved.profileHash, [...orgs2]);
     }
     const token = {};
-    if (tainted) taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 0) + 1);
-    if (!orgsInFlight.has(agentId)) orgsInFlight.set(agentId, /* @__PURE__ */ new Map());
-    orgsInFlight.get(agentId).set(token, orgs2);
+    if (tainted && agentWide) taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 0) + 1);
+    if (agentWide) {
+      if (!orgsInFlight.has(agentId)) orgsInFlight.set(agentId, /* @__PURE__ */ new Map());
+      orgsInFlight.get(agentId).set(token, orgs2);
+    }
     try {
       const localOnly = tainted && batchTainted && (rv?.orgs.length ?? 0) === 0 && !(sessionTainted && !ownerClears) && retry?.tainted !== true;
       d.turnStarted?.(agentId, conversationId);
       try {
-        await turnBody(agent, agentId, conversationId, kind, asked, unseen, tainted, ownerClears, retry, startPos, orgs2, localOnly, omitted, leftOwnerOnly);
+        await turnBody(agent, agentId, conversationId, kind, asked, unseen, tainted, ownerClears, retry, startPos, orgs2, localOnly, omitted, leftOwnerOnly, rtAtStart);
       } finally {
         d.turnEnded?.(agentId, conversationId);
       }
     } finally {
-      if (tainted) taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 1) - 1);
+      if (tainted && agentWide) taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 1) - 1);
       const m = orgsInFlight.get(agentId);
       if (m) {
         m.delete(token);
@@ -13484,7 +13512,7 @@ function createRouter(d) {
       }
     }
   }
-  async function turnBody(agent, agentId, conversationId, kind, asked, unseen, tainted, freshAfterTaint = false, retry, startPos, orgs2 = /* @__PURE__ */ new Set(), localOnly = false, omitted = 0, leftOwnerOnly = true) {
+  async function turnBody(agent, agentId, conversationId, kind, asked, unseen, tainted, freshAfterTaint = false, retry, startPos, orgs2 = /* @__PURE__ */ new Set(), localOnly = false, omitted = 0, leftOwnerOnly = true, rtAtStart = d.restricted?.(conversationId, agentId)) {
     const found = await d.providers.resolve(agent.providerId);
     if (!found.ok) {
       if (retry) putPending(retry);
@@ -13503,7 +13531,7 @@ function createRouter(d) {
     const here = running.get(agentId);
     here.set(conversationId, (here.get(conversationId) ?? 0) + 1);
     if (here.get(conversationId) === 1) publishStatus(agentId);
-    const rt = d.restricted?.(conversationId, agentId);
+    const rt = rtAtStart;
     const allowed2 = (tool) => rt === void 0 || rt.tools.includes(tool);
     const memberTurn = rt?.member === true;
     let rowKey;
@@ -13647,13 +13675,14 @@ function createRouter(d) {
         d.activity?.start({ callId: id2, turnId: turnKey, agentId, conversationId, tool: item.tool, summary: item.summary, ...argsHash ? { argsHash } : {}, tainted: ctx.tainted }, d.clock.now());
         return id2;
       };
-      let lateTaint = false;
+      let lateTaint = false, lateCounted = false;
       const taintNow = () => {
         if (ctx.tainted) return;
         ctx.tainted = true;
         ctx.ownerOnly = false;
         lateTaint = true;
-        taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 0) + 1);
+        lateCounted = !isolatedTurn(rt);
+        if (lateCounted) taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 0) + 1);
         d.turns?.update(turnKey, { tainted: true });
       };
       ctx.taint = taintNow;
@@ -13836,7 +13865,7 @@ function createRouter(d) {
         const inC = inT + outT > 0 ? Math.round(inT * scale) : total;
         d.usage?.count({ agentId, providerId: agent.providerId, model: agent.model, payer, inputTokens: inC, outputTokens: total - inC, estimated: !sawUsage, turn: true });
         d.usage?.ended(agentId, conversationId);
-        if (lateTaint) taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 1) - 1);
+        if (lateCounted) taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 1) - 1);
         if (!completed && ctx.tainted && saved?.ref && rt === void 0) d.sessions.put(agentId, conversationId, saved.ref, true, saved.profileHash, [.../* @__PURE__ */ new Set([...saved.taintFresh ? saved.taintOrgs ?? [] : [], ...orgs2])]);
         if (d.egress?.heldBy(turnKey)) d.sessions.end(agentId, conversationId);
         d.egress?.end(agentId, turnKey);

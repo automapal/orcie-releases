@@ -119,6 +119,29 @@ var ROOM_LIMITS = {
 };
 var NAME_BAD = new RegExp("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\u115f\\u1160\\u3164\\uffa0]|^\\p{M}", "u");
 
+// packages/contract/src/shared-agents.ts
+var SHARED_AGENT_LIMITS = {
+  /** Every shared-agent frame. */
+  frameMaxBytes: 32 * 1024,
+  /** Text of an `agent.dm`. */
+  textMaxBytes: 8 * 1024,
+  /** Text of an `agent.reply`: cut at a UTF-8 boundary with REPLY_CUT_MARKER so it always fits frameMaxBytes. */
+  replyMaxBytes: 16 * 1024,
+  listCacheMs: 3e4,
+  /** `agent.dm` frames per minute, all agents of one peer together. */
+  dmPerMinutePerPeer: 20,
+  concurrentTurnsPerPeerAgent: 1,
+  queuedTurnsPerPeerAgent: 3,
+  sharesPerPeerMax: 20,
+  /** Share of the agent's daily budget that one peer's turns together may use, in percent. Set per share. */
+  peerBudgetPctDefault: 25,
+  /** Share of the agent's daily budget that all peers' turns together may use, percent; default 50, per agent, 1..99. */
+  peerBudgetTotalPctDefault: 50,
+  peerBudgetTotalPctMax: 99,
+  /** Refusals from one peer in a minute that are audited once as peer.abuse. */
+  abusePerMinute: 10
+};
+
 // packages/contract/src/export-bundle.ts
 var KDF_LIMITS = { minN: 131072, maxN: 262144, r: 8, maxP: 4, maxmemBytes: 288 * 1024 ** 2 };
 var BUNDLE_MAX_BYTES = 50 * 1024 ** 3;

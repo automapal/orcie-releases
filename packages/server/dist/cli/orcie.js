@@ -459,6 +459,29 @@ var ROOM_LIMITS = {
 };
 var NAME_BAD = new RegExp("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\u115f\\u1160\\u3164\\uffa0]|^\\p{M}", "u");
 
+// packages/contract/src/shared-agents.ts
+var SHARED_AGENT_LIMITS = {
+  /** Every shared-agent frame. */
+  frameMaxBytes: 32 * 1024,
+  /** Text of an `agent.dm`. */
+  textMaxBytes: 8 * 1024,
+  /** Text of an `agent.reply`: cut at a UTF-8 boundary with REPLY_CUT_MARKER so it always fits frameMaxBytes. */
+  replyMaxBytes: 16 * 1024,
+  listCacheMs: 3e4,
+  /** `agent.dm` frames per minute, all agents of one peer together. */
+  dmPerMinutePerPeer: 20,
+  concurrentTurnsPerPeerAgent: 1,
+  queuedTurnsPerPeerAgent: 3,
+  sharesPerPeerMax: 20,
+  /** Share of the agent's daily budget that one peer's turns together may use, in percent. Set per share. */
+  peerBudgetPctDefault: 25,
+  /** Share of the agent's daily budget that all peers' turns together may use, percent; default 50, per agent, 1..99. */
+  peerBudgetTotalPctDefault: 50,
+  peerBudgetTotalPctMax: 99,
+  /** Refusals from one peer in a minute that are audited once as peer.abuse. */
+  abusePerMinute: 10
+};
+
 // packages/contract/src/providers.ts
 var PROVIDERS = {
   claude: { name: "Claude", models: ["sonnet", "opus", "haiku"] },
@@ -3282,7 +3305,7 @@ var readPid = (d) => {
 };
 var SETUP_HELP = [
   "Usage: orcie setup [--fake|--docker] [--yes] [--port=N]",
-  "       sudo orcie setup --server [--yes] [--port=N] [--name=NAME]   (Linux: a system service)",
+  "       sudo orcie setup [--yes] [--port=N] [--name=NAME]   (Linux: a system service; --server is optional)",
   "Checks this machine, builds the agent images and starts Orcie on 127.0.0.1. --yes asks nothing; --port picks the local web port.",
   "AI providers are signed in on the page (Settings \u2192 AI providers) or with `orcie provider signin <name>`."
 ].join("\n");
@@ -5972,7 +5995,7 @@ async function browserFix(d) {
   const vm = await currentVm(engineIo(d, false));
   if (vm.kind === "own") return "Agents still answer, with their browser off. Run `orcie up`: it loads the profile in Orcie's VM.";
   if (vm.kind === "shared") return readConsent(d.dataDir)[vm.profile] === true ? "Agents still answer, with their browser off. Run `orcie up`: it loads the profile in your Colima VM." : "Agents still answer, with their browser off. Run `orcie browser-profile on` to let Orcie load it into your Colima VM (it asks first).";
-  if ((d.os ?? process.platform) === "linux") return "Agents still answer, with their browser off. Load the profile with `sudo apparmor_parser -r /etc/apparmor.d/orcie-browser` (`sudo orcie setup --server` puts the file there; run it again if the file is missing).";
+  if ((d.os ?? process.platform) === "linux") return "Agents still answer, with their browser off. Load the profile with `sudo apparmor_parser -r /etc/apparmor.d/orcie-browser` (`sudo orcie setup` puts the file there; run it again if the file is missing).";
   return "Agents still answer, with their browser off. The browser needs Colima; Docker Desktop and OrbStack can't run it safely.";
 }
 
@@ -6357,8 +6380,8 @@ function supportedOs(osRelease) {
   const id = f("ID"), v = f("VERSION_ID");
   return id === "ubuntu" && (v === "22.04" || v === "24.04") || id === "debian" && v === "12";
 }
-function rootDesktopSetupRefusal(platform2, uid) {
-  return platform2 === "linux" && uid === 0 ? "On a server, run `sudo orcie setup --server`. Nothing changed." : void 0;
+function rootMeansServer(platform2, uid) {
+  return platform2 === "linux" && uid === 0;
 }
 async function serverSetup(io, flags = {}) {
   const say = io.log;
@@ -6375,7 +6398,7 @@ async function serverSetup(io, flags = {}) {
     return 1;
   }
   if (io.uid !== 0) {
-    say("This installs a system service: run `sudo orcie setup --server`. Nothing changed.");
+    say("This installs a system service: run `sudo orcie setup`. Nothing changed.");
     return 1;
   }
   if (!supportedOs(io.read("/etc/os-release") ?? "") || !["x64", "arm64"].includes(io.arch)) {
@@ -7123,13 +7146,9 @@ var run = async () => {
         console.log(SETUP_HELP);
         return 0;
       }
-      leaveStartFolder(flag("--server"), homedir3());
-      if (flag("--server")) return serverSetup(serverIo(), serverFlags());
-      const refusal = rootDesktopSetupRefusal(process.platform, process.getuid?.());
-      if (refusal) {
-        console.log(refusal);
-        return 1;
-      }
+      const server = flag("--server") || rootMeansServer(process.platform, process.getuid?.());
+      leaveStartFolder(server, homedir3());
+      if (server) return serverSetup(serverIo(), serverFlags());
       return setup(deps, { ...flag("--fake") ? { fake: true } : flag("--docker") ? { fake: false } : {}, yes: flag("--yes"), ...portValue !== void 0 ? { port: portValue } : {} });
     }
     case "up":
