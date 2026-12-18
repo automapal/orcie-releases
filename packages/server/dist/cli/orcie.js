@@ -6206,15 +6206,22 @@ async function autostart(d, a, args) {
       return 1;
   }
 }
+var WATCH_SLOW_MAX_MS = 10 * 6e4;
+var WATCH_HEALTH_TIMEOUT_MS = 1e4;
 async function watch(d, o = {}) {
   const s = readSettings(d);
   if (!s) {
     d.log("Not set up yet. Run `orcie setup` first.");
     return 1;
   }
-  const interval = o.intervalMs ?? 2e4, limit = o.failLimit ?? 3;
+  const interval = o.intervalMs ?? 2e4, slowMax = o.slowMaxMs ?? WATCH_SLOW_MAX_MS;
+  const slowLimit = Math.max(1, Math.ceil(slowMax / interval));
   const stamp = (l) => d.log(`${(/* @__PURE__ */ new Date()).toISOString()} ${l}`);
-  const healthy = async () => (await d.get(`http://127.0.0.1:${s.port}/api/health`))?.status === 200;
+  const healthy = async () => (await d.get(`http://127.0.0.1:${s.port}/api/health`, {}, { timeoutMs: WATCH_HEALTH_TIMEOUT_MS }))?.status === 200;
+  const gone = async () => {
+    const pid = readPid(d);
+    return pid === void 0 || !d.alive(pid) || await d.portFree(s.port);
+  };
   stamp(`watchdog started for ${d.dataDir} (port ${s.port})`);
   const ownerStopped = () => existsSync15(stoppedMark(d));
   if (ownerStopped()) {
@@ -6223,7 +6230,7 @@ async function watch(d, o = {}) {
     stamp("making sure Orcie is running on this build");
     await up(d).catch(() => 1);
   }
-  let fails = 0, checks = 0;
+  let slow = 0, checks = 0;
   while (!(o.stopped?.() ?? false) && (o.maxChecks === void 0 || checks < o.maxChecks)) {
     await d.sleep(interval);
     if (o.stopped?.()) break;
@@ -6233,21 +6240,30 @@ async function watch(d, o = {}) {
     }
     checks++;
     if (await healthy()) {
-      fails = 0;
+      if (slow > 0) stamp("Orcie answers again");
+      slow = 0;
       continue;
     }
     if (ownerStopped()) {
-      fails = 0;
+      slow = 0;
       continue;
     }
-    fails++;
-    if (fails < limit) continue;
-    stamp(`Orcie did not answer ${limit} times in a row: restarting it`);
+    if (imagesBuilding(d)) {
+      slow = 0;
+      continue;
+    }
+    if (await gone()) stamp("Orcie is not running: starting it again");
+    else {
+      slow++;
+      if (slow === 1) stamp(`Orcie is running but did not answer within ${WATCH_HEALTH_TIMEOUT_MS / 1e3} s (slow, not restarted; it is restarted only after ${Math.round(slowMax / 6e4)} minutes of this)`);
+      if (slow < slowLimit) continue;
+      stamp(`Orcie has not answered for ${Math.round(slowMax / 6e4)} minutes: restarting it`);
+    }
     await down(d).catch(() => 1);
     rmSync7(stoppedMark(d), { force: true });
     const r = await up(d).catch(() => 1);
     stamp(r === 0 ? "restarted" : "the restart failed; trying again on the next checks");
-    fails = 0;
+    slow = 0;
   }
   stamp("watchdog stopped");
   return 0;
@@ -6818,7 +6834,7 @@ var deps = {
     s.once("error", () => res(false));
     s.listen(port, "127.0.0.1", () => s.close(() => res(true)));
   }),
-  get: (url3, headers) => http("GET", url3, headers),
+  get: (url3, headers, o) => http("GET", url3, headers, o),
   post: (url3, headers, o) => http("POST", url3, headers, o),
   mayNotStart: () => serverStartRefusal(process.env),
   spawnServer: (env) => {

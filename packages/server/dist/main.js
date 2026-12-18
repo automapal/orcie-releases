@@ -10947,7 +10947,8 @@ function canSend(viewer, event) {
 
 // packages/server/src/domain/messages.ts
 var MEMBER_TEXT_MAX = 8e3;
-function parsePostBody(raw) {
+var SAVED_PASSWORD = "saved password";
+function parsePostBody(raw, holdsVaultSecret) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ok: false, error: "body must be an object" };
   const body = raw;
   for (const k of Object.keys(body)) {
@@ -10962,8 +10963,8 @@ function parsePostBody(raw) {
     return { ok: false, error: `attachmentIds must be up to ${FILE_LIMITS.attachmentsPerMessage} file ids`, code: "bad_attachment" };
   }
   if (body["allowSecret"] !== void 0 && typeof body["allowSecret"] !== "boolean") return { ok: false, error: "allowSecret must be true or false" };
-  const kind = body["allowSecret"] === true ? void 0 : findCredential(text4);
-  if (kind) return { ok: false, error: `this looks like a secret (${kind}); save it in Passwords instead, or send it anyway`, code: "looks_like_secret" };
+  const kind = body["allowSecret"] === true ? void 0 : findCredential(text4) ?? (holdsVaultSecret?.(text4) ? SAVED_PASSWORD : void 0);
+  if (kind) return { ok: false, error: kind === SAVED_PASSWORD ? "this holds a password saved in Passwords; grant it to the agent there instead, or send it anyway" : `this looks like a secret (${kind}); save it in Passwords instead, or send it anyway`, code: "looks_like_secret" };
   const ids = attachmentIds ?? [];
   return { ok: true, value: { text: text4, clientMessageId, ...parentSeq !== void 0 ? { parentSeq } : {}, ...ids.length ? { attachmentIds: ids } : {} } };
 }
@@ -21139,6 +21140,7 @@ async function startServer(given) {
     vaultDown = e.message;
     console.error(`vault unavailable: ${e.message}`);
   }
+  const holdsVaultSecret = (text4) => (vault?.redactionSecrets("") ?? []).some((v) => text4.includes(v.secret));
   const people = openSqlitePeople(opts.dataDir, workspaceId2, clock.now());
   const invites = openSqliteInvites(opts.dataDir, workspaceId2);
   const inviteLinks = openSqliteInviteLinks(opts.dataDir, workspaceId2);
@@ -23398,7 +23400,10 @@ data: ${json2}
           if (!linking && limited(`start:${client0}`, 10, 5 * 6e4, true)) return redirect("/?signin=rate_limited");
           const cloudFlow = viaCloud();
           if (!client && !cloudFlow) return redirect(linking ? "/settings?link=failed" : "/?signin=failed");
-          const redirectUri = cloudFlow ? isPub(req) ? `https://${publicHost}/api/auth/cloud/callback` : `http://127.0.0.1:${uiPort}/api/auth/cloud/callback` : isPub(req) ? `https://${publicHost}/api/auth/google/callback` : `http://${linkHost()}/api/auth/google/callback`;
+          const lanTls = cloudFlow && isLanTls(req);
+          const lanCb = lanTls ? lanCloudCallback() : void 0;
+          if (lanTls && !lanCb) return redirect(linking ? "/settings?link=failed" : "/?signin=failed");
+          const redirectUri = cloudFlow ? lanCb ?? (isPub(req) ? `https://${publicHost}/api/auth/cloud/callback` : `http://127.0.0.1:${uiPort}/api/auth/cloud/callback`) : isPub(req) ? `https://${publicHost}/api/auth/google/callback` : `http://${linkHost()}/api/auth/google/callback`;
           if (linking) {
             const { state: state2, flow: flow2 } = newFlow({ kind: "link", sessionKey: session.key, redirectUri, ...cloudFlow ? { via: "cloud" } : {} });
             audit.record({ kind: "google.link_started", detail: cloudFlow ? "through the cloud" : "" }, clock.now());
@@ -24452,7 +24457,7 @@ data: ${json2}
             }
             const body2 = await readJson(req);
             if (!body2.ok) return send(res, body2.status, { error: "bad_body" });
-            const parsed2 = parsePostBody(body2.value);
+            const parsed2 = parsePostBody(body2.value, holdsVaultSecret);
             if (!parsed2.ok) return send(res, 400, { error: parsed2.error, ...parsed2.code ? { code: parsed2.code } : {} });
             if (parsed2.value.parentSeq !== void 0 || parsed2.value.attachmentIds) return send(res, 400, { error: "a post in a shared room is text only", code: "mirror_text_only" });
             const postId = mirrorPostId(id2, parsed2.value.clientMessageId);
@@ -24495,7 +24500,7 @@ data: ${json2}
           }
           const body = await readJson(req);
           if (!body.ok) return send(res, body.status, { error: "bad_body" });
-          const parsed = parsePostBody(body.value);
+          const parsed = parsePostBody(body.value, isOwner ? holdsVaultSecret : void 0);
           if (!parsed.ok) return send(res, 400, { error: parsed.error, ...parsed.code ? { code: parsed.code } : {} });
           if (!isOwner && (parsed.value.parentSeq !== void 0 || parsed.value.attachmentIds)) return send(res, 400, { error: "members post text only" });
           if (!isOwner) {
@@ -24727,10 +24732,10 @@ data: ${json2}
           if (key2 === "POST /api/requests/:id/answer") {
             const a = parseAnswer(body.value, r);
             if (typeof a === "string") return send(res, 400, { error: "bad_answer", detail: a });
-            const secret = "text" in a ? findCredential(a.text) : void 0;
+            const secret = "text" in a ? findCredential(a.text) ?? (holdsVaultSecret(a.text) ? SAVED_PASSWORD : void 0) : void 0;
             if (secret) {
               audit.record({ kind: "request.answer_refused", agentId: r.agentId, detail: `#${rid} looks like a secret (${secret})` }, now);
-              return send(res, 400, { error: "answer_is_secret", code: "answer_is_secret", detail: `this answer looks like a secret (${secret}); save it in Passwords and grant it to the agent instead` });
+              return send(res, 400, { error: "answer_is_secret", code: "answer_is_secret", detail: secret === SAVED_PASSWORD ? "this answer holds a password saved in Passwords; grant it to the agent there instead" : `this answer looks like a secret (${secret}); save it in Passwords and grant it to the agent instead` });
             }
             const done2 = requests.answer(rid, a, now);
             if (done2 === "not_found") return notFound(res);
@@ -26173,6 +26178,11 @@ data: ${json2}
     if (t.name) return t.name;
     const a = cloudStore.nameState().active;
     return a ? `${a}.${lanDomain}` : void 0;
+  };
+  const lanCloudCallback = () => {
+    const name2 = lanTlsName(), port = lanPort;
+    if (!name2 || !port) return void 0;
+    return `https://${name2}${port === 443 ? "" : `:${port}`}/api/auth/cloud/callback`;
   };
   const lanTlsCreds = () => {
     const t = tlsCfg;
