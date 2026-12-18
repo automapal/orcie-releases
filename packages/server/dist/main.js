@@ -310,6 +310,7 @@ var M1_ROUTES = [
   { method: "GET", pattern: "/api/peers/:id/shared-agents", access: "owner" },
   { method: "PUT", pattern: "/api/peers/:id/shared-agents/:agentId", access: "owner" },
   { method: "DELETE", pattern: "/api/peers/:id/shared-agents/:agentId", access: "owner" },
+  { method: "GET", pattern: "/api/peers/:id/agents", access: "owner" },
   { method: "GET", pattern: "/api/agents/:id/peer-budget", access: "owner" },
   { method: "PUT", pattern: "/api/agents/:id/peer-budget", access: "owner" },
   /** C4 release 1 (room-views.ts): owner only; the handler also needs 2FA turned on. */
@@ -882,6 +883,54 @@ var SHARED_AGENT_LIMITS = {
   /** Refusals from one peer in a minute that are audited once as peer.abuse. */
   abusePerMinute: 10
 };
+var SHARED_AGENT_REF_KEYS = ["name", "ref", "role"];
+var SHARED_AGENT_FRAME_TYPES = ["agents.list", "agents.listed", "agent.dm", "agent.reply", "agent.refused", "agents.changed"];
+var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+var isDmId = (s) => typeof s === "string" && UUID.test(s);
+var utf8Len = (s) => new TextEncoder().encode(s).length;
+var isSharedAgentRef = (v) => typeof v === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(v);
+var ROLE_MAX = 60;
+var REFUSALS = ["not_shared", "unavailable", "slow_down", "too_big", "bad_frame"];
+var CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\ufeff\u202a-\u202e\u2066-\u2069]/;
+var isObj3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var exactly3 = (o, keys) => Object.keys(o).length === keys.length && keys.every((k) => k in o);
+var dmText = (v, maxBytes) => typeof v === "string" && v.length >= 1 && utf8Len(v) <= maxBytes && !CONTROL.test(v.replace(/[\n\t]/g, ""));
+var role = (v) => v === "" || isRoomLabel(v) && v.length <= ROLE_MAX;
+function parseSharedAgentFrame(raw) {
+  if (!isObj3(raw) || typeof raw["t"] !== "string" || !SHARED_AGENT_FRAME_TYPES.includes(raw["t"])) return void 0;
+  if (!(typeof raw["seq"] === "number" && Number.isSafeInteger(raw["seq"]) && raw["seq"] >= 1) || !(typeof raw["ts"] === "number" && Number.isSafeInteger(raw["ts"]) && raw["ts"] >= 0)) return void 0;
+  let size;
+  try {
+    size = utf8Len(JSON.stringify(raw));
+  } catch {
+    return void 0;
+  }
+  if (size > SHARED_AGENT_LIMITS.frameMaxBytes) return void 0;
+  const o = raw, base = ["t", "seq", "ts"];
+  switch (o["t"]) {
+    case "agents.list":
+    case "agents.changed":
+      return exactly3(o, base) ? o : void 0;
+    case "agents.listed": {
+      const a = o["agents"];
+      if (!exactly3(o, [...base, "agents"]) || !Array.isArray(a) || a.length > SHARED_AGENT_LIMITS.sharesPerPeerMax) return void 0;
+      const refs = /* @__PURE__ */ new Set();
+      for (const x of a) {
+        if (!isObj3(x) || !exactly3(x, SHARED_AGENT_REF_KEYS) || !isSharedAgentRef(x["ref"]) || !isRoomLabel(x["name"]) || !role(x["role"]) || refs.has(x["ref"])) return void 0;
+        refs.add(x["ref"]);
+      }
+      return o;
+    }
+    case "agent.dm":
+      return exactly3(o, [...base, "ref", "dmId", "text"]) && isSharedAgentRef(o["ref"]) && isDmId(o["dmId"]) && dmText(o["text"], SHARED_AGENT_LIMITS.textMaxBytes) ? o : void 0;
+    case "agent.reply":
+      return exactly3(o, [...base, "dmId", "text"]) && isDmId(o["dmId"]) && dmText(o["text"], SHARED_AGENT_LIMITS.replyMaxBytes) ? o : void 0;
+    case "agent.refused":
+      return exactly3(o, [...base, "dmId", "reason"]) && isDmId(o["dmId"]) && REFUSALS.includes(o["reason"]) ? o : void 0;
+    default:
+      return void 0;
+  }
+}
 
 // packages/contract/src/browser.ts
 var BROWSER_LIMITS = {
@@ -1079,6 +1128,7 @@ var NOTICE_REASONS = [
   "agent.model_other_provider",
   "agent.switched_provider",
   "agent.switch_failed",
+  "agent.switch_failed_kept",
   "agent.web_browser_default_on",
   "browser.no_capacity",
   "browser.wrong_profile",
@@ -2817,13 +2867,13 @@ var OPENAI_ROLES = ["user", "assistant", "developer"];
 var OPENAI_PART_TYPES = ["input_text", "output_text", "input_image"];
 var OPENAI_INCLUDE = ["reasoning.encrypted_content"];
 var MAX_DEPTH2 = 8;
-var isObj3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isObj4 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 function toolsRefusal(tools, allowed2, depth = 0) {
   if (tools === void 0) return void 0;
   if (!Array.isArray(tools)) return "tools must be a list";
   if (depth > MAX_DEPTH2) return "tools are nested too deep";
   for (const t of tools) {
-    if (!isObj3(t) || typeof t["type"] !== "string" || !allowed2.includes(t["type"])) return `tool type ${isObj3(t) ? String(t["type"]).slice(0, 40) : "?"} is not allowed through the platform`;
+    if (!isObj4(t) || typeof t["type"] !== "string" || !allowed2.includes(t["type"])) return `tool type ${isObj4(t) ? String(t["type"]).slice(0, 40) : "?"} is not allowed through the platform`;
     if (t["type"] === "namespace") {
       const why = toolsRefusal(t["tools"], OPENAI_TOOL_TYPES, depth + 1);
       if (why) return why;
@@ -2837,11 +2887,11 @@ function additionalToolsRefusal(it) {
   if (it["role"] !== void 0 && it["role"] !== "developer") return "additional_tools must come from the developer";
   if (!Array.isArray(it["tools"])) return "additional_tools must list tools";
   for (const ns of it["tools"]) {
-    if (!isObj3(ns) || ns["type"] !== "namespace" || typeof ns["name"] !== "string" || !Object.hasOwn(OPENAI_CODE_MODE_TOOLS, ns["name"])) return `additional tool ${isObj3(ns) ? String(ns["name"] ?? ns["type"]).slice(0, 40) : "?"} is not allowed through the platform`;
+    if (!isObj4(ns) || ns["type"] !== "namespace" || typeof ns["name"] !== "string" || !Object.hasOwn(OPENAI_CODE_MODE_TOOLS, ns["name"])) return `additional tool ${isObj4(ns) ? String(ns["name"] ?? ns["type"]).slice(0, 40) : "?"} is not allowed through the platform`;
     const known = OPENAI_CODE_MODE_TOOLS[ns["name"]];
     if (!Array.isArray(ns["tools"])) return "a namespace must list tools";
     for (const t of ns["tools"]) {
-      if (!isObj3(t) || typeof t["name"] !== "string" || !Object.hasOwn(known, t["name"]) || t["type"] !== known[t["name"]]) return `additional tool ${isObj3(t) ? `${ns["name"]}.${String(t["name"]).slice(0, 40)}` : "?"} is not allowed through the platform`;
+      if (!isObj4(t) || typeof t["name"] !== "string" || !Object.hasOwn(known, t["name"]) || t["type"] !== known[t["name"]]) return `additional tool ${isObj4(t) ? `${ns["name"]}.${String(t["name"]).slice(0, 40)}` : "?"} is not allowed through the platform`;
     }
   }
   return void 0;
@@ -2850,7 +2900,7 @@ function partsRefusal(content) {
   if (typeof content === "string" || content === void 0) return void 0;
   if (!Array.isArray(content)) return "content must be text or a list of parts";
   for (const p of content) {
-    if (!isObj3(p) || typeof p["type"] !== "string" || !OPENAI_PART_TYPES.includes(p["type"])) return `content part ${isObj3(p) ? String(p["type"]).slice(0, 40) : "?"} is not allowed through the platform`;
+    if (!isObj4(p) || typeof p["type"] !== "string" || !OPENAI_PART_TYPES.includes(p["type"])) return `content part ${isObj4(p) ? String(p["type"]).slice(0, 40) : "?"} is not allowed through the platform`;
     if (p["type"] === "input_image") {
       if (p["file_id"] !== void 0) return "an image by file id is not allowed through the platform";
       if (typeof p["image_url"] !== "string" || !p["image_url"].startsWith("data:")) return "an image must be sent inline (a data: URL)";
@@ -2865,7 +2915,7 @@ function openaiBodyRefusal(hired, raw) {
   } catch {
     return "the body is not JSON";
   }
-  if (!isObj3(b)) return "the body is not a JSON object";
+  if (!isObj4(b)) return "the body is not a JSON object";
   for (const k of Object.keys(b)) if (!OPENAI_BODY_KEYS.includes(k)) return `field ${k.slice(0, 40)} is not allowed through the platform`;
   if (!allowedOpenAIModel(hired, b["model"])) return "that model is not this agent's model";
   if (b["store"] !== false) return "store must be false";
@@ -2874,14 +2924,14 @@ function openaiBodyRefusal(hired, raw) {
   if (tools) return tools;
   const tc = b["tool_choice"];
   if (tc !== void 0 && !(typeof tc === "string" && ["auto", "none", "required"].includes(tc))) {
-    const named = isObj3(tc) && (tc["type"] === "function" || tc["type"] === "custom") && typeof tc["name"] === "string" && Object.keys(tc).every((k) => k === "type" || k === "name") && Array.isArray(b["tools"]) && b["tools"].some((t) => isObj3(t) && t["type"] === tc["type"] && t["name"] === tc["name"]);
+    const named = isObj4(tc) && (tc["type"] === "function" || tc["type"] === "custom") && typeof tc["name"] === "string" && Object.keys(tc).every((k) => k === "type" || k === "name") && Array.isArray(b["tools"]) && b["tools"].some((t) => isObj4(t) && t["type"] === tc["type"] && t["name"] === tc["name"]);
     if (!named) return "tool_choice is not allowed through the platform";
   }
   const input = b["input"];
   if (typeof input === "string") return void 0;
   if (!Array.isArray(input)) return "input must be text or a list";
   for (const it of input) {
-    if (!isObj3(it)) return "an input item must be an object";
+    if (!isObj4(it)) return "an input item must be an object";
     const type = it["type"] ?? (it["role"] !== void 0 ? "message" : void 0);
     if (typeof type !== "string" || !OPENAI_ITEM_TYPES.includes(type)) return `input item ${String(type).slice(0, 40)} is not allowed through the platform`;
     if (type === "message") {
@@ -2915,7 +2965,7 @@ function parseOpenAICredential(stored) {
   } catch {
     return void 0;
   }
-  if (!isObj3(j)) return void 0;
+  if (!isObj4(j)) return void 0;
   if (j["kind"] === "chatgpt" && typeof j["accessToken"] === "string" && VISIBLE.test(j["accessToken"]) && typeof j["accountId"] === "string" && ACCOUNT.test(j["accountId"]))
     return { kind: "chatgpt", accessToken: j["accessToken"], accountId: j["accountId"], ...typeof j["refreshToken"] === "string" ? { refreshToken: j["refreshToken"] } : {}, ...typeof j["expiresAt"] === "number" ? { expiresAt: j["expiresAt"] } : {} };
   return void 0;
@@ -2939,7 +2989,7 @@ function openaiRules(bases = {}) {
     upstream(path, client, stored) {
       const cred = parseOpenAICredential(stored);
       if (!cred) return { refused: "the OpenAI sign-in is not usable; sign in again" };
-      const c = isObj3(client) ? client : {};
+      const c = isObj4(client) ? client : {};
       const headers = {};
       for (const h of OPENAI_FORWARD) {
         const v = c[h];
@@ -3414,7 +3464,7 @@ import { createHash as createHash2, randomBytes as randomBytes2 } from "node:cry
 // packages/server/src/adapters/gemini-rules.ts
 var CODE_ASSIST = "https://cloudcode-pa.googleapis.com";
 var GEMINI_MODELS = PROVIDERS["gemini"]?.models ?? [];
-var isObj4 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isObj5 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var PATH = /^\/v1beta\/models\/([A-Za-z0-9._-]{1,100}):(streamGenerateContent|generateContent|countTokens)(\?alt=sse)?$/;
 function parseGeminiPath(path) {
   const m = PATH.exec(path);
@@ -3430,10 +3480,10 @@ function partsRefusal2(parts, depth = 0) {
   if (!Array.isArray(parts)) return "parts must be a list";
   if (depth > MAX_DEPTH3) return "content is nested too deep";
   for (const p of parts) {
-    if (!isObj4(p)) return "a part must be an object";
+    if (!isObj5(p)) return "a part must be an object";
     for (const k of Object.keys(p)) if (!PART_KEYS.includes(k)) return `part field ${k.slice(0, 40)} is not allowed through the platform`;
     const d = p["inlineData"];
-    if (d !== void 0 && !(isObj4(d) && typeof d["data"] === "string" && typeof d["mimeType"] === "string" && /^image\/[a-z0-9.+-]{1,40}$/.test(d["mimeType"]) && Object.keys(d).every((k) => k === "data" || k === "mimeType")))
+    if (d !== void 0 && !(isObj5(d) && typeof d["data"] === "string" && typeof d["mimeType"] === "string" && /^image\/[a-z0-9.+-]{1,40}$/.test(d["mimeType"]) && Object.keys(d).every((k) => k === "data" || k === "mimeType")))
       return "inline data must be an image";
   }
   return void 0;
@@ -3448,12 +3498,12 @@ function geminiBodyRefusal(hired, path, raw) {
   } catch {
     return "the request is not JSON";
   }
-  if (!isObj4(b)) return "the request must be an object";
+  if (!isObj5(b)) return "the request must be an object";
   for (const k of Object.keys(b)) if (!GEMINI_BODY_KEYS.includes(k)) return `field ${k.slice(0, 40)} is not allowed through the platform`;
   if (b["contents"] !== void 0) {
     if (!Array.isArray(b["contents"])) return "contents must be a list";
     for (const c of b["contents"]) {
-      if (!isObj4(c)) return "a content must be an object";
+      if (!isObj5(c)) return "a content must be an object";
       for (const k of Object.keys(c)) if (!["role", "parts"].includes(k)) return `content field ${k.slice(0, 40)} is not allowed through the platform`;
       if (c["role"] !== void 0 && !["user", "model", "function"].includes(String(c["role"]))) return "a content role is not allowed through the platform";
       const why = partsRefusal2(c["parts"]);
@@ -3462,19 +3512,19 @@ function geminiBodyRefusal(hired, path, raw) {
   }
   if (b["systemInstruction"] !== void 0) {
     const s = b["systemInstruction"];
-    if (!isObj4(s)) return "the system instruction must be an object";
+    if (!isObj5(s)) return "the system instruction must be an object";
     const why = partsRefusal2(s["parts"]);
     if (why) return why;
   }
   if (b["tools"] !== void 0) {
     if (!Array.isArray(b["tools"])) return "tools must be a list";
     for (const t of b["tools"]) {
-      if (!isObj4(t)) return "a tool must be an object";
+      if (!isObj5(t)) return "a tool must be an object";
       for (const k of Object.keys(t)) if (!TOOL_KEYS.includes(k)) return `tool type ${k.slice(0, 40)} is not allowed through the platform`;
     }
   }
   if (b["generationConfig"] !== void 0) {
-    if (!isObj4(b["generationConfig"])) return "generationConfig must be an object";
+    if (!isObj5(b["generationConfig"])) return "generationConfig must be an object";
     for (const k of Object.keys(b["generationConfig"])) if (!GENERATION_KEYS.includes(k)) return `generationConfig field ${k.slice(0, 40)} is not allowed through the platform`;
   }
   return void 0;
@@ -3488,7 +3538,7 @@ function parseGoogleCredential(stored) {
   } catch {
     return void 0;
   }
-  if (!isObj4(j) || j["kind"] !== "google") return void 0;
+  if (!isObj5(j) || j["kind"] !== "google") return void 0;
   const a = j["accessToken"], p = j["projectId"], r = j["refreshToken"], e = j["expiresAt"], m = j["email"];
   if (typeof a !== "string" || !TOKEN.test(a) || typeof p !== "string" || !PROJECT.test(p)) return void 0;
   return { accessToken: a, projectId: p, ...typeof r === "string" && TOKEN.test(r) ? { refreshToken: r } : {}, ...typeof e === "number" ? { expiresAt: e } : {}, ...typeof m === "string" && m.length <= 200 ? { email: m } : {} };
@@ -3507,7 +3557,7 @@ function unwrapCodeAssistLine(line3) {
   if (!text4.startsWith("{")) return line3;
   try {
     const j = JSON.parse(text4);
-    if (isObj4(j) && isObj4(j["response"])) return (m ? "data: " : "") + JSON.stringify(j["response"]);
+    if (isObj5(j) && isObj5(j["response"])) return (m ? "data: " : "") + JSON.stringify(j["response"]);
   } catch {
   }
   return line3;
@@ -3545,7 +3595,7 @@ function geminiRules(o = {}) {
       if (!cred) return { refused: "the Gemini sign-in is not usable; sign in again" };
       const p = parseGeminiPath(path.split("#")[0]);
       if (!p) return { refused: "not allowed through the platform" };
-      const c = isObj4(client) ? client : {};
+      const c = isObj5(client) ? client : {};
       const headers = {};
       for (const h of GEMINI_FORWARD) {
         const v = c[h];
@@ -3571,7 +3621,7 @@ var CLIENT_METADATA = { ideType: "IDE_UNSPECIFIED", platform: "PLATFORM_UNSPECIF
 var CODE = /^[A-Za-z0-9._~/+=-]{8,2000}$/;
 var FLOW_TTL_MS = 10 * 6e4;
 var REFRESH_BEFORE_MS = 5 * 6e4;
-var isObj5 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isObj6 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var b64url2 = (b) => b.toString("base64url");
 async function postJson(f, url, token, body) {
   const r = await f(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(2e4), headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
@@ -3586,20 +3636,20 @@ async function postJson(f, url, token, body) {
 }
 async function resolveProject(f, accessToken, base = CODE_ASSIST) {
   const load = await postJson(f, `${base}/v1internal:loadCodeAssist`, accessToken, { metadata: CLIENT_METADATA });
-  if (load.status !== 200 || !isObj5(load.json)) return void 0;
+  if (load.status !== 200 || !isObj6(load.json)) return void 0;
   const have = load.json["cloudaicompanionProject"];
   if (load.json["currentTier"] && typeof have === "string") return have;
   const tiers = Array.isArray(load.json["allowedTiers"]) ? load.json["allowedTiers"] : [];
-  const pick2 = tiers.find((t) => isObj5(t) && t["isDefault"] === true) ?? tiers[0];
+  const pick2 = tiers.find((t) => isObj6(t) && t["isDefault"] === true) ?? tiers[0];
   const tierId = typeof pick2?.["id"] === "string" ? pick2["id"] : "free-tier";
   let op = await postJson(f, `${base}/v1internal:onboardUser`, accessToken, { tierId, metadata: CLIENT_METADATA });
-  for (let i = 0; i < 12 && op.status === 200 && isObj5(op.json) && op.json["done"] !== true && typeof op.json["name"] === "string"; i++) {
+  for (let i = 0; i < 12 && op.status === 200 && isObj6(op.json) && op.json["done"] !== true && typeof op.json["name"] === "string"; i++) {
     await new Promise((r) => setTimeout(r, 2e3));
     const g = await f(`${base}/v1internal/${op.json["name"]}`, { redirect: "manual", signal: AbortSignal.timeout(2e4), headers: { authorization: `Bearer ${accessToken}` } });
     op = { status: g.status, json: await g.json().catch(() => void 0) };
   }
-  const resp = isObj5(op.json) && isObj5(op.json["response"]) ? op.json["response"] : void 0;
-  const proj = resp && isObj5(resp["cloudaicompanionProject"]) ? resp["cloudaicompanionProject"]["id"] : void 0;
+  const resp = isObj6(op.json) && isObj6(op.json["response"]) ? op.json["response"] : void 0;
+  const proj = resp && isObj6(resp["cloudaicompanionProject"]) ? resp["cloudaicompanionProject"]["id"] : void 0;
   return typeof proj === "string" ? proj : typeof have === "string" ? have : void 0;
 }
 function createGeminiSignIns(o) {
@@ -3646,14 +3696,14 @@ function createGeminiSignIns(o) {
       } catch {
         tok = void 0;
       }
-      if (!isObj5(tok) || typeof tok["access_token"] !== "string") return { ok: false, code: "exchange_failed" };
+      if (!isObj6(tok) || typeof tok["access_token"] !== "string") return { ok: false, code: "exchange_failed" };
       const projectId = await resolveProject(f, tok["access_token"], o.hosts?.codeAssist).catch(() => void 0);
       if (!projectId) return { ok: false, code: "no_project" };
       let email;
       try {
         const u = await f(o.hosts?.userinfo ?? USERINFO, { redirect: "manual", signal: AbortSignal.timeout(1e4), headers: { authorization: `Bearer ${tok["access_token"]}` } });
         const j = u.status === 200 ? await u.json() : void 0;
-        if (isObj5(j) && typeof j["email"] === "string") email = j["email"];
+        if (isObj6(j) && typeof j["email"] === "string") email = j["email"];
       } catch {
       }
       const cred = {
@@ -3689,7 +3739,7 @@ async function freshGoogleCredential(credentials, o = {}) {
       body: new URLSearchParams({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET, refresh_token: cred.refreshToken, grant_type: "refresh_token" })
     });
     const j = r.status === 200 ? await r.json() : void 0;
-    if (!isObj5(j) || typeof j["access_token"] !== "string") return void 0;
+    if (!isObj6(j) || typeof j["access_token"] !== "string") return void 0;
     const next = { kind: "google", ...cred, accessToken: j["access_token"], expiresAt: now + (typeof j["expires_in"] === "number" ? j["expires_in"] : 3600) * 1e3 };
     const text4 = JSON.stringify(next);
     if (!parseGoogleCredential(text4)) return void 0;
@@ -8723,16 +8773,16 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       const r = q("SELECT * FROM agents WHERE workspace_id=? AND dm_id=?").get(workspaceId2, cid);
       return r ? agentRow(r) : void 0;
     },
-    createAgent({ name: name2, providerId, model, role = "worker", cpus: cpus3 = 1, memoryMb = 2048, profile = {}, web: webIn, browser: browserIn, hiredBy }) {
+    createAgent({ name: name2, providerId, model, role: role2 = "worker", cpus: cpus3 = 1, memoryMb = 2048, profile = {}, web: webIn, browser: browserIn, hiredBy }) {
       const container = providerId !== EXTERNAL;
       const web = container && (webIn ?? true), browser = container && web && (browserIn ?? true);
       const setBy = webIn !== void 0 || browserIn !== void 0 ? "owner" : null;
       const prof = { role: profile.role ?? "", description: profile.description ?? "", instructions: profile.instructions ?? "", skills: profile.skills ?? "", startingMemory: profile.startingMemory ?? "" };
-      const id2 = role === "hr" ? "hr" : uniqueId("agents", slug(name2));
+      const id2 = role2 === "hr" ? "hr" : uniqueId("agents", slug(name2));
       const dmId = `dm-${id2}`;
       db.exec("BEGIN IMMEDIATE");
       try {
-        q("INSERT INTO agents (workspace_id, id, name, provider_id, model, dm_id, role, cpus, memory_mb, created_at, profile_role, profile_description, profile_instructions, profile_skills, profile_memory, web_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, name2, providerId, model, dmId, role, cpus3, memoryMb, clock.now().toISOString(), prof.role, prof.description, prof.instructions, prof.skills, prof.startingMemory, web ? 1 : 0);
+        q("INSERT INTO agents (workspace_id, id, name, provider_id, model, dm_id, role, cpus, memory_mb, created_at, profile_role, profile_description, profile_instructions, profile_skills, profile_memory, web_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, name2, providerId, model, dmId, role2, cpus3, memoryMb, clock.now().toISOString(), prof.role, prof.description, prof.instructions, prof.skills, prof.startingMemory, web ? 1 : 0);
         q("INSERT OR IGNORE INTO conversations (workspace_id, id, kind, title) VALUES (?,?,?,?)").run(workspaceId2, dmId, "owner-dm", name2);
         if (hiredBy) q("UPDATE agents SET hired_by=? WHERE workspace_id=? AND id=?").run(hiredBy, workspaceId2, id2);
         db.exec("COMMIT");
@@ -8744,7 +8794,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
         throw e;
       }
       q("UPDATE agents SET browser_on=?, browser_set_by=? WHERE workspace_id=? AND id=?").run(browser ? 1 : 0, setBy, workspaceId2, id2);
-      return { id: id2, name: name2, providerId, model, dmId, role, cpus: cpus3, memoryMb, profile: prof, web, browser, sudo: false, org: { team: "", manager: "", responsibilities: "" } };
+      return { id: id2, name: name2, providerId, model, dmId, role: role2, cpus: cpus3, memoryMb, profile: prof, web, browser, sudo: false, org: { team: "", manager: "", responsibilities: "" } };
     },
     retire(agentId) {
       const r = q("UPDATE agents SET retired=1 WHERE workspace_id=? AND id=? AND retired=0").run(workspaceId2, agentId);
@@ -10761,6 +10811,7 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/peers/invites",
   "GET /api/peers",
   "GET /api/peers/:id/shared-agents",
+  "GET /api/peers/:id/agents",
   "GET /api/agents/:id/peer-budget",
   "GET /api/peers/listener",
   "GET /api/agents/:id/browser",
@@ -15521,7 +15572,7 @@ var unb64 = (s, len3) => {
   const b = Buffer.from(s, "base64url");
   return b.length === len3 ? b : void 0;
 };
-var sigMsg = (role, hash2) => Buffer.concat([Buffer.from(`orcie-pair-sig-v1:${role}:`), Buffer.from(hash2)]);
+var sigMsg = (role2, hash2) => Buffer.concat([Buffer.from(`orcie-pair-sig-v1:${role2}:`), Buffer.from(hash2)]);
 function createPairing(p) {
   const recs = /* @__PURE__ */ new Map();
   const touch = () => p.changed();
@@ -15924,7 +15975,7 @@ var SUB = /^[A-Za-z0-9_-]{1,255}$/;
 var INSTANCE = /^[A-Za-z0-9_-]{1,64}$/;
 var B64U = /^[A-Za-z0-9_-]*$/;
 var no = (reason) => ({ ok: false, reason });
-var isObj6 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isObj7 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var int = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 function ed25519Key(x) {
   if (!B64U.test(x)) return void 0;
@@ -15947,7 +15998,7 @@ function parseJws(token, typ) {
   } catch {
     return no("malformed");
   }
-  if (!isObj6(header) || !isObj6(payload)) return no("malformed");
+  if (!isObj7(header) || !isObj7(payload)) return no("malformed");
   if (header["alg"] !== "EdDSA") return no("alg");
   if (header["typ"] !== typ) return no("typ");
   if ("crit" in header) return no("crit");
@@ -15969,7 +16020,7 @@ function verifyKeyList(token, root, nowS, minVersion = KEY_LIST_MIN_VERSION, iss
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > 10) return no("keys");
   const keys = [];
   for (const k of raw) {
-    if (!isObj6(k) || typeof k["kid"] !== "string" || !KID.test(k["kid"]) || typeof k["x"] !== "string") return no("key");
+    if (!isObj7(k) || typeof k["kid"] !== "string" || !KID.test(k["kid"]) || typeof k["x"] !== "string") return no("key");
     if (!int(k["exp"])) return no("key_exp");
     if (k["exp"] > b["iat"] + KEY_MAX_LIFETIME_S) return no("key_lifetime");
     if (keys.some((x) => x.kid === k["kid"])) return no("key_duplicate");
@@ -16912,13 +16963,13 @@ var KID2 = /^[A-Za-z0-9_-]{1,128}$/;
 var B64U2 = /^[A-Za-z0-9_-]+$/;
 var SUB2 = /^[0-9]{1,64}$/;
 var no2 = (reason, kid) => ({ ok: false, reason, ...kid ? { kid } : {} });
-var isObj7 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isObj8 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var int2 = (v) => typeof v === "number" && Number.isInteger(v);
 var part = (s) => {
   if (!B64U2.test(s)) return void 0;
   try {
     const v = JSON.parse(Buffer.from(s, "base64url").toString("utf8"));
-    return isObj7(v) ? v : void 0;
+    return isObj8(v) ? v : void 0;
   } catch {
     return void 0;
   }
@@ -17675,6 +17726,69 @@ function openSqliteSharedAgents(dataDir2, workspaceId2) {
       q("INSERT INTO agent_peer_budget (workspace_id, agent_id, total_pct) VALUES (?,?,?) ON CONFLICT (workspace_id, agent_id) DO UPDATE SET total_pct=excluded.total_pct").run(workspaceId2, agentId, pct);
     },
     close: () => db.close()
+  };
+}
+
+// packages/server/src/domain/shared-agent-link.ts
+function createSharedAgentLink(d) {
+  const known = /* @__PURE__ */ new Map();
+  const waiting = /* @__PURE__ */ new Map();
+  const refuse2 = (ctx, type, why) => d.audit("peer.refused", `pairing ${ctx.peerId}: ${type} refused: ${why}`);
+  const take = (ctx, type) => {
+    if (d.peerState(ctx.peerId) !== "active") {
+      refuse2(ctx, type, "pairing_not_active");
+      return void 0;
+    }
+    const f = parseSharedAgentFrame(ctx.frame);
+    if (!f || f.t !== type) {
+      refuse2(ctx, type, "bad_frame");
+      return void 0;
+    }
+    return f;
+  };
+  const wake = (peerId) => {
+    for (const w of waiting.get(peerId) ?? []) w();
+    waiting.delete(peerId);
+  };
+  d.peers.register("agents.list", (ctx) => {
+    if (!take(ctx, "agents.list")) return;
+    d.peers.sendFrame(ctx.peerId, "agents.listed", { agents: d.sharedWith(ctx.peerId).map((a) => ({ ref: a.ref, name: a.name, role: a.role })) });
+  });
+  d.peers.register("agents.listed", (ctx) => {
+    const f = take(ctx, "agents.listed");
+    if (!f || f.t !== "agents.listed") return;
+    known.set(ctx.peerId, { agents: f.agents.map((a) => ({ ref: a.ref, name: a.name, role: a.role })), at: d.now(), stale: false });
+    wake(ctx.peerId);
+  });
+  d.peers.register("agents.changed", (ctx) => {
+    if (!take(ctx, "agents.changed")) return;
+    const k = known.get(ctx.peerId);
+    if (k) known.set(ctx.peerId, { ...k, stale: true });
+  });
+  return {
+    async list(peerId) {
+      const k = known.get(peerId);
+      if (d.peerState(peerId) !== "active") return { agents: k?.agents ?? [], stale: true };
+      if (k && !k.stale && d.now() - k.at < SHARED_AGENT_LIMITS.listCacheMs) return { agents: k.agents, stale: false };
+      if (!d.peers.sendFrame(peerId, "agents.list", {})) return { agents: k?.agents ?? [], stale: true };
+      await new Promise((ok2) => {
+        const t = setTimeout(ok2, d.answerWaitMs ?? 3e3);
+        t.unref?.();
+        waiting.set(peerId, [...waiting.get(peerId) ?? [], () => {
+          clearTimeout(t);
+          ok2();
+        }]);
+      });
+      const got = known.get(peerId);
+      return got && got !== k ? { agents: got.agents, stale: false } : { agents: k?.agents ?? [], stale: true };
+    },
+    changed(peerId) {
+      d.peers.sendFrame(peerId, "agents.changed", {});
+    },
+    peerCut(peerId) {
+      known.delete(peerId);
+      wake(peerId);
+    }
   };
 }
 
@@ -21250,6 +21364,7 @@ async function startServer(given) {
   const netRooms = openSqliteNetRooms(opts.dataDir, workspaceId2);
   const mirrors = openSqliteMirrors(opts.dataDir, workspaceId2);
   const sharedAgents = openSqliteSharedAgents(opts.dataDir, workspaceId2);
+  let sharedAgentLink;
   const c4Peer = (id2) => {
     const p = peerStore.peer(id2);
     return p ? { state: p.state, name: p.name } : void 0;
@@ -21641,11 +21756,11 @@ async function startServer(given) {
   };
   const inviteGrants = (b, canMakeOwner = false) => {
     const strs = (v) => v === void 0 ? [] : Array.isArray(v) && v.length <= 500 && v.every((x) => typeof x === "string" && x.length > 0 && x.length <= 100) ? [...new Set(v)] : void 0;
-    const role = b["role"] ?? "viewer", rooms = strs(b["rooms"]), agentIds = strs(b["agents"]);
-    if (role !== "member" && role !== "viewer" && !(role === "owner" && canMakeOwner) || b["canSend"] !== void 0 && typeof b["canSend"] !== "boolean" || !rooms || !agentIds) return void 0;
-    if (role === "owner" && (rooms.length > 0 || agentIds.length > 0 || b["canSend"] === true)) return void 0;
+    const role2 = b["role"] ?? "viewer", rooms = strs(b["rooms"]), agentIds = strs(b["agents"]);
+    if (role2 !== "member" && role2 !== "viewer" && !(role2 === "owner" && canMakeOwner) || b["canSend"] !== void 0 && typeof b["canSend"] !== "boolean" || !rooms || !agentIds) return void 0;
+    if (role2 === "owner" && (rooms.length > 0 || agentIds.length > 0 || b["canSend"] === true)) return void 0;
     if (!rooms.every((r) => store.conversation(r)?.kind === "room") || !agentIds.every((a) => grantableAgent(a))) return void 0;
-    return { role, canSend: b["canSend"] === true && role === "member", rooms, agents: agentIds };
+    return { role: role2, canSend: b["canSend"] === true && role2 === "member", rooms, agents: agentIds };
   };
   const linkView = (r) => ({ id: r.id, uses: r.uses, used: r.used, createdAt: r.createdAt, expiresAt: r.expiresAt, state: r.state, letInWithoutAsking: r.letInWithoutAsking, role: r.grants.role, canSend: r.grants.canSend, rooms: r.grants.rooms, agents: r.grants.agents });
   const recordSensitive = (s, action, what = {}) => {
@@ -21692,6 +21807,16 @@ async function startServer(given) {
   const providerSwitches = /* @__PURE__ */ new Map();
   const publishAgent = (agentId) => store.publishEvent({ type: "agent", agentId, status: router.status(agentId), workingIn: router.workingIn(agentId) });
   const providerName = (pid) => PROVIDERS[pid]?.name ?? pid;
+  const startupError = (e, agentId) => {
+    let message = e instanceof Error ? e.message : String(e);
+    let secrets = [];
+    try {
+      secrets = [...(vault?.redactionSecrets(agentId) ?? []).map((s) => s.secret), opts.containers?.token(agentId) ?? ""];
+    } catch {
+    }
+    for (const secret of secrets.filter(Boolean).sort((a, b) => b.length - a.length)) message = message.split(secret).join("[redacted]");
+    return scrubTokens(message).replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 120) || "unknown error";
+  };
   const hasContainer = (a) => a.providerId !== EXTERNAL_PROVIDER && a.providerId !== HOST_PROVIDER;
   const NO_CONTAINER = (a) => ({ error: a.providerId === HOST_PROVIDER ? "an agent on this Mac has no container" : "an external agent has no container", code: "no_container" });
   const switchProvider = async (res, a, body) => {
@@ -21724,22 +21849,40 @@ async function startServer(given) {
         if (opts.containers) {
           try {
             await opts.containers.recreate(a.id);
-          } catch (e) {
-            console.error("provider switch failed:", e instanceof Error ? e.message : "unknown error");
-            store.setProvider(a.id, from.providerId, from.model);
+          } catch (firstError) {
+            console.error("provider switch failed:", startupError(firstError, a.id));
             try {
               await opts.containers.recreate(a.id);
-            } catch {
+            } catch (retryError) {
+              const error2 = `${startupError(firstError, a.id)}; retry: ${startupError(retryError, a.id)}`.slice(0, 200);
+              console.error("provider switch retry failed:", startupError(retryError, a.id));
+              if (await providerSignedIn(from.providerId)) {
+                store.setProvider(a.id, from.providerId, from.model);
+                try {
+                  await opts.containers.recreate(a.id);
+                } catch {
+                }
+                store.append({
+                  conversationId: moved.dmId,
+                  senderId: "system",
+                  senderName: "System",
+                  senderRole: "system",
+                  ...reasonFields(["agent.switch_failed", { agent: moved.name, provider: to, from: from.providerId, model: from.model, error: error2 }]),
+                  text: `${moved.name} could not start on ${providerName(to)}, so it stays on ${providerName(from.providerId)} (${from.model}). Container error: ${error2}`
+                });
+              } else {
+                audit.record({ kind: "agent.provider_changed", agentId: a.id, detail: `${from.providerId} ${from.model} -> ${to} ${model} (container failed to start)` }, clock.now());
+                store.append({
+                  conversationId: moved.dmId,
+                  senderId: "system",
+                  senderName: "System",
+                  senderRole: "system",
+                  ...reasonFields(["agent.switch_failed_kept", { agent: moved.name, provider: to, from: from.providerId, model, error: error2 }]),
+                  text: `${moved.name} could not start on ${providerName(to)} (${model}), but remains on it because ${providerName(from.providerId)} is not signed in. Container error: ${error2}`
+                });
+              }
+              return;
             }
-            store.append({
-              conversationId: moved.dmId,
-              senderId: "system",
-              senderName: "System",
-              senderRole: "system",
-              ...reasonFields(["agent.switch_failed", { agent: moved.name, provider: to, from: from.providerId, model: from.model }]),
-              text: `${moved.name} could not start on ${providerName(to)}, so it stays on ${providerName(from.providerId)} (${from.model}).`
-            });
-            return;
           }
         }
         if (opts.containers?.hasBrowser?.(a.id) === false) await sidecars.remove(a.id).catch(() => void 0);
@@ -24033,17 +24176,17 @@ data: ${json2}
           const b = body.ok ? body.value : void 0;
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["role", "canSend", "rooms", "agents"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           const strs = (v) => v === void 0 ? [] : Array.isArray(v) && v.length <= 500 && v.every((x) => typeof x === "string" && x.length > 0 && x.length <= 100) ? [...new Set(v)] : void 0;
-          const role = b["role"] ?? "viewer", rooms = strs(b["rooms"]), agentIds = strs(b["agents"]);
-          if (role !== "member" && role !== "viewer" || b["canSend"] !== void 0 && typeof b["canSend"] !== "boolean" || !rooms || !agentIds) return send(res, 400, { error: "bad_request", code: "bad_grants" });
+          const role2 = b["role"] ?? "viewer", rooms = strs(b["rooms"]), agentIds = strs(b["agents"]);
+          if (role2 !== "member" && role2 !== "viewer" || b["canSend"] !== void 0 && typeof b["canSend"] !== "boolean" || !rooms || !agentIds) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           const person = people.get(id2);
           if (!person || person.role === "owner") return send(res, 404, { error: "not_found", code: "not_found" });
           if (person.state !== "pending") return send(res, 409, { error: "not_pending", code: "not_pending" });
           if (!rooms.every((r) => store.conversation(r)?.kind === "room") || !agentIds.every((a) => grantableAgent(a))) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           people.clearDenial(person.id);
           people.setState(person.id, "approved", clock.now());
-          setAccessAudited(person.id, { role, canSend: b["canSend"] === true && role === "member", rooms, agents: agentIds });
-          reportWidening(session, person, { state: person.state, canSend: false, rooms: [] }, { state: "approved", canSend: b["canSend"] === true && role === "member", rooms });
-          audit.record({ kind: "access.approved", detail: `${person.id}: role ${role}, ${rooms.length} room(s), ${agentIds.length} agent(s)` }, clock.now());
+          setAccessAudited(person.id, { role: role2, canSend: b["canSend"] === true && role2 === "member", rooms, agents: agentIds });
+          reportWidening(session, person, { state: person.state, canSend: false, rooms: [] }, { state: "approved", canSend: b["canSend"] === true && role2 === "member", rooms });
+          audit.record({ kind: "access.approved", detail: `${person.id}: role ${role2}, ${rooms.length} room(s), ${agentIds.length} agent(s)` }, clock.now());
           publishAccess();
           const p = people.get(person.id);
           return send(res, 200, { id: p.id, role: p.role, canSend: p.canSend, grants: people.grants(p.id) });
@@ -24181,11 +24324,11 @@ data: ${json2}
           if (!rooms.every((r) => store.conversation(r)?.kind === "room")) return send(res, 400, { error: "bad_request", detail: "rooms must be existing rooms (a DM can never be granted)" });
           const known = new Set(store.agents().map((a) => a.id));
           if (!agentIds.every((a) => known.has(a))) return send(res, 400, { error: "bad_request", detail: "unknown agent" });
-          const role = b["role"], can = b["canSend"] === true && role === "member";
+          const role2 = b["role"], can = b["canSend"] === true && role2 === "member";
           const before = { state: person.state, canSend: person.canSend, rooms: people.grants(person.id).rooms };
-          setAccessAudited(person.id, { role, canSend: can, rooms, agents: agentIds });
+          setAccessAudited(person.id, { role: role2, canSend: can, rooms, agents: agentIds });
           reportWidening(session, person, before, { state: person.state, canSend: can, rooms });
-          audit.record({ kind: "person.access", detail: `${person.id}: role ${role}, canSend ${can}, ${rooms.length} room(s), ${agentIds.length} agent(s)` }, clock.now());
+          audit.record({ kind: "person.access", detail: `${person.id}: role ${role2}, canSend ${can}, ${rooms.length} room(s), ${agentIds.length} agent(s)` }, clock.now());
           const p = people.get(person.id);
           return send(res, 200, { id: p.id, role: p.role, canSend: p.canSend, grants: people.grants(p.id) });
         }
@@ -25431,7 +25574,10 @@ data: ${json2}
           }
           if (key2 === "DELETE /api/peers/:id/shared-agents/:agentId") {
             req.resume();
-            if (sharedAgents.remove(peer.id, agent.id)) audit.record({ kind: "peer.unshare", agentId: agent.id, detail: `${agent.name} no longer shared with pairing ${peer.id}` }, clock.now());
+            if (sharedAgents.remove(peer.id, agent.id)) {
+              audit.record({ kind: "peer.unshare", agentId: agent.id, detail: `${agent.name} no longer shared with pairing ${peer.id}` }, clock.now());
+              sharedAgentLink?.changed(peer.id);
+            }
             return send(res, 204);
           }
           const body = await readJson(req);
@@ -25443,9 +25589,17 @@ data: ${json2}
           if (peer.state !== "active") return send(res, 409, { error: "the pairing is not confirmed on both sides yet", code: "peer_not_active" });
           if (!sharedAgents.share(peer.id, agent.id) && sharedAgents.shares(peer.id).length >= SHARED_AGENT_LIMITS.sharesPerPeerMax) return send(res, 409, { error: `at most ${SHARED_AGENT_LIMITS.sharesPerPeerMax} agents can be shared with one pairing`, code: "too_many_shares" });
           const r = sharedAgents.put(peer.id, agent.id, pct, clock.now());
-          if (r.created) audit.record({ kind: "peer.share", agentId: agent.id, detail: `${agent.name} shared with pairing ${peer.id} (${r.row.budgetPct}% of its daily budget)` }, clock.now());
-          else if (pct !== void 0) audit.record({ kind: "peer.share", agentId: agent.id, detail: `${agent.name}'s share with pairing ${peer.id}: ${r.row.budgetPct}% of its daily budget` }, clock.now());
+          if (r.created) {
+            audit.record({ kind: "peer.share", agentId: agent.id, detail: `${agent.name} shared with pairing ${peer.id} (${r.row.budgetPct}% of its daily budget)` }, clock.now());
+            sharedAgentLink?.changed(peer.id);
+          } else if (pct !== void 0) audit.record({ kind: "peer.share", agentId: agent.id, detail: `${agent.name}'s share with pairing ${peer.id}: ${r.row.budgetPct}% of its daily budget` }, clock.now());
           return send(res, 200, ownView(agent));
+        }
+        // C3 §6: what the pairing shares WITH US, asked over the link (cached briefly); `stale` when it couldn't answer now.
+        case "GET /api/peers/:id/agents": {
+          const peer = peerStore.peer(id2);
+          if (!peer || peer.state === "cut") return send(res, 404, { error: "no such pairing", code: "not_found" });
+          return send(res, 200, await sharedAgentLink.list(peer.id));
         }
         case "GET /api/agents/:id/peer-budget":
         case "PUT /api/agents/:id/peer-budget": {
@@ -27028,11 +27182,25 @@ data: ${json2}
     onCut: (id2) => {
       roomLink?.peerCut(id2);
       roomGuest.peerCut(id2);
+      sharedAgentLink?.peerCut(id2);
       const n = sharedAgents.dropPeer(id2);
       if (n) audit.record({ kind: "peer.unshare", detail: `pairing ${id2} cut: ${n} shared agent(s) no longer shared` }, clock.now());
     }
   });
   const guestTap = { isMirror: roomGuest.isMirror, ...roomGuest.hooks };
+  sharedAgentLink = createSharedAgentLink({
+    peers,
+    peerState: (id2) => peerStore.peer(id2)?.state,
+    audit: (kind, detail) => audit.record({ kind, detail }, clock.now()),
+    now: () => clock.now().getTime(),
+    ...opts.sharedAgentAnswerWaitMs !== void 0 ? { answerWaitMs: opts.sharedAgentAnswerWaitMs } : {},
+    sharedWith: (peerId2) => sharedAgents.shares(peerId2).flatMap((sh) => {
+      const a = store.agent(sh.agentId);
+      if (!a || a.providerId === EXTERNAL_PROVIDER || a.role === "hr") return [];
+      const role2 = (a.profile.role ?? "").trim();
+      return [{ ref: sh.ref, name: a.name, role: role2.length <= PROFILE_LIMITS.role && isRoomLabel(role2) ? role2 : "" }];
+    })
+  });
   roomLink = createRoomLink({
     ...opts.roomPostAnswerDelayMs ? { answerDelayMs: opts.roomPostAnswerDelayMs } : {},
     peers,
