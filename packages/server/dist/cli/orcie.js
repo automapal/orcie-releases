@@ -4447,6 +4447,7 @@ async function lanCommand(d, args) {
         d.log("Next, `orcie lan link` for an encrypted sign-in link.");
         return 0;
       }
+      if (args.includes("--wait")) return 0;
       d.log(enrolled === true ? "Next, `orcie lan link` for a sign-in link." : `Two-step sign-in is needed over the home network: run sudo orcie 2fa enroll first. Then \`orcie lan link\` gives you the link.`);
       return 0;
     }
@@ -6336,6 +6337,9 @@ function supportedOs(osRelease) {
   const id = f("ID"), v = f("VERSION_ID");
   return id === "ubuntu" && (v === "22.04" || v === "24.04") || id === "debian" && v === "12";
 }
+function rootDesktopSetupRefusal(platform2, uid) {
+  return platform2 === "linux" && uid === 0 ? "On a server, run `sudo orcie setup --server`. Nothing changed." : void 0;
+}
 async function serverSetup(io, flags = {}) {
   const say = io.log;
   if (io.platform === "darwin") {
@@ -6351,7 +6355,7 @@ async function serverSetup(io, flags = {}) {
     return 1;
   }
   if (io.uid !== 0) {
-    say("This installs a system service: run `sudo orcie setup --headless --server`. Nothing changed.");
+    say("This installs a system service: run `sudo orcie setup --server`. Nothing changed.");
     return 1;
   }
   if (!supportedOs(io.read("/etc/os-release") ?? "") || !["x64", "arm64"].includes(io.arch)) {
@@ -6367,12 +6371,12 @@ async function serverSetup(io, flags = {}) {
     return 1;
   }
   if (/^\/(home|root)(\/|$)/.test(io.root) || /^\/(home|root)(\/|$)/.test(io.launcher)) {
-    say(`Orcie is installed under ${io.root}, which the service can't read (it runs with home folders hidden). Install it system-wide and run setup again: ORCIE_INSTALL_DIR=/opt/orcie ORCIE_BIN_DIR=/usr/local/bin sh install.sh. Nothing changed.`);
+    say(`Orcie is installed under ${io.root}, which the service can't read (it runs with home folders hidden). Install it system-wide and run setup again: sudo sh install.sh, which installs to /opt/orcie and /usr/local/bin as root. Nothing changed.`);
     return 1;
   }
   const prog = io.stat(io.root);
   if (prog === void 0 || prog.uid !== 0 || (prog.mode & 18) !== 0) {
-    say(`The program folder ${io.root} must be owned by root and not writable by anyone else, so the service user can't change the code it runs. Install it as root (ORCIE_INSTALL_DIR=/opt/orcie ORCIE_BIN_DIR=/usr/local/bin sh install.sh). Nothing changed.`);
+    say(`The program folder ${io.root} must be owned by root and not writable by anyone else, so the service user can't change the code it runs. Install it as root (sudo sh install.sh, which installs to /opt/orcie and /usr/local/bin as root). Nothing changed.`);
     return 1;
   }
   const bad = [io.launcher, io.path].find(unsafeForUnit2);
@@ -6465,10 +6469,11 @@ async function serverSetup(io, flags = {}) {
     else {
       await asUser(["wait"]);
       const linked = (await asUser(["connect", ...flags.name !== void 0 ? [`--name=${flags.name}`] : []])).code === 0;
-      if (!linked) say("Not linked. The server keeps running and answers on this machine only (127.0.0.1); run `sudo orcie connect` when you are ready.");
+      if (!linked && pick === "3") say("Not linked. The server keeps running and answers on this machine only (127.0.0.1); run `sudo orcie connect` when you are ready.");
       if (pick === "2") {
         if ((await asUser(["lan", "on", "--wait"])).code !== 0) say("Home network access is not on. Run `sudo orcie lan on` when you are ready.");
         else await asUser(["lan", "link"]);
+        if (!linked) say("Not linked: run `sudo orcie connect` to get the https link.");
       }
     }
   }
@@ -7093,9 +7098,15 @@ var run = async () => {
         now: Date.now,
         log: (l) => console.log(l)
       }, { check: flag("--check") });
-    case "setup":
+    case "setup": {
       if (flag("--server")) return serverSetup(serverIo(), serverFlags());
+      const refusal = rootDesktopSetupRefusal(process.platform, process.getuid?.());
+      if (refusal) {
+        console.log(refusal);
+        return 1;
+      }
       return setup(deps, { ...flag("--fake") ? { fake: true } : flag("--docker") ? { fake: false } : {}, yes: flag("--yes"), ...portValue !== void 0 ? { port: portValue } : {} });
+    }
     case "up":
       return withNotice(up(deps));
     case "wait":
