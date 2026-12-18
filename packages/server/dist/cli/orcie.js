@@ -3280,6 +3280,12 @@ var readPid = (d) => {
     return void 0;
   }
 };
+var SETUP_HELP = [
+  "Usage: orcie setup [--fake|--docker] [--yes] [--port=N]",
+  "       sudo orcie setup --server [--yes] [--port=N] [--name=NAME]   (Linux: a system service)",
+  "Checks this machine, builds the agent images and starts Orcie on 127.0.0.1. --yes asks nothing; --port picks the local web port.",
+  "AI providers are signed in on the page (Settings \u2192 AI providers) or with `orcie provider signin <name>`."
+].join("\n");
 var SETUP_PROVIDER_NEXT = "Next: sign in to an AI provider on the page (Settings \u2192 AI providers).";
 var validPort = (n) => Number.isInteger(n) && n >= 1024 && n <= 65535;
 async function checkPrerequisites(d, mode) {
@@ -3671,6 +3677,10 @@ Restarting Orcie because ${why}. Any agent turn running now is stopped; the agen
   writeSettings(d, next);
   const code = await up(d, { fromSetup: true });
   if (code !== 0) return code;
+  if (d.serverMode === true) {
+    d.log("\nFirst-run steps done; the system service takes over next.");
+    return 0;
+  }
   const link = await signInLink(d);
   d.log(`
 Orcie is running: ${url(port)}`);
@@ -6444,7 +6454,11 @@ async function serverSetup(io, flags = {}) {
     }
   }
   say(`
-Orcie runs as a system service on 127.0.0.1:${port} only. Next: \`sudo orcie status\`, \`sudo orcie signin\`, then sign in to an AI provider on the page (Settings \u2192 AI providers).`);
+Orcie runs as a system service on http://127.0.0.1:${port} only.`);
+  say(`On a box with no screen, open it from your own computer: \`sudo orcie lan on\` for your home network, or an SSH tunnel (\`ssh -L ${port}:127.0.0.1:${port} <this box>\`, then http://127.0.0.1:${port}).`);
+  if ((await asUser(["wait"])).code === 0) await asUser(["signin"]);
+  else say("The service didn't answer yet: `sudo orcie status` shows it, and `sudo orcie signin` gives a sign-in link once it does.");
+  say("Next: `sudo orcie status`, `sudo orcie signin` for a new sign-in link, then sign in to an AI provider on the page (Settings \u2192 AI providers).");
   say("Run later commands with `sudo orcie <command>`; they re-run as the orcie user.");
   return 0;
 }
@@ -7065,6 +7079,10 @@ var run = async () => {
         log: (l) => console.log(l)
       }, { check: flag("--check") });
     case "setup": {
+      if (flag("--help") || flag("-h") || rest[0] === "help") {
+        console.log(SETUP_HELP);
+        return 0;
+      }
       if (flag("--server")) return serverSetup(serverIo(), serverFlags());
       const refusal = rootDesktopSetupRefusal(process.platform, process.getuid?.());
       if (refusal) {
