@@ -10019,6 +10019,21 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
         throw e;
       }
     },
+    removePending(sub) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const p = q("SELECT id FROM people WHERE workspace_id=? AND google_sub=? AND state='pending' AND role<>'owner' AND id<>?").get(workspaceId2, sub, OWNER_ID);
+        if (p) {
+          for (const t of ["people_grants", "people_denials", "member_posts"]) q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId2, p.id);
+          q("DELETE FROM people WHERE workspace_id=? AND id=? AND state='pending' AND role<>'owner'").run(workspaceId2, p.id);
+        }
+        db.exec("COMMIT");
+        return p?.id;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
     clearDenial(id2) {
       q("DELETE FROM people_denials WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
     },
@@ -17493,11 +17508,14 @@ ${iat}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
     idp,
     /** Google's public key list as Google serves it (the e2e instance reads it from a local URL). */
     googleJwks: () => ({ keys: [{ ...google.publicKey.export({ format: "jwk" }), kid: googleKid, kty: "RSA", alg: "RS256" }] }),
-    /** `google`: also hand over Google's own ID token for that Google sub (D94), with the flow's nonce unless `over` replaces it. */
+    /**
+     * `google`: also hand over Google's own ID token for that Google sub (D94), with the flow's nonce unless `over` replaces it.
+     * `{ idp: uid }` (D149): an Automapal email account's sign-in instead, handing over Identity Platform's token for that uid.
+     */
     authorize(p, google2) {
       const code = randomBytes24(18).toString("base64url");
       const t = nowS();
-      const tok = google2 ? idToken({ iss: "https://accounts.google.com", aud: GOOGLE_CLIENT_ID, sub: google2.sub, email: p.email, email_verified: true, nonce: p.nonce, iat: t, exp: t + 3600, ...google2.over }) : void 0;
+      const tok = !google2 ? void 0 : "idp" in google2 ? idpToken({ iss: `https://securetoken.google.com/${TEST_IDP_PROJECT}`, aud: TEST_IDP_PROJECT, sub: google2.idp, user_id: google2.idp, email: p.email, email_verified: true, iat: t, auth_time: t - 5, exp: t + 3600, firebase: { sign_in_provider: "password", identities: {} }, ...google2.over }) : idToken({ iss: "https://accounts.google.com", aud: GOOGLE_CLIENT_ID, sub: google2.sub, email: p.email, email_verified: true, nonce: p.nonce, iat: t, exp: t + 3600, ...google2.over });
       codes.set(code, { assertion: cloud.assertion(p), exp: nowS() + 60, nonce: p.nonce, instanceId: p.instanceId, ...tok ? { idToken: tok } : {} });
       return code;
     }
@@ -21581,6 +21599,13 @@ async function startServer(given) {
   const reportWidening = (s, person, before, after) => {
     for (const w of widensAccess(before, after)) recordSensitive(s, w.action, { person: person.displayName, ...w.room ? { roomId: w.room } : {} });
   };
+  const dropOwnRequest = (sub) => {
+    const id2 = people.removePending(sub);
+    if (!id2) return;
+    cutStreams(sessions.deletePerson(id2));
+    audit.record({ kind: "owner.took_over_request", detail: `${id2}, by the cloud sign-in` }, clock.now());
+    publishAccess();
+  };
   const sweepAccessRequests = () => {
     const gone = people.sweepRequests(clock.now(), REQUEST_TTL_MS);
     for (const id2 of gone) cutStreams(sessions.deletePerson(id2));
@@ -23679,12 +23704,21 @@ data: ${json2}
             const { idToken, ...assertion } = r.value;
             claims = { ...assertion, sub: `cloud:${assertion.sub}` };
             cloudToken = void 0;
-            if (idToken) {
+            if (idToken && isIdpToken(idToken)) {
+              const i = emailIdp ? await emailIdp.check(idToken) : void 0;
+              const ownerSub = people.get(OWNER_ID)?.googleSub;
+              if (i && i.email === assertion.email.toLowerCase() && ownerSub === `idp:${i.uid}`) {
+                claims = { ...assertion, sub: ownerSub };
+                dropOwnRequest(`cloud:${assertion.sub}`);
+              } else if (!i) audit.record({ kind: "google.token_refused", detail: emailIdp ? "idp" : "idp: email accounts not set up" }, clock.now());
+            } else if (idToken) {
               const t = await googleKeys.check(idToken, { clientId: googleClientId, nonce: flow.nonce, nowS: Math.floor(clock.now().getTime() / 1e3) });
               const ownerSub = people.get(OWNER_ID)?.googleSub;
               if (t.ok) cloudToken = { sub: t.value.sub, email: t.value.email.toLowerCase() };
-              if (t.ok && ownerSub && t.value.sub === ownerSub) claims = { ...assertion, sub: t.value.sub };
-              else if (!t.ok) audit.record({ kind: "google.token_refused", detail: t.reason }, clock.now());
+              if (t.ok && ownerSub && t.value.sub === ownerSub) {
+                claims = { ...assertion, sub: t.value.sub };
+                dropOwnRequest(`cloud:${assertion.sub}`);
+              } else if (!t.ok) audit.record({ kind: "google.token_refused", detail: t.reason }, clock.now());
             }
           } else {
             const client = googleClient();
@@ -24286,7 +24320,11 @@ data: ${json2}
           const gsub = url.searchParams.get("google_sub");
           const gover = {};
           for (const [k, v] of url.searchParams) if (k.startsWith("gover.")) gover[k.slice(6)] = /^-?[0-9]+$/.test(v) ? Number(v) : v === "true" ? true : v === "false" ? false : v;
-          const code = testCloud.authorize({ instanceId: cloud.instanceId(), purpose: flow.kind, nonce: flow.nonce, sub, email, ...url.searchParams.get("name") ? { name: url.searchParams.get("name") } : {}, over }, gsub && /^[0-9]{1,64}$/.test(gsub) ? { sub: gsub, over: gover } : void 0);
+          const iuid = url.searchParams.get("idp_uid");
+          const code = testCloud.authorize(
+            { instanceId: cloud.instanceId(), purpose: flow.kind, nonce: flow.nonce, sub, email, ...url.searchParams.get("name") ? { name: url.searchParams.get("name") } : {}, over },
+            iuid && /^[A-Za-z0-9_-]{1,128}$/.test(iuid) ? { idp: iuid, over: gover } : gsub && /^[0-9]{1,64}$/.test(gsub) ? { sub: gsub, over: gover } : void 0
+          );
           return send(res, 200, { callback: `/api/auth/cloud/callback?${new URLSearchParams({ code, state })}` });
         }
         case "GET /api/system/vm": {
