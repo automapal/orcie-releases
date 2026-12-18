@@ -8892,6 +8892,9 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     deleteFile(id2) {
       q("DELETE FROM files WHERE workspace_id=? AND id=? AND message_seq IS NULL").run(workspaceId2, id2);
     },
+    fileRowExists(id2) {
+      return q("SELECT 1 FROM files WHERE id=? LIMIT 1").get(id2) !== void 0;
+    },
     fileOrigin(id2) {
       const r = q(`SELECT m.sender_role, m.tainted FROM files f JOIN messages m ON m.workspace_id=f.workspace_id AND m.conversation_id=f.conversation_id AND m.seq=f.message_seq
                    WHERE f.workspace_id=? AND f.id=?`).get(workspaceId2, id2);
@@ -11094,6 +11097,7 @@ function contentDisposition(kind, name2) {
   return `${kind}; filename="${fallback}"; filename*=UTF-8''${star}`;
 }
 var UNATTACHED_TTL_MS = 24 * 60 * 60 * 1e3;
+var ORPHAN_BYTES_MIN_AGE_MS = 60 * 60 * 1e3;
 function uploadBudget(limit, stored) {
   let inProgress = 0;
   return {
@@ -11389,6 +11393,18 @@ function openFileDisk(dataDir2) {
     remove(id2) {
       const p = pathOf(id2);
       if (p) rmSync7(p, { force: true });
+    },
+    idsOlderThan(before) {
+      const out = [];
+      for (const n of readdirSync5(dir)) {
+        if (!FILE_ID_PATTERN.test(n)) continue;
+        try {
+          const st = statSync5(join22(dir, n));
+          if (st.isFile() && st.mtimeMs < before.getTime()) out.push(n);
+        } catch {
+        }
+      }
+      return out;
     }
   };
 }
@@ -20812,6 +20828,7 @@ async function startServer(given) {
       fileDisk.remove(fid);
       store.deleteFile(fid);
     }
+    for (const fid of fileDisk.idsOlderThan(new Date(Date.now() - ORPHAN_BYTES_MIN_AGE_MS))) if (store.fileRowExists?.(fid) === false) fileDisk.remove(fid);
   };
   sweepFiles();
   const fileSweep = setInterval(() => {
