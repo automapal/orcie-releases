@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  ALLOWED_TOOLS, BROWSER_HELP_TOOL, BROWSER_PIPE_PATH, BROWSER_TOOLS, MCP_SERVER_PATH, NODE_BIN, TOOL_DETAIL_MAX, VAULT_TOOL_NAMES,
+  ALLOWED_TOOLS, BROWSER_HELP_TOOL, BROWSER_PIPE_PATH, BROWSER_TOOLS, CACHE_INPUT_DISCOUNT, MCP_SERVER_PATH, NODE_BIN, TOOL_DETAIL_MAX, VAULT_TOOL_NAMES,
   agentPath, installEnv, isBrowserTool, programName, validModel, validSession, validSystem, withDecide,
   type HookAccess, type ModelAccess, type Runner, type RunInput, type TurnLine,
 } from "./claude.js";
@@ -89,13 +89,18 @@ export function parseDshEvent(event: unknown): TurnLine[] {
       const message = isObj(data["message"]) ? data["message"] : undefined;
       const content = message && Array.isArray(message["content"]) ? message["content"] : [];
       for (const b of content) {
+        // DSH puts the step's reasoning in the same assistant message, before its text/tool-call blocks: show it as a Think row.
+        if (isObj(b) && b["type"] === "reasoning" && typeof b["text"] === "string" && b["text"] !== "") out.push({ type: "thinking", text: b["text"] });
+      }
+      for (const b of content) {
         if (isObj(b) && b["type"] === "text" && typeof b["text"] === "string" && b["text"] !== "") out.push({ type: "text", text: b["text"] });
       }
       const usage = isObj(data["usage"]) ? data["usage"] : undefined;
       if (usage) {
-        // The same total the Claude runner reports: uncached input plus the cache read/write tokens (the re-sent context is the
-        // recurring cost and still counts against the rate limit). DSH's TokenUsage counts them apart from inputTokens.
-        out.push({ type: "usage", inputTokens: num(usage["inputTokens"]) + num(usage["cacheReadTokens"]) + num(usage["cacheWriteTokens"]), outputTokens: num(usage["outputTokens"]) });
+        // Cache reads (the re-read system prompt + transcript) are folded in at CACHE_INPUT_DISCOUNT, not full price: they are
+        // re-reads billed at a steep discount, so counting them at full rate overstates the burn.
+        const cache = (num(usage["cacheReadTokens"]) + num(usage["cacheWriteTokens"])) * CACHE_INPUT_DISCOUNT;
+        out.push({ type: "usage", inputTokens: num(usage["inputTokens"]) + Math.round(cache), outputTokens: num(usage["outputTokens"]) });
       }
       return out;
     }

@@ -2791,6 +2791,7 @@ function runContainerTurn(t, input) {
           if (typeof l["id"] !== "string" || !SESSION_ID.test(l["id"])) throw new Error("agent service sent an invalid session id");
           sessionValue = l["id"];
         } else if (l.type === "text" && typeof l["text"] === "string") yield { type: "text", text: l["text"] };
+        else if (l.type === "thinking" && typeof l["text"] === "string") yield { type: "thinking", text: l["text"] };
         else if (l.type === "tool" && typeof l["name"] === "string") {
           const host = safeHost(l["host"]);
           const id2 = typeof l["id"] === "string" && TOOL_USE_ID.test(l["id"]) ? l["id"] : void 0;
@@ -13982,6 +13983,14 @@ function createRouter(d) {
             const piece = replyStream.push(ev.text);
             blocks.push(piece);
             text4 += piece;
+          } else if (ev.type === "thinking") {
+            const thought = redactor.quiet(ev.text).slice(0, 64e3);
+            const first = thought.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
+            if (first !== "") {
+              const id2 = startItem("Think", void 0, builtinSummary("Think", first), void 0, true);
+              d.activity?.detail?.(id2, { input: thought });
+              streamItem = id2;
+            }
           } else if (ev.type === "usage") {
             sawUsage = true;
             usageIn += ev.inputTokens || 0;

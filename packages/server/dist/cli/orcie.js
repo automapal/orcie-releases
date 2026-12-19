@@ -1238,6 +1238,7 @@ function runContainerTurn(t, input) {
           if (typeof l["id"] !== "string" || !SESSION_ID.test(l["id"])) throw new Error("agent service sent an invalid session id");
           sessionValue = l["id"];
         } else if (l.type === "text" && typeof l["text"] === "string") yield { type: "text", text: l["text"] };
+        else if (l.type === "thinking" && typeof l["text"] === "string") yield { type: "thinking", text: l["text"] };
         else if (l.type === "tool" && typeof l["name"] === "string") {
           const host = safeHost(l["host"]);
           const id = typeof l["id"] === "string" && TOOL_USE_ID.test(l["id"]) ? l["id"] : void 0;
