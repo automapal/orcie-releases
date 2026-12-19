@@ -1,8 +1,8 @@
 import { createRequire as __orcieCreateRequire } from "node:module"; const require = __orcieCreateRequire(import.meta.url);
 
 // packages/server/src/cli/mirrors.ts
-var NODE_IMAGE_TAG = "node:22.23.4-slim";
-var NODE_IMAGE_DIGEST = "sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d";
+var NODE_IMAGE_TAG = "node:24.22.3-slim";
+var NODE_IMAGE_DIGEST = "sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530";
 var URL_OK = /^https?:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?(?:\/[A-Za-z0-9._~%+-]+)*\/?$/;
 var IMAGE_OK = new RegExp(`^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?(?:/[a-z0-9._-]+)*/${NODE_IMAGE_TAG.replace(/[.]/g, "\\.")}$`);
 function mirrorsFromEnv(env) {
@@ -1129,7 +1129,7 @@ function runContainerTurn(t, input) {
       const token = t.agentToken(input.agentId);
       if (!token) throw new Error("agent has no token");
       if (input.restricted === true) {
-        const cap = await t.fetch(`http://127.0.0.1:${info.hostPort}/capabilities`, { headers: { Authorization: `Bearer ${token}` }, signal: abort.signal }).catch(() => void 0);
+        const cap = await t.fetch(`http://127.0.0.1:${info.hostPort}/capabilities${t.agentRuntime !== void 0 ? `?runtime=${encodeURIComponent(t.agentRuntime)}` : ""}`, { headers: { Authorization: `Bearer ${token}` }, signal: abort.signal }).catch(() => void 0);
         const body = cap && cap.ok ? await cap.json().catch(() => void 0) : void 0;
         if (!body || body.restricted !== true) throw new Error(RESTRICTED_UNSUPPORTED);
       }
@@ -1137,7 +1137,7 @@ function runContainerTurn(t, input) {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         signal: abort.signal,
-        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {} })
+        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}, ...t.agentRuntime !== void 0 ? { runtime: t.agentRuntime } : {} })
       }).catch((e) => {
         throw abort.signal.aborted ? e : new ProviderTurnError("the agent container did not answer", "container_down");
       });

@@ -1966,7 +1966,7 @@ ${open2.map((p) => `- ${p.id}${p.dueAt ? ` due ${p.dueAt}` : ""}${p.overdue ? " 
   }
   const shown2 = new Set(meanwhile.map((m) => `${m.conversationId}:${m.seq}`));
   const pool = others.filter((m) => !shown2.has(`${m.conversationId}:${m.seq}`) && (after === void 0 || m.createdAt <= after));
-  const related = rankRelated(pool, input.prompt).sort((x, y) => x.createdAt < y.createdAt ? -1 : x.createdAt > y.createdAt ? 1 : 0);
+  const related = input.sessionIsNew ? rankRelated(pool, input.prompt).sort((x, y) => x.createdAt < y.createdAt ? -1 : x.createdAt > y.createdAt ? 1 : 0) : [];
   for (const m of [...related, ...meanwhile]) input.sources?.push({ conversationId: m.conversationId, seq: m.seq });
   if (related.length) parts.push(`Possibly related, from earlier in your other conversations (found automatically; use recall for more):
 ${related.map(digestLine).join("\n")}`);
@@ -2682,7 +2682,7 @@ function runContainerTurn(t, input) {
       const token = t.agentToken(input.agentId);
       if (!token) throw new Error("agent has no token");
       if (input.restricted === true) {
-        const cap = await t.fetch(`http://127.0.0.1:${info.hostPort}/capabilities`, { headers: { Authorization: `Bearer ${token}` }, signal: abort.signal }).catch(() => void 0);
+        const cap = await t.fetch(`http://127.0.0.1:${info.hostPort}/capabilities${t.agentRuntime !== void 0 ? `?runtime=${encodeURIComponent(t.agentRuntime)}` : ""}`, { headers: { Authorization: `Bearer ${token}` }, signal: abort.signal }).catch(() => void 0);
         const body = cap && cap.ok ? await cap.json().catch(() => void 0) : void 0;
         if (!body || body.restricted !== true) throw new Error(RESTRICTED_UNSUPPORTED);
       }
@@ -2690,7 +2690,7 @@ function runContainerTurn(t, input) {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         signal: abort.signal,
-        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {} })
+        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}, ...t.agentRuntime !== void 0 ? { runtime: t.agentRuntime } : {} })
       }).catch((e) => {
         throw abort.signal.aborted ? e : new ProviderTurnError("the agent container did not answer", "container_down");
       });
@@ -3836,6 +3836,7 @@ function createDeepSeekProvider(opts) {
     },
     runTurn: (input) => runContainerTurn({
       providerId: DEEPSEEK_PROVIDER_ID,
+      agentRuntime: "dsh",
       runtime: opts.runtime,
       agentToken: opts.agentToken,
       fetch: doFetch,
