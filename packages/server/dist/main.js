@@ -2795,10 +2795,15 @@ function runContainerTurn(t, input) {
         else if (l.type === "tool" && typeof l["name"] === "string") {
           const host = safeHost(l["host"]);
           const id2 = typeof l["id"] === "string" && TOOL_USE_ID.test(l["id"]) ? l["id"] : void 0;
-          yield { type: "tool", name: l["name"], summary: typeof l["summary"] === "string" ? l["summary"] : "", ...host ? { host } : {}, ...id2 ? { id: id2 } : {} };
+          const input2 = typeof l["input"] === "string" && l["input"] !== "" ? l["input"] : void 0;
+          yield { type: "tool", name: l["name"], summary: typeof l["summary"] === "string" ? l["summary"] : "", ...host ? { host } : {}, ...id2 ? { id: id2 } : {}, ...input2 !== void 0 ? { input: input2 } : {} };
         } else if (l.type === "tool_end" && typeof l["id"] === "string" && TOOL_USE_ID.test(l["id"]) && typeof l["ok"] === "boolean") {
           const reason = l["reason"] === "refused" || l["reason"] === "error" ? l["reason"] : void 0;
-          yield { type: "tool_end", id: l["id"], ok: l["ok"], ...!l["ok"] && reason ? { reason } : {} };
+          const output = typeof l["output"] === "string" && l["output"] !== "" ? l["output"] : void 0;
+          const exitCode = typeof l["exitCode"] === "number" && Number.isSafeInteger(l["exitCode"]) && l["exitCode"] !== 0 ? l["exitCode"] : void 0;
+          const signal = typeof l["signal"] === "string" && /^[A-Za-z0-9+_-]{1,32}$/.test(l["signal"]) ? l["signal"] : void 0;
+          const errorSummary = typeof l["errorSummary"] === "string" && l["errorSummary"] !== "" && l["ok"] === false && signal === void 0 && exitCode === void 0 ? l["errorSummary"].slice(0, 200) : void 0;
+          yield { type: "tool_end", id: l["id"], ok: l["ok"], ...!l["ok"] && reason ? { reason } : {}, ...output !== void 0 ? { output } : {}, ...signal !== void 0 ? { signal } : {}, ...signal === void 0 && exitCode !== void 0 ? { exitCode } : {}, ...errorSummary !== void 0 ? { errorSummary } : {} };
         } else if (l.type === "usage") yield { type: "usage", inputTokens: Number(l["inputTokens"]) || 0, outputTokens: Number(l["outputTokens"]) || 0 };
         else if (l.type === "model_request" && typeof l["id"] === "string" && typeof l["path"] === "string" && typeof l["method"] === "string") runModel(l);
         else if (l.type === "model_cancel" && typeof l["id"] === "string") modelCalls.get(l["id"])?.abort();
@@ -9390,7 +9395,13 @@ var FakeProvider = class {
               if (u.protocol === "https:" || u.protocol === "http:") host = u.hostname;
             } catch {
             }
-            yield { type: "tool", name: c.name, summary: "", ...host ? { host } : {} };
+            const ended = c.end !== void 0 || c.output !== void 0 || c.errorSummary !== void 0;
+            const wid = ended ? `toolu_fake_${toolResults.length + 1}` : void 0;
+            yield { type: "tool", name: c.name, summary: "", ...host ? { host } : {}, ...wid ? { id: wid } : {}, ...c.input !== void 0 ? { input: c.input } : {} };
+            if (wid !== void 0) {
+              const ok2 = c.end !== "error" && c.end !== "refused";
+              yield { type: "tool_end", id: wid, ok: ok2, ...ok2 ? {} : { reason: c.end === "refused" ? "refused" : "error" }, ...c.output !== void 0 ? { output: c.output } : {}, ...c.errorSummary !== void 0 ? { errorSummary: c.errorSummary } : {} };
+            }
             toolResults.push({ name: c.name, ok: true, out: "page read" });
             continue;
           }
@@ -9401,8 +9412,17 @@ var FakeProvider = class {
           }
           if (c.end) {
             const id2 = `toolu_fake_${toolResults.length + 1}`;
-            yield { type: "tool", name: c.name, summary: "", id: id2 };
-            yield { type: "tool_end", id: id2, ok: c.end === "ok", ...c.end === "ok" ? {} : { reason: c.end } };
+            yield { type: "tool", name: c.name, summary: "", id: id2, ...c.input !== void 0 ? { input: c.input } : {} };
+            yield {
+              type: "tool_end",
+              id: id2,
+              ok: c.end === "ok",
+              ...c.end === "ok" ? {} : { reason: c.end },
+              ...c.output !== void 0 ? { output: c.output } : {},
+              ...c.exitCode !== void 0 ? { exitCode: c.exitCode } : {},
+              ...c.signal !== void 0 ? { signal: c.signal } : {},
+              ...c.errorSummary !== void 0 ? { errorSummary: c.errorSummary } : {}
+            };
             toolResults.push({ name: c.name, ok: c.end === "ok", out: c.end });
             continue;
           }
@@ -13884,10 +13904,26 @@ function createRouter(d) {
         if (!counted || ctx.tainted) return;
         if (await readCalls() !== baseline) taintNow();
       };
-      const endItem = (id2, ok2, reason) => {
+      const endItem = (id2, ok2, reason, outcome) => {
         if (id2 === void 0 || !openItems.delete(id2)) return;
-        d.store.publishEvent({ type: "activity", conversationId, agentId, update: { id: id2, ok: ok2, ...!ok2 && reason ? { reason } : {}, endedAt: d.clock.now().toISOString(), tainted: ctx.tainted } });
-        d.activity?.end(id2, ok2, d.clock.now(), reason, ctx.tainted);
+        d.store.publishEvent({ type: "activity", conversationId, agentId, update: {
+          id: id2,
+          ok: ok2,
+          ...!ok2 && reason ? { reason } : {},
+          ...outcome?.exitCode !== void 0 ? { exitCode: outcome.exitCode } : {},
+          ...outcome?.signal !== void 0 ? { signal: outcome.signal } : {},
+          ...outcome?.errorSummary !== void 0 ? { errorSummary: outcome.errorSummary } : {},
+          endedAt: d.clock.now().toISOString(),
+          tainted: ctx.tainted
+        } });
+        d.activity?.end(id2, ok2, d.clock.now(), reason, ctx.tainted, outcome);
+      };
+      const cleanDetail = (t) => scrubTokens(redactor.quiet(t));
+      const keepDetail = (fn) => {
+        try {
+          fn();
+        } catch {
+        }
       };
       const streamItems = /* @__PURE__ */ new Map();
       const done = /* @__PURE__ */ new Map();
@@ -13929,19 +13965,16 @@ function createRouter(d) {
               }
               if (!takeAction()) throw new Error("the daily action limit was reached; this turn is cancelled");
               const id2 = startItem(n, a, void 0, argsHash, true);
-              const clean2 = (t) => scrubTokens(redactor.quiet(t));
               const withheld = WITHHELD.has(toolLabel(n));
-              try {
-                d.activity?.detail?.(id2, { input: clean2(JSON.stringify(a) ?? "") });
+              keepDetail(() => {
+                d.activity?.detail?.(id2, { input: cleanDetail(JSON.stringify(a) ?? "") });
                 if (withheld) d.activity?.detail?.(id2, { withheld: true });
-              } catch {
-              }
+              });
               const keep = (out2) => {
-                try {
+                keepDetail(() => {
                   const text5 = typeof out2 === "string" ? out2 : JSON.stringify(out2) ?? "";
-                  d.activity?.detail?.(id2, withheld ? { outputBytes: Buffer.byteLength(text5, "utf8") } : { output: clean2(text5) });
-                } catch {
-                }
+                  d.activity?.detail?.(id2, withheld ? { outputBytes: Buffer.byteLength(text5, "utf8") } : { output: cleanDetail(text5) });
+                });
               };
               try {
                 const r = await handler(n, a, io);
@@ -13968,10 +14001,16 @@ function createRouter(d) {
           if (next.done) break;
           const ev = next.value;
           if (ev.type === "tool_end") {
-            const item = streamItems.get(ev.id);
-            if (item !== void 0) {
+            const open2 = streamItems.get(ev.id);
+            if (open2 !== void 0) {
               streamItems.delete(ev.id);
-              endItem(item, ev.ok, ev.ok ? void 0 : ev.reason ?? "error");
+              const reason = ev.ok ? void 0 : ev.reason ?? "error";
+              const errRaw = open2.io && !ev.ok && reason !== "refused" && ev.exitCode === void 0 && ev.signal === void 0 && typeof ev.errorSummary === "string" ? cleanDetail(ev.errorSummary) : "";
+              const errLine = errRaw.replace(/\s+/g, " ").trim();
+              const errText = errLine !== "" ? [...errLine].slice(0, 200).join("") : void 0;
+              const outcome = { ...ev.exitCode !== void 0 ? { exitCode: ev.exitCode } : {}, ...ev.signal !== void 0 ? { signal: ev.signal } : {}, ...errText !== void 0 ? { errorSummary: errText } : {} };
+              endItem(open2.id, ev.ok, reason, Object.keys(outcome).length > 0 ? outcome : void 0);
+              if (open2.io && typeof ev.output === "string" && ev.output !== "") keepDetail(() => d.activity?.detail?.(open2.id, { output: cleanDetail(ev.output) }));
             }
             continue;
           }
@@ -13999,9 +14038,14 @@ function createRouter(d) {
           } else if (ev.type === "tool") {
             usedTools = true;
             if (!isPlatformToolEvent(ev.name) && !NO_ACTION_TOOLS.has(ev.name)) countRanAction();
-            const opened = isWebTool(ev.name) ? (taintNow(), startItem(ev.name, void 0, webSummary(ev.name, ev.host))) : !isPlatformToolEvent(ev.name) ? startItem(ev.name, void 0, builtinSummary(ev.name, redactor.quiet(typeof ev.summary === "string" ? ev.summary : ""))) : void 0;
-            if (opened !== void 0 && ev.id !== void 0) streamItems.set(ev.id, opened);
-            else streamItem = opened;
+            const io = !isWebTool(ev.name) && !isPlatformToolEvent(ev.name);
+            const input = io && typeof ev.input === "string" && ev.input !== "" ? ev.input : void 0;
+            const opened = isWebTool(ev.name) ? (taintNow(), startItem(ev.name, void 0, webSummary(ev.name, ev.host), void 0, input !== void 0)) : !isPlatformToolEvent(ev.name) ? startItem(ev.name, void 0, builtinSummary(ev.name, redactor.quiet(typeof ev.summary === "string" ? ev.summary : "")), void 0, input !== void 0) : void 0;
+            if (opened !== void 0) {
+              if (input !== void 0) keepDetail(() => d.activity?.detail?.(opened, { input: cleanDetail(input) }));
+              if (ev.id !== void 0) streamItems.set(ev.id, { id: opened, io });
+              else streamItem = opened;
+            } else streamItem = opened;
           }
         }
         if (!abort.signal.aborted) {
@@ -20228,6 +20272,9 @@ function openSqliteActivity(dataDir2, workspaceId2) {
   if (!cols.includes("args_hash")) db.exec("ALTER TABLE activity_log ADD COLUMN args_hash TEXT");
   if (!cols.includes("reason")) db.exec("ALTER TABLE activity_log ADD COLUMN reason TEXT");
   if (!cols.includes("tainted")) db.exec("ALTER TABLE activity_log ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0");
+  if (!cols.includes("exit_code")) db.exec("ALTER TABLE activity_log ADD COLUMN exit_code INTEGER");
+  if (!cols.includes("signal")) db.exec("ALTER TABLE activity_log ADD COLUMN signal TEXT");
+  if (!cols.includes("error_summary")) db.exec("ALTER TABLE activity_log ADD COLUMN error_summary TEXT");
   db.exec("CREATE INDEX IF NOT EXISTS activity_log_turn ON activity_log (workspace_id, turn_id)");
   db.exec(`CREATE TABLE IF NOT EXISTS activity_detail (workspace_id TEXT NOT NULL, call_id TEXT NOT NULL,
     input TEXT, input_bytes INTEGER NOT NULL DEFAULT 0, input_truncated INTEGER NOT NULL DEFAULT 0,
@@ -20248,8 +20295,11 @@ function openSqliteActivity(dataDir2, workspaceId2) {
     calls(turnId, agentId, conversationId) {
       return db.prepare("SELECT tool, summary, args_hash, ok FROM activity_log WHERE workspace_id=? AND turn_id=? AND agent_id=? AND conversation_id=? ORDER BY id").all(workspaceId2, turnId, agentId, conversationId).map((r) => ({ tool: r.tool, summary: r.summary, argsHash: r.args_hash, ok: r.ok === null ? null : r.ok === 1 }));
     },
-    end(callId, ok2, at2, reason, tainted) {
-      db.prepare("UPDATE activity_log SET ended_at=?, ok=?, reason=?, tainted=MAX(tainted, ?) WHERE workspace_id=? AND call_id=? AND ended_at IS NULL").run(at2.toISOString(), ok2 ? 1 : 0, !ok2 && reason ? reason : null, tainted ? 1 : 0, workspaceId2, callId);
+    end(callId, ok2, at2, reason, tainted, outcome) {
+      const exit = outcome?.exitCode !== void 0 && Number.isSafeInteger(outcome.exitCode) && outcome.exitCode !== 0 ? outcome.exitCode : null;
+      const sig = outcome?.signal !== void 0 && /^[A-Za-z0-9+_-]{1,32}$/.test(outcome.signal) ? outcome.signal : null;
+      const err2 = !ok2 && reason !== "refused" && outcome?.errorSummary !== void 0 && outcome.errorSummary.trim() !== "" ? outcome.errorSummary.slice(0, 200) : null;
+      db.prepare("UPDATE activity_log SET ended_at=?, ok=?, reason=?, tainted=MAX(tainted, ?), exit_code=?, signal=?, error_summary=? WHERE workspace_id=? AND call_id=? AND ended_at IS NULL").run(at2.toISOString(), ok2 ? 1 : 0, !ok2 && reason ? reason : null, tainted ? 1 : 0, exit, sig, err2, workspaceId2, callId);
     },
     attachReply(turnId, replySeq) {
       db.prepare("UPDATE activity_log SET reply_seq=? WHERE workspace_id=? AND turn_id=?").run(replySeq, workspaceId2, turnId);
@@ -20274,7 +20324,7 @@ function openSqliteActivity(dataDir2, workspaceId2) {
         args.push(replySeq);
       }
       args.push(Math.min(Math.max(1, limit), 500));
-      return db.prepare(`SELECT id, agent_id, conversation_id, tool, summary, started_at, ended_at, ok, reason, reply_seq, tainted,
+      return db.prepare(`SELECT id, agent_id, conversation_id, tool, summary, started_at, ended_at, ok, reason, exit_code, signal, error_summary, reply_seq, tainted,
         EXISTS (SELECT 1 FROM activity_detail d WHERE d.workspace_id=activity_log.workspace_id AND d.call_id=activity_log.call_id) AS has_detail
         FROM activity_log WHERE ${where.map((w) => w.replace(/^(\w+)/, "activity_log.$1")).join(" AND ")} ORDER BY id DESC LIMIT ?`).all(...args).map((r) => ({
         id: Number(r.id),
@@ -20287,6 +20337,9 @@ function openSqliteActivity(dataDir2, workspaceId2) {
         ...r.ok !== null ? { ok: r.ok === 1 } : {},
         ...r.ok === 0 && isActivityEndReason(r.reason) ? { reason: r.reason } : {},
         ...r.reply_seq !== null ? { replySeq: Number(r.reply_seq) } : {},
+        ...r.ok === 0 && typeof r.exit_code === "number" && Number.isSafeInteger(r.exit_code) && r.exit_code !== 0 ? { exitCode: r.exit_code } : {},
+        ...r.ok === 0 && typeof r.signal === "string" && /^[A-Za-z0-9+_-]{1,32}$/.test(r.signal) ? { signal: r.signal } : {},
+        ...r.ok === 0 && r.reason !== "refused" && typeof r.error_summary === "string" && r.error_summary.trim() !== "" ? { errorSummary: r.error_summary.slice(0, 200) } : {},
         hasDetail: r.has_detail === 1,
         tainted: r.tainted === 1
       }));
@@ -23682,7 +23735,23 @@ data: ${json2}
             const b = body.value;
             const r = b && typeof b === "object" ? b["replies"] : void 0;
             const okText = (x) => typeof x === "string" && x.length >= 1 && x.length <= 8e3;
-            const okCall = (c) => typeof c === "object" && c !== null && !Array.isArray(c) && ["args,name", "args,hold,name"].includes(Object.keys(c).sort().join()) && (c.hold ?? true) === true && typeof c.name === "string" && /^(?:[a-z_]{1,40}|WebSearch|WebFetch|Bash|Write|Edit|Read)$/.test(c.name) && typeof c.args === "object" && c.args !== null && !Array.isArray(c.args);
+            const okCall = (c) => {
+              if (typeof c !== "object" || c === null || Array.isArray(c)) return false;
+              const o = c;
+              const keys = Object.keys(o);
+              if (!keys.every((k) => ["name", "args", "hold", "end", "input", "output", "exitCode", "signal", "errorSummary"].includes(k))) return false;
+              if (o["hold"] !== void 0 && o["hold"] !== true || keys.includes("hold") && keys.includes("end")) return false;
+              if (o["end"] !== void 0 && !["ok", "refused", "error"].includes(o["end"])) return false;
+              if (o["input"] !== void 0 && !(typeof o["input"] === "string" && o["input"].length <= 32e3)) return false;
+              if (o["output"] !== void 0 && !(typeof o["output"] === "string" && o["output"].length <= 32e3)) return false;
+              if (o["exitCode"] !== void 0 && !(typeof o["exitCode"] === "number" && Number.isSafeInteger(o["exitCode"]) && o["exitCode"] !== 0)) return false;
+              if (o["signal"] !== void 0 && !(typeof o["signal"] === "string" && /^[A-Za-z0-9+_-]{1,32}$/.test(o["signal"]))) return false;
+              if (o["errorSummary"] !== void 0 && !(typeof o["errorSummary"] === "string" && o["errorSummary"].length <= 200)) return false;
+              if (o["input"] !== void 0 || o["output"] !== void 0 || o["exitCode"] !== void 0 || o["signal"] !== void 0 || o["errorSummary"] !== void 0) {
+                if (o["end"] === void 0) return false;
+              }
+              return typeof o["name"] === "string" && /^(?:[a-z_]{1,40}|WebSearch|WebFetch|Bash|Write|Edit|Read)$/.test(o["name"]) && typeof o["args"] === "object" && o["args"] !== null && !Array.isArray(o["args"]);
+            };
             const okFail = (x) => typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).join() === "fail" && ["model_not_found", "transient", "restricted_unsupported", "container_down", "provider_limit"].includes(x.fail);
             const okReply = (x) => okText(x) || okFail(x) || typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).every((k) => k === "text" || k === "tools") && (x.text === void 0 || okText(x.text)) && Array.isArray(x.tools) && x.tools.length >= 1 && x.tools.length <= 5 && x.tools.every(okCall);
             const forAgent = b && typeof b === "object" ? b["agentId"] : void 0;

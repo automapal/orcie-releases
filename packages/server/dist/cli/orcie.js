@@ -1242,10 +1242,15 @@ function runContainerTurn(t, input) {
         else if (l.type === "tool" && typeof l["name"] === "string") {
           const host = safeHost(l["host"]);
           const id = typeof l["id"] === "string" && TOOL_USE_ID.test(l["id"]) ? l["id"] : void 0;
-          yield { type: "tool", name: l["name"], summary: typeof l["summary"] === "string" ? l["summary"] : "", ...host ? { host } : {}, ...id ? { id } : {} };
+          const input2 = typeof l["input"] === "string" && l["input"] !== "" ? l["input"] : void 0;
+          yield { type: "tool", name: l["name"], summary: typeof l["summary"] === "string" ? l["summary"] : "", ...host ? { host } : {}, ...id ? { id } : {}, ...input2 !== void 0 ? { input: input2 } : {} };
         } else if (l.type === "tool_end" && typeof l["id"] === "string" && TOOL_USE_ID.test(l["id"]) && typeof l["ok"] === "boolean") {
           const reason = l["reason"] === "refused" || l["reason"] === "error" ? l["reason"] : void 0;
-          yield { type: "tool_end", id: l["id"], ok: l["ok"], ...!l["ok"] && reason ? { reason } : {} };
+          const output = typeof l["output"] === "string" && l["output"] !== "" ? l["output"] : void 0;
+          const exitCode = typeof l["exitCode"] === "number" && Number.isSafeInteger(l["exitCode"]) && l["exitCode"] !== 0 ? l["exitCode"] : void 0;
+          const signal = typeof l["signal"] === "string" && /^[A-Za-z0-9+_-]{1,32}$/.test(l["signal"]) ? l["signal"] : void 0;
+          const errorSummary = typeof l["errorSummary"] === "string" && l["errorSummary"] !== "" && l["ok"] === false && signal === void 0 && exitCode === void 0 ? l["errorSummary"].slice(0, 200) : void 0;
+          yield { type: "tool_end", id: l["id"], ok: l["ok"], ...!l["ok"] && reason ? { reason } : {}, ...output !== void 0 ? { output } : {}, ...signal !== void 0 ? { signal } : {}, ...signal === void 0 && exitCode !== void 0 ? { exitCode } : {}, ...errorSummary !== void 0 ? { errorSummary } : {} };
         } else if (l.type === "usage") yield { type: "usage", inputTokens: Number(l["inputTokens"]) || 0, outputTokens: Number(l["outputTokens"]) || 0 };
         else if (l.type === "model_request" && typeof l["id"] === "string" && typeof l["path"] === "string" && typeof l["method"] === "string") runModel(l);
         else if (l.type === "model_cancel" && typeof l["id"] === "string") modelCalls.get(l["id"])?.abort();
