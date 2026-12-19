@@ -21189,6 +21189,7 @@ var HOST_FOLDER_TEXT = {
   folder_unsafe: "the folder can't be in ~/Library, ~/Applications or a folder whose name starts with a dot: files there can run as you later"
 };
 var MAX_PENDING_LINKS = 20;
+var CODE_HOST_CONTAINER_PROVIDERS = ["claude", "openai", "deepseek"];
 var C1_FRESH_CLAIM_MS = 6e4;
 var C1_FRESH_RETRY_MS = 1e4;
 var MAX_SESSIONS = 10;
@@ -22506,7 +22507,7 @@ async function startServer(given) {
     agent: (id2) => store.agent(id2),
     audit,
     clock,
-    containerProviders: /* @__PURE__ */ new Set(["claude", "openai", ...defaultFake ? [defaultFake.id] : []]),
+    containerProviders: /* @__PURE__ */ new Set([...CODE_HOST_CONTAINER_PROVIDERS, ...defaultFake ? [defaultFake.id] : []]),
     sudo: (a) => a.sudo === true
   });
   const guestHook = guestRestricted({
