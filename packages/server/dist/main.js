@@ -275,6 +275,10 @@ var M1_ROUTES = [
   { method: "PUT", pattern: "/api/rooms/:id/trust", access: "owner" },
   { method: "DELETE", pattern: "/api/rooms/:id/trust", access: "owner" },
   { method: "POST", pattern: "/api/agents/:id/restart", access: "owner" },
+  /** #195: link a host agent to a tmux session already running on the owner's Mac. The list is owner only; a link is {name, session, model?} (201 an agent; 409 tmux_session_gone | tmux_session_linked); unlink is body {} and leaves the session running. */
+  { method: "GET", pattern: "/api/host/tmux-sessions", access: "owner" },
+  { method: "POST", pattern: "/api/host/links", access: "owner" },
+  { method: "POST", pattern: "/api/agents/:id/host-unlink", access: "owner" },
   { method: "POST", pattern: "/api/agents/:id/layoff", access: "owner" },
   /** Reminders and promises (U7, spec 03.3-03.4): read by the owner; the owner may cancel a pending reminder. */
   { method: "GET", pattern: "/api/reminders", access: "owner" },
@@ -661,9 +665,9 @@ function parseRelayAddress(a) {
   return m && checkName(m[1]) === "ok" ? m[1] : void 0;
 }
 var isPeerAddress = (a) => parsePeerAddress(a) !== void 0 || parseRelayAddress(a) !== void 0;
-var peerPairText = (codeId, ts, nonce, target2) => `orcie-peer-pair|${codeId}|${ts}|${nonce}|${target2}`;
+var peerPairText = (codeId, ts, nonce, target) => `orcie-peer-pair|${codeId}|${ts}|${nonce}|${target}`;
 var peerAddressText = (address, at2) => `orcie-peer-address|${address}|${at2}`;
-var peerDialText = (ts, nonce, target2) => `orcie-peer-dial|${ts}|${nonce}|${target2}`;
+var peerDialText = (ts, nonce, target) => `orcie-peer-dial|${ts}|${nonce}|${target}`;
 function parsePeerRelayAuth(h) {
   if (typeof h !== "string" || h.length > 300) return void 0;
   const p = h.split(".");
@@ -852,7 +856,7 @@ function parseRoomFrame(raw) {
       return o;
     }
     case "room.leave":
-      if (!exactly(o, [...base, "roomId"], ["agentId"]) || !id(o["roomId"]) || o["agentId"] !== void 0 && !id(o["agentId"])) return void 0;
+      if (!exactly(o, [...base, "roomId"], ["agentId", "ended"]) || !id(o["roomId"]) || o["agentId"] !== void 0 && !id(o["agentId"]) || o["ended"] !== void 0 && (o["ended"] !== true || o["agentId"] !== void 0)) return void 0;
       return o;
     case "room.activity":
       if (!exactly(o, [...base, "roomId", "agentId", "state"], ["tool", "displayName"]) || !id(o["roomId"]) || !id(o["agentId"]) || !ROOM_ACTIVITY_STATES.includes(o["state"])) return void 0;
@@ -1212,6 +1216,7 @@ var NOTICE_REASONS = [
   "room.removed_by_host",
   "room.agent_removed_by_host",
   "room.pairing_cut",
+  "room.ended_by_host",
   "room.guest_joined",
   "room.guest_left",
   "guest.cannot_answer",
@@ -1243,7 +1248,7 @@ var UNPACKED_MAX_BYTES = 100 * 1024 ** 3;
 
 // packages/relay/src/host.ts
 var hostCount = (raw) => raw.filter((_, i) => i % 2 === 0 && raw[i].toLowerCase() === "host").length;
-var originForm = (target2) => typeof target2 === "string" && target2.startsWith("/") && !target2.startsWith("//");
+var originForm = (target) => typeof target === "string" && target.startsWith("/") && !target.startsWith("//");
 
 // packages/relay/src/rename.ts
 import { renameSync } from "node:fs";
@@ -2611,8 +2616,8 @@ async function proxyModelCall(d, l, signal) {
   if (hdr) return refuse2(403, hdr);
   const credential = await d.credential();
   if (!credential) return refuse2(503, "the provider is not signed in");
-  const target2 = d.rules.upstream(l.path, l.headers, credential);
-  if ("refused" in target2) return refuse2(503, target2.refused);
+  const target = d.rules.upstream(l.path, l.headers, credential);
+  if ("refused" in target) return refuse2(503, target.refused);
   if (!d.limiter.take(d.agentId)) return refuse2(429, "too many model calls from this agent; slow down");
   const prev = lastOutcome.get(d.limiter)?.get(d.agentId);
   const retried = prev !== void 0 && prev.path === l.path.split("?")[0] && (prev.status >= 429 || prev.status === 0);
@@ -2640,7 +2645,7 @@ async function proxyModelCall(d, l, signal) {
     }
     let up;
     try {
-      up = await d.fetch(target2.url, { method: l.method, headers: target2.headers, ...body ? { body } : {}, redirect: "manual", signal });
+      up = await d.fetch(target.url, { method: l.method, headers: target.headers, ...body ? { body } : {}, redirect: "manual", signal });
     } catch (e) {
       remember(0);
       note("failed", { status: 0 });
@@ -4823,11 +4828,11 @@ function createDockerRuntime(opts) {
     }
     return ok2;
   }
-  async function removeSidecar(target2, id2) {
+  async function removeSidecar(target, id2) {
     forget(id2);
-    if ((await exec(["rm", "--force", target2])).code === 0) return "removed";
-    await exec(["update", "--restart=no", target2]);
-    const killed = (await exec(["kill", target2])).code === 0;
+    if ((await exec(["rm", "--force", target])).code === 0) return "removed";
+    await exec(["update", "--restart=no", target]);
+    const killed = (await exec(["kill", target])).code === 0;
     console.error(`browser sidecar could not be removed and was ${killed ? "killed" : "not killed either"}; it is kept from restarting (D58(d))`);
     return killed ? "killed" : "kill_failed";
   }
@@ -5524,7 +5529,7 @@ function createVmHostBlock(io, o = {}) {
 }
 
 // packages/server/src/main.ts
-import { homedir as homedir3, cpus as cpus2, totalmem as totalmem2 } from "node:os";
+import { homedir as homedir4, cpus as cpus2, totalmem as totalmem2 } from "node:os";
 
 // packages/server/src/domain/relaxed.ts
 var RELAXED_VAULT_ALL_PROVIDERS = true;
@@ -6978,14 +6983,14 @@ async function unpack(src, root, o) {
         chmodSync4(dir, 493);
       } else if (!st.isDirectory() || st.isSymbolicLink()) return bad();
     }
-    const target2 = join6(root, ...segs);
+    const target = join6(root, ...segs);
     if (type === "dir") {
       try {
-        mkdirSync7(target2, { mode: 493 });
+        mkdirSync7(target, { mode: 493 });
       } catch {
-        if (!lstatSync2(target2).isDirectory()) return bad();
+        if (!lstatSync2(target).isDirectory()) return bad();
       }
-      chmodSync4(target2, 493);
+      chmodSync4(target, 493);
       seen.set(path, { path, type: "dir", size: 0 });
       continue;
     }
@@ -6993,7 +6998,7 @@ async function unpack(src, root, o) {
     if (total > o.maxTotal) throw new BundleError("too_large");
     let fd;
     try {
-      fd = openSync2(target2, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 384);
+      fd = openSync2(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 384);
     } catch {
       return bad();
     }
@@ -7010,7 +7015,7 @@ async function unpack(src, root, o) {
     } finally {
       closeSync2(fd);
     }
-    chmodSync4(target2, h["exec"] === true ? 493 : 420);
+    chmodSync4(target, h["exec"] === true ? 493 : 420);
     seen.set(path, { path, type: "file", size, sha256: hash2.digest("hex") });
     files++;
   }
@@ -8079,9 +8084,9 @@ function createImports(o) {
 }
 
 // packages/server/src/domain/tailscale.ts
-function proxyPort(target2) {
-  if (typeof target2 !== "string") return void 0;
-  let t = target2.trim().toLowerCase();
+function proxyPort(target) {
+  if (typeof target !== "string") return void 0;
+  let t = target.trim().toLowerCase();
   if (/^\d{1,5}$/.test(t)) return Number(t);
   t = t.replace(/^https?(\+insecure)?:\/\//, "");
   t = t.replace(/\/.*$/, "");
@@ -8529,18 +8534,18 @@ function trackStarts(inner) {
     });
   };
   const containers = new Proxy(inner, {
-    get(target2, prop, receiver) {
-      if (prop === "ensure") return (agentId) => watch(agentId, target2.ensure(agentId));
-      if (prop === "recreate") return (agentId) => watch(agentId, target2.recreate(agentId));
+    get(target, prop, receiver) {
+      if (prop === "ensure") return (agentId) => watch(agentId, target.ensure(agentId));
+      if (prop === "recreate") return (agentId) => watch(agentId, target.recreate(agentId));
       if (prop === "retire" || prop === "halt") {
         return (agentId) => {
           failed.delete(agentId);
           why.delete(agentId);
-          return target2[prop](agentId);
+          return target[prop](agentId);
         };
       }
-      const v = Reflect.get(target2, prop, receiver);
-      return typeof v === "function" ? v.bind(target2) : v;
+      const v = Reflect.get(target, prop, receiver);
+      return typeof v === "function" ? v.bind(target) : v;
     }
   });
   return {
@@ -10928,6 +10933,8 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "PATCH /api/people/:id",
   "PATCH /api/rooms/:id",
   "POST /api/agents",
+  "POST /api/host/links",
+  "POST /api/agents/:id/host-unlink",
   "POST /api/agents/:id/layoff",
   "POST /api/auth/google/link/complete",
   "POST /api/auth/google/unlink",
@@ -11018,6 +11025,7 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/providers/:id/signin/:flow",
   "DELETE /api/providers/:id/signin/:flow",
   "GET /api/agents",
+  "GET /api/host/tmux-sessions",
   "POST /api/agents/:id/stop",
   "PATCH /api/agents/:id",
   "POST /api/agents/:id/restart",
@@ -11856,7 +11864,7 @@ function openFileDisk(dataDir2) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { cpus, homedir as homedir2, totalmem } from "node:os";
+import { cpus, homedir as homedir3, totalmem } from "node:os";
 
 // packages/server/src/domain/host-agents.ts
 import { isAbsolute as isAbsolute2, relative as relative2, sep as sep2 } from "node:path";
@@ -11886,8 +11894,6 @@ var sessionName = (agentId) => {
   if (!AGENT_ID.test(agentId)) throw new Error("not an agent id");
   return `orcie-${agentId}`;
 };
-var target = (agentId) => `=${sessionName(agentId)}`;
-var pane = (agentId) => `${target(agentId)}:`;
 var BUSY_MARK = "esc to interrupt";
 var FIRST_RUN_DIALOG = /Detected a custom API key|use this API key|Do you trust the files|trust this folder/i;
 var defaultPidAlive = (pid) => {
@@ -11909,6 +11915,24 @@ function inputLines(screen) {
   }
   return lines.filter((l) => l.trim()).slice(-6);
 }
+function withoutDim(raw) {
+  return raw.split("\n").map((line3) => {
+    let dim = false, out = "", last = 0;
+    for (const m of line3.matchAll(/\u001b\[([0-9;:]*)m|\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g)) {
+      if (!dim) out += line3.slice(last, m.index);
+      last = m.index + m[0].length;
+      if (m[1] === void 0) continue;
+      const ps = m[1] === "" ? ["0"] : m[1].split(/[;:]/);
+      for (let i = 0; i < ps.length; i++) {
+        const n = Number(ps[i] || 0);
+        if (n === 38 || n === 48 || n === 58) i += ps[i + 1] === "5" ? 2 : ps[i + 1] === "2" ? 4 : 0;
+        else if (n === 2) dim = true;
+        else if (n === 0 || n === 22) dim = false;
+      }
+    }
+    return dim ? out : out + line3.slice(last);
+  }).join("\n");
+}
 var readyPrompt = (screen) => inputLines(screen).some((l) => EMPTY_PROMPT.test(l));
 function firstRunDialog(screen) {
   const lines = screen.split("\n");
@@ -11919,7 +11943,9 @@ function firstRunDialog(screen) {
 var holdsPaste = (screen) => inputLines(screen).some((l) => /\[Pasted text #\d+/.test(l));
 function createTmuxBridge(d) {
   const tmux = d.tmux ?? "tmux";
-  const t = (args) => d.runner.run(tmux, args);
+  const target = (agentId) => `=${d.sessionOf?.(agentId) ?? sessionName(agentId)}`;
+  const pane = (agentId) => `${target(agentId)}:`;
+  const t = (args) => d.runner.run(tmux, ["-u", ...args]);
   const bridge = {
     async alive(agentId) {
       return (await t(["has-session", "-t", target(agentId)])).code === 0;
@@ -11933,6 +11959,7 @@ function createTmuxBridge(d) {
     // after kill-session overwrote the next start's seed (the new key unapproved: a "use this API key?" dialog). stop() waits
     // for the pane's own process to be gone, and kills it if it is still there after `exitMs`.
     async stop(agentId) {
+      if (d.sessionOf?.(agentId)) return;
       const r = await t(["display-message", "-p", "-t", pane(agentId), "#{pane_pid}"]);
       const pid = r.code === 0 && /^\d{1,10}$/.test(r.stdout.trim()) ? Number(r.stdout.trim()) : void 0;
       await t(["kill-session", "-t", target(agentId)]);
@@ -11954,7 +11981,13 @@ function createTmuxBridge(d) {
     // Commander's walk on 6077e4a2: Enter right after the paste was taken as part of it (a long or multi-line message sat in the
     // prompt as "[Pasted text #1 +16 lines]" and the turn hung), and a session just restarted wasn't ready for it. So: wait for
     // the ready prompt, paste, wait until the paste shows, then Enter, and Enter again while the prompt still holds it.
+    async claudeHere(agentId) {
+      if (d.sessionOf?.(agentId) === void 0) return true;
+      return isClaudeCommand((await t(["display-message", "-p", "-t", pane(agentId), "#{pane_current_command}"])).stdout);
+    },
     async type(agentId, text4) {
+      const claudeHere = () => bridge.claudeHere(agentId);
+      if (!await claudeHere()) return false;
       const look = (n = 60) => bridge.screen(agentId, n);
       const step = d.typeStepMs ?? 100;
       const waitFor = async (ok2, ms) => {
@@ -11965,14 +11998,27 @@ function createTmuxBridge(d) {
         }
         return void 0;
       };
-      const first = await waitFor((s) => readyPrompt(s) || firstRunDialog(s), d.readyMs ?? 3e4);
+      const readyNow = async () => {
+        const r = await t(["capture-pane", "-p", "-e", "-J", "-S", "-60", "-t", pane(agentId)]);
+        return r.code === 0 && readyPrompt(withoutDim(r.stdout));
+      };
+      let first;
+      for (let i = 0; i * step <= (d.readyMs ?? 3e4); i++) {
+        const s = await look();
+        if (firstRunDialog(s) || await readyNow()) {
+          first = s;
+          break;
+        }
+        await d.sleep(step);
+      }
       if (first === void 0) return false;
-      if (!readyPrompt(first)) {
+      if (!await readyNow()) {
         await bridge.stop(agentId);
         return false;
       }
       const before = await look();
       const buf = `orcie-in-${agentId}`;
+      if (!await claudeHere()) return false;
       const file = d.tempFile.write(text4);
       try {
         if ((await t(["load-buffer", "-b", buf, file])).code !== 0) return false;
@@ -12014,9 +12060,26 @@ function createHostSessions(d) {
     if (!l) return false;
     return d.bridge.start(id2, l.folder, l.command, l.env);
   };
+  const attn = /* @__PURE__ */ new Set();
   return {
+    attention: (id2) => attn.has(id2) ? "not_claude" : void 0,
+    flagAttention(id2) {
+      attn.add(id2);
+      d.audit("host.not_claude", id2);
+    },
+    // every refused turn is audited
+    clearAttention(id2) {
+      attn.delete(id2);
+    },
     state: (id2) => get(id2).state,
     async start(id2) {
+      if (d.linked?.(id2)) {
+        attn.delete(id2);
+        const up = await d.bridge.alive(id2);
+        st.set(id2, { state: up ? "running" : "stopped", restarts: 0 });
+        if (!up) d.audit("host.link_lost", id2);
+        return get(id2).state;
+      }
       if (await d.bridge.alive(id2)) {
         st.set(id2, { state: "running", restarts: 0 });
         return "running";
@@ -12027,14 +12090,20 @@ function createHostSessions(d) {
       return get(id2).state;
     },
     async stop(id2) {
-      await d.bridge.stop(id2);
+      attn.delete(id2);
+      if (!d.linked?.(id2)) await d.bridge.stop(id2);
       st.set(id2, { state: "stopped", restarts: 0 });
-      d.audit("host.session_stopped", id2);
+      d.audit(d.linked?.(id2) ? "host.session_unlinked" : "host.session_stopped", id2);
     },
     async check(id2) {
       const cur = get(id2);
       if (cur.state !== "running") return cur.state;
       if (await d.bridge.alive(id2)) return "running";
+      if (d.linked?.(id2)) {
+        st.set(id2, { state: "stopped", restarts: 0 });
+        d.audit("host.link_lost", id2);
+        return "stopped";
+      }
       if (cur.restarts >= 1) {
         st.set(id2, { state: "crashed", restarts: cur.restarts });
         d.audit("host.session_crashed", id2);
@@ -12092,6 +12161,7 @@ function replyFromTranscript(jsonl, fromLine = 0) {
 async function runHostTurn(d, agentId, prompt, timeoutMs) {
   const poll = d.pollMs ?? 1e3;
   if (!await d.bridge.alive(agentId)) return { ok: false, reason: "not_running" };
+  if (d.bridge.claudeHere && !await d.bridge.claudeHere(agentId)) return { ok: false, reason: "not_claude" };
   const idleBy = d.now() + (d.waitIdleMs ?? 12e4);
   while (!await d.bridge.idle(agentId, Math.min(poll, 1500))) {
     if (d.now() >= idleBy) return { ok: false, reason: "busy" };
@@ -12104,7 +12174,10 @@ async function runHostTurn(d, agentId, prompt, timeoutMs) {
     const t = d.transcript(agentId);
     return replyFromTranscript(t.text, t.path === before.path ? lines : 0);
   };
-  if (!await d.bridge.type(agentId, prompt)) return { ok: false, reason: "type_failed" };
+  if (!await d.bridge.type(agentId, prompt)) {
+    if (d.bridge.claudeHere && !await d.bridge.claudeHere(agentId)) return { ok: false, reason: "not_claude" };
+    return { ok: false, reason: "type_failed" };
+  }
   const end = d.now() + timeoutMs;
   let started = false;
   while (d.now() < end) {
@@ -12123,6 +12196,22 @@ async function runHostTurn(d, agentId, prompt, timeoutMs) {
   }
   await d.bridge.interrupt(agentId);
   return { ok: false, reason: "timeout" };
+}
+var isClaudeCommand = (cmd) => /^(claude(\.exe)?|\d+\.\d+\.\d+[\w.-]*)$/.test(cmd.trim());
+var LINK_NAME = /^[A-Za-z0-9_.@+-]{1,64}$/;
+var linkableName = (name2) => LINK_NAME.test(name2) && !name2.startsWith("orcie-");
+async function listTmuxSessions(runner, tmux = "tmux") {
+  const r = await runner.run(tmux, ["-u", "list-sessions", "-F", "#{session_name}|#{session_windows}|#{session_attached}|#{pane_current_command}|#{pane_current_path}"]);
+  if (r.code !== 0) return [];
+  const out = [];
+  const lines = r.stdout.split("\n").filter((l) => l.trim());
+  if (lines.length > 0 && !lines.some((l) => l.split("|").length >= 5)) throw new Error("tmux list-sessions output not in the expected format");
+  for (const line3 of lines) {
+    const [name2, windows, attached, command = "", ...folder] = line3.split("|");
+    if (!name2 || !linkableName(name2)) continue;
+    out.push({ name: name2, windows: Number(windows) || 1, attached: Number(attached) > 0, command, folder: folder.join("|") });
+  }
+  return out;
 }
 
 // packages/server/src/adapters/host-provider.ts
@@ -12161,10 +12250,15 @@ function createHostProvider(d) {
             input.signal?.addEventListener("abort", onAbort, { once: true });
             const r = await runHostTurn(d.turn, input.agentId, input.prompt, d.turnMs ?? 30 * 6e4);
             if (!r.ok) {
+              if (r.reason === "not_claude") {
+                d.sessions.flagAttention?.(input.agentId);
+                throw new Error("this agent's tmux session is not running Claude Code any more; nothing was sent to it. Start claude in it, or unlink the agent");
+              }
               if (r.reason === "busy") throw new Error(HOST_BUSY);
               if (r.reason === "no_reply") return;
               throw new Error(`the host session did not answer (${r.reason})`);
             }
+            d.sessions.clearAttention?.(input.agentId);
             yield { type: "text", text: r.text };
           } finally {
             end?.();
@@ -12238,15 +12332,15 @@ async function hostModelCall(d, c, signal) {
   if (!credential) return refuse2(503, "the provider is not signed in");
   delete headers["x-api-key"];
   delete headers["authorization"];
-  const target2 = a.rules.upstream(c.path, headers, credential);
-  if ("refused" in target2) return refuse2(503, target2.refused);
+  const target = a.rules.upstream(c.path, headers, credential);
+  if ("refused" in target) return refuse2(503, target.refused);
   if (body && a.rules.rewrite) body = a.rules.rewrite(body, c.path, credential);
   if (body && a.maxTokens !== void 0) body = capOutput(body, a.maxTokens);
   if (!d.limiter.take(agentId)) return refuse2(429, "too many model calls from this agent; slow down");
   const started = Date.now();
   let up;
   try {
-    up = await d.fetch(target2.url, { method: c.method, headers: target2.headers, ...body && c.method === "POST" ? { body } : {}, redirect: "manual", signal });
+    up = await d.fetch(target.url, { method: c.method, headers: target.headers, ...body && c.method === "POST" ? { body } : {}, redirect: "manual", signal });
   } catch {
     d.limiter.done(agentId);
     return refuse2(502, "the provider could not be reached");
@@ -13004,6 +13098,7 @@ async function hostMcpHandle(d, key2, body) {
 
 // packages/server/src/adapters/host-wiring.ts
 import { chmodSync as chmodSync6, mkdirSync as mkdirSync23, rmSync as rmSync9, writeFileSync as writeFileSync7 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
 import { join as join25 } from "node:path";
 
 // packages/server/src/adapters/host-tmux.ts
@@ -13066,12 +13161,14 @@ function writeHostMcpConfig(dir, o) {
   writeFileSync6(p, JSON.stringify({ mcpServers: { orcie: { type: "http", url: o.url, headers: { Authorization: `Bearer ${o.sessionKey}` } } } }, null, 2), { mode: 256, flag: "wx" });
   return p;
 }
-function readTranscript(configDir) {
+function readTranscript(configDir, onlyFolder) {
   const projects = join24(configDir, "projects");
+  const dash = (f) => f.replace(/[^A-Za-z0-9]/g, "-");
+  const only = onlyFolder === void 0 ? void 0 : /* @__PURE__ */ new Set([dash(onlyFolder), dash(onlyFolder.replace(/^\/private(?=\/)/, "")), dash(`/private${onlyFolder.replace(/^\/private(?=\/)/, "")}`)]);
   if (!existsSync10(projects)) return { path: "", text: "" };
   let best;
   for (const proj of readdirSync7(projects, { withFileTypes: true })) {
-    if (!proj.isDirectory()) continue;
+    if (!proj.isDirectory() || only !== void 0 && !only.has(proj.name)) continue;
     const pd = join24(projects, proj.name);
     for (const f of readdirSync7(pd, { withFileTypes: true })) {
       if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
@@ -13139,7 +13236,7 @@ function createHostWiring(d) {
   const issued = /* @__PURE__ */ new Set();
   const runner = d.cfg.runner ?? execRunner();
   const tmpFor = (agentId) => privateTempFiles(join25(hostAgentDir(d.dataDir, agentId), "tmp"));
-  const bridgeFor = (agentId) => createTmuxBridge({ runner, tempFile: tmpFor(agentId), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...d.cfg.tmux ? { tmux: d.cfg.tmux } : {} });
+  const bridgeFor = (agentId) => createTmuxBridge({ runner, tempFile: tmpFor(agentId), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...d.cfg.tmux ? { tmux: d.cfg.tmux } : {}, ...d.linked ? { sessionOf: d.linked } : {} });
   const bridge = new Proxy({}, { get: (_t, prop) => (agentId, ...rest) => bridgeFor(agentId)[prop](agentId, ...rest) });
   const settings = (agentId) => writeHostSettings(hostAgentDir(d.dataDir, agentId), { node: d.cfg.node, preHook: hooks.pre, postHook: hooks.post });
   const inner = createHostSessions({
@@ -13159,12 +13256,13 @@ function createHostWiring(d) {
       const l = hostLaunch({ claude: d.cfg.claude, dir, settingsPath: settings(agentId), baseUrl: d.baseUrl(), sessionKey: key2, model: a.model, hookUrl: d.hookUrl(), ...mcpConfigPath ? { mcpConfigPath } : {} });
       return { folder: a.folder, command: l.command, env: l.env };
     },
-    audit: (kind, agentId) => d.audit(kind, agentId)
+    audit: (kind, agentId) => d.audit(kind, agentId),
+    ...d.linked ? { linked: (id2) => d.linked(id2) !== void 0 } : {}
   });
   const sessions = {
     state: (id2) => inner.state(id2),
     async start(id2) {
-      if (!issued.has(id2) && await bridge.alive(id2)) await bridge.stop(id2);
+      if (!d.linked?.(id2) && !issued.has(id2) && await bridge.alive(id2)) await bridge.stop(id2);
       return inner.start(id2);
     },
     async stop(id2) {
@@ -13173,11 +13271,15 @@ function createHostWiring(d) {
       issued.delete(id2);
     },
     check: (id2) => inner.check(id2),
-    known: () => inner.known()
+    known: () => inner.known(),
+    // #195: the wrapper must pass the attention calls through, or host-provider's flag is a no-op in the real server.
+    attention: (id2) => inner.attention?.(id2),
+    flagAttention: (id2) => inner.flagAttention?.(id2),
+    clearAttention: (id2) => inner.clearAttention?.(id2)
   };
   const turn = {
     bridge,
-    transcript: (agentId) => readTranscript(join25(hostAgentDir(d.dataDir, agentId), "config")),
+    transcript: (agentId) => d.linked?.(agentId) ? readTranscript(d.claudeHome ?? join25(homedir2(), ".claude"), d.agent(agentId)?.folder) : readTranscript(join25(hostAgentDir(d.dataDir, agentId), "config")),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: () => Date.now()
   };
@@ -13202,7 +13304,7 @@ function createHostWiring(d) {
     const a = d.agent(id2);
     return a ? { folder: a.folder, dataDir: d.dataDir } : void 0;
   }, enabled: d.enabled, isHost: (id2) => d.agent(id2) !== void 0, audit: (id2, detail) => d.audit("host.tool", id2, detail) };
-  return { sessions, provider, tunnel, hook };
+  return { tmux: { list: () => listTmuxSessions(runner, d.cfg.tmux) }, sessions, provider, tunnel, hook };
 }
 
 // packages/server/src/adapters/http/server.ts
@@ -13582,23 +13684,23 @@ function createUsageCounter(d) {
     }
   };
 }
-function fitUsageBuckets(b, target2) {
+function fitUsageBuckets(b, target) {
   const raw = usagePricedTokens(b);
-  if (raw <= 0) return target2 > 0 ? { inputTokens: Math.max(0, Math.round(target2)), cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 0 } : b;
-  if (!(target2 > raw)) return b;
-  const factor = target2 / raw;
+  if (raw <= 0) return target > 0 ? { inputTokens: Math.max(0, Math.round(target)), cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 0 } : b;
+  if (!(target > raw)) return b;
+  const factor = target / raw;
   let cacheWriteTokens = Math.max(0, Math.round(b.cacheWriteTokens * factor));
   let cacheReadTokens = Math.max(0, Math.round(b.cacheReadTokens * factor));
   let outputTokens = Math.max(0, Math.round(b.outputTokens * factor));
   let cache = usagePricedTokens({ inputTokens: 0, cacheWriteTokens, cacheReadTokens, outputTokens: 0 });
-  while (outputTokens + cache > target2) {
-    if (outputTokens > 0) outputTokens -= Math.min(outputTokens, outputTokens + cache - target2);
+  while (outputTokens + cache > target) {
+    if (outputTokens > 0) outputTokens -= Math.min(outputTokens, outputTokens + cache - target);
     else if (cacheReadTokens > 0) cacheReadTokens -= 1;
     else if (cacheWriteTokens > 0) cacheWriteTokens -= 1;
     else break;
     cache = usagePricedTokens({ inputTokens: 0, cacheWriteTokens, cacheReadTokens, outputTokens: 0 });
   }
-  return { inputTokens: target2 - outputTokens - cache, cacheWriteTokens, cacheReadTokens, outputTokens };
+  return { inputTokens: target - outputTokens - cache, cacheWriteTokens, cacheReadTokens, outputTokens };
 }
 var usageFromDay = (range, now) => utcDay(new Date(now.getTime() - (usageRangeDays(range) - 1) * 864e5));
 function usagePersonName(key2, current, lastSeen) {
@@ -15698,13 +15800,13 @@ orcie-auth: session\r
     return true;
   }
   const nonce = () => toBase64Url(randomBytes22(16));
-  const pairAuth = (codeId, secret, target2) => {
+  const pairAuth = (codeId, secret, target) => {
     const ts = now().getTime(), n = nonce();
-    return `pair.${codeId}.${ts}.${n}.${toBase64Url(createHmac5("sha256", Buffer.from(secret)).update(peerPairText(codeId, ts, n, target2)).digest())}`;
+    return `pair.${codeId}.${ts}.${n}.${toBase64Url(createHmac5("sha256", Buffer.from(secret)).update(peerPairText(codeId, ts, n, target)).digest())}`;
   };
-  const keyAuth = (target2) => {
+  const keyAuth = (target) => {
     const ts = now().getTime(), n = nonce();
-    return `key.${d.identity.instanceId}.${ts}.${n}.${toBase64Url(sign4(null, Buffer.from(peerDialText(ts, n, target2)), d.identity.keyPem))}`;
+    return `key.${d.identity.instanceId}.${ts}.${n}.${toBase64Url(sign4(null, Buffer.from(peerDialText(ts, n, target)), d.identity.keyPem))}`;
   };
   function dial(address, expectKey, auth) {
     const name2 = parseRelayAddress(address);
@@ -18053,12 +18155,12 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
         if (kind === "invite") {
           if (typeof to !== "string" || checkName(to) !== "ok") return j(404, { error: "name_unknown" });
           if (to === myName) return j(400, { error: "self_invite" });
-          const target2 = lookupName(to);
-          if (!target2 || target2.revoked) return j(404, { error: "name_unknown" });
+          const target = lookupName(to);
+          if (!target || target.revoked) return j(404, { error: "name_unknown" });
           if ([...invites.values()].some((i) => (i.state === "open" || i.state === "declined") && (i.aName === myName && i.bName === to || i.aName === to && i.bName === myName))) return j(409, { error: "already_open" });
           if (invites.has(inviteId)) return j(409, { error: "invite_exists" });
-          invites.set(inviteId, { id: inviteId, a: inst, b: target2.instanceId, aName: myName, bName: to, state: "open", last: "invite", bTold: false });
-          frames.push({ seq: ++frameSeq, inviteId, to: target2.instanceId, kind, from: myName, payload });
+          invites.set(inviteId, { id: inviteId, a: inst, b: target.instanceId, aName: myName, bName: to, state: "open", last: "invite", bTold: false });
+          frames.push({ seq: ++frameSeq, inviteId, to: target.instanceId, kind, from: myName, payload });
           return j(202, { status: "accepted", expires_at: nowS() + 7 * 86400 });
         }
         const row = invites.get(inviteId);
@@ -18760,7 +18862,7 @@ function createRoomLink(d) {
     const got = take(ctx, "room.leave");
     if (!got) return;
     if (d.isMirror(got.frame.roomId, ctx.peerId)) {
-      await d.guest.ended({ peerId: ctx.peerId, org: got.org, roomId: got.frame.roomId, ...got.frame.agentId !== void 0 ? { agentId: got.frame.agentId } : {} });
+      await d.guest.ended({ peerId: ctx.peerId, org: got.org, roomId: got.frame.roomId, ...got.frame.agentId !== void 0 ? { agentId: got.frame.agentId } : {}, ...got.frame.ended ? { ended: true } : {} });
       return;
     }
     await receiver.handlers["room.leave"](ctx);
@@ -19543,15 +19645,15 @@ function createHiring(d) {
         if (typeof args !== "object" || args === null || Array.isArray(args)) return refuse2(ctx, name2, "give agent and org");
         const { agent: who, ...orgFields } = args;
         if (typeof who !== "string" || !who.trim()) return refuse2(ctx, name2, "agent must be the agent's name or id");
-        const target2 = d.store.agents().find((x) => x.id === who) ?? d.store.agents().find((x) => agentNameKey(x.name) === agentNameKey(who));
-        if (!target2) return refuse2(ctx, name2, `no agent named ${who.slice(0, 40)}`);
-        const org = orgArg(orgFields, target2.id);
+        const target = d.store.agents().find((x) => x.id === who) ?? d.store.agents().find((x) => agentNameKey(x.name) === agentNameKey(who));
+        if (!target) return refuse2(ctx, name2, `no agent named ${who.slice(0, 40)}`);
+        const org = orgArg(orgFields, target.id);
         if (!org.ok) return refuse2(ctx, name2, org.error);
-        const why = d.setOrg(target2.id, org.org);
+        const why = d.setOrg(target.id, org.org);
         if (why) return refuse2(ctx, name2, why);
-        d.audit.record({ kind: "hr.org_set", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `${target2.name}: ${Object.keys(org.org).join(",")}` }, d.clock.now());
+        d.audit.record({ kind: "hr.org_set", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `${target.name}: ${Object.keys(org.org).join(",")}` }, d.clock.now());
         const m = org.org.manager;
-        return `${target2.name}: ${Object.keys(org.org).join(", ")} updated${m === void 0 ? "" : `; reports to ${m ? d.store.agent(m)?.name ?? m : "the owner"}`}`;
+        return `${target.name}: ${Object.keys(org.org).join(", ")} updated${m === void 0 ? "" : `; reports to ${m ? d.store.agent(m)?.name ?? m : "the owner"}`}`;
       }
       const parsed = parseCreateRoom(args);
       if (!parsed.ok) return refuse2(ctx, name2, parsed.error);
@@ -20802,6 +20904,7 @@ function openSqliteControl(dataDir2, workspaceId2) {
     CREATE TABLE IF NOT EXISTS relaxed_mode (workspace_id TEXT PRIMARY KEY, since TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS host_agents_on (workspace_id TEXT PRIMARY KEY, since TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS host_agent_folders (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, folder TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id));
+    CREATE TABLE IF NOT EXISTS host_agent_links (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id), UNIQUE (workspace_id, session));
     CREATE TABLE IF NOT EXISTS room_name (workspace_id TEXT PRIMARY KEY, name TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_usage (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0, actions INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (workspace_id, agent_id, day));
   `);
@@ -20817,6 +20920,12 @@ function openSqliteControl(dataDir2, workspaceId2) {
     hostFolder: (agentId) => q("SELECT folder FROM host_agent_folders WHERE workspace_id=? AND agent_id=?").get(workspaceId2, agentId)?.folder,
     setHostFolder(agentId, folder) {
       q("INSERT OR REPLACE INTO host_agent_folders (workspace_id, agent_id, folder) VALUES (?,?,?)").run(workspaceId2, agentId, folder);
+    },
+    hostLink: (agentId) => q("SELECT session FROM host_agent_links WHERE workspace_id=? AND agent_id=?").get(workspaceId2, agentId)?.session,
+    hostLinkedAgent: (session) => q("SELECT agent_id FROM host_agent_links WHERE workspace_id=? AND session=?").get(workspaceId2, session)?.agent_id,
+    setHostLink(agentId, session) {
+      if (session === void 0) q("DELETE FROM host_agent_links WHERE workspace_id=? AND agent_id=?").run(workspaceId2, agentId);
+      else q("INSERT OR REPLACE INTO host_agent_links (workspace_id, agent_id, session) VALUES (?,?,?)").run(workspaceId2, agentId, session);
     },
     setHostAgents(on, now) {
       if (on === (hostSince !== void 0)) return false;
@@ -21624,10 +21733,11 @@ function createRoomGuest(d) {
         const m = d.store.byRoom(f.peerId, f.roomId);
         if (!m || m.state !== "active") return refuse2(f.peerId, "room.leave", "no_mirror");
         if (f.agentId === void 0) {
-          d.store.end(m.conversationId, "removed");
+          d.store.end(m.conversationId, f.ended ? "room_ended" : "removed");
           d.activity?.forget("guest", f.peerId, f.roomId);
           endPosts(m.conversationId);
-          d.notice(m.conversationId, `Removed by ${m.hostOrg}`, ["room.removed_by_host", { host: m.hostOrg }]);
+          if (f.ended) d.notice(m.conversationId, `Ended by ${m.hostOrg}`, ["room.ended_by_host", { host: m.hostOrg }]);
+          else d.notice(m.conversationId, `Removed by ${m.hostOrg}`, ["room.removed_by_host", { host: m.hostOrg }]);
           return;
         }
         const name2 = d.ownAgent(f.agentId)?.name;
@@ -21819,6 +21929,18 @@ function createRoomHost(d) {
       d.audit("room.agent_removed", `room ${conversationId}: an agent of pairing ${peerId} removed`);
       d.changed?.(conversationId);
       return { ok: true };
+    },
+    endRoom(conversationId) {
+      if (!d.room(conversationId)) return;
+      const now = d.now();
+      const peers = /* @__PURE__ */ new Set([...d.store.sharedWith(conversationId, now), ...d.store.members(conversationId).map((m) => m.peerId)]);
+      for (const peerId of peers) {
+        d.store.leaveOrg(conversationId, peerId, now);
+        d.activity?.forget("host", peerId, conversationId);
+        d.send(peerId, "room.leave", { roomId: conversationId, ended: true });
+        d.audit("room.ended", `room ${conversationId}: ended for pairing ${peerId} (archived)`);
+      }
+      d.changed?.(conversationId);
     },
     accepted(conversationId, peerId) {
       const now = d.now();
@@ -22077,11 +22199,13 @@ async function startServer(given) {
     // QA on 122b1a99: never from the stored row; 0.1.29/0.1.30 could store web on for a host agent. Slice 2 opens it on purpose.
     credential: () => credentials.get("provider", "claude") ?? void 0,
     baseUrl: () => hostTunnelBase,
-    folderRefusal: (folder) => hostFolderRefusal(folder, { home: opts.hostHome ?? homedir2(), dataDir: opts.dataDir, realpath: hostRealDir }),
+    folderRefusal: (folder) => hostFolderRefusal(folder, { home: opts.hostHome ?? homedir3(), dataDir: opts.dataDir, realpath: hostRealDir }),
     hookUrl: () => hostTunnelBase.replace(new RegExp(`${HOST_TUNNEL_PREFIX}$`), HOST_HOOK_PATH),
     mcpUrl: () => hostTunnelBase.replace(new RegExp(`${HOST_TUNNEL_PREFIX}$`), HOST_MCP_PATH),
+    linked: (id2) => control.hostLink?.(id2),
     audit: (kind, agentId, detail) => audit.record({ kind, agentId, detail: detail ?? "" }, clock.now())
   }) : void 0;
+  const hostTmux2 = opts.hostTmux ?? hostWiring?.tmux;
   if (hostWiring) providers.register(hostWiring.provider);
   const hostSessions = opts.hostSessions ?? hostWiring?.sessions;
   const hostTunnel = opts.hostTunnel ?? hostWiring?.tunnel;
@@ -23029,9 +23153,9 @@ async function startServer(given) {
       for (const r of requests.passwordSaved(agentId, site, now)) {
         const agent = store.agent(r.agentId);
         const conv = store.conversation(r.conversationId);
-        const target2 = conv && !conv.archived && delivery.members(r.conversationId).some((m) => m.id === r.agentId) ? r.conversationId : agent?.dmId;
-        if (target2) {
-          store.append({ conversationId: target2, senderId: ownerSenderId(by), senderName: ownerName(by), senderRole: "owner", text: answerMessage(r, r.answer ?? { text: "" }), ...r.tainted ? { tainted: true } : {} });
+        const target = conv && !conv.archived && delivery.members(r.conversationId).some((m) => m.id === r.agentId) ? r.conversationId : agent?.dmId;
+        if (target) {
+          store.append({ conversationId: target, senderId: ownerSenderId(by), senderName: ownerName(by), senderRole: "owner", text: answerMessage(r, r.answer ?? { text: "" }), ...r.tainted ? { tainted: true } : {} });
           router.wakeAgent(r.agentId);
         }
         audit.record({ kind: "request.answered", agentId: r.agentId, detail: `#${r.id} password saved ${e.id}` }, now);
@@ -23205,7 +23329,7 @@ async function startServer(given) {
   const hireHostAgent = async (res, v) => {
     if (opts.serverMode || onWindows) return send(res, 409, HOST_UNAVAILABLE);
     if (!control.hostAgentsSince?.() || !control.setHostFolder) return send(res, 409, { error: "host agents are turned off in Settings \u2192 Safety", code: "host_agents_off" });
-    const home = opts.hostHome ?? homedir2();
+    const home = opts.hostHome ?? homedir3();
     const folder = expandHome(v.host.folder, home);
     const why = hostFolderRefusal(folder, { home, dataDir: opts.dataDir, realpath: hostRealDir });
     if (why) return send(res, 400, { error: HOST_FOLDER_TEXT[why], code: why });
@@ -23225,13 +23349,77 @@ async function startServer(given) {
     audit.record({ kind: "agent.hired_host", agentId: created.id, detail: "a host agent (Run on this Mac)" }, clock.now());
     return send(res, 201, agentView(created));
   };
+  const gateHost = async (res) => {
+    if (opts.serverMode || onWindows) {
+      send(res, 409, HOST_UNAVAILABLE);
+      return false;
+    }
+    if (!control.hostAgentsSince?.() || !control.setHostLink || !hostTmux2) {
+      send(res, 409, { error: "host agents are turned off in Settings \u2192 Safety", code: "host_agents_off" });
+      return false;
+    }
+    return true;
+  };
+  const listHostTmux = async (res) => {
+    if (!await gateHost(res)) return;
+    const sessions2 = await hostTmux2.list();
+    return send(res, 200, { sessions: sessions2.map((s) => {
+      const to = control.hostLinkedAgent?.(s.name);
+      return { ...s, ...to ? { linkedTo: to } : {} };
+    }) });
+  };
+  const linkHostAgent = async (res, b) => {
+    const v = typeof b === "object" && b !== null && !Array.isArray(b) ? b : {};
+    const session = v["session"], name2 = v["name"], wantModel = v["model"];
+    if (typeof session !== "string" || !linkableName(session)) return send(res, 400, { error: "that is not a tmux session name Orcie can link", code: "bad_session" });
+    if (typeof name2 !== "string" || !name2.trim() || name2.length > 64) return send(res, 400, { error: "name is required", code: "bad_name" });
+    if (wantModel !== void 0 && typeof wantModel !== "string") return send(res, 400, { error: "model must be text", code: "bad_body" });
+    if (!await gateHost(res)) return;
+    if (control.hostLinkedAgent?.(session)) return send(res, 409, { error: `the tmux session "${session}" is already linked to an agent`, code: "tmux_session_linked" });
+    const all = await hostTmux2.list();
+    const found = all.find((s) => s.name === session);
+    if (!found) return send(res, 409, { error: `there is no tmux session "${session}" running on this Mac`, code: "tmux_session_gone" });
+    if (!isClaudeCommand(found.command)) return send(res, 409, { error: `the tmux session "${session}" is not running Claude Code (it runs ${found.command || "something else"})`, code: "tmux_not_claude" });
+    if (all.some((s) => s.name !== session && s.folder === found.folder && isClaudeCommand(s.command))) return send(res, 409, { error: "another tmux session runs Claude Code in the same folder, so this session's transcript can't be told apart", code: "tmux_folder_shared" });
+    const home = opts.hostHome ?? homedir3();
+    const why = hostFolderRefusal(found.folder, { home, dataDir: opts.dataDir, realpath: hostRealDir });
+    if (why) return send(res, 400, { error: HOST_FOLDER_TEXT[why], code: why });
+    const offered = await providers.models("claude");
+    const model = wantModel ?? offered[0] ?? defaultModel("claude") ?? "sonnet";
+    const wrongModel = checkModelFor("claude", model, listsWith("claude", offered));
+    if (wrongModel) return send(res, 400, wrongModel);
+    if (!await providerSignedIn("claude")) return send(res, 400, providerNotSignedIn("claude"));
+    if (store.agents().some((a) => agentNameKey(a.name) === agentNameKey(name2))) return send(res, 409, { error: "an agent with that name exists", code: "name_taken" });
+    const capped2 = hireCapHit(store, clock.now(), opts.hireCaps);
+    if (capped2) {
+      audit.record({ kind: "hire.refused", detail: capped2.reason }, clock.now());
+      return send(res, capped2.cap === "total" ? 409 : 429, { error: capped2.reason, code: capped2.cap === "total" ? "agent_limit" : "hire_rate" });
+    }
+    const created = store.createAgent({ name: name2, providerId: HOST_PROVIDER, model, web: false, browser: false });
+    control.setHostFolder?.(created.id, hostRealDir(found.folder) ?? found.folder);
+    control.setHostLink(created.id, session);
+    audit.record({ kind: "agent.hired_host", agentId: created.id, detail: "a host agent (linked tmux session)" }, clock.now());
+    audit.record({ kind: "host.linked", agentId: created.id, detail: session }, clock.now());
+    return send(res, 201, agentView(created));
+  };
+  const unlinkHostAgent = async (res, id2) => {
+    const a = store.agents().find((x) => x.id === id2);
+    if (!a) return notFound(res);
+    const session = control.hostLink?.(id2);
+    if (a.providerId !== HOST_PROVIDER || !session) return send(res, 409, { error: "that agent is not linked to a tmux session", code: "not_linked" });
+    router.stop(a.id);
+    await hostSessions?.stop(a.id).catch(() => void 0);
+    control.setHostLink(a.id, void 0);
+    audit.record({ kind: "host.unlinked", agentId: a.id, detail: session }, clock.now());
+    return send(res, 200, { unlinked: true, session });
+  };
   const agentView = (a) => {
     const level = control.autonomy(a.id);
     const stop2 = router.blocked(a.id);
     const bs = browserStatusOf(a);
     const base0 = agentViewOf(a, browserAvailable, router.status(a.id), store.lastReplyAt(a.id), router.workingIn(a.id));
     const hostFolder = a.providerId === HOST_PROVIDER ? control.hostFolder?.(a.id) : void 0;
-    const view0 = a.providerId === HOST_PROVIDER ? { ...base0, host: { folder: hostFolder ?? "", state: hostSessions?.state(a.id) ?? "stopped", ...control.hostAgentsSince?.() ? {} : { off: true } } } : base0;
+    const view0 = a.providerId === HOST_PROVIDER ? { ...base0, host: { folder: hostFolder ?? "", ...control.hostLink?.(a.id) ? { tmuxSession: control.hostLink(a.id), noHook: true, ...hostSessions?.attention?.(a.id) ? { attention: "not_claude" } : {} } : {}, state: hostSessions?.state(a.id) ?? "stopped", ...control.hostAgentsSince?.() ? {} : { off: true } } } : base0;
     const actor = auditActor.getStore();
     const view = actor ? { ...view0, dmId: store.ensureCoOwnerDm(a.id, actor.id) ?? view0.dmId } : view0;
     const disk = a.providerId === EXTERNAL_PROVIDER ? void 0 : opts.containers?.diskInfo?.(a.id);
@@ -24101,13 +24289,13 @@ data: ${json2}
   const handle = async (req, res) => {
     baseHeaders(res);
     try {
-      const target2 = req.url ?? "";
+      const target = req.url ?? "";
       const hostHeader = req.headers.host ?? "";
       const pub = isPub(req);
       const lan = isLan(req);
       const ts = isTs(req);
       if (ts) {
-        if (!target2.startsWith("/") || target2.startsWith("//") || hostCount2(req.rawHeaders) !== 1 || hostHeader.toLowerCase() !== tsName) {
+        if (!target.startsWith("/") || target.startsWith("//") || hostCount2(req.rawHeaders) !== 1 || hostHeader.toLowerCase() !== tsName) {
           req.resume();
           return send(res, 421, { error: "bad_host" });
         }
@@ -24127,7 +24315,7 @@ data: ${json2}
           return send(res, 403, { error: "bad_origin" });
         }
       } else if (lan) {
-        if (!target2.startsWith("/") || target2.startsWith("//") || !lanManager?.hostOk(req)) {
+        if (!target.startsWith("/") || target.startsWith("//") || !lanManager?.hostOk(req)) {
           req.resume();
           return send(res, 421, { error: "bad_host" });
         }
@@ -24137,17 +24325,17 @@ data: ${json2}
           return send(res, 403, { error: "bad_origin" });
         }
       } else if (pub) {
-        if (!target2.startsWith("/") || target2.startsWith("//") || hostCount2(req.rawHeaders) !== 1 || hostHeader.toLowerCase() !== publicHost) return send(res, 421, { error: "bad_host" });
+        if (!target.startsWith("/") || target.startsWith("//") || hostCount2(req.rawHeaders) !== 1 || hostHeader.toLowerCase() !== publicHost) return send(res, 421, { error: "bad_host" });
         res.setHeader("Strict-Transport-Security", "max-age=31536000");
         if (!relayClient(req)) {
           req.resume();
           return send(res, 400, { error: "no client address from the relay", code: "no_client_address" });
         }
         if (req.method !== "GET" && req.method !== "HEAD" && req.headers.origin === void 0) return send(res, 403, { error: "bad_origin" });
-      } else if (!target2.startsWith("/") || target2.startsWith("//") || !LOCAL_HOSTNAMES.has(hostHeader.replace(/:\d+$/, ""))) return send(res, 421, { error: "bad_host", detail: LOCAL_PORT_ONLY });
-      const q = target2.indexOf("?");
-      const path = q === -1 ? target2 : target2.slice(0, q);
-      const url = { searchParams: new URLSearchParams(q === -1 ? "" : target2.slice(q + 1)) };
+      } else if (!target.startsWith("/") || target.startsWith("//") || !LOCAL_HOSTNAMES.has(hostHeader.replace(/:\d+$/, ""))) return send(res, 421, { error: "bad_host", detail: LOCAL_PORT_ONLY });
+      const q = target.indexOf("?");
+      const path = q === -1 ? target : target.slice(0, q);
+      const url = { searchParams: new URLSearchParams(q === -1 ? "" : target.slice(q + 1)) };
       const method = req.method ?? "GET";
       if (pub) {
         const s0 = sessionOf(req);
@@ -24161,7 +24349,7 @@ data: ${json2}
           req.resume();
           return notFound(res);
         }
-        return hostTunnelRequest(req, res, hostTunnel, target2.slice(HOST_TUNNEL_PREFIX.length) || "/");
+        return hostTunnelRequest(req, res, hostTunnel, target.slice(HOST_TUNNEL_PREFIX.length) || "/");
       }
       if (path === HOST_HOOK_PATH) {
         if (pub || ts || lan || !hostHook || req.headers.origin !== void 0 || req.method !== "POST") {
@@ -24281,7 +24469,7 @@ data: ${json2}
         host: hostHeader,
         headers: req.headers,
         rawHeaders: req.rawHeaders,
-        requestTarget: target2
+        requestTarget: target
       });
       const { access } = hit.policy;
       if (access !== "health" && access !== "public") {
@@ -26249,9 +26437,9 @@ data: ${json2}
             if (done2 === "already_answered") return send(res, 409, { error: "already_answered", code: "already_answered", request: requests.get(rid) });
             const agent = store.agent(r.agentId);
             const conv = store.conversation(r.conversationId);
-            const target3 = conv && !conv.archived && delivery.members(r.conversationId).some((m) => m.id === r.agentId) ? r.conversationId : agent?.dmId;
-            if (target3) {
-              store.append({ conversationId: target3, senderId: ownerSenderId(session.person), senderName: ownerName(session.person), senderRole: "owner", text: answerMessage(r, a), ...r.tainted ? { tainted: true } : {} });
+            const target2 = conv && !conv.archived && delivery.members(r.conversationId).some((m) => m.id === r.agentId) ? r.conversationId : agent?.dmId;
+            if (target2) {
+              store.append({ conversationId: target2, senderId: ownerSenderId(session.person), senderName: ownerName(session.person), senderRole: "owner", text: answerMessage(r, a), ...r.tainted ? { tainted: true } : {} });
               router.wakeAgent(r.agentId);
             }
             audit.record({ kind: "request.answered", agentId: r.agentId, detail: `#${rid} ${r.kind}${r.kind === "approval" && "option" in a ? a.option === 0 ? " approved" : " denied" : ""}` }, now);
@@ -26303,6 +26491,13 @@ data: ${json2}
         }
         // D114 host agents (owner, 2026-12-13; off by default): agents that run Claude Code in a tmux session on this Mac, outside
         // any container. On needs a passed two-step sign-in; on and off are audited; off ends every host session.
+        case "GET /api/host/tmux-sessions":
+          return listHostTmux(res);
+        case "POST /api/host/links": {
+          const body = await readJson(req);
+          if (!body.ok) return send(res, body.status, { error: "bad_body" });
+          return linkHostAgent(res, body.value);
+        }
         case "GET /api/safety/host-agents": {
           if (onWindows) return send(res, 200, { on: false, unavailable: true, platform: "win32" });
           if (opts.serverMode) return send(res, 200, { on: false, unavailable: true });
@@ -26984,10 +27179,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           if (org?.manager !== void 0 && !org.managerPerson) org = { ...org, managerPerson: "" };
           if (org?.managerPerson) {
             org = { ...org, manager: "" };
-            const target3 = store.agent(id2);
-            if (!target3) return notFound(res);
+            const target2 = store.agent(id2);
+            if (!target2) return notFound(res);
             const person = people.get(org.managerPerson);
-            if (!person || !managerPersonOk(person.id) || !managerEligible(target3)) return send(res, 400, { error: "a person manager is an approved member, of a worker agent that is not HR, on this Mac, external or out of shared rooms", code: "bad_manager_person" });
+            if (!person || !managerPersonOk(person.id) || !managerEligible(target2)) return send(res, 400, { error: "a person manager is an approved member, of a worker agent that is not HR, on this Mac, external or out of shared rooms", code: "bad_manager_person" });
           }
           if (org?.manager) {
             const known = new Map(store.agents().map((a) => [a.id, a]));
@@ -27177,6 +27372,11 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           }
           return notFound(res);
         }
+        case "POST /api/agents/:id/host-unlink": {
+          const body = await readJson(req);
+          if (!body.ok || typeof body.value !== "object" || body.value === null || Array.isArray(body.value) || Object.keys(body.value).length > 0) return send(res, 400, { error: "the body must be {}" });
+          return unlinkHostAgent(res, id2 ?? "");
+        }
         case "POST /api/agents/:id/restart": {
           const body = await readJson(req);
           if (!body.ok || typeof body.value !== "object" || body.value === null || Array.isArray(body.value) || Object.keys(body.value).length > 0) return send(res, 400, { error: "the body must be {}" });
@@ -27188,7 +27388,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             if (!control.hostAgentsSince?.() || !hostSessions) return send(res, 409, { error: "host agents are turned off in Settings \u2192 Safety", code: "host_agents_off" });
             await hostSessions.stop(a.id).catch(() => void 0);
             const hostFolderNow = control.hostFolder?.(a.id);
-            if (hostFolderNow && hostFolderRefusal(hostFolderNow, { home: opts.hostHome ?? homedir2(), dataDir: opts.dataDir, realpath: hostRealDir }) === "folder_unsafe") return send(res, 409, { error: HOST_FOLDER_UNSAFE, code: "host_folder_unsafe" });
+            if (hostFolderNow && hostFolderRefusal(hostFolderNow, { home: opts.hostHome ?? homedir3(), dataDir: opts.dataDir, realpath: hostRealDir }) === "folder_unsafe") return send(res, 409, { error: HOST_FOLDER_UNSAFE, code: "host_folder_unsafe" });
             if (await hostSessions.start(a.id) !== "running") return send(res, 503, { error: "the agent's session on this Mac could not be started" });
             audit.record({ kind: "agent.restarted", agentId: a.id, detail: "host" }, clock.now());
             return send(res, 200, { restarted: true });
@@ -27220,6 +27420,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             router.stop(a.id);
             for (let i = 0; i < 100 && router.status(a.id) !== "idle"; i++) await new Promise((r) => setTimeout(r, 50));
             if (a.providerId === HOST_PROVIDER) await hostSessions?.stop(a.id).catch(() => void 0);
+            if (a.providerId === HOST_PROVIDER && control.hostLink?.(a.id)) {
+              audit.record({ kind: "host.unlinked", agentId: a.id, detail: control.hostLink(a.id) }, clock.now());
+              control.setHostLink?.(a.id, void 0);
+            }
             let archive;
             if (b["archive"] === true && a.providerId !== EXTERNAL_PROVIDER && a.providerId !== HOST_PROVIDER) {
               const dir = opts.containers?.storageDir(a.id) ?? join48(opts.dataDir, "agents", a.id);
@@ -27358,6 +27562,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const room = store.updateRoom(id2, parsed.value);
           if (!room) return notFound(res);
           if (room === "not-member") return send(res, 400, { error: "ownerFacing must be an agent in this room", code: "not_member" });
+          if (parsed.value.archived === true && roomIsShared(id2)) roomHost.endRoom(id2);
           if (parsed.value.archived !== void 0) store.publishEvent({ type: "resync" });
           audit.record({ kind: "room.updated", detail: `${id2}: ${Object.keys(parsed.value).sort().join(", ")}` }, clock.now());
           if (parsed.value.ownerFacing !== void 0) audit.record({ kind: "room.owner_facing", detail: `${id2}: ${parsed.value.ownerFacing ?? "earliest agent"}` }, clock.now());
@@ -27753,7 +27958,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
   }
   const upgrade = (req, sock, head) => {
     void (async () => {
-      const target2 = req.url ?? "";
+      const target = req.url ?? "";
       const hostHeader = req.headers.host ?? "";
       const pub = isPub(req);
       const lan = isLan(req);
@@ -27764,8 +27969,8 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
         if (tsGate.blocked() || !clientFromForwarded(req.headers["x-forwarded-for"])) return refuseUpgrade(sock, tsGate.blocked() ? 503 : 400);
       } else if (lan ? !lanManager?.hostOk(req) : pub ? hostCount2(req.rawHeaders) !== 1 || hostHeader.toLowerCase() !== publicHost : !LOCAL_HOSTNAMES.has(hostHeader.replace(/:\d+$/, ""))) return refuseUpgrade(sock, 421);
       if (pub && !relayClient(req)) return refuseUpgrade(sock, 400);
-      if (pub && target2 === PEER_RELAY_PATH && peers?.relayUpgrade(req.headers.upgrade, req.headers[PEER_RELAY_AUTH_HEADER], sock, head)) return;
-      const m = /^\/api\/agents\/([^/?#]+)\/browser\/live$/.exec(target2);
+      if (pub && target === PEER_RELAY_PATH && peers?.relayUpgrade(req.headers.upgrade, req.headers[PEER_RELAY_AUTH_HEADER], sock, head)) return;
+      const m = /^\/api\/agents\/([^/?#]+)\/browser\/live$/.exec(target);
       if (!m || !isValidId(m[1])) return refuseUpgrade(sock, 404);
       if (req.headers.origin !== (pub ? `https://${publicHost}` : ts ? `https://${tsName}` : `${isLanTls(req) ? "https" : "http"}://${hostHeader}`)) return refuseUpgrade(sock, 403);
       const session = sessionOf(req);
@@ -29050,7 +29255,7 @@ if (image) {
   let agentKnown = () => false;
   const plan = enginePlan(process.platform, process.platform === "darwin" ? await dockerOperatingSystem() : void 0);
   const vmBlock = process.platform === "darwin" ? createVmHostBlock({
-    env: { platform: "darwin", host: { cpus: cpus2().length, memGiB: totalmem2() / 1024 ** 3 }, home: homedir3(), path: env["PATH"] ?? "", exists: existsSync19 },
+    env: { platform: "darwin", host: { cpus: cpus2().length, memGiB: totalmem2() / 1024 ** 3 }, home: homedir4(), path: env["PATH"] ?? "", exists: existsSync19 },
     cask: false,
     interactive: false,
     yes: false,
