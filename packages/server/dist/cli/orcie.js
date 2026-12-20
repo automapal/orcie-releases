@@ -2792,7 +2792,7 @@ function createDockerRuntime(opts) {
       await must(["update", "--cpus", num(l.cpus, "cpus"), "--memory", `${num(l.memoryMb, "memory")}m`, "--memory-swap", `${num(l.memoryMb, "memory")}m`, name2]);
     },
     async engine() {
-      const r = await exec(["info", "--format", "{{.NCPU}} {{.MemTotal}}"]);
+      const r = await exec(["info", "--format", "{{.NCPU}} {{.MemTotal}}"], void 0, 15e3);
       const m = r.code === 0 ? /^([0-9]{1,4}) ([0-9]{1,16})$/.exec(r.stdout.trim()) : null;
       if (!m) return void 0;
       const cpus2 = Number(m[1]), memoryMb = Math.floor(Number(m[2]) / (1024 * 1024));

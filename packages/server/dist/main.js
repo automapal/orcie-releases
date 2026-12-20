@@ -5399,7 +5399,7 @@ function createDockerRuntime(opts) {
       await must(["update", "--cpus", num2(l.cpus, "cpus"), "--memory", `${num2(l.memoryMb, "memory")}m`, "--memory-swap", `${num2(l.memoryMb, "memory")}m`, name2]);
     },
     async engine() {
-      const r = await exec(["info", "--format", "{{.NCPU}} {{.MemTotal}}"]);
+      const r = await exec(["info", "--format", "{{.NCPU}} {{.MemTotal}}"], void 0, 15e3);
       const m = r.code === 0 ? /^([0-9]{1,4}) ([0-9]{1,16})$/.exec(r.stdout.trim()) : null;
       if (!m) return void 0;
       const cpus3 = Number(m[1]), memoryMb = Math.floor(Number(m[2]) / (1024 * 1024));
@@ -7345,13 +7345,16 @@ var restrictedFrame = (agentName, p) => `You are ${neutralise(agentName)}${p.rol
 var MIN_CPUS = 0.25;
 var MIN_MEMORY_MB = 256;
 var MAX_MEMORY_SHARE = 0.75;
+var MIN_ENGINE_MB = 1024;
 var PRESETS = [{ label: "Small", cpus: 1, memoryMb: 2048 }, { label: "Medium", cpus: 2, memoryMb: 4096 }, { label: "Large", cpus: 4, memoryMb: 8192 }];
 function hostView(engine) {
-  const cpusMax = Math.max(1, Math.floor(engine.cpus));
-  const memoryMaxMb = Math.max(1024, Math.floor(engine.memoryMb * MAX_MEMORY_SHARE / 1024) * 1024);
+  const cpus3 = Number.isFinite(engine.cpus) ? Math.max(1, Math.floor(engine.cpus)) : 1;
+  const memoryMb = Number.isFinite(engine.memoryMb) ? Math.max(MIN_ENGINE_MB, Math.floor(engine.memoryMb)) : MIN_ENGINE_MB;
+  const cpusMax = cpus3;
+  const memoryMaxMb = Math.max(1024, Math.floor(memoryMb * MAX_MEMORY_SHARE / 1024) * 1024);
   return {
-    cpus: Math.floor(engine.cpus),
-    memoryMb: Math.floor(engine.memoryMb),
+    cpus: cpus3,
+    memoryMb,
     cpusMin: 1,
     cpusMax,
     memoryMinMb: 1024,
@@ -22257,9 +22260,13 @@ async function startServer(given) {
   fileSweep.unref();
   const pending = /* @__PURE__ */ new Set();
   let engineCache;
+  let engineFailedAt = 0;
   const engineSize = async () => {
     if (opts.hostResources) return opts.hostResources;
-    if (!engineCache && opts.containers) engineCache = await opts.containers.engine();
+    if (!engineCache && opts.containers && Date.now() - engineFailedAt >= 6e4) {
+      engineCache = await opts.containers.engine();
+      if (!engineCache) engineFailedAt = Date.now();
+    }
     return engineCache ?? hostSize;
   };
   const hostSize = opts.hostResources ?? { cpus: cpus().length, memoryMb: Math.floor(totalmem() / (1024 * 1024)) };
