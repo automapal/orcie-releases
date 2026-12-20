@@ -23820,13 +23820,16 @@ async function startServer(given) {
   const roomRosterOf = (roomId) => {
     const org = selfOrgLabel();
     const owner = people.get(OWNER_ID);
-    const out = owner ? [{ org, kind: "person", name: ownerRoomLabel(owner) }] : [];
+    const out = owner ? [{ org, kind: "person", name: control.roomName() ?? ownerRoomLabel(owner) }] : [];
     for (const a of localAgentsOf(roomId).slice(0, ROOM_LIMITS.agentsPerFrame)) out.push({ org, kind: "agent", name: roomLabel(a.name, "Agent") });
     return out;
   };
   const pushRoster = (roomId) => {
     const roster = roomRosterOf(roomId);
     for (const peerId2 of netRooms.sharedWith(roomId, clock.now())) roomLink?.sendRoster(peerId2, { roomId, roster });
+  };
+  const pushRosterAll = () => {
+    for (const c of store.conversations()) if (c.kind === "room") pushRoster(c.id);
   };
   const viewerFor = (p) => {
     if (!p) return NOBODY;
@@ -24907,6 +24910,7 @@ data: ${json2}
               const bindSub = flow.via === "cloud" ? cloudToken.sub : claims.sub;
               if (people.bySub(bindSub)) return fail2("another Google account with the owner's email", claims.email);
               people.setSub(OWNER_ID, bindSub, claims.email, claims.name);
+              pushRosterAll();
               audit.record({ kind: "google.owner_bound", detail: "by the configured owner email" }, clock.now());
               person = people.get(OWNER_ID);
             } else {
@@ -26201,6 +26205,7 @@ data: ${json2}
           if (raw !== "" && !isRoomLabel(raw.normalize("NFC"))) return send(res, 400, { error: "a name of up to 60 visible characters", code: "bad_name" });
           if (raw !== "" && revealsEmail(raw, [session.person.email, cloudStore.accountEmail()])) return send(res, 400, { error: "a name that is not an email address", code: "bad_name" });
           control.setRoomName(raw === "" ? void 0 : raw.normalize("NFC"));
+          pushRosterAll();
           audit.record({ kind: raw === "" ? "settings.room_name_cleared" : "settings.room_name_set", detail: "by owner" }, clock.now());
           return send(res, 200, { name: control.roomName() ?? null });
         }
