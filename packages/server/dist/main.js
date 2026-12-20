@@ -13695,6 +13695,13 @@ function createScheduler(run, onError) {
         s.asked = false;
       }
     },
+    cancelIn(agentId, conversationId) {
+      const s = state.get(key2(agentId, conversationId));
+      if (s) {
+        s.again = false;
+        s.asked = false;
+      }
+    },
     async idle() {
       while (active2.size > 0) await Promise.all([...active2]);
     }
@@ -13821,6 +13828,7 @@ function createRouter(d) {
     d.store.publishEvent({ type: "agent", agentId, status: statusOf(agentId), workingIn: workingIn(agentId) });
   };
   const aborts = /* @__PURE__ */ new Map();
+  const abortConv = /* @__PURE__ */ new WeakMap();
   const held = /* @__PURE__ */ new Set();
   const switching = /* @__PURE__ */ new Set();
   const entered = /* @__PURE__ */ new Map();
@@ -14024,6 +14032,7 @@ function createRouter(d) {
     const abort = new AbortController();
     if (!aborts.has(agentId)) aborts.set(agentId, /* @__PURE__ */ new Set());
     aborts.get(agentId).add(abort);
+    abortConv.set(abort, conversationId);
     if (!running.has(agentId)) running.set(agentId, /* @__PURE__ */ new Map());
     const here = running.get(agentId);
     here.set(conversationId, (here.get(conversationId) ?? 0) + 1);
@@ -14151,7 +14160,10 @@ function createRouter(d) {
         const dt = wantT - paidT, da = wantA - paidA;
         paidT = wantT;
         paidA = wantA;
-        if (dt > 0 || da > 0) d.control?.addUsage(agentId, day, dt, da);
+        if (dt > 0 || da > 0) {
+          d.control?.addUsage(agentId, day, dt, da);
+          d.turnCharged?.(agentId, conversationId, day, dt, da);
+        }
         d.turns?.update(turnKey, { chargedTokens: Math.max(priorT, ownT), chargedActions: Math.max(priorA, ownA) });
       };
       const cancelForActions = () => {
@@ -14596,6 +14608,12 @@ function createRouter(d) {
       const live = [...aborts.get(agentId) ?? []];
       for (const a of live) a.abort();
       d.audit.record({ kind: "agent.stopped", agentId, detail: live.length > 0 ? `cancelled ${live.length} turn(s)` : "nothing was running" }, d.clock.now());
+      return live.length > 0;
+    },
+    stopIn(agentId, conversationId) {
+      scheduler.cancelIn(agentId, conversationId);
+      const live = [...aborts.get(agentId) ?? []].filter((a) => abortConv.get(a) === conversationId);
+      for (const a of live) a.abort();
       return live.length > 0;
     },
     status: statusOf,
@@ -15312,8 +15330,8 @@ function createPeerLink(d) {
           if (gone?.state === "cut") {
             send(c, { t: "refused", reason: "cut" });
             const last = cutNoticeAt.get(gone.id) ?? 0;
-            if (Date.now() - last > 36e5) {
-              cutNoticeAt.set(gone.id, Date.now());
+            if (now().getTime() - last > 36e5) {
+              cutNoticeAt.set(gone.id, now().getTime());
               audit("peer.refused", `pairing ${gone.id} was cut; the other instance was told`);
             }
           } else audit("peer.refused", "a connection with a key that is not paired");
@@ -15708,7 +15726,7 @@ orcie-auth: session\r
       return ok2;
     },
     async accept(raw) {
-      const t = Date.now();
+      const t = now().getTime();
       while (acceptTimes.length && acceptTimes[0] <= t - 6e4) acceptTimes.shift();
       if (acceptTimes.length >= PEER_LIMITS.acceptsPerMinute) {
         audit("peer.accept_refused", "too many pairing attempts this minute");
@@ -18134,6 +18152,8 @@ function openSqliteSharedAgents(dataDir2, workspaceId2) {
       shared_at TEXT NOT NULL, budget_pct INTEGER NOT NULL, PRIMARY KEY (workspace_id, peer_id, agent_id));
     CREATE UNIQUE INDEX IF NOT EXISTS peer_shared_agents_ref ON peer_shared_agents (workspace_id, ref);
     CREATE TABLE IF NOT EXISTS agent_peer_budget (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, total_pct INTEGER NOT NULL, PRIMARY KEY (workspace_id, agent_id));
+    CREATE TABLE IF NOT EXISTS peer_turn_usage (workspace_id TEXT NOT NULL, day TEXT NOT NULL, agent_id TEXT NOT NULL, peer_id TEXT NOT NULL,
+      tokens INTEGER NOT NULL DEFAULT 0, actions INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (workspace_id, day, agent_id, peer_id));
   `);
   const q = (sql) => db.prepare(sql);
   const view = (r) => ({ peerId: r.peer_id, agentId: r.agent_id, ref: r.ref, sharedAt: r.shared_at, budgetPct: r.budget_pct });
@@ -18163,6 +18183,14 @@ function openSqliteSharedAgents(dataDir2, workspaceId2) {
     totalPct: (agentId) => q("SELECT total_pct FROM agent_peer_budget WHERE workspace_id=? AND agent_id=?").get(workspaceId2, agentId)?.total_pct ?? SHARED_AGENT_LIMITS.peerBudgetTotalPctDefault,
     setTotalPct(agentId, pct) {
       q("INSERT INTO agent_peer_budget (workspace_id, agent_id, total_pct) VALUES (?,?,?) ON CONFLICT (workspace_id, agent_id) DO UPDATE SET total_pct=excluded.total_pct").run(workspaceId2, agentId, pct);
+    },
+    addPeerUsage(agentId, peerId, day, tokens, actions) {
+      q("DELETE FROM peer_turn_usage WHERE workspace_id=? AND day<?").run(workspaceId2, day);
+      q("INSERT INTO peer_turn_usage (workspace_id, day, agent_id, peer_id, tokens, actions) VALUES (?,?,?,?,?,?) ON CONFLICT (workspace_id, day, agent_id, peer_id) DO UPDATE SET tokens=tokens+excluded.tokens, actions=actions+excluded.actions").run(workspaceId2, day, agentId, peerId, tokens, actions);
+    },
+    peerUsage(agentId, day, peerId) {
+      const r = peerId === void 0 ? q("SELECT COALESCE(SUM(tokens),0) AS t, COALESCE(SUM(actions),0) AS a FROM peer_turn_usage WHERE workspace_id=? AND day=? AND agent_id=?").get(workspaceId2, day, agentId) : q("SELECT COALESCE(SUM(tokens),0) AS t, COALESCE(SUM(actions),0) AS a FROM peer_turn_usage WHERE workspace_id=? AND day=? AND agent_id=? AND peer_id=?").get(workspaceId2, day, agentId, peerId);
+      return { tokens: Number(r.t), actions: Number(r.a) };
     },
     close: () => db.close()
   };
@@ -18299,7 +18327,7 @@ ${agentId}`;
     if (times.length >= SHARED_AGENT_LIMITS.dmPerMinutePerPeer) return refuse2(peerId, f.dmId, "slow_down");
     const agentId = d.agentOf(peerId, f.ref);
     if (agentId === void 0) return refuse2(peerId, f.dmId, "not_shared");
-    if (!d.available(agentId)) return refuse2(peerId, f.dmId, "unavailable");
+    if (!d.available(agentId, peerId)) return refuse2(peerId, f.dmId, "unavailable");
     const k = key2(peerId, agentId);
     const l = lines.get(k) ?? { peerId, agentId, queue: [] };
     unstick(k, l);
@@ -23181,6 +23209,10 @@ async function startServer(given) {
     browserForProvider: (agentId) => opts.containers?.hasBrowser?.(agentId) !== false,
     ...opts.containers ? { browserCalls: async (agentId) => (await opts.containers.browserControl(agentId, { cmd: "calls" }, BROWSER_CALLS_MS))?.["calls"] } : {},
     relaxed: (cid, aid) => relaxedFor(cid, aid),
+    turnCharged: (aid, cid, day, t, a) => {
+      const pd = store.peerDmOf(cid);
+      if (pd) sharedAgents.addPeerUsage(aid, pd.peerId, day, t, a);
+    },
     reminders,
     control,
     enforceDailyLimits: limitsOn,
@@ -26369,7 +26401,7 @@ data: ${json2}
             if (sharedAgents.remove(peer.id, agent.id)) {
               audit.record({ kind: "peer.unshare", agentId: agent.id, detail: `${agent.name} no longer shared with pairing ${peer.id}` }, clock.now());
               sharedAgentLink?.changed(peer.id);
-              peerDms?.drop(peer.id, agent.id);
+              for (const cid of peerDms?.drop(peer.id, agent.id) ?? []) router.stopIn(agent.id, cid);
             }
             return send(res, 204);
           }
@@ -28066,7 +28098,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       roomLink?.peerCut(id2);
       roomGuest.peerCut(id2);
       sharedAgentLink?.peerCut(id2);
-      peerDms?.drop(id2);
+      for (const cid of peerDms?.drop(id2) ?? []) {
+        const aid = store.peerDmOf(cid)?.agentId;
+        if (aid) router.stopIn(aid, cid);
+      }
       for (const m of remoteDms.endPending(id2, clock.now().toISOString())) store.publishEvent({ type: REMOTE_DM_EVENT, peerId: id2, ref: m.ref, dmId: m.dmId });
       const n = sharedAgents.dropPeer(id2);
       if (n) audit.record({ kind: "peer.unshare", detail: `pairing ${id2} cut: ${n} shared agent(s) no longer shared` }, clock.now());
@@ -28095,7 +28130,15 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       const a = sh ? store.agent(sh.agentId) : void 0;
       return a && a.providerId !== EXTERNAL_PROVIDER && a.role !== "hr" ? a.id : void 0;
     },
-    available: (agentId) => !control.paused() && control.agentPausedSince(agentId) === void 0,
+    available: (agentId, peerId2) => {
+      if (control.paused() || control.agentPausedSince(agentId) !== void 0) return false;
+      const day = utcDay(clock.now()), lim = effectiveLimits(control.agentLimits(agentId));
+      const capped2 = (used, pct) => used.tokens >= lim.tokens * pct / 100 || used.actions >= lim.actions * pct / 100;
+      const pairing = sharedAgents.share(peerId2, agentId)?.budgetPct ?? SHARED_AGENT_LIMITS.peerBudgetPctDefault;
+      const which = capped2(sharedAgents.peerUsage(agentId, day, peerId2), pairing) ? "pairing" : capped2(sharedAgents.peerUsage(agentId, day), sharedAgents.totalPct(agentId)) ? "total" : void 0;
+      if (which) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing ${peerId2}: a message was refused, the ${which} peer budget is used up for today` }, clock.now());
+      return which === void 0;
+    },
     deliver: (peerId2, agentId, text4) => {
       const peer = peerStore.peer(peerId2), cid = store.ensurePeerDm(agentId, peerId2);
       if (!peer || cid === void 0) return void 0;
