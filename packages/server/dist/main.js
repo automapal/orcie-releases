@@ -915,6 +915,8 @@ var SHARED_AGENT_LIMITS = {
   listCacheMs: 3e4,
   /** `agent.dm` frames per minute, all agents of one peer together. */
   dmPerMinutePerPeer: 20,
+  /** Refusals to one pairing in a minute that are audited as peer.abuse (Q5: audit only). */
+  abuseRefusalsPerMinute: 10,
   concurrentTurnsPerPeerAgent: 1,
   queuedTurnsPerPeerAgent: 3,
   sharesPerPeerMax: 20,
@@ -18268,9 +18270,19 @@ function createPeerDmDesk(d) {
   const giveUp = d.turnGiveUpMs ?? 15 * 6e4;
   const key2 = (peerId, agentId) => `${peerId}
 ${agentId}`;
+  const refusals = /* @__PURE__ */ new Map();
+  const abuseAt = /* @__PURE__ */ new Map();
   const refuse2 = (peerId, dmId, reason) => {
     d.send(peerId, "agent.refused", { dmId, reason });
     d.audit("peer.dm_refused", `pairing ${peerId}: a message was refused (${reason})`);
+    const now = d.now(), ts = (refusals.get(peerId) ?? []).filter((t) => now - t < 6e4);
+    ts.push(now);
+    refusals.set(peerId, ts);
+    const last = abuseAt.get(peerId);
+    if (ts.length >= SHARED_AGENT_LIMITS.abuseRefusalsPerMinute && (last === void 0 || now - last >= 6e4)) {
+      abuseAt.set(peerId, now);
+      d.audit("peer.abuse", `pairing ${peerId}: ${ts.length} messages refused in a minute`);
+    }
   };
   const start = (k, l, dm) => {
     l.current = { ...dm, answered: false, since: d.now() };
@@ -18367,7 +18379,11 @@ ${agentId}`;
         }
         lines.delete(k);
       }
-      if (agentId === void 0) recent.delete(peerId);
+      if (agentId === void 0) {
+        recent.delete(peerId);
+        refusals.delete(peerId);
+        abuseAt.delete(peerId);
+      }
       return out;
     }
   };
@@ -26401,7 +26417,7 @@ data: ${json2}
             if (sharedAgents.remove(peer.id, agent.id)) {
               audit.record({ kind: "peer.unshare", agentId: agent.id, detail: `${agent.name} no longer shared with pairing ${peer.id}` }, clock.now());
               sharedAgentLink?.changed(peer.id);
-              for (const cid of peerDms?.drop(peer.id, agent.id) ?? []) router.stopIn(agent.id, cid);
+              for (const cid of peerDms?.drop(peer.id, agent.id) ?? []) cancelPeerTurn(agent.id, cid, `pairing ${peer.id} unshared`);
             }
             return send(res, 204);
           }
@@ -28100,7 +28116,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       sharedAgentLink?.peerCut(id2);
       for (const cid of peerDms?.drop(id2) ?? []) {
         const aid = store.peerDmOf(cid)?.agentId;
-        if (aid) router.stopIn(aid, cid);
+        if (aid) cancelPeerTurn(aid, cid, `pairing ${id2} cut`);
       }
       for (const m of remoteDms.endPending(id2, clock.now().toISOString())) store.publishEvent({ type: REMOTE_DM_EVENT, peerId: id2, ref: m.ref, dmId: m.dmId });
       const n = sharedAgents.dropPeer(id2);
@@ -28121,6 +28137,23 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       return [{ ref: sh.ref, name: a.name, role: role2.length <= PROFILE_LIMITS.role && isRoomLabel(role2) ? role2 : "" }];
     })
   });
+  const capAudited = /* @__PURE__ */ (() => {
+    let day = "";
+    const seen = /* @__PURE__ */ new Set();
+    return { add(d, k) {
+      if (d !== day) {
+        day = d;
+        seen.clear();
+      }
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    } };
+  })();
+  const cancelPeerTurn = (agentId, cid, why) => {
+    router.stopIn(agentId, cid);
+    audit.record({ kind: "peer.dm_cancelled", agentId, detail: `${why}: a running peer turn was cancelled` }, clock.now());
+  };
   peerDms = createPeerDmDesk({
     register: (t, h) => peers.register(t, h),
     send: (peerId2, t, body) => peers.sendFrame(peerId2, t, body),
@@ -28136,7 +28169,8 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       const capped2 = (used, pct) => used.tokens >= lim.tokens * pct / 100 || used.actions >= lim.actions * pct / 100;
       const pairing = sharedAgents.share(peerId2, agentId)?.budgetPct ?? SHARED_AGENT_LIMITS.peerBudgetPctDefault;
       const which = capped2(sharedAgents.peerUsage(agentId, day, peerId2), pairing) ? "pairing" : capped2(sharedAgents.peerUsage(agentId, day), sharedAgents.totalPct(agentId)) ? "total" : void 0;
-      if (which) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing ${peerId2}: a message was refused, the ${which} peer budget is used up for today` }, clock.now());
+      if (which && capAudited.add(day, `${peerId2}
+${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing ${peerId2}: messages are refused, the ${which} peer budget is used up for today` }, clock.now());
       return which === void 0;
     },
     deliver: (peerId2, agentId, text4) => {
