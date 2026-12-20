@@ -6434,12 +6434,12 @@ function serverStartRefusal(env) {
 }
 var HARDENING = ["NoNewPrivileges=yes", "ProtectSystem=strict", `ReadWritePaths=${SERVER_HOME}`, "ProtectHome=yes", "PrivateTmp=yes"];
 var unsafeForUnit2 = (v) => /["\\$%`\s]/.test(v);
-function serverEnvFile(port, workspace = "default") {
+function serverEnvFile(port, workspace = "default", diskLimit = true) {
   return `ORCIE_DATA_DIR=${SERVER_DATA}
 ORCIE_WORKSPACE=${workspace}
 ORCIE_PORT=${port}
 ORCIE_SERVER_MODE=1
-`;
+${diskLimit ? "" : "ORCIE_DISK_LIMIT=0\n"}`;
 }
 var APPARMOR_FILE = "/etc/apparmor.d/orcie-browser";
 function serverUnit(launcher, path) {
@@ -6476,6 +6476,13 @@ function supportedOs(osRelease) {
 }
 function rootMeansServer(platform2, uid) {
   return platform2 === "linux" && uid === 0;
+}
+async function diskLimitUnsupported(io) {
+  const info = await io.run("docker", ["info", "--format", "{{json .SecurityOptions}}"]);
+  if (info.code === 0 && /rootless/.test(info.stdout)) return "Docker runs rootless here, so it can't attach a loop device.";
+  if (!io.exists("/dev/loop-control")) await io.run("modprobe", ["loop"]);
+  if (!io.exists("/dev/loop-control")) return "this kernel has no loop device support (/dev/loop-control).";
+  return void 0;
 }
 async function serverSetup(io, flags = {}) {
   const say = io.log;
@@ -6558,7 +6565,9 @@ async function serverSetup(io, flags = {}) {
     }
     return true;
   })) return 1;
-  const env = serverEnvFile(port);
+  const noDisk = await diskLimitUnsupported(io);
+  if (noDisk !== void 0) say(`Note: per-agent disk limits are off: ${noDisk} Agents share the data folder's space. Fix it and run setup again to turn them on.`);
+  const env = serverEnvFile(port, "default", noDisk === void 0);
   if (!await step(`env file ${SERVER_ENV_FILE} (0600, ${SERVER_USER})`, async () => {
     if (io.read(SERVER_ENV_FILE) === env) return "kept  ";
     io.mkdir(dirname4(SERVER_ENV_FILE), 493);
