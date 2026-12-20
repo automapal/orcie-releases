@@ -2679,11 +2679,13 @@ async function proxyModelCall(d, l, signal) {
 
 // packages/server/src/ports.ts
 var ProviderTurnError = class extends Error {
-  constructor(message, code) {
+  constructor(message, code, reason) {
     super(message);
     this.code = code;
+    this.reason = reason;
   }
   code;
+  reason;
 };
 var InviteError = class extends Error {
   constructor(code) {
@@ -2797,7 +2799,8 @@ function runContainerTurn(t, input) {
     else input.signal?.addEventListener("abort", onStop, { once: true });
     try {
       const info = await t.runtime.inspect(input.agentId);
-      if (info.state !== "running" || !info.hostPort) throw new ProviderTurnError("agent container is not running", "container_down");
+      if (info.state !== "running") throw new ProviderTurnError("agent container is not running", "container_down", { cause: "not_running" });
+      if (!info.hostPort) throw new ProviderTurnError("agent container has no published port", "container_down", { cause: "no_port" });
       const token = t.agentToken(input.agentId);
       if (!token) throw new Error("agent has no token");
       if (input.restricted === true) {
@@ -2811,9 +2814,9 @@ function runContainerTurn(t, input) {
         signal: abort.signal,
         body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}, ...t.agentRuntime !== void 0 ? { runtime: t.agentRuntime } : {} })
       }).catch((e) => {
-        throw abort.signal.aborted ? e : new ProviderTurnError("the agent container did not answer", "container_down");
+        throw abort.signal.aborted ? e : new ProviderTurnError("the agent container did not answer", "container_down", { cause: "no_connect", port: info.hostPort ?? 0 });
       });
-      if (!r.ok || !r.body) throw new Error(`agent service answered ${r.status}`);
+      if (!r.ok || !r.body) throw new ProviderTurnError(`agent service answered ${r.status}`, "container_down", { cause: "http", status: r.status });
       if (input.restricted === true && r.headers.get("x-orcie-restricted") !== "1") {
         abort.abort();
         throw new Error(RESTRICTED_UNSUPPORTED);
@@ -14728,7 +14731,11 @@ function createRouter(d) {
       notice(conversationId, ["turn.stopped_vault", { agent: agent.name }], `${agent.name} stopped: another turn signed in with a password. Send the message again when it is done.`, void 0, true);
       return;
     }
-    if (e instanceof ProviderTurnError && e.code === "container_down") return notice(conversationId, ["turn.container_down", { agent: agent.name }], `${agent.name} could not answer: its container isn't running. Restart it, then send the message again.`, "agent-container-down", true, agent.id);
+    if (e instanceof ProviderTurnError && e.code === "container_down") {
+      const r = e.reason ?? { cause: "not_running" };
+      const why2 = r.cause === "no_port" ? "Docker published no port the server can call" : r.cause === "no_connect" ? `the server couldn't connect to it on 127.0.0.1:${r.port}` : r.cause === "http" ? `the agent answered the server with HTTP ${r.status}` : "its container isn't running";
+      return notice(conversationId, ["turn.container_down", { agent: agent.name, ...r }], `${agent.name} could not answer: ${why2}. Restart it, then send the message again. If it keeps happening, run \`orcie doctor\`.`, "agent-container-down", true, agent.id);
+    }
     if (e instanceof ProviderTurnError && e.code === "provider_limit") return notice(conversationId, ["turn.provider_limit", { agent: agent.name }], `${agent.name} could not answer: its AI provider's usage limit was reached. Try again later.`, "provider-limit", true, agent.id);
     if (d.imagesBuilding?.()) {
       const k = pkey(agentId, conversationId);

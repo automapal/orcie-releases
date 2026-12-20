@@ -1256,11 +1256,13 @@ var safeHost = (h) => typeof h === "string" && HOST.test(h) ? h.toLowerCase() : 
 
 // packages/server/src/ports.ts
 var ProviderTurnError = class extends Error {
-  constructor(message, code) {
+  constructor(message, code, reason) {
     super(message);
     this.code = code;
+    this.reason = reason;
   }
   code;
+  reason;
 };
 
 // packages/server/src/adapters/claude-provider.ts
@@ -1377,7 +1379,8 @@ function runContainerTurn(t, input) {
     else input.signal?.addEventListener("abort", onStop, { once: true });
     try {
       const info = await t.runtime.inspect(input.agentId);
-      if (info.state !== "running" || !info.hostPort) throw new ProviderTurnError("agent container is not running", "container_down");
+      if (info.state !== "running") throw new ProviderTurnError("agent container is not running", "container_down", { cause: "not_running" });
+      if (!info.hostPort) throw new ProviderTurnError("agent container has no published port", "container_down", { cause: "no_port" });
       const token = t.agentToken(input.agentId);
       if (!token) throw new Error("agent has no token");
       if (input.restricted === true) {
@@ -1391,9 +1394,9 @@ function runContainerTurn(t, input) {
         signal: abort.signal,
         body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}, ...t.agentRuntime !== void 0 ? { runtime: t.agentRuntime } : {} })
       }).catch((e) => {
-        throw abort.signal.aborted ? e : new ProviderTurnError("the agent container did not answer", "container_down");
+        throw abort.signal.aborted ? e : new ProviderTurnError("the agent container did not answer", "container_down", { cause: "no_connect", port: info.hostPort ?? 0 });
       });
-      if (!r.ok || !r.body) throw new Error(`agent service answered ${r.status}`);
+      if (!r.ok || !r.body) throw new ProviderTurnError(`agent service answered ${r.status}`, "container_down", { cause: "http", status: r.status });
       if (input.restricted === true && r.headers.get("x-orcie-restricted") !== "1") {
         abort.abort();
         throw new Error(RESTRICTED_UNSUPPORTED);
