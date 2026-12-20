@@ -1017,6 +1017,221 @@ var RESTRICTED_UNSUPPORTED = "this agent's software is too old for shared agents
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 
+// packages/server/src/adapters/platform.ts
+import { chmodSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { posix, win32 } from "node:path";
+
+// packages/relay/src/frames.ts
+var MAX_FRAME = 256 * 1024;
+var DATA_CHUNK = 64 * 1024;
+
+// packages/relay/src/rename.ts
+import { renameSync } from "node:fs";
+var RETRY = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
+var pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function renameWithRetry(from, to, o = {}) {
+  const os = o.os ?? process.platform, rename = o.rename ?? renameSync, sleep = o.sleep ?? pause;
+  for (let i = 1; ; i++) {
+    try {
+      rename(from, to);
+      return;
+    } catch (e) {
+      const code = e.code;
+      if (os !== "win32" || !code || !RETRY.has(code) || i >= 5) throw e;
+      sleep(25 * i);
+    }
+  }
+}
+
+// packages/relay/src/cap.ts
+var MB = 1024 * 1024;
+var DEFAULT_CAP = { globalBytes: 900 * MB, perNameBytes: 300 * MB, unauthNameBytes: 50 * MB, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
+
+// packages/relay/src/sni.ts
+var HELLO_MAX = 16 * 1024;
+var ALERT_UNRECOGNIZED_NAME = Buffer.from([21, 3, 3, 0, 2, 2, 112]);
+
+// packages/relay/src/relay.ts
+var CLOUD_BODY_MAX = 256 * 1024;
+var PRE_SESSION_BODY = 256 * 1024;
+var PRE_SESSION_UPGRADE = 16 * 1024;
+
+// packages/relay/src/instance-limits.ts
+var PRE_SESSION_BODY2 = 256 * 1024;
+var PRE_SESSION_UPGRADE2 = 16 * 1024;
+
+// packages/relay/src/client.ts
+var NOT_CONNECTED_TEXT = "This Orcie isn't connected to the cloud yet. Turn it on in Settings on your own network.";
+var NOT_CONNECTED_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Orcie</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem"><p>${NOT_CONNECTED_TEXT.replace("'", "&#39;")}</p></body></html>`;
+var NOT_CONNECTED_HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'", "x-content-type-options": "nosniff", "content-length": String(Buffer.byteLength(NOT_CONNECTED_PAGE)) };
+
+// packages/server/src/adapters/platform.ts
+var hostPlatform = {
+  os: process.platform,
+  run: (cmd2, args, env) => execFileSync(cmd2, [...args], { encoding: "utf8", windowsHide: true, timeout: 15e3, maxBuffer: 1 << 20, ...env ? { env: { ...process.env, ...env } } : {} }),
+  env: process.env
+};
+var isWin = (p = hostPlatform) => p.os === "win32";
+var TRUSTED = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4"]);
+var TRUSTED_OWNERS = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544"]);
+function parseDacl(sddl) {
+  const owner = /O:([A-Z]{2}|S-1-[0-9-]+)/.exec(sddl)?.[1];
+  const d = sddl.indexOf("D:");
+  if (d < 0) return void 0;
+  const dacl = sddl.slice(d + 2).replace(/S:.*$/, "");
+  const aces = [];
+  for (const m of dacl.matchAll(/\(([^)]*)\)/g)) {
+    const f = m[1].split(";");
+    if (f.length < 6) return void 0;
+    aces.push({ type: f[0], rights: f[2], sid: f[5] });
+  }
+  return { ...owner ? { owner } : {}, aces };
+}
+function daclIsPrivate(sddl, userSid2) {
+  const d = parseDacl(sddl);
+  if (!d || /D:[A-Z]*NO_ACCESS_CONTROL/.test(sddl)) return false;
+  const ownerOk = d.owner !== void 0 && (TRUSTED_OWNERS.has(d.owner) || userSid2 !== void 0 && d.owner === userSid2);
+  if (!ownerOk) return false;
+  for (const a of d.aces) {
+    if (a.type !== "A" && a.type !== "OA") continue;
+    if (a.rights === "") continue;
+    if (TRUSTED.has(a.sid) || a.sid === d.owner || userSid2 !== void 0 && a.sid === userSid2) continue;
+    return false;
+  }
+  return true;
+}
+var sidCache = /* @__PURE__ */ new WeakMap();
+function userSid(p) {
+  const hit = sidCache.get(p);
+  if (hit) return hit;
+  const sid = /"(S-1-5-[0-9-]+)"\s*$/m.exec(p.run("whoami", ["/user", "/fo", "csv", "/nh"]))?.[1];
+  if (!sid) throw new Error("could not read this Windows user's SID");
+  sidCache.set(p, sid);
+  return sid;
+}
+function readSddl(path, p) {
+  return p.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:ORCIE_ACL_PATH).Sddl"], { ORCIE_ACL_PATH: path }).trim();
+}
+var aclCache = /* @__PURE__ */ new Map();
+var ACL_TTL_MS = 6e4;
+function isPrivate(path, p = hostPlatform, st = statSync(path)) {
+  if (!isWin(p)) return (st.mode & 63) === 0;
+  const key = `${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
+  const hit = aclCache.get(path);
+  if (hit && hit.key === key && Date.now() - hit.at < ACL_TTL_MS) return hit.ok;
+  let ok = false;
+  try {
+    ok = daclIsPrivate(readSddl(path, p), userSid(p));
+  } catch {
+    ok = false;
+  }
+  aclCache.set(path, { key, ok, at: Date.now() });
+  return ok;
+}
+function makePrivate(path, p = hostPlatform, o = {}) {
+  if (!isWin(p)) {
+    chmodSync(path, o.dir ? 448 : 384);
+    return;
+  }
+  const grant = o.dir ? `*${userSid(p)}:(OI)(CI)F` : `*${userSid(p)}:F`;
+  p.run("icacls", [path, "/inheritance:r", "/grant:r", grant, "/Q"]);
+  p.run("icacls", [path, "/remove:g", "*S-1-1-0", "*S-1-5-32-545", "*S-1-5-11", "/Q"]);
+  aclCache.delete(path);
+}
+var POSIX_HOST_PATH = /^\/[^:,\0\r\n]*$/;
+var WIN_HOST_PATH = /^[A-Za-z]:[\\/][^:,\0\r\n]*$/;
+function hostPathOk(path, p = hostPlatform) {
+  if (POSIX_HOST_PATH.test(path)) return !path.split("/").includes("..");
+  if (isWin(p) && WIN_HOST_PATH.test(path)) return !path.split(/[\\/]/).includes("..");
+  return false;
+}
+function findOnPath(name2, l, extra = []) {
+  if (l.os === "win32") {
+    const exts = (l.pathext ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
+    const names = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
+    const dirs2 = [...l.path.split(";").filter((d) => d !== "" && win32.isAbsolute(d) && /^([A-Za-z]:\\|\\\\)/.test(d)), ...extra];
+    for (const d of dirs2) for (const n of names) {
+      const p = win32.join(d, n);
+      if (l.exists(p)) return p;
+    }
+    return void 0;
+  }
+  const dirs = [...l.path.split(posix.delimiter).filter((d) => d !== "" && posix.isAbsolute(d)), ...extra];
+  for (const d of dirs) {
+    const p = posix.join(d, name2);
+    if (l.exists(p)) return p;
+  }
+  return void 0;
+}
+var CMD_SAFE_ARG = /^[A-Za-z0-9@._\/:=+,-]+$/;
+function spawnPlan(cmd2, args, os, resolve4) {
+  if (os !== "win32") return { cmd: cmd2, args, shell: false };
+  const full = win32.isAbsolute(cmd2) ? cmd2 : resolve4(cmd2) ?? cmd2;
+  if (!/\.(cmd|bat)$/i.test(full)) return { cmd: full, args, shell: false };
+  if (/["%!^&|<>\r\n]/.test(full) || !args.every((a) => CMD_SAFE_ARG.test(a))) return void 0;
+  return { cmd: `"${full}"`, args, shell: true };
+}
+var WIN_CHILD_ENV = [
+  "SystemRoot",
+  "SystemDrive",
+  "windir",
+  "ComSpec",
+  "PATHEXT",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "TEMP",
+  "TMP",
+  "ProgramFiles",
+  "ProgramFiles(x86)",
+  "ProgramData"
+];
+function childEnv(src, os = hostPlatform.os) {
+  const keys = ["PATH", "HOME", ...os === "win32" ? WIN_CHILD_ENV : []];
+  const out = {};
+  for (const k of keys) {
+    const v = src[k] ?? (os === "win32" ? lookupCaseless(src, k) : void 0);
+    if (v !== void 0 && v !== "") out[k] = v;
+  }
+  if (out["PATH"] === void 0) out["PATH"] = "";
+  return out;
+}
+var lookupCaseless = (src, k) => {
+  const u = k.toUpperCase();
+  for (const [n, v] of Object.entries(src)) if (n.toUpperCase() === u) return v;
+  return void 0;
+};
+function launcherSpawn(launcher, args, os = hostPlatform.os, execPath = process.execPath) {
+  return os === "win32" ? { cmd: execPath, args: ["--no-warnings", launcher, ...args] } : { cmd: launcher, args: [...args] };
+}
+function openUrlCommand(url3, os = hostPlatform.os, env = hostPlatform.env) {
+  let href;
+  try {
+    const u = new URL(url3);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return void 0;
+    href = u.href;
+  } catch {
+    return void 0;
+  }
+  if (/[\s"\u0000-\u001f\u007f]/.test(href)) return void 0;
+  if (os === "darwin") return { cmd: "open", args: [href] };
+  if (os === "win32") {
+    const root2 = env["SystemRoot"] ?? env["SYSTEMROOT"];
+    if (!root2 || !/^[A-Za-z]:\\/.test(root2)) return void 0;
+    return { cmd: win32.join(root2, "System32", "rundll32.exe"), args: ["url.dll,FileProtocolHandler", href] };
+  }
+  return { cmd: "xdg-open", args: [href] };
+}
+function dockerMountKey(p, os = hostPlatform.os) {
+  if (os !== "win32") return p.replace(/\/+$/, "") || "/";
+  let s = p.replace(/\\/g, "/");
+  const m = /^(?:\/run\/desktop\/mnt\/host|\/mnt\/host|\/host_mnt)?\/([A-Za-z])(\/.*)?$/.exec(s);
+  if (m) s = `${m[1]}:${m[2] ?? "/"}`;
+  s = s.replace(/^([A-Za-z]):(?!\/)/, "$1:/");
+  return s.toLowerCase().replace(/\/+$/, "").replace(/^([a-z]:)$/, "$1/");
+}
+
 // packages/server/src/domain/scrub-tokens.ts
 var PATTERNS = [
   [/\bsk-ant-[A-Za-z0-9_-]{16,}/g, "[token:anthropic]"],
@@ -1060,9 +1275,25 @@ var cleanPastedToken = (raw) => {
 var TOKEN_PATTERN = /sk-ant-[A-Za-z0-9_-]{20,}/;
 var extractToken = (output) => TOKEN_PATTERN.exec(output)?.[0];
 function signInCommand(o) {
-  if (o.claudeOnPath) return { cmd: "claude", args: ["setup-token"] };
-  if (o.image) return { cmd: "docker", args: ["run", "--rm", "-it", "--entrypoint", "claude", o.image, "setup-token"] };
+  if (o.claudeBin) return { cmd: o.claudeBin, args: ["setup-token"] };
+  if (o.image) return { cmd: o.dockerBin ?? "docker", args: ["run", "--rm", "-it", "--entrypoint", "claude", o.image, "setup-token"] };
   return void 0;
+}
+function extraBinDirs(env, nodeDir) {
+  const home = env["SUDO_USER"] && env["SUDO_USER"] !== "root" ? `/home/${env["SUDO_USER"]}` : env["HOME"];
+  return [
+    ...home ? [`${home}/.local/bin`, `${home}/.claude/local`, `${home}/.npm-global/bin`] : [],
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/opt/homebrew/bin",
+    "/snap/bin",
+    nodeDir
+  ];
+}
+function locateBin(name2, o) {
+  if (o.override && o.exists(o.override)) return o.override;
+  return findOnPath(name2, { os: process.platform, path: o.env["PATH"] ?? "", exists: o.exists }, extraBinDirs(o.env, o.nodeDir));
 }
 var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve4, reject) => {
   const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
@@ -1350,8 +1581,8 @@ var cleanOpenRouterKey = (raw) => {
 };
 
 // packages/server/src/cli/orcie.ts
-import { execFileSync as execFileSync2, spawn as spawn3, spawnSync } from "node:child_process";
-import { closeSync as closeSync2, existsSync as existsSync17, mkdirSync as mkdirSync12, openSync as openSync2, readFileSync as readFileSync13 } from "node:fs";
+import { execFileSync as execFileSync2, spawn as spawn3 } from "node:child_process";
+import { accessSync, closeSync as closeSync2, constants as fsConstants, existsSync as existsSync17, mkdirSync as mkdirSync12, openSync as openSync2, readFileSync as readFileSync13 } from "node:fs";
 import { createServer as createServer2 } from "node:net";
 import { dirname as dirname7, join as join20, resolve as resolve3 } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -1367,7 +1598,7 @@ import { tmpdir } from "node:os";
 import { join as join2 } from "node:path";
 
 // packages/server/src/adapters/agent-disks.ts
-import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, rmSync, statSync as statSync2, writeFileSync } from "node:fs";
 import { join } from "node:path";
 var DISK_MAX_GB = 2e3;
 var DIR = /^\/[^:,\0\r\n]*$/;
@@ -1487,7 +1718,7 @@ function createDisks(opts) {
         if (a.code !== 0 || !LOOP.test(dev)) throw new Error("attaching the agent's disk failed");
         opts.onEvent?.({ kind: "disk.attach", agentId: s.agentId });
       }
-      if (!fresh && statSync(path).size < bytes) {
+      if (!fresh && statSync2(path).size < bytes) {
         const t = await exec(plain(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), void 0, 12e4);
         if (t.code !== 0) throw new Error("growing the agent's disk failed: the file could not be resized");
         const c = await helper(img, s.dir, ["losetup", "-c", dev]);
@@ -1534,7 +1765,7 @@ function createDisks(opts) {
       if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB) throw new Error("invalid disk size");
       const name2 = fileName(s.agentId, s.kind), path = join(s.dir, name2), bytes = s.gb * 1024 ** 3;
       if (!existsSync(path)) throw new Error("the agent has no disk yet");
-      if (statSync(path).size <= bytes) return;
+      if (statSync2(path).size <= bytes) return;
       const img = await imageId(s.image);
       const using = await exec(["ps", "--quiet", "--filter", `volume=${volume(s.agentId, s.kind)}`, "--filter", "status=running"]);
       if (using.code !== 0 || using.stdout.trim() !== "") throw new Error("the agent's disk is in use; stop its container first");
@@ -1583,221 +1814,6 @@ function createDisks(opts) {
       ), "packing the agent's disk");
     }
   };
-}
-
-// packages/server/src/adapters/platform.ts
-import { chmodSync, statSync as statSync2 } from "node:fs";
-import { execFileSync } from "node:child_process";
-import { posix, win32 } from "node:path";
-
-// packages/relay/src/frames.ts
-var MAX_FRAME = 256 * 1024;
-var DATA_CHUNK = 64 * 1024;
-
-// packages/relay/src/rename.ts
-import { renameSync } from "node:fs";
-var RETRY = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
-var pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-function renameWithRetry(from, to, o = {}) {
-  const os = o.os ?? process.platform, rename = o.rename ?? renameSync, sleep = o.sleep ?? pause;
-  for (let i = 1; ; i++) {
-    try {
-      rename(from, to);
-      return;
-    } catch (e) {
-      const code = e.code;
-      if (os !== "win32" || !code || !RETRY.has(code) || i >= 5) throw e;
-      sleep(25 * i);
-    }
-  }
-}
-
-// packages/relay/src/cap.ts
-var MB = 1024 * 1024;
-var DEFAULT_CAP = { globalBytes: 900 * MB, perNameBytes: 300 * MB, unauthNameBytes: 50 * MB, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
-
-// packages/relay/src/sni.ts
-var HELLO_MAX = 16 * 1024;
-var ALERT_UNRECOGNIZED_NAME = Buffer.from([21, 3, 3, 0, 2, 2, 112]);
-
-// packages/relay/src/relay.ts
-var CLOUD_BODY_MAX = 256 * 1024;
-var PRE_SESSION_BODY = 256 * 1024;
-var PRE_SESSION_UPGRADE = 16 * 1024;
-
-// packages/relay/src/instance-limits.ts
-var PRE_SESSION_BODY2 = 256 * 1024;
-var PRE_SESSION_UPGRADE2 = 16 * 1024;
-
-// packages/relay/src/client.ts
-var NOT_CONNECTED_TEXT = "This Orcie isn't connected to the cloud yet. Turn it on in Settings on your own network.";
-var NOT_CONNECTED_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Orcie</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem"><p>${NOT_CONNECTED_TEXT.replace("'", "&#39;")}</p></body></html>`;
-var NOT_CONNECTED_HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'", "x-content-type-options": "nosniff", "content-length": String(Buffer.byteLength(NOT_CONNECTED_PAGE)) };
-
-// packages/server/src/adapters/platform.ts
-var hostPlatform = {
-  os: process.platform,
-  run: (cmd2, args, env) => execFileSync(cmd2, [...args], { encoding: "utf8", windowsHide: true, timeout: 15e3, maxBuffer: 1 << 20, ...env ? { env: { ...process.env, ...env } } : {} }),
-  env: process.env
-};
-var isWin = (p = hostPlatform) => p.os === "win32";
-var TRUSTED = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4"]);
-var TRUSTED_OWNERS = /* @__PURE__ */ new Set(["SY", "S-1-5-18", "BA", "S-1-5-32-544"]);
-function parseDacl(sddl) {
-  const owner = /O:([A-Z]{2}|S-1-[0-9-]+)/.exec(sddl)?.[1];
-  const d = sddl.indexOf("D:");
-  if (d < 0) return void 0;
-  const dacl = sddl.slice(d + 2).replace(/S:.*$/, "");
-  const aces = [];
-  for (const m of dacl.matchAll(/\(([^)]*)\)/g)) {
-    const f = m[1].split(";");
-    if (f.length < 6) return void 0;
-    aces.push({ type: f[0], rights: f[2], sid: f[5] });
-  }
-  return { ...owner ? { owner } : {}, aces };
-}
-function daclIsPrivate(sddl, userSid2) {
-  const d = parseDacl(sddl);
-  if (!d || /D:[A-Z]*NO_ACCESS_CONTROL/.test(sddl)) return false;
-  const ownerOk = d.owner !== void 0 && (TRUSTED_OWNERS.has(d.owner) || userSid2 !== void 0 && d.owner === userSid2);
-  if (!ownerOk) return false;
-  for (const a of d.aces) {
-    if (a.type !== "A" && a.type !== "OA") continue;
-    if (a.rights === "") continue;
-    if (TRUSTED.has(a.sid) || a.sid === d.owner || userSid2 !== void 0 && a.sid === userSid2) continue;
-    return false;
-  }
-  return true;
-}
-var sidCache = /* @__PURE__ */ new WeakMap();
-function userSid(p) {
-  const hit = sidCache.get(p);
-  if (hit) return hit;
-  const sid = /"(S-1-5-[0-9-]+)"\s*$/m.exec(p.run("whoami", ["/user", "/fo", "csv", "/nh"]))?.[1];
-  if (!sid) throw new Error("could not read this Windows user's SID");
-  sidCache.set(p, sid);
-  return sid;
-}
-function readSddl(path, p) {
-  return p.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:ORCIE_ACL_PATH).Sddl"], { ORCIE_ACL_PATH: path }).trim();
-}
-var aclCache = /* @__PURE__ */ new Map();
-var ACL_TTL_MS = 6e4;
-function isPrivate(path, p = hostPlatform, st = statSync2(path)) {
-  if (!isWin(p)) return (st.mode & 63) === 0;
-  const key = `${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
-  const hit = aclCache.get(path);
-  if (hit && hit.key === key && Date.now() - hit.at < ACL_TTL_MS) return hit.ok;
-  let ok = false;
-  try {
-    ok = daclIsPrivate(readSddl(path, p), userSid(p));
-  } catch {
-    ok = false;
-  }
-  aclCache.set(path, { key, ok, at: Date.now() });
-  return ok;
-}
-function makePrivate(path, p = hostPlatform, o = {}) {
-  if (!isWin(p)) {
-    chmodSync(path, o.dir ? 448 : 384);
-    return;
-  }
-  const grant = o.dir ? `*${userSid(p)}:(OI)(CI)F` : `*${userSid(p)}:F`;
-  p.run("icacls", [path, "/inheritance:r", "/grant:r", grant, "/Q"]);
-  p.run("icacls", [path, "/remove:g", "*S-1-1-0", "*S-1-5-32-545", "*S-1-5-11", "/Q"]);
-  aclCache.delete(path);
-}
-var POSIX_HOST_PATH = /^\/[^:,\0\r\n]*$/;
-var WIN_HOST_PATH = /^[A-Za-z]:[\\/][^:,\0\r\n]*$/;
-function hostPathOk(path, p = hostPlatform) {
-  if (POSIX_HOST_PATH.test(path)) return !path.split("/").includes("..");
-  if (isWin(p) && WIN_HOST_PATH.test(path)) return !path.split(/[\\/]/).includes("..");
-  return false;
-}
-function findOnPath(name2, l, extra = []) {
-  if (l.os === "win32") {
-    const exts = (l.pathext ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
-    const names = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
-    const dirs2 = [...l.path.split(";").filter((d) => d !== "" && win32.isAbsolute(d) && /^([A-Za-z]:\\|\\\\)/.test(d)), ...extra];
-    for (const d of dirs2) for (const n of names) {
-      const p = win32.join(d, n);
-      if (l.exists(p)) return p;
-    }
-    return void 0;
-  }
-  const dirs = [...l.path.split(posix.delimiter).filter((d) => d !== "" && posix.isAbsolute(d)), ...extra];
-  for (const d of dirs) {
-    const p = posix.join(d, name2);
-    if (l.exists(p)) return p;
-  }
-  return void 0;
-}
-var CMD_SAFE_ARG = /^[A-Za-z0-9@._\/:=+,-]+$/;
-function spawnPlan(cmd2, args, os, resolve4) {
-  if (os !== "win32") return { cmd: cmd2, args, shell: false };
-  const full = win32.isAbsolute(cmd2) ? cmd2 : resolve4(cmd2) ?? cmd2;
-  if (!/\.(cmd|bat)$/i.test(full)) return { cmd: full, args, shell: false };
-  if (/["%!^&|<>\r\n]/.test(full) || !args.every((a) => CMD_SAFE_ARG.test(a))) return void 0;
-  return { cmd: `"${full}"`, args, shell: true };
-}
-var WIN_CHILD_ENV = [
-  "SystemRoot",
-  "SystemDrive",
-  "windir",
-  "ComSpec",
-  "PATHEXT",
-  "USERPROFILE",
-  "APPDATA",
-  "LOCALAPPDATA",
-  "TEMP",
-  "TMP",
-  "ProgramFiles",
-  "ProgramFiles(x86)",
-  "ProgramData"
-];
-function childEnv(src, os = hostPlatform.os) {
-  const keys = ["PATH", "HOME", ...os === "win32" ? WIN_CHILD_ENV : []];
-  const out = {};
-  for (const k of keys) {
-    const v = src[k] ?? (os === "win32" ? lookupCaseless(src, k) : void 0);
-    if (v !== void 0 && v !== "") out[k] = v;
-  }
-  if (out["PATH"] === void 0) out["PATH"] = "";
-  return out;
-}
-var lookupCaseless = (src, k) => {
-  const u = k.toUpperCase();
-  for (const [n, v] of Object.entries(src)) if (n.toUpperCase() === u) return v;
-  return void 0;
-};
-function launcherSpawn(launcher, args, os = hostPlatform.os, execPath = process.execPath) {
-  return os === "win32" ? { cmd: execPath, args: ["--no-warnings", launcher, ...args] } : { cmd: launcher, args: [...args] };
-}
-function openUrlCommand(url3, os = hostPlatform.os, env = hostPlatform.env) {
-  let href;
-  try {
-    const u = new URL(url3);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return void 0;
-    href = u.href;
-  } catch {
-    return void 0;
-  }
-  if (/[\s"\u0000-\u001f\u007f]/.test(href)) return void 0;
-  if (os === "darwin") return { cmd: "open", args: [href] };
-  if (os === "win32") {
-    const root2 = env["SystemRoot"] ?? env["SYSTEMROOT"];
-    if (!root2 || !/^[A-Za-z]:\\/.test(root2)) return void 0;
-    return { cmd: win32.join(root2, "System32", "rundll32.exe"), args: ["url.dll,FileProtocolHandler", href] };
-  }
-  return { cmd: "xdg-open", args: [href] };
-}
-function dockerMountKey(p, os = hostPlatform.os) {
-  if (os !== "win32") return p.replace(/\/+$/, "") || "/";
-  let s = p.replace(/\\/g, "/");
-  const m = /^(?:\/run\/desktop\/mnt\/host|\/mnt\/host|\/host_mnt)?\/([A-Za-z])(\/.*)?$/.exec(s);
-  if (m) s = `${m[1]}:${m[2] ?? "/"}`;
-  s = s.replace(/^([A-Za-z]):(?!\/)/, "$1:/");
-  return s.toLowerCase().replace(/\/+$/, "").replace(/^([a-z]:)$/, "$1/");
 }
 
 // packages/server/src/adapters/docker-runtime.ts
@@ -3384,7 +3400,8 @@ var SETUP_PROVIDER_NEXT = "Next: sign in to an AI provider on the page (Settings
 var validPort = (n) => Number.isInteger(n) && n >= 1024 && n <= 65535;
 async function checkPrerequisites(d, mode) {
   const major = Number(d.nodeVersion.replace(/^v/, "").split(".")[0]);
-  const out = [{ name: "Node.js 22 or newer", ok: major >= 22, detail: d.nodeVersion, fix: "Install Node.js 22 or newer from nodejs.org (or your version manager) and open a new terminal.", required: true }];
+  const nodeFix = d.prebuilt && d.os === "linux" ? "Orcie's bundled Node.js is too old. Reinstall Orcie with its installer to restore the supported version." : "Install Node.js 22 or newer from nodejs.org (or your version manager) and open a new terminal.";
+  const out = [{ name: "Node.js 22 or newer", ok: major >= 22, detail: d.nodeVersion, fix: nodeFix, required: true }];
   const probe2 = async (name2, cmd2, args, fix, required) => {
     const r = await d.run(cmd2, args).catch(() => ({ code: 127, stdout: "", stderr: "" }));
     out.push({ name: name2, ok: r.code === 0, detail: r.code === 0 ? r.stdout.trim().split("\n")[0] ?? "" : "not found or not running", fix, required });
@@ -5987,6 +6004,10 @@ async function doctor(d) {
     for (const c of await checkPrerequisites(d, s.mode)) {
       add({ name: c.name, level: c.ok ? "ok" : c.required ? "fail" : "warn", detail: c.detail, ...c.ok ? {} : { fix: c.fix } });
     }
+    if (d.prebuilt && os === "linux" && d.npmBin) {
+      const npm = await d.run(d.npmBin, ["--version"]).catch(() => ({ code: 127, stdout: "", stderr: "" }));
+      add(npm.code === 0 ? { name: "Bundled npm", level: "ok", detail: `version ${npm.stdout.trim().split("\n")[0] || "unknown"}` } : { name: "Bundled npm", level: "warn", detail: "Orcie's bundled npm is missing or does not run", fix: "Reinstall Orcie with its installer to restore its bundled Node.js and npm. Server setup and Claude sign-in do not need a system npm or Claude CLI." });
+    }
     const st = await status(d);
     if (!st.running) add({ name: "Server", level: "fail", detail: `not running on port ${s.port}`, fix: "Run `orcie up`." });
     else {
@@ -7046,6 +7067,7 @@ var deps = {
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   serverMode: process.env["ORCIE_SERVER_MODE"] === "1",
   nodeVersion: process.version,
+  npmBin: join20(dirname7(process.execPath), "npm"),
   now: () => Date.now(),
   engineEnv: {
     platform: process.platform,
@@ -7129,11 +7151,20 @@ Google then shows a code. Paste it here.`);
     credentials.put("provider", "deepseek", key);
   },
   signInClaude: (paste) => {
-    const claudeOnPath = spawnSync("claude", ["--version"], { stdio: "ignore" }).error === void 0;
+    const found = { env: process.env, nodeDir: dirname7(process.execPath), exists: (f) => {
+      try {
+        accessSync(f, fsConstants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    } };
+    const claudeBin = locateBin("claude", { ...found, ...process.env["ORCIE_CLAUDE_BIN"] ? { override: process.env["ORCIE_CLAUDE_BIN"] } : {} });
+    const dockerBin = locateBin("docker", found);
     const st = readSettings(deps);
     const image = st && st.mode === "docker" ? st.image.startsWith("orcie-agent:") ? imagesFor(deps.buildId).agent : st.image : void 0;
-    const plan = paste ? void 0 : signInCommand({ claudeOnPath, ...image ? { image } : {} });
-    if (!paste && !claudeOnPath && plan) console.log("The Claude CLI is not on this computer: signing in with the one inside the agent image.");
+    const plan = paste ? void 0 : signInCommand({ ...claudeBin ? { claudeBin } : {}, ...dockerBin ? { dockerBin } : {}, ...image ? { image } : {} });
+    if (!paste && !claudeBin && plan) console.log("The Claude CLI is not on this computer: signing in with the one inside the agent image.");
     return createClaudeProvider({
       runtime,
       credentials,
