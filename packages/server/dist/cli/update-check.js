@@ -209,6 +209,11 @@ var PRE_SESSION_UPGRADE = 16 * 1024;
 var PRE_SESSION_BODY2 = 256 * 1024;
 var PRE_SESSION_UPGRADE2 = 16 * 1024;
 
+// packages/relay/src/client.ts
+var NOT_CONNECTED_TEXT = "This Orcie isn't connected to the cloud yet. Turn it on in Settings on your own network.";
+var NOT_CONNECTED_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Orcie</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem"><p>${NOT_CONNECTED_TEXT.replace("'", "&#39;")}</p></body></html>`;
+var NOT_CONNECTED_HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'", "x-content-type-options": "nosniff", "content-length": String(Buffer.byteLength(NOT_CONNECTED_PAGE)) };
+
 // packages/server/src/adapters/platform.ts
 var hostPlatform = {
   os: process.platform,

@@ -177,6 +177,8 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/notices/:id/dismiss", access: "owner" },
   /** C1: claim or change this instance's name ({name}.user.orcie.automapal.com); the owner approves it at the cloud. Owner, 2FA. */
   { method: "POST", pattern: "/api/cloud/name", access: "owner" },
+  /** #388: the switch for the cloud address (Settings). Owner; home network only. */
+  { method: "PUT", pattern: "/api/cloud/access", access: "owner" },
   { method: "DELETE", pattern: "/api/cloud", access: "owner" },
   /** Link the owner's Google account: starts the flow for this session only; unlink removes it. Owner, 2FA. */
   { method: "GET", pattern: "/api/auth/google/link", access: "owner" },
@@ -1365,6 +1367,9 @@ var InstanceLimits = class {
 };
 
 // packages/relay/src/client.ts
+var NOT_CONNECTED_TEXT = "This Orcie isn't connected to the cloud yet. Turn it on in Settings on your own network.";
+var NOT_CONNECTED_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Orcie</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem"><p>${NOT_CONNECTED_TEXT.replace("'", "&#39;")}</p></body></html>`;
+var NOT_CONNECTED_HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'", "x-content-type-options": "nosniff", "content-length": String(Buffer.byteLength(NOT_CONNECTED_PAGE)) };
 var rawHead = (method, path, headers, host) => {
   const lines = [`${method} ${path} HTTP/1.1`, `host: ${host}`];
   for (const [k, v] of Object.entries(headers)) {
@@ -1432,6 +1437,12 @@ function openTunnel(o) {
     const path = safePath(h?.["path"]);
     const method = String(h?.["method"] ?? "");
     if (!path || !METHOD.test(method)) return send(FRAME.RESET, id2);
+    if (o.enabled && !o.enabled()) {
+      send(FRAME.RESPONSE, id2, { status: 503, headers: NOT_CONNECTED_HEADERS });
+      if (method !== "HEAD") data(id2, Buffer.from(NOT_CONNECTED_PAGE));
+      send(FRAME.END, id2);
+      return;
+    }
     const headers = { ...h?.["headers"] ?? {}, host: o.publicHost };
     delete headers["orcie-client-ip"];
     delete headers["expect"];
@@ -1467,6 +1478,7 @@ function openTunnel(o) {
     const path = safePath(h?.["path"]);
     const method = String(h?.["method"] ?? "");
     if (!path || !METHOD.test(method)) return send(FRAME.RESET, id2);
+    if (o.enabled && !o.enabled()) return send(FRAME.RESET, id2);
     const sock = connect(o.target.port, o.target.host);
     streams.set(id2, { sock });
     const up = { ...h?.["headers"] ?? {} };
@@ -1495,6 +1507,11 @@ function openTunnel(o) {
       res.writeHead(421, { connection: "close" }).end("misdirected request");
       return;
     }
+    if (o.enabled && !o.enabled()) {
+      req2.resume();
+      res.writeHead(503, { ...NOT_CONNECTED_HEADERS, connection: "close" }).end(req2.method === "HEAD" ? void 0 : NOT_CONNECTED_PAGE);
+      return;
+    }
     const headers = {};
     for (const [k, v] of Object.entries(req2.headers)) if (v !== void 0 && k !== "orcie-client-ip" && k !== "expect" && k !== "connection") headers[k] = v;
     headers["host"] = o.publicHost;
@@ -1510,7 +1527,7 @@ function openTunnel(o) {
       const lim = o.limits;
       let cap = Infinity;
       if (lim && !session) {
-        if (!lim.allowRequest(ip ?? "", isPage ? "page" : "api")) {
+        if (!hashedAsset(req2.url ?? "/") && !lim.allowRequest(ip ?? "", isPage ? "page" : "api")) {
           r.destroy();
           up.destroy();
           res.writeHead(429, { "content-type": "text/plain", "retry-after": "60", connection: "close" }).end("rate limited");
@@ -1598,6 +1615,10 @@ function openTunnel(o) {
   local.on("upgrade", (req2, sock, head) => {
     if (!rightName(req2)) {
       sock.end("HTTP/1.1 421 Misdirected Request\r\nconnection: close\r\n\r\n");
+      return;
+    }
+    if (o.enabled && !o.enabled()) {
+      sock.end("HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\r\n");
       return;
     }
     const ip = visitorIps.get(req2.socket);
@@ -5470,6 +5491,7 @@ import { homedir as homedir3, cpus as cpus2, totalmem as totalmem2 } from "node:
 var RELAXED_VAULT_ALL_PROVIDERS = true;
 var RELAXED_LINKED_ORCIES = true;
 var BROWSER_PROVIDERS = ["claude", "openai"];
+var vaultToolOkOutsideRelaxed = (providerId, tool) => providerId === "claude" || providerId === "fake" || providerId !== void 0 && tool !== "vault_get" && BROWSER_PROVIDERS.includes(providerId);
 var RELAXED_BROWSER_PROVIDERS = ["openai", "gemini", "openrouter", "deepseek"];
 var GUEST_TURNS_FOLLOW_RELAXED = true;
 
@@ -10859,6 +10881,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "PUT /api/vault/:id/grants"
 ]);
 var LAN_OK = /* @__PURE__ */ new Set([
+  "PUT /api/cloud/access",
   "GET /api/lan",
   "GET /api/tailscale",
   "GET /api/lan-signin",
@@ -13440,7 +13463,7 @@ function usagePersonName(key2, current, lastSeen) {
   if (key2.startsWith("guest:")) return `Guests from ${key2.slice(6)}`;
   return current(key2) ?? lastSeen.get(key2) ?? "A removed person";
 }
-function usageView(range, rows, since, agent, person) {
+function usageView(range, rows, since, agent, person, now) {
   const zero = () => ({ turns: 0, inputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 0, estTurns: 0, cost: 0, noPrice: false, included: false, billed: false });
   const pairs = /* @__PURE__ */ new Map();
   for (const r of rows) {
@@ -13485,13 +13508,24 @@ function usageView(range, rows, since, agent, person) {
   const totals = (a) => ({ inputTokens: a.inputTokens, cacheWriteTokens: a.cacheWriteTokens, cacheReadTokens: a.cacheReadTokens, outputTokens: a.outputTokens, legacyTokens: usageLegacyTokens(a), pricedTokens: usagePricedTokens(a) });
   const money = (a) => ({ ...a.billed ? { costUsd: a.noPrice ? null : Math.round(a.cost * 1e4) / 1e4 } : {}, ...a.included ? { included: true } : {} });
   const line3 = (key2, name2, a) => ({ key: key2, name: name2, turns: a.turns, ...totals(a), estTurns: a.estTurns, ...money(a) });
+  const days = [];
+  if (now && range !== "today") for (let i = usageRangeDays(range) - 1; i >= 0; i--) days.push(utcDay(new Date(now.getTime() - i * 864e5)));
+  const perDay = /* @__PURE__ */ new Map();
+  if (days.length) for (const r of rows) {
+    const m = perDay.get(r.agentId) ?? (perDay.set(r.agentId, /* @__PURE__ */ new Map()), perDay.get(r.agentId));
+    m.set(r.day, (m.get(r.day) ?? 0) + usagePricedTokens(r));
+  }
+  const agentLine = (k, a) => ({
+    ...line3(k, agent(k)?.name ?? "A laid-off agent", a),
+    ...days.length ? { daily: days.map((day) => ({ day, pricedTokens: perDay.get(k)?.get(day) ?? 0 })) } : {}
+  });
   const order = (x, y) => y.turns - x.turns || (x.name ?? "").localeCompare(y.name ?? "");
   return {
     range,
     ...since ? { since } : {},
     pricesDate: USAGE_PRICES_DATE,
     people: [...byPerson].map(([k, a]) => line3(k, person(k), a)).sort(order),
-    agents: [...byAgent].map(([k, a]) => line3(k, agent(k)?.name ?? "A laid-off agent", a)).sort(order),
+    agents: [...byAgent].map(([k, a]) => agentLine(k, a)).sort(order),
     pairs: [...pairs.values()].map((p) => ({ person: p.person, agent: p.agent, turns: p.turns, ...totals(p), estTurns: p.estTurns, ...money(p) })).sort((x, y) => y.turns - x.turns)
   };
 }
@@ -17211,7 +17245,7 @@ function openSqliteCloud(dataDir2) {
   const get = (k) => db.prepare("SELECT v FROM cloud_state WHERE k = ?").get(k)?.v;
   const put = (k, v) => db.prepare("INSERT INTO cloud_state (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").run(k, v);
   const del = (k) => db.prepare("DELETE FROM cloud_state WHERE k = ?").run(k);
-  return {
+  const store = {
     registration() {
       const id2 = get("instance_id"), at2 = get("registered_at");
       return id2 && at2 ? { instanceId: id2, registeredAt: at2 } : void 0;
@@ -17272,8 +17306,17 @@ function openSqliteCloud(dataDir2) {
       if (e === void 0) del("account_email");
       else put("account_email", e);
     },
+    cloudAccess: () => get("cloud_access") === "1",
+    setCloudAccess(on) {
+      put("cloud_access", on ? "1" : "0");
+    },
     close: () => db.close()
   };
+  if (get("cloud_access_migrated") === void 0) {
+    if (get("cloud_access") === void 0 && store.nameState().active) put("cloud_access", "1");
+    put("cloud_access_migrated", "1");
+  }
+  return store;
 }
 
 // packages/server/src/adapters/test-cloud.ts
@@ -19701,7 +19744,7 @@ function createVaultTools(o) {
     return v;
   };
   const fillCall = async (ctx, args) => {
-    if (o.serverDecides && !o.serverDecides(ctx.agentId)) {
+    if (o.serverDecides && !o.serverDecides(ctx.agentId, "vault_fill")) {
       record(ctx, "vault.off", "vault_fill: provider");
       throw new Error("the vault is not available to agents on this AI provider yet");
     }
@@ -19768,7 +19811,7 @@ function createVaultTools(o) {
         record(ctx, "tool.refused", `${name2}: tainted`);
         throw new Error(VAULT_TAINTED);
       }
-      if (o.serverDecides && !o.serverDecides(ctx.agentId)) {
+      if (o.serverDecides && !o.serverDecides(ctx.agentId, name2)) {
         record(ctx, "vault.off", `${name2}: provider`);
         throw new Error("the vault is not available to agents on this AI provider yet");
       }
@@ -22625,9 +22668,9 @@ async function startServer(given) {
     });
     return next;
   };
-  const vaultProviderOk = (agentId) => {
+  const vaultProviderOk = (agentId, tool = "vault_get") => {
     const p = store.agent(agentId)?.providerId;
-    return p === "claude" || p === "fake" || RELAXED_VAULT_ALL_PROVIDERS && control.relaxedSince() !== void 0 && p !== void 0 && p !== EXTERNAL_PROVIDER;
+    return vaultToolOkOutsideRelaxed(p, tool) || RELAXED_VAULT_ALL_PROVIDERS && control.relaxedSince() !== void 0 && p !== void 0 && p !== EXTERNAL_PROVIDER;
   };
   const vaultTools = createVaultTools({
     enabled: VAULT_ENABLED,
@@ -22739,7 +22782,7 @@ async function startServer(given) {
           audit.record({ kind: "vault.off", agentId: ctx.agentId, detail: "vault_request" }, now);
           throw new Error("the vault is off on this Orcie");
         }
-        if (!vaultProviderOk(ctx.agentId)) {
+        if (!vaultProviderOk(ctx.agentId, "vault_request")) {
           audit.record({ kind: "vault.off", agentId: ctx.agentId, detail: "vault_request: provider" }, now);
           throw new Error("the vault is not available to agents on this AI provider yet");
         }
@@ -25056,6 +25099,20 @@ data: ${json2}
             ...c1View()
           });
         }
+        case "PUT /api/cloud/access": {
+          if (isTs(req) || isPub(req) && !isLanTls(req)) {
+            req.resume();
+            return send(res, 403, { error: "change this on your own network", code: "local_only" });
+          }
+          const body = await readJson(req);
+          const b = body.ok ? body.value : void 0;
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "on" || typeof b["on"] !== "boolean") return send(res, 400, { error: "bad request", code: "bad_request" });
+          const was = cloudStore.cloudAccess();
+          cloudStore.setCloudAccess(b["on"]);
+          if (was !== b["on"]) audit.record({ kind: b["on"] ? "cloud.access_on" : "cloud.access_off", detail: `from ${viaOf(req)}` }, clock.now());
+          void c1Connect();
+          return send(res, 200, { access: b["on"] });
+        }
         case "DELETE /api/cloud": {
           req.resume();
           const r = await cloudDisconnect();
@@ -26495,7 +26552,8 @@ data: ${json2}
               const a = known.get(id3);
               return a ? { name: a.name, providerId: a.providerId, model: a.model } : void 0;
             },
-            (key3) => usagePersonName(key3, usagePerson, names)
+            (key3) => usagePersonName(key3, usagePerson, names),
+            clock.now()
           ));
         }
         case "PATCH /api/agents/:id": {
@@ -27612,6 +27670,7 @@ data: ${json2}
       publicHost: c1PublicHost(name2),
       passthrough: c1Cert,
       limits: c1Limits,
+      enabled: () => cloudStore.cloudAccess(),
       onState: (st) => {
         if (c1Stopped) return;
         if (st.kind === "ready") {
@@ -27785,6 +27844,7 @@ data: ${json2}
       nameDomain,
       ...st.active ? { name: st.active, address: `https://${c1PublicHost(st.active)}` } : {},
       nameState: state,
+      cloudAccess: cloudStore.cloudAccess(),
       ...state === "pending" ? { pendingName: st.pending.name, nameApproveUrl: st.pending.approveUrl } : {},
       ...st.error && state !== "pending" ? { nameError: st.error } : {},
       tunnel: relay && st.active ? c1Tunnel_state : "off",
