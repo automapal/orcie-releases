@@ -18910,6 +18910,14 @@ function createOwnActivity(d) {
       s.open.delete(itemId);
       publish(conversationId, agentId, s);
     },
+    refresh() {
+      for (const [k, s] of states) {
+        if (!s.working) continue;
+        const [conversationId, agentId] = k.split("\0");
+        s.sent.clear();
+        publish(conversationId, agentId, s);
+      }
+    },
     forget(conversationId, agentId) {
       if (agentId !== void 0) {
         states.delete(sk(conversationId, agentId));
@@ -28416,6 +28424,8 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       roomLink?.sendActivity(peerId2, { ...r, ...agent ? { displayName: agent.name } : {} });
     }
   });
+  const ownActivityBeat = setInterval(() => ownActivity.refresh(), ROOM_LIMITS.activityTtlMs / 3);
+  ownActivityBeat.unref?.();
   const offOwnActivity = store.onEvent((_id, json2) => {
     let ev;
     try {
@@ -28515,6 +28525,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       clearInterval(providerPoll);
       clearInterval(cloudRefresh);
       clearInterval(activitySweep);
+      clearInterval(ownActivityBeat);
       cloudStore.close();
       for (const v of liveViews.values()) {
         v.ws.close(1001);
