@@ -461,7 +461,10 @@ var ROOM_LIMITS = {
   resendMaxBytes: 5 * 1024 * 1024,
   resendMaxMs: 24 * 60 * 6e4,
   /** An invite that is not answered. */
-  inviteTtlMs: 7 * 24 * 60 * 6e4
+  inviteTtlMs: 7 * 24 * 60 * 6e4,
+  /** Release 2: pending invites and applications from one identifier in a day (the 6th is refused), and pending in total (the 51st). */
+  pendingPerIdentifierPerDay: 5,
+  pendingTotal: 50
 };
 var NAME_BAD = new RegExp("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\u115f\\u1160\\u3164\\uffa0]|^\\p{M}", "u");
 

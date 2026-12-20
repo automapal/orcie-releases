@@ -111,7 +111,7 @@ function noticeVisibleToMembers(code) {
 }
 var ACTIVITY_END_REASONS = ["refused", "error"];
 var isActivityEndReason = (v) => typeof v === "string" && ACTIVITY_END_REASONS.includes(v);
-var OWNER_ONLY_EVENT_TYPES = ["activity", "pause", "request", "browser", "hire_plan", "access", "notices", "invites", "remotedm.updated", "room_activity", "room_changed"];
+var OWNER_ONLY_EVENT_TYPES = ["activity", "pause", "request", "browser", "hire_plan", "access", "notices", "invites", "room_pending", "remotedm.updated", "room_activity", "room_changed"];
 function assertNever(value) {
   throw new Error(`unhandled stream event: ${JSON.stringify(value)}`);
 }
@@ -331,6 +331,9 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/conversations/:id/mirror/leave", access: "owner" },
   { method: "GET", pattern: "/api/peers", access: "owner" },
   { method: "GET", pattern: "/api/peers/listener", access: "owner" },
+  { method: "POST", pattern: "/api/peers/rooms/apply", access: "owner" },
+  { method: "GET", pattern: "/api/peers/rooms/pending", access: "owner" },
+  { method: "POST", pattern: "/api/peers/rooms/pending/:id/answer", access: "owner" },
   { method: "GET", pattern: "/api/agents/:id/browser", access: "owner" },
   { method: "POST", pattern: "/api/agents/:id/browser/take", access: "owner" },
   { method: "POST", pattern: "/api/agents/:id/browser/release", access: "owner" },
@@ -604,6 +607,12 @@ function checkName(name2) {
   if (name2.slice(2, 4) === "--") return "name_invalid";
   return NAME_RESERVED.includes(name2) ? "name_reserved" : "ok";
 }
+function parseOrcieIdentifier(raw) {
+  const suffix = `.${NAME_DOMAIN}`;
+  if (typeof raw !== "string" || !raw.endsWith(suffix)) return void 0;
+  const name2 = raw.slice(0, -suffix.length);
+  return checkName(name2) === "ok" ? name2 : void 0;
+}
 
 // packages/contract/src/peers.ts
 var PEER_LIMITS = {
@@ -755,11 +764,14 @@ var ROOM_LIMITS = {
   resendMaxBytes: 5 * 1024 * 1024,
   resendMaxMs: 24 * 60 * 6e4,
   /** An invite that is not answered. */
-  inviteTtlMs: 7 * 24 * 60 * 6e4
+  inviteTtlMs: 7 * 24 * 60 * 6e4,
+  /** Release 2: pending invites and applications from one identifier in a day (the 6th is refused), and pending in total (the 51st). */
+  pendingPerIdentifierPerDay: 5,
+  pendingTotal: 50
 };
 var ROOM_ACTIVITY_STATES = ["working", "browsing", "idle"];
 var ROOM_POST_RESULTS = ["accepted", "room_post_rate", "not_shared"];
-var ROOM_FRAME_TYPES = ["room.invite", "room.agents", "room.msg", "room.reply", "room.post", "room.post_result", "room.ack", "room.orgs", "room.roster", "room.leave", "room.activity"];
+var ROOM_FRAME_TYPES = ["room.invite", "room.apply", "room.answer", "room.agents", "room.msg", "room.reply", "room.post", "room.post_result", "room.ack", "room.orgs", "room.roster", "room.leave", "room.activity"];
 var isRoomFrameType = (t) => typeof t === "string" && ROOM_FRAME_TYPES.includes(t);
 var ID = /^[A-Za-z0-9_-]+$/;
 var TOOL_LABEL = /^[A-Za-z0-9_.-]{1,40}$/;
@@ -789,6 +801,12 @@ function parseRoomFrame(raw) {
   switch (o["t"]) {
     case "room.invite":
       if (!exactly(o, [...base, "roomId", "roomName", "orgs"]) || !id(o["roomId"]) || !label(o["roomName"], ROOM_LIMITS.nameMax) || !orgs(o["orgs"])) return void 0;
+      return o;
+    case "room.apply":
+      if (!exactly(o, [...base, "roomId"]) || !id(o["roomId"])) return void 0;
+      return o;
+    case "room.answer":
+      if (!exactly(o, [...base, "roomId", "accept"]) || !id(o["roomId"]) || typeof o["accept"] !== "boolean") return void 0;
       return o;
     case "room.agents": {
       if (!exactly(o, [...base, "roomId"], ["add", "remove"]) || !id(o["roomId"])) return void 0;
@@ -901,11 +919,19 @@ var exactly2 = (v, keys) => Object.keys(v).length === keys.length && keys.every(
 function parseSharePeerBody(v) {
   return isObj2(v) && exactly2(v, ["peerId"]) && typeof v["peerId"] === "string" && ID2.test(v["peerId"]) ? { peerId: v["peerId"] } : void 0;
 }
+function parseApplyBody(v) {
+  if (!isObj2(v) || !exactly2(v, ["identifier", "roomId"])) return void 0;
+  const name2 = parseOrcieIdentifier(v["identifier"]);
+  return name2 === void 0 || typeof v["roomId"] !== "string" || !ID2.test(v["roomId"]) ? void 0 : { identifier: v["identifier"], name: name2, roomId: v["roomId"] };
+}
 function parseMirrorAddAgentBody(v) {
   return isObj2(v) && exactly2(v, ["agentId"]) && typeof v["agentId"] === "string" && ID2.test(v["agentId"]) ? { agentId: v["agentId"] } : void 0;
 }
 function parseMirrorLeaveBody(v) {
   return isObj2(v) && Object.keys(v).length === 0 ? {} : void 0;
+}
+function parseRoomAnswerBody(v) {
+  return isObj2(v) && exactly2(v, ["accept"]) && typeof v["accept"] === "boolean" ? { accept: v["accept"] } : void 0;
 }
 
 // packages/contract/src/shared-agents.ts
@@ -10956,6 +10982,8 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "POST /api/peers/:id/confirm",
   "POST /api/peers/:id/reject",
   "POST /api/peers/invites",
+  "POST /api/peers/rooms/apply",
+  "POST /api/peers/rooms/pending/:id/answer",
   "POST /api/peers/invites/:id/decline",
   "POST /api/people/:id/approve",
   "POST /api/people/:id/deny",
@@ -11054,6 +11082,7 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/agents/:id/peer-conversations",
   "GET /api/agents/:id/peer-budget",
   "GET /api/peers/listener",
+  "GET /api/peers/rooms/pending",
   "GET /api/agents/:id/browser",
   "POST /api/agents/:id/browser/release",
   "POST /api/agents/:id/browser/restart",
@@ -18331,6 +18360,8 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
       delivery TEXT NOT NULL, joined_at TEXT NOT NULL, acked INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL DEFAULT '', PRIMARY KEY (workspace_id, room_id, peer_id, agent_ref));
     CREATE TABLE IF NOT EXISTS net_invites (workspace_id TEXT NOT NULL, room_id TEXT NOT NULL, peer_id TEXT NOT NULL, agent_ref TEXT NOT NULL,
       delivery TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY (workspace_id, room_id, peer_id, agent_ref));
+    CREATE TABLE IF NOT EXISTS net_pending (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, kind TEXT NOT NULL, identifier TEXT NOT NULL,
+      room_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, answered_at TEXT);
     CREATE TABLE IF NOT EXISTS net_left (workspace_id TEXT NOT NULL, room_id TEXT NOT NULL, peer_id TEXT NOT NULL, agent_ref TEXT NOT NULL,
       left_at TEXT NOT NULL, PRIMARY KEY (workspace_id, room_id, peer_id, agent_ref));
   `);
@@ -18338,7 +18369,25 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
   const q = (sql) => db.prepare(sql);
   const view = (r) => ({ roomId: r.room_id, peerId: r.peer_id, agentRef: r.agent_ref, name: r.name, delivery: r.delivery, joinedAt: r.joined_at, ackedUpTo: r.acked });
   const num2 = (v) => Number(v.n);
+  const pview = (r) => ({ id: r.id, kind: r.kind, identifier: r.identifier, roomId: r.room_id, createdAt: r.created_at, expiresAt: r.expires_at });
   return {
+    addPending(p, now, limits) {
+      const iso = now.toISOString();
+      const dayAgo = new Date(now.getTime() - 24 * 60 * 6e4).toISOString();
+      q("DELETE FROM net_pending WHERE workspace_id=? AND created_at<=? AND (answered_at IS NOT NULL OR expires_at<=?)").run(workspaceId2, dayAgo, iso);
+      if (q("SELECT 1 AS n FROM net_pending WHERE workspace_id=? AND kind=? AND identifier=? AND room_id=? AND answered_at IS NULL AND expires_at>?").get(workspaceId2, p.kind, p.identifier, p.roomId, iso)) return { ok: false, reason: "duplicate" };
+      if (num2(q("SELECT COUNT(*) AS n FROM net_pending WHERE workspace_id=? AND identifier=? AND created_at>?").get(workspaceId2, p.identifier, dayAgo)) >= limits.perIdentifierPerDay) return { ok: false, reason: "identifier_limit" };
+      if (num2(q("SELECT COUNT(*) AS n FROM net_pending WHERE workspace_id=? AND answered_at IS NULL AND expires_at>?").get(workspaceId2, iso)) >= limits.total) return { ok: false, reason: "total_limit" };
+      const expiresAt = new Date(now.getTime() + limits.ttlMs).toISOString();
+      const r = q("INSERT INTO net_pending (workspace_id, kind, identifier, room_id, created_at, expires_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, p.kind, p.identifier, p.roomId, iso, expiresAt);
+      return { ok: true, pending: { id: Number(r.lastInsertRowid), kind: p.kind, identifier: p.identifier, roomId: p.roomId, createdAt: iso, expiresAt } };
+    },
+    pendingList(now) {
+      return q("SELECT id, kind, identifier, room_id, created_at, expires_at FROM net_pending WHERE workspace_id=? AND answered_at IS NULL AND expires_at>? ORDER BY id").all(workspaceId2, now.toISOString()).map(pview);
+    },
+    answerPending(id2, now) {
+      return Number(q("UPDATE net_pending SET answered_at=? WHERE workspace_id=? AND id=? AND answered_at IS NULL AND expires_at>?").run(now.toISOString(), workspaceId2, id2, now.toISOString()).changes) > 0;
+    },
     addInvite(i) {
       q("INSERT OR REPLACE INTO net_invites (workspace_id, room_id, peer_id, agent_ref, delivery, created_at, expires_at) VALUES (?,?,?,?,?,?,?)").run(workspaceId2, i.roomId, i.peerId, i.agentRef, i.delivery, i.createdAt, i.expiresAt);
     },
@@ -18884,6 +18933,18 @@ function createRoomLink(d) {
     if (d.isMirror(f.roomId, ctx.peerId)) return refuse2(ctx, "room.invite", "already_known");
     await d.guest.invited({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, roomName: f.roomName, orgs: f.orgs });
   });
+  d.peers.register("room.apply", (ctx) => {
+    const got = take(ctx, "room.apply");
+    if (!got) return;
+    if (!d.pending) return refuse2(ctx, "room.apply", "not_offered");
+    d.pending.apply(ctx.peerId, got.frame.roomId);
+  });
+  d.peers.register("room.answer", (ctx) => {
+    const got = take(ctx, "room.answer");
+    if (!got) return;
+    if (!d.pending) return refuse2(ctx, "room.answer", "not_expected");
+    d.pending.answer(ctx.peerId, got.frame.roomId, got.frame.accept);
+  });
   d.peers.register("room.orgs", async (ctx) => {
     const got = take(ctx, "room.orgs");
     if (!got) return;
@@ -18921,6 +18982,8 @@ function createRoomLink(d) {
     sendInvite: (peerId, r) => send(peerId, "room.invite", { roomId: r.roomId, roomName: r.roomName, orgs: [...r.orgs] }),
     sendAgents: (peerId, roomId, r) => send(peerId, "room.agents", { roomId, ...r.add ? { add: [...r.add] } : {}, ...r.remove ? { remove: [...r.remove] } : {} }),
     sendLeave: (peerId, roomId, agentId) => send(peerId, "room.leave", { roomId, ...agentId !== void 0 ? { agentId } : {} }),
+    sendApply: (peerId, roomId) => send(peerId, "room.apply", { roomId }),
+    sendAnswer: (peerId, roomId, accept) => send(peerId, "room.answer", { roomId, accept }),
     sendReply: (peerId, r) => send(peerId, "room.reply", { ...r }),
     sendMsg: (peerId, r) => send(peerId, "room.msg", { roomId: r.roomId, roomSeq: r.roomSeq, sender: { org: roomLabel(r.sender.org, "Orcie"), displayName: roomLabel(r.sender.displayName), kind: r.sender.kind }, text: roomText(r.text) || "(empty)", wake: [...r.wake], ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {} }),
     sendActivity: (peerId, r) => send(peerId, "room.activity", { roomId: r.roomId, agentId: r.agentId, state: r.state, ...r.tool !== void 0 ? { tool: r.tool } : {}, ...r.displayName !== void 0 ? { displayName: roomLabel(r.displayName) } : {} }),
@@ -21484,6 +21547,86 @@ function openSqliteMemory(dataDir2, workspaceId2) {
           rooms_hash=COALESCE(excluded.rooms_hash, agent_block_hashes.rooms_hash)`).run(workspaceId2, agentId, conversationId, h.notes ?? null, h.roster ?? null, h.rooms ?? null);
     },
     close: () => db.close()
+  };
+}
+
+// packages/server/src/domain/room-pending.ts
+var DAY_MS2 = 864e5;
+var IDENTIFIER_SUFFIX = ".user.orcie.automapal.com";
+function createRoomPending(d) {
+  const outgoing = /* @__PURE__ */ new Map();
+  const handles = /* @__PURE__ */ new Map();
+  const iso = (t) => new Date(t).toISOString();
+  const view = (p) => ({ id: p.id, kind: p.kind, identifier: p.identifier, roomId: p.roomId, title: null, org: null, fingerprint: null, createdAt: p.createdAt, expiresAt: p.expiresAt });
+  const list2 = () => d.store.pendingList(d.now()).map(view);
+  const changed = () => d.changed(d.store.pendingList(d.now()).length);
+  return {
+    list: list2,
+    waiting: () => d.store.pendingList(d.now()).length,
+    /** The owner applies to a room of another Orcie. Always `ok` for the page unless our own limits refuse (no probing). */
+    apply(identifier, name2, roomId) {
+      const now = d.now().getTime();
+      const times = (outgoing.get(identifier) ?? []).filter((t) => now - t < DAY_MS2);
+      if (times.length >= ROOM_LIMITS.pendingPerIdentifierPerDay) return { ok: false, status: 429, code: "rate_limited" };
+      let total = 0;
+      for (const [k, v] of outgoing) {
+        const live = v.filter((t) => now - t < DAY_MS2);
+        if (live.length) total += live.length;
+        else outgoing.delete(k);
+      }
+      if (total >= ROOM_LIMITS.pendingTotal) return { ok: false, status: 429, code: "pending_full" };
+      times.push(now);
+      outgoing.set(identifier, times);
+      const peerId = d.peerByName(name2);
+      if (!peerId) d.audit("room.apply_unpaired", `apply to ${identifier} kept for pairing`);
+      else if (!d.sendApply(peerId, roomId)) d.audit("room.apply_unsent", `pairing ${peerId}: apply not sent`);
+      return { ok: true };
+    },
+    /** A `room.apply` frame from an active pairing. Refusals are silent: the guest gets no answer either way. */
+    inboundApply(peerId, roomId) {
+      const name2 = d.nameOf(peerId);
+      if (!name2) return;
+      const identifier = `${name2.toLowerCase()}${IDENTIFIER_SUFFIX}`;
+      if (!d.hosted(roomId)) {
+        d.audit("room.refused", `pairing ${peerId}: room.apply refused: not_offered`);
+        return;
+      }
+      if (d.store.sharedWith(roomId, d.now()).includes(peerId)) {
+        d.audit("room.refused", `pairing ${peerId}: room.apply refused: already_shared`);
+        return;
+      }
+      const r = d.store.addPending({ kind: "apply", identifier, roomId }, d.now(), { perIdentifierPerDay: ROOM_LIMITS.pendingPerIdentifierPerDay, total: ROOM_LIMITS.pendingTotal, ttlMs: 7 * DAY_MS2 });
+      if (!r.ok) {
+        d.audit("room.refused", `pairing ${peerId}: room.apply refused: ${r.reason}`);
+        return;
+      }
+      const h = d.notify?.(view(r.pending));
+      if (h) handles.set(r.pending.id, h);
+      changed();
+    },
+    /** A `room.answer` from the host after our apply: acceptance arrives as a `room.invite`, so there is nothing to keep. */
+    inboundAnswer(peerId, roomId, accept) {
+      d.audit("room.answered", `pairing ${peerId}: room ${accept ? "accepted" : "declined"} our application (${roomId})`);
+    },
+    answer(id2, accept) {
+      const p = d.store.pendingList(d.now()).find((x) => x.id === id2);
+      if (!p || !d.store.answerPending(id2, d.now())) return { ok: false, status: 404, code: "pending_not_found" };
+      const h = handles.get(id2);
+      if (h !== void 0) {
+        handles.delete(id2);
+        d.settle?.(h);
+      }
+      const name2 = p.identifier.endsWith(IDENTIFIER_SUFFIX) ? p.identifier.slice(0, -IDENTIFIER_SUFFIX.length) : void 0;
+      const peerId = name2 ? d.peerByName(name2) : void 0;
+      if (p.kind === "apply" && peerId) {
+        if (accept && d.hosted(p.roomId)) {
+          if (!d.share(p.roomId, peerId)) d.audit("room.refused", `pairing ${peerId}: share after accept refused`);
+        } else d.sendAnswer(peerId, p.roomId, false);
+      }
+      d.audit("room.pending_answered", `${p.kind} from ${p.identifier} ${accept ? "accepted" : "declined"} at ${iso(d.now().getTime())}`);
+      changed();
+      return { ok: true };
+    }
   };
 }
 
@@ -26719,6 +26862,29 @@ data: ${json2}
         }
         case "GET /api/peers/listener":
           return send(res, 200, { listener: peers.listener() });
+        // C4 release 2 (2a, contract #1263): applications to join a room by Orcie identifier. Owner only; no probing (design §3).
+        case "GET /api/peers/rooms/pending":
+          return send(res, 200, { pending: roomPending.list() });
+        case "POST /api/peers/rooms/apply":
+        case "POST /api/peers/rooms/pending/:id/answer": {
+          const body = await readJson(req);
+          const bad2 = () => send(res, 400, { error: "bad_body", code: "bad_body" });
+          if (!body.ok) return bad2();
+          if (key2 === "POST /api/peers/rooms/apply") {
+            const ident = body.value && typeof body.value === "object" ? body.value["identifier"] : void 0;
+            if (typeof ident === "string" && parseOrcieIdentifier(ident) === void 0) return send(res, 400, { error: "bad_identifier", code: "bad_identifier" });
+            const b2 = parseApplyBody(body.value);
+            if (!b2) return bad2();
+            const r2 = roomPending.apply(b2.identifier, b2.name, b2.roomId);
+            if (!r2.ok) return send(res, r2.status, { error: r2.code, code: r2.code });
+            return send(res, 200, { ok: true });
+          }
+          const b = parseRoomAnswerBody(body.value);
+          if (!b) return bad2();
+          const r = roomPending.answer(Number(id2), b.accept);
+          if (!r.ok) return send(res, r.status, { error: r.code, code: r.code });
+          return send(res, 200, { ok: true });
+        }
         case "POST /api/peers/codes": {
           const body = await readJson(req);
           const b = body.ok ? body.value : null;
@@ -28635,6 +28801,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
   if (sharedAgentsOn) peers.register("agent.reply", remoteAnswer("agent.reply"));
   if (sharedAgentsOn) peers.register("agent.refused", remoteAnswer("agent.refused"));
   roomLink = createRoomLink({
+    pending: { apply: (p, r) => roomPending.inboundApply(p, r), answer: (p, r, a) => roomPending.inboundAnswer(p, r, a) },
     ...opts.roomPostAnswerDelayMs ? { answerDelayMs: opts.roomPostAnswerDelayMs } : {},
     peers,
     store: netRooms,
@@ -28744,6 +28911,40 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
     else if (ev.type === "activity") {
       if (typeof ev.item?.id === "string" && typeof ev.item.tool === "string") ownActivity.toolStarted(ev.conversationId, ev.agentId, ev.item.id, ev.item.tool, isWebTool(ev.item.tool));
       else if (typeof ev.update?.id === "string") ownActivity.toolEnded(ev.conversationId, ev.agentId, ev.update.id);
+    }
+  });
+  const roomPending = createRoomPending({
+    store: netRooms,
+    now: () => clock.now(),
+    peerByName: (name2) => peerStore.peers().find((p) => p.state === "active" && p.name.toLowerCase() === name2)?.id,
+    nameOf: (peerId2) => {
+      const p = peerStore.peer(peerId2);
+      return p && p.state === "active" ? p.name : void 0;
+    },
+    hosted: (roomId) => {
+      const c = store.conversation(roomId);
+      return c !== void 0 && c.kind === "room" && !c.archived && !mirrors.byConversation(roomId);
+    },
+    sendApply: (peerId2, roomId) => roomLink.sendApply(peerId2, roomId),
+    sendAnswer: (peerId2, roomId, accept) => roomLink.sendAnswer(peerId2, roomId, accept),
+    share: (roomId, peerId2) => {
+      const r = roomHost.share(roomId, peerId2);
+      if (r.ok) pushRoster(roomId);
+      return r.ok;
+    },
+    audit: (kind, detail) => audit.record({ kind, detail }, clock.now()),
+    changed: (waiting) => store.publishEvent({ type: "room_pending", waiting }),
+    notify: (item) => {
+      const r = requests.ask("platform", item.roomId, { kind: "fyi", title: `${item.identifier} asks to join this room`, urgency: "normal", conversationId: item.roomId, detail: { kind: "room_apply", pendingId: item.id, identifier: item.identifier, roomId: item.roomId, createdAt: item.createdAt, state: "open" } }, true, clock.now());
+      if ("request" in r && r.request) {
+        publishRequest(r.request);
+        return String(r.request.id);
+      }
+      return void 0;
+    },
+    settle: (h) => {
+      const done = requests.dismiss(Number(h));
+      if (typeof done === "object" && done.changed) publishRequest(done.request);
     }
   });
   const offInvites = pairingStore?.onChange(() => store.publishEvent({ type: "invites", waiting: invitesWaiting(pairingStore.list()) })) ?? (() => void 0);
