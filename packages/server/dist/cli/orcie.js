@@ -3995,10 +3995,10 @@ async function reset(d, r, o = {}) {
   if (typeof cloud === "object") {
     if (!o.offline) {
       d.log(`The cloud didn't confirm the release of this Orcie's name (${cloud.retry}). The server was stopped (and the login item turned off) and nothing was removed:`);
-      d.log("run orcie reset again when this machine is online. Or run orcie reset --offline to delete everything anyway; the name then stays held until the cloud lets it go.");
+      d.log("run orcie reset again when this machine is online. Or run orcie reset --offline to delete everything anyway; the name is then NOT released.");
       return 1;
     }
-    done.push("cloud not reached (--offline): the name stays held");
+    done.push("cloud not reached (--offline): the name was NOT released; it stays held for 30 days, then can be claimed again");
   } else if (cloud !== "none") done.push(cloud === "deleted" ? "cloud name released" : "the cloud had no record of it");
   const ws = await d.runtime.removeWorkspace?.().catch(() => void 0);
   await unloadShared(engineIo(d, false), d.dataDir).catch(() => "failed");
@@ -5269,9 +5269,9 @@ ${iat}`), o.instanceKey).toString("base64url")
         return { kind: "cloud_unreachable" };
       }
     },
-    async deregister(instanceId) {
+    async deregister(instanceId, opts) {
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(instanceId)) return { result: "unknown" };
-      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes5(18).toString("base64url"), iat: o.nowS() }, SIGN_DELETE);
+      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes5(18).toString("base64url"), iat: o.nowS(), ...opts?.freeName ? { free_name: true } : {} }, SIGN_DELETE);
       if (r.status === 200 && r.json?.["deleted"] === true) return { result: "deleted" };
       const err = r.json?.["error"];
       if (r.status === 404 && err === "unknown_instance") return { result: "unknown" };
@@ -7338,7 +7338,7 @@ var run = async () => {
               nowMs: () => Date.now(),
               ...profile ? { base: profile.cloud, issuer: profile.cloud } : {}
             });
-            const r = await c.deregister(id);
+            const r = await c.deregister(id, { freeName: true });
             return r.result === "retry" ? { retry: r.reason } : r.result;
           } finally {
             store.close();

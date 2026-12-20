@@ -13799,6 +13799,7 @@ function createRouter(d) {
     const c = d.control;
     if (!c) return void 0;
     if (c.agentPausedSince(agentId) !== void 0) return "paused";
+    if (d.enforceDailyLimits !== true) return void 0;
     return limitState(agentId).over;
   }
   function limitNotice(agentId, which) {
@@ -16778,9 +16779,9 @@ ${iat}`), o.instanceKey).toString("base64url")
         return { kind: "cloud_unreachable" };
       }
     },
-    async deregister(instanceId) {
+    async deregister(instanceId, opts) {
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(instanceId)) return { result: "unknown" };
-      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes23(18).toString("base64url"), iat: o.nowS() }, SIGN_DELETE);
+      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes23(18).toString("base64url"), iat: o.nowS(), ...opts?.freeName ? { free_name: true } : {} }, SIGN_DELETE);
       if (r.status === 200 && r.json?.["deleted"] === true) return { result: "deleted" };
       const err2 = r.json?.["error"];
       if (r.status === 404 && err2 === "unknown_instance") return { result: "unknown" };
@@ -21669,6 +21670,7 @@ async function startServer(given) {
   const starts2 = given.containers ? trackStarts(given.containers) : void 0;
   const opts = starts2 ? { ...given, containers: starts2.containers } : given;
   const host = opts.host ?? "127.0.0.1";
+  const limitsOn = opts.enforceDailyLimits ?? process.env["ORCIE_DAILY_LIMITS"] === "1";
   if (!LOOPBACK_BIND.has(host)) throw new Error(`refusing to bind ${host}: only a loopback address is allowed until auth lands (M3)`);
   let publicHost = opts.publicHost?.toLowerCase();
   const staticPublic = publicHost !== void 0;
@@ -22890,7 +22892,7 @@ async function startServer(given) {
     const now = clock.now();
     const own = control.agentLimits(a.id), lim = effectiveLimits(own), used = control.usage(a.id, utcDay(now));
     const level = control.autonomy(a.id), since = control.agentPausedSince(a.id);
-    const over = overLimit(used, lim);
+    const over = limitsOn ? overLimit(used, lim) : void 0;
     return {
       agentId: a.id,
       autonomy: level,
@@ -22903,7 +22905,8 @@ async function startServer(given) {
       usedTokens: used.tokens,
       usedActions: used.actions,
       resetsAt: nextReset(now),
-      ...over ? { overLimit: over } : {}
+      ...over ? { overLimit: over } : {},
+      ...limitsOn ? {} : { limitsOff: true }
     };
   };
   const roomLine = (roomId, text4, reason, tainted = false) => {
@@ -23062,6 +23065,7 @@ async function startServer(given) {
     relaxed: (cid, aid) => relaxedFor(cid, aid),
     reminders,
     control,
+    enforceDailyLimits: limitsOn,
     activity,
     turns,
     providerSignedOut,
