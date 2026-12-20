@@ -1,7 +1,7 @@
 # Agent image: non-root user, the agent service and the Claude CLI. Build from the repository root:
 #   docker build -f packages/agent/Dockerfile -t orcie-agent:1 .
 # Versions are pinned; bump them on purpose (the CLI version is also what the allowlist in src/claude.ts was written against).
-# D139(c): NODE_IMAGE, APT_MIRROR, NPM_REGISTRY and PROTOC_BASE may point at mirrors (orcie setup passes the ORCIE_* settings).
+# D139(c): NODE_IMAGE, APT_MIRROR, NPM_REGISTRY, PROTOC_BASE, FFMPEG_BASE, WHISPER_SRC_BASE and WHISPER_BASE may point at mirrors (orcie setup passes the ORCIE_* settings).
 ARG NODE_IMAGE=node:24.22.3-slim
 
 FROM ${NODE_IMAGE} AS build
@@ -28,6 +28,23 @@ RUN sh /tmp/docker-mirrors.sh && apt-get update && apt-get install -y --no-insta
 COPY packages/agent/reaper/reaper.c /src/reaper.c
 RUN gcc -O2 -Wall -Wextra -Werror -o /exec-reaper /src/reaper.c
 
+# whisper.cpp's whisper-cli for watch-video's transcript (#196, automapal-orcie-be-4): built here from the pinned source
+# (tools/fetch-whisper-src.sh checks size and SHA-256), static and portable (GGML_NATIVE off: AVX2 on x86_64, NEON on arm64),
+# stripped to about 2.4 MB, so the final image gets one binary and no compiler or cmake.
+FROM ${NODE_IMAGE} AS whisper
+ARG APT_MIRROR=
+ARG NPM_REGISTRY=
+ARG WHISPER_SRC_BASE=
+COPY tools/docker-mirrors.sh /tmp/docker-mirrors.sh
+RUN sh /tmp/docker-mirrors.sh && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl cmake g++ make && rm -rf /var/lib/apt/lists/*
+COPY tools/fetch-whisper-src.sh tools/versions.env /tmp/whisper-tools/
+RUN tgz="$(ORCIE_WHISPER_SRC_BASE="$WHISPER_SRC_BASE" sh /tmp/whisper-tools/fetch-whisper-src.sh /tmp/whisper-src)" \
+ && mkdir /src && tar -xzf "$tgz" -C /src --strip-components=1 \
+ && cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF \
+      -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF \
+ && cmake --build /build -j"$(nproc)" --target whisper-cli \
+ && strip -o /whisper-cli /build/bin/whisper-cli && /whisper-cli --help >/dev/null 2>&1
+
 FROM ${NODE_IMAGE}
 ARG APT_MIRROR=
 ARG NPM_REGISTRY=
@@ -50,7 +67,7 @@ RUN sh /tmp/docker-mirrors.sh && cd /opt/dsh && npm ci --omit=dev --no-audit --n
 # #217, Author: automapal-orcie-be-3. Playwright `npx playwright install-deps chromium` dependencies for Debian 12. The direct packages add 83.1 MiB
 # Installed-Size before dependencies (Debian bookworm metadata; image layers are compressed).
 RUN sh /tmp/docker-mirrors.sh && apt-get update \
- && apt-get install -y --no-install-recommends sudo git gh build-essential python3 python3-pip python3-venv ca-certificates openssh-client curl unzip jq iptables \
+ && apt-get install -y --no-install-recommends sudo git gh build-essential python3 python3-pip python3-venv ca-certificates openssh-client curl unzip jq ripgrep procps iptables \
     xvfb \
     fonts-noto-color-emoji \
     fonts-unifont \
@@ -93,7 +110,21 @@ RUN bin="$(HOME=/tmp/protoc-home ORCIE_PROTOC_BASE="$PROTOC_BASE" sh /tmp/protoc
  && install -m 0755 "$bin" /usr/local/bin/protoc && cp -r "$(dirname "$(dirname "$bin")")/include/." /usr/local/include/ \
  && rm -rf /tmp/protoc-tools /tmp/protoc-home \
  && protoc --version && curl --version >/dev/null && unzip -v >/dev/null && jq --version && git --version && gh --version >/dev/null
-# ffmpeg is NOT in the image yet: Debian's package is +158 MB. watch-video says so and exits 1 until a small static build is added.
+# ffmpeg for watch-video: one static binary (about 80 MB on x86_64, 51 MB on arm64, against +158 MB for Debian's package), pinned in
+# tools/versions.env and checked for size and SHA-256 by tools/fetch-ffmpeg.sh, so the build fails on a download nobody reviewed.
+ARG FFMPEG_BASE=
+COPY tools/fetch-ffmpeg.sh tools/versions.env /tmp/ffmpeg-tools/
+RUN bin="$(ORCIE_FFMPEG_BASE="$FFMPEG_BASE" sh /tmp/ffmpeg-tools/fetch-ffmpeg.sh "" /tmp/ffmpeg-out)" \
+ && install -m 0755 "$bin" /usr/local/bin/ffmpeg && rm -rf /tmp/ffmpeg-tools /tmp/ffmpeg-out \
+ && ffmpeg -version | head -1
+# The transcript (#196): whisper-cli from the stage above, the pins (watch-video reads the speech model's file name, size and
+# SHA-256 from this copy), and the model's download address: ORCIE_WHISPER_BASE (D139(c)) when set, else Hugging Face.
+ARG WHISPER_BASE=
+COPY --from=whisper /whisper-cli /usr/local/bin/whisper-cli
+COPY tools/versions.env /usr/local/share/orcie/versions.env
+RUN printf 'WHISPER_BASE=%s\n' "$WHISPER_BASE" > /usr/local/share/orcie/whisper-base \
+ && chmod 0755 /usr/local/share/orcie /usr/local/bin/whisper-cli && chmod 0644 /usr/local/share/orcie/versions.env /usr/local/share/orcie/whisper-base \
+ && whisper-cli --help >/dev/null 2>&1
 WORKDIR /app
 COPY --from=build /src/packages/agent/package.json ./package.json
 COPY --from=build /src/packages/agent/dist ./dist
@@ -104,6 +135,11 @@ COPY packages/agent/bin/watch-video /usr/local/bin/watch-video
 COPY packages/agent/bin/git-credential-orcie /usr/local/bin/git-credential-orcie
 # D66: `gh` gets the same token for one call only (bin/gh); /usr/local/bin comes before Debian's /usr/bin/gh on PATH.
 COPY packages/agent/bin/gh /usr/local/bin/gh
+# #372: the platform's tools as shell commands for the Claude runner (orcie-tool + a symlink per command), so no MCP tool
+# schema for them rides in the session; the vault tools stay on the MCP server (D69).
+COPY packages/agent/bin/orcie-tool /usr/local/bin/orcie-tool
+RUN chmod 0755 /usr/local/bin/orcie-tool \
+ && for t in remember recall list_rooms read_room send_message remind_me still_working task_next task_add task_finish list_reminders cancel_reminder promise_add promise_list promise_done promise_cancel ask_owner check_request use_approval report_status fetch_file share_file request_browser_help hire_agent propose_plan set_agent_org create_room; do ln -s orcie-tool "/usr/local/bin/$t"; done
 COPY packages/agent/gitconfig /etc/gitconfig
 # The tool hooks (D37, D39) as managed settings: root-owned, so the agent cannot change them, and they apply even though the
 # CLI runs with --setting-sources "" (no user or project settings, which the agent could write).

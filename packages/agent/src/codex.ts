@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import { lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { agentPath, installEnv, NODE_BIN, ALLOWED_TOOLS, CACHE_INPUT_DISCOUNT, VAULT_TOOL_NAMES, MCP_SERVER_PATH, BROWSER_PIPE_PATH, BROWSER_HELP_TOOL, isBrowserTool, withDecide, validModel, validSession, validSystem, type Runner, type RunInput, type TurnLine, type HookAccess, type ModelAccess } from "./claude.js";
+import { agentPath, installEnv, NODE_BIN, ALLOWED_TOOLS, VAULT_TOOL_NAMES, MCP_SERVER_PATH, BROWSER_PIPE_PATH, BROWSER_HELP_TOOL, isBrowserTool, withDecide, validModel, validSession, validSystem, type Runner, type RunInput, type TurnLine, type HookAccess, type ModelAccess } from "./claude.js";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
@@ -24,8 +24,8 @@ export const CODEX_DISABLED_FEATURES: readonly string[] = ["shell_tool", "multi_
  * What the PreToolUse hook may allow for a Codex agent (row P, ruling (c)): the platform's MCP tools, as for Claude, plus our
  * one-shot `exec`, which only the Codex runner's MCP server offers. Not Claude's built-ins: Codex reports its own shell to the
  * hook as `Bash`, so leaving those out refuses that shell even if a feature ever brought it back. No web tools (hosted web
- * search is off in P1), no browser tools outside D102 relaxed mode, and no `apply_patch` until its entry tests pass. Default
- * deny for everything else.
+ * search is off in P1), no browser tools outside D102 relaxed mode. `apply_patch` is Codex's file edit, allowed like Claude's
+ * Write/Edit; the hook's deny and the server's vault-egress rule still refuse it. Default deny for everything else.
  */
 export const CODEX_EXEC_TOOL = "mcp__orcie__exec";
 // No vault tools for Codex outside relaxed mode: its exec is decided in the container only, so the server's egress rules after
@@ -37,6 +37,7 @@ export const CODEX_ALLOWED_TOOLS: readonly string[] = [...ALLOWED_TOOLS.filter((
  * (owner's #102 and the row's (c)) adds the vault tools. The server still decides every call (/decide).
  */
 export const codexToolAllowed = (tool: string, web = false, browser = false, relaxed = false) => CODEX_ALLOWED_TOOLS.includes(tool)
+  || tool === "apply_patch"
   || (web && browser && (isBrowserTool(tool) || tool === BROWSER_HELP_TOOL))
   || (relaxed && VAULT_TOOL_NAMES.includes(tool));
 /** The models a ChatGPT login offers (measured on the owner's account). Both are code-mode only; reviewed in D65 (openai-rules.ts). */
@@ -109,10 +110,10 @@ export function parseCodexLine(line: string): TurnLine[] {
     if (!isObj(j["usage"])) return [];
     const u = j["usage"];
     // Codex (OpenAI Responses): `input_tokens` is the TOTAL input, and `cached_input_tokens` is the subset served from cache
-    // (the re-read system prompt + transcript). Discount that subset so `inputTokens` reflects the effective cost, not the
-    // full-price re-read count — the same correction the Claude and DSH runners apply.
-    const cached = num(u["cached_input_tokens"]);
-    return [{ type: "usage", inputTokens: Math.max(0, num(u["input_tokens"]) - Math.round(cached * (1 - CACHE_INPUT_DISCOUNT))), outputTokens: num(u["output_tokens"]) }];
+    // (#374: uncached input = input_tokens - cached_input_tokens; cacheRead = cached_input_tokens).
+    const input = Math.max(0, num(u["input_tokens"]));
+    const cached = Math.max(0, num(u["cached_input_tokens"]));
+    return [{ type: "usage", inputTokens: Math.max(0, input - cached), cacheWriteTokens: 0, cacheReadTokens: cached, outputTokens: num(u["output_tokens"]) }];
   }
   if (t === "turn.failed") return [{ type: "error", message: isObj(j["error"]) && typeof j["error"]["message"] === "string" ? j["error"]["message"].slice(0, 500) : "turn failed" }];
   if (t === "error") return [{ type: "error", message: typeof j["message"] === "string" ? j["message"].slice(0, 500) : "turn failed" }];

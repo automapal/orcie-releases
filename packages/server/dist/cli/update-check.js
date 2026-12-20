@@ -111,6 +111,12 @@ var ROOM_LIMITS = {
   repliesPerMinute: 20,
   /** D105: `room.post` frames (the guest owner's own posts) per peer per minute, a cap of their own; the 21st is refused. */
   postsPerMinute: 20,
+  /** C3 #359: `room.activity` frames per peer per minute; the 61st is refused. */
+  activityPerMinute: 60,
+  /** C3 #359: a tool label in `room.activity`, in characters (the local activity label's own alphabet). */
+  activityToolMax: 40,
+  /** C3 #359: a remote agent's live state falls back to idle this long after its last `room.activity`. */
+  activityTtlMs: 2 * 6e4,
   /** What the host keeps for a peer that has not acked, and for how long. */
   resendMaxBytes: 5 * 1024 * 1024,
   resendMaxMs: 24 * 60 * 6e4,

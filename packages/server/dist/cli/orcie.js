@@ -14,7 +14,7 @@ function mirrorsFromEnv(env) {
     m[field] = v.replace(/\/+$/, "");
     return void 0;
   };
-  const errs = [url3("ORCIE_NPM_REGISTRY", "npmRegistry"), url3("ORCIE_APT_MIRROR", "aptMirror"), url3("ORCIE_PROTOC_BASE", "protocBase")];
+  const errs = [url3("ORCIE_NPM_REGISTRY", "npmRegistry"), url3("ORCIE_APT_MIRROR", "aptMirror"), url3("ORCIE_PROTOC_BASE", "protocBase"), url3("ORCIE_FFMPEG_BASE", "ffmpegBase"), url3("ORCIE_WHISPER_SRC_BASE", "whisperSrcBase"), url3("ORCIE_WHISPER_BASE", "whisperBase")];
   const img = env["ORCIE_NODE_IMAGE"]?.trim();
   if (img) {
     if (img.length > 300 || !IMAGE_OK.test(img)) errs.push(`ORCIE_NODE_IMAGE must be a registry path ending in /${NODE_IMAGE_TAG}, like registry.example.org/library/${NODE_IMAGE_TAG}`);
@@ -25,7 +25,7 @@ function mirrorsFromEnv(env) {
 }
 function mirrorBuildArgs(m) {
   if (!m) return [];
-  const pairs = [["NODE_IMAGE", m.nodeImage ? `${m.nodeImage}@${NODE_IMAGE_DIGEST}` : void 0], ["NPM_REGISTRY", m.npmRegistry], ["APT_MIRROR", m.aptMirror], ["PROTOC_BASE", m.protocBase]];
+  const pairs = [["NODE_IMAGE", m.nodeImage ? `${m.nodeImage}@${NODE_IMAGE_DIGEST}` : void 0], ["NPM_REGISTRY", m.npmRegistry], ["APT_MIRROR", m.aptMirror], ["PROTOC_BASE", m.protocBase], ["FFMPEG_BASE", m.ffmpegBase], ["WHISPER_SRC_BASE", m.whisperSrcBase], ["WHISPER_BASE", m.whisperBase]];
   return pairs.flatMap(([k, v]) => v ? ["--build-arg", `${k}=${v}`] : []);
 }
 
@@ -451,6 +451,12 @@ var ROOM_LIMITS = {
   repliesPerMinute: 20,
   /** D105: `room.post` frames (the guest owner's own posts) per peer per minute, a cap of their own; the 21st is refused. */
   postsPerMinute: 20,
+  /** C3 #359: `room.activity` frames per peer per minute; the 61st is refused. */
+  activityPerMinute: 60,
+  /** C3 #359: a tool label in `room.activity`, in characters (the local activity label's own alphabet). */
+  activityToolMax: 40,
+  /** C3 #359: a remote agent's live state falls back to idle this long after its last `room.activity`. */
+  activityTtlMs: 2 * 6e4,
   /** What the host keeps for a peer that has not acked, and for how long. */
   resendMaxBytes: 5 * 1024 * 1024,
   resendMaxMs: 24 * 60 * 6e4,
@@ -722,7 +728,9 @@ var BLOCK_TYPES = [
   "server_tool_use",
   "web_search_tool_result",
   "web_search_result",
-  "tool_reference"
+  "tool_reference",
+  "tool_addition",
+  "tool_removal"
 ];
 var TOOL_REFERENCE = "tool_reference";
 var SOURCE_TYPES = ["base64", "text"];
@@ -739,6 +747,17 @@ function contentRefusal(v, depth = 0, toolNames = /* @__PURE__ */ new Set(), inT
       if (!inToolResult) return "a tool_reference is allowed only inside a tool_result";
       if (Object.keys(o).some((k) => k !== "type" && k !== "tool_name")) return "a tool_reference may hold only type and tool_name";
       if (typeof o["tool_name"] !== "string" || !toolNames.has(o["tool_name"])) return "a tool_reference must name a tool in this request";
+      continue;
+    }
+    if (o["type"] === "tool_addition" || o["type"] === "tool_removal") {
+      if (inToolResult) return "a tool change is not allowed inside a tool_result";
+      if (Object.keys(o).some((k) => k !== "type" && k !== "tool")) return "a tool change may hold only type and tool";
+      const t = o["tool"];
+      if (typeof t !== "object" || t === null || Array.isArray(t)) return "a tool change must hold a tool";
+      const tt = t;
+      if (tt["type"] !== "tool_reference") return "a tool change must hold a tool_reference";
+      if (Object.keys(tt).some((k) => k !== "type" && k !== "name")) return "a tool change's tool may hold only type and name";
+      if (typeof tt["name"] !== "string" || !toolNames.has(tt["name"])) return "a tool change must name a tool in this request";
       continue;
     }
     if (o["source"] !== void 0) {
@@ -1251,8 +1270,10 @@ function runContainerTurn(t, input) {
           const signal = typeof l["signal"] === "string" && /^[A-Za-z0-9+_-]{1,32}$/.test(l["signal"]) ? l["signal"] : void 0;
           const errorSummary = typeof l["errorSummary"] === "string" && l["errorSummary"] !== "" && l["ok"] === false && signal === void 0 && exitCode === void 0 ? l["errorSummary"].slice(0, 200) : void 0;
           yield { type: "tool_end", id: l["id"], ok: l["ok"], ...!l["ok"] && reason ? { reason } : {}, ...output !== void 0 ? { output } : {}, ...signal !== void 0 ? { signal } : {}, ...signal === void 0 && exitCode !== void 0 ? { exitCode } : {}, ...errorSummary !== void 0 ? { errorSummary } : {} };
-        } else if (l.type === "usage") yield { type: "usage", inputTokens: Number(l["inputTokens"]) || 0, outputTokens: Number(l["outputTokens"]) || 0 };
-        else if (l.type === "model_request" && typeof l["id"] === "string" && typeof l["path"] === "string" && typeof l["method"] === "string") runModel(l);
+        } else if (l.type === "usage") {
+          const n = (v) => Math.max(0, Math.round(Number(v) || 0));
+          yield { type: "usage", inputTokens: n(l["inputTokens"]), cacheWriteTokens: n(l["cacheWriteTokens"]), cacheReadTokens: n(l["cacheReadTokens"]), outputTokens: n(l["outputTokens"]), ...l["estimated"] === true ? { estimated: true } : {} };
+        } else if (l.type === "model_request" && typeof l["id"] === "string" && typeof l["path"] === "string" && typeof l["method"] === "string") runModel(l);
         else if (l.type === "model_cancel" && typeof l["id"] === "string") modelCalls.get(l["id"])?.abort();
         else if (l.type === "decide" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["tool"] === "string" && l["tool"].length <= 200) answerDecision(l["id"], l["tool"], l["input"]);
         else if (l.type === "credential" && typeof l["id"] === "string" && /^[a-f0-9]{24}$/.test(l["id"]) && typeof l["host"] === "string" && l["host"].length <= 253) answerCredential(l["id"], l["host"]);
@@ -6889,7 +6910,8 @@ function buildIdOf(dir) {
 }
 var deps = {
   buildId: buildIdOf(root),
-  // D139(c): ORCIE_NODE_IMAGE, ORCIE_NPM_REGISTRY, ORCIE_APT_MIRROR, ORCIE_PROTOC_BASE for the image builds.
+  // D139(c): ORCIE_NODE_IMAGE, ORCIE_NPM_REGISTRY, ORCIE_APT_MIRROR, ORCIE_PROTOC_BASE, ORCIE_FFMPEG_BASE, ORCIE_WHISPER_SRC_BASE,
+  // ORCIE_WHISPER_BASE for the image builds.
   mirrors: mirrorsFromEnv(process.env),
   root,
   prebuilt: existsSync17(join20(root, "RELEASE")),
