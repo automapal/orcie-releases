@@ -2473,6 +2473,11 @@ function createDockerRuntime(opts) {
   }
   return {
     inspect,
+    async listCreated() {
+      const r = await exec(["ps", "--all", "--format", "{{.Names}}	{{.Image}}	{{.State}}"]);
+      if (r.code !== 0) return [];
+      return r.stdout.split("\n").map((l) => l.trim().split("	")).filter((p) => p.length === 3 && p[0] && p[1] && p[2] === "created").map(([name2, image]) => ({ name: name2, image }));
+    },
     async removeLegacy(oldNamespace, dataDir2) {
       const removed = [];
       const left = [];
@@ -5859,11 +5864,12 @@ async function fleet(d, port) {
 async function fleetOf(d, port, o = {}) {
   const token = serviceToken(d);
   if (!token) return void 0;
-  const r = await d.get(`${url2(port)}/api/fleet${o.vm ? "?vm=1" : ""}`, { authorization: `Bearer ${token}` });
+  const r = await d.get(`${url2(port)}/api/fleet${[o.vm ? "vm=1" : "", o.reach ? "reach=1" : ""].filter(Boolean).map((q, i) => (i ? "&" : "?") + q).join("")}`, { authorization: `Bearer ${token}` });
   if (r?.status !== 200) return void 0;
   const b = r.body;
   const lanHttps = serverRow(b.lanHttps), vm = serverRow(b.vm);
-  return Array.isArray(b.agents) ? { hostBlock: b.hostBlock === true, agents: b.agents, ...lanHttps ? { lanHttps } : {}, ...vm ? { vm } : {} } : void 0;
+  const reach = Array.isArray(b.reach) ? b.reach.map(serverRow).filter((r2) => !!r2) : [];
+  return Array.isArray(b.agents) ? { hostBlock: b.hostBlock === true, agents: b.agents, ...lanHttps ? { lanHttps } : {}, ...vm ? { vm } : {}, ...reach.length ? { reach } : {} } : void 0;
 }
 function serverRow(v) {
   if (!v || typeof v !== "object") return void 0;
@@ -6015,11 +6021,12 @@ async function doctor(d) {
       if (d.buildId && st.build !== d.buildId) {
         add({ name: "Server build", level: "fail", detail: `running ${st.build ?? "an unknown build"}, installed ${d.buildId}`, fix: "Run `orcie up` (it restarts on the new build)." });
       }
-      const f = await fleetOf(d, s.port, { vm: true });
+      const f = await fleetOf(d, s.port, { vm: true, reach: true });
       const agents = f?.agents;
       serverBlock = f?.hostBlock === true;
       if (f?.lanHttps) add(f.lanHttps);
       if (f?.vm) add(f.vm);
+      for (const r of f?.reach ?? []) add(r);
       if (agents) {
         const bad = agents.filter((a) => a.status === "unhealthy" || a.status === "provider_signed_out");
         add(bad.length ? { name: "Agents", level: "warn", detail: bad.map((a) => `${a.name}: ${a.status === "unhealthy" ? "not starting" : "its AI provider is not signed in"}`).join("; "), fix: "See `orcie logs` for why an agent doesn't start; sign in under Settings \u2192 AI providers." } : { name: "Agents", level: "ok", detail: `${agents.length} agent${agents.length === 1 ? "" : "s"}, none stuck` });

@@ -111,7 +111,7 @@ function noticeVisibleToMembers(code) {
 }
 var ACTIVITY_END_REASONS = ["refused", "error"];
 var isActivityEndReason = (v) => typeof v === "string" && ACTIVITY_END_REASONS.includes(v);
-var OWNER_ONLY_EVENT_TYPES = ["activity", "pause", "request", "browser", "hire_plan", "access", "notices", "invites", "remotedm.updated", "room_activity"];
+var OWNER_ONLY_EVENT_TYPES = ["activity", "pause", "request", "browser", "hire_plan", "access", "notices", "invites", "remotedm.updated", "room_activity", "room_changed"];
 function assertNever(value) {
   throw new Error(`unhandled stream event: ${JSON.stringify(value)}`);
 }
@@ -5075,6 +5075,11 @@ function createDockerRuntime(opts) {
   }
   return {
     inspect,
+    async listCreated() {
+      const r = await exec(["ps", "--all", "--format", "{{.Names}}	{{.Image}}	{{.State}}"]);
+      if (r.code !== 0) return [];
+      return r.stdout.split("\n").map((l) => l.trim().split("	")).filter((p) => p.length === 3 && p[0] && p[1] && p[2] === "created").map(([name2, image2]) => ({ name: name2, image: image2 }));
+    },
     async removeLegacy(oldNamespace, dataDir2) {
       const removed = [];
       const left = [];
@@ -5695,6 +5700,21 @@ function createAgentContainers(opts) {
         if ((await opts.runtime.inspect(agentId)).state === "running") throw e;
       }
       if ((await opts.runtime.inspect(agentId)).state === "running") throw new Error("the agent's container is still running");
+    },
+    async inspect(agentId) {
+      try {
+        return await opts.runtime.inspect(agentId);
+      } catch {
+        return void 0;
+      }
+    },
+    async strayCreated(known) {
+      try {
+        const ours = /* @__PURE__ */ new Set([opts.image, ...Object.values(opts.images ?? {}), ...opts.browser ? [opts.browser.image] : []]);
+        return (await opts.runtime.listCreated?.() ?? []).filter((c) => ours.has(c.image) && !known(c.name));
+      } catch {
+        return [];
+      }
     },
     async engine() {
       try {
@@ -8452,6 +8472,32 @@ function vmCheck(v) {
     detail: [size, ...r.warnings.map((w) => VM_WARNING_TEXT[w].detail)].join("; "),
     fix: VM_WARNING_TEXT[r.warnings[0]].fix
   };
+}
+function reachChecks(r) {
+  const out = [];
+  if (r.unreachable.length > 0) {
+    out.push({
+      id: "agents-reach",
+      name: "Agents reachable",
+      level: "fail",
+      detail: r.unreachable.map((u) => `${u.name} shows as running, but ${u.why}`).join("; ") + '. Every turn for it fails with "could not answer".',
+      fix: "Restart the agent (`orcie recreate <name>`). If it stays the same, see `orcie logs`, and check that nothing stops the service user reaching 127.0.0.1 ports Docker publishes.",
+      action: "restart-agents",
+      agentIds: r.unreachable.map((u) => u.id)
+    });
+  } else {
+    out.push({ id: "agents-reach", name: "Agents reachable", level: "ok", detail: r.probed === 0 ? "no agent container running to reach" : `${r.probed} running agent${r.probed === 1 ? "" : "s"} answered the server` });
+  }
+  if (r.strays.length > 0) {
+    out.push({
+      id: "containers-stray",
+      name: "Stray containers",
+      level: "warn",
+      detail: `${r.strays.length} container${r.strays.length === 1 ? " is" : "s are"} stuck in Created and no agent owns ${r.strays.length === 1 ? "it" : "them"}: ${list(r.strays.map((s) => s.name))}`,
+      fix: `Remove ${r.strays.length === 1 ? "it" : "them"} with \`docker rm ${r.strays.map((s) => s.name).join(" ")}\`.`
+    });
+  }
+  return out;
 }
 
 // packages/server/src/domain/start-tracking.ts
@@ -18237,6 +18283,9 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
       q("DELETE FROM net_invites WHERE workspace_id=? AND peer_id=?").run(workspaceId2, peerId);
       return Number(a.changes);
     },
+    roomIdsOfPeer(peerId) {
+      return q("SELECT room_id FROM net_members WHERE workspace_id=? AND peer_id=? UNION SELECT room_id FROM net_invites WHERE workspace_id=? AND peer_id=?").all(workspaceId2, peerId, workspaceId2, peerId).map((r) => r.room_id);
+    },
     roomsOfPeer(peerId) {
       return num2(q("SELECT COUNT(DISTINCT room_id) AS n FROM net_members WHERE workspace_id=? AND peer_id=?").get(workspaceId2, peerId));
     },
@@ -21663,6 +21712,7 @@ function createRoomGuest(d) {
       if (!d.send(byId.peerId, "room.agents", { roomId: byId.roomId, add: [{ agentId, displayName: cleanPeerName(agent.name).slice(0, ROOM_LIMITS.labelMax) }] })) return refusal2("peer_unreachable");
       d.store.addAgent(conversationId, agentId);
       d.audit("room.agent_added", `mirror ${conversationId}: agent ${agentId} added`);
+      d.changed?.(conversationId);
       return { ok: true };
     },
     removeAgent(conversationId, agentId) {
@@ -21671,6 +21721,7 @@ function createRoomGuest(d) {
       d.store.removeAgent(conversationId, agentId);
       d.send(m.peerId, "room.agents", { roomId: m.roomId, remove: [agentId] });
       d.audit("room.agent_removed", `mirror ${conversationId}: agent ${agentId} removed`);
+      d.changed?.(conversationId);
       return { ok: true };
     },
     leave(conversationId) {
@@ -21681,12 +21732,14 @@ function createRoomGuest(d) {
       endPosts(conversationId);
       d.send(m.peerId, "room.leave", { roomId: m.roomId });
       d.audit("room.left", `mirror ${conversationId}: left`);
+      d.changed?.(conversationId);
       return { ok: true };
     },
     peerCut(peerId) {
       for (const m of d.store.ofPeer(peerId)) if (m.state === "active" && d.store.end(m.conversationId, "pairing_cut")) {
         endPosts(m.conversationId);
         d.notice(m.conversationId, "Ended: pairing cut", ["room.pairing_cut"]);
+        d.changed?.(m.conversationId);
       }
       d.activity?.peerCut(peerId);
       turns.delete(peerId);
@@ -21755,6 +21808,7 @@ function createRoomHost(d) {
       d.activity?.forget("host", peerId, conversationId);
       d.send(peerId, "room.leave", { roomId: conversationId });
       d.audit("room.peer_removed", `room ${conversationId}: pairing ${peerId} removed`);
+      d.changed?.(conversationId);
       return { ok: true };
     },
     removeAgent(conversationId, peerId, agentId) {
@@ -21763,6 +21817,7 @@ function createRoomHost(d) {
       d.activity?.forget("host", peerId, conversationId, agentId);
       d.send(peerId, "room.leave", { roomId: conversationId, agentId });
       d.audit("room.agent_removed", `room ${conversationId}: an agent of pairing ${peerId} removed`);
+      d.changed?.(conversationId);
       return { ok: true };
     },
     accepted(conversationId, peerId) {
@@ -22252,7 +22307,9 @@ async function startServer(given) {
   };
   const c4Send = (peerId2, type, body) => peers?.sendFrame(peerId2, type, body) ?? false;
   const c4Audit = (kind, detail) => audit.record({ kind, detail }, clock.now());
+  const roomChanged = (conversationId) => store.publishEvent({ type: "room_changed", conversationId });
   const roomHost = createRoomHost({
+    changed: roomChanged,
     store: netRooms,
     peer: c4Peer,
     send: c4Send,
@@ -22267,6 +22324,7 @@ async function startServer(given) {
   const lastRetry = /* @__PURE__ */ new Map();
   const mirrorPostId = (conversationId, clientMessageId) => `p${createHash25("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
   const roomGuest = createRoomGuest({
+    changed: roomChanged,
     store: mirrors,
     peer: c4Peer,
     send: c4Send,
@@ -22708,6 +22766,31 @@ async function startServer(given) {
     return scrubTokens(message).replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 120) || "unknown error";
   };
   const hasContainer = (a) => a.providerId !== EXTERNAL_PROVIDER && a.providerId !== HOST_PROVIDER;
+  const reachFacts = async () => {
+    const c = opts.containers;
+    const out = { unreachable: [], probed: 0, strays: [] };
+    if (!c?.inspect) return out;
+    const agents = store.agents().filter(hasContainer);
+    await Promise.all(agents.map(async (a) => {
+      const info = await c.inspect(a.id);
+      if (info?.state !== "running") return;
+      out.probed++;
+      if (!info.hostPort) {
+        out.unreachable.push({ id: a.id, name: a.name, why: "Docker published no port the server can call" });
+        return;
+      }
+      const token = c.token(a.id);
+      try {
+        const r = await fetch(`http://127.0.0.1:${info.hostPort}/health`, { ...token ? { headers: { authorization: `Bearer ${token}` } } : {}, signal: AbortSignal.timeout(3e3) });
+        if (!r.ok) out.unreachable.push({ id: a.id, name: a.name, why: `the agent answered the server with HTTP ${r.status}` });
+      } catch {
+        out.unreachable.push({ id: a.id, name: a.name, why: `the server couldn't connect to it on 127.0.0.1:${info.hostPort}` });
+      }
+    }));
+    const ids = store.agents().map((a) => a.id.toLowerCase());
+    out.strays = await c.strayCreated?.((name2) => ids.some((id2) => name2.toLowerCase().includes(id2))) ?? [];
+    return out;
+  };
   const NO_CONTAINER = (a) => ({ error: a.providerId === HOST_PROVIDER ? "an agent on this Mac has no container" : "an external agent has no container", code: "no_container" });
   const switchProvider = async (res, a, body) => {
     const to = body["providerId"], model = body["model"];
@@ -24251,7 +24334,8 @@ data: ${json2}
           if (!local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
           const lan2 = lanTlsFacts();
           const vm = url.searchParams.get("vm") === "1" ? await vmFacts() : void 0;
-          return send(res, 200, { hostBlock: !!opts.hostBlock && !!starts2, agents: store.agents().map((a) => {
+          const reach = url.searchParams.get("reach") === "1" ? reachChecks(await reachFacts()) : void 0;
+          return send(res, 200, { hostBlock: !!opts.hostBlock && !!starts2, ...reach ? { reach } : {}, agents: store.agents().map((a) => {
             const hb = opts.hostBlock ? starts2?.hostBlock(a.id) : void 0;
             return { id: a.id, name: a.name, status: router.status(a.id), ...hb ? { hostBlock: hb } : {} };
           }), ...lan2 ? { lanHttps: lanHttpsCheck(lan2) } : {}, ...vm ? { vm: vmCheck(vm) } : {} });
@@ -26694,7 +26778,7 @@ data: ${json2}
         case "GET /api/resources":
           return send(res, 200, hostView(await engineSize()));
         case "GET /api/doctor":
-          return send(res, 200, { checks: doctorChecks(await doctorFacts()) });
+          return send(res, 200, { checks: [...doctorChecks(await doctorFacts()), ...opts.containers?.inspect ? reachChecks(await reachFacts()) : []] });
         case "GET /api/models": {
           const groups = await Promise.all(Object.entries(PROVIDERS).map(async ([pid, p]) => {
             const signedIn = providers.ids().includes(pid) && await providerSignedIn(pid);
@@ -28239,7 +28323,9 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     ...opts.peerTimers === false ? { timers: false } : {},
     ...wiring.relay ? { relay: { name: () => c1Tunnel_state === "ready" ? cloudStore.nameState().active : void 0, open: (name2, auth) => openPeerRelay(wiring.relay, name2, auth, nameDomain) } } : {},
     onCut: (id2) => {
+      const cutRooms = netRooms.roomIdsOfPeer(id2);
       roomLink?.peerCut(id2);
+      for (const rid of cutRooms) roomChanged(rid);
       roomGuest.peerCut(id2);
       sharedAgentLink?.peerCut(id2);
       for (const cid of peerDms?.drop(id2) ?? []) {
@@ -28352,6 +28438,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       roomLink.sendRoster(j.peerId, { roomId: j.roomId, roster: roomRosterOf(j.roomId) });
     }, left: (l) => {
       audit.record({ kind: "room.agent_left", detail: `pairing ${l.peerId}: an agent left a shared room` }, clock.now());
+      roomChanged(l.roomId);
       roomLine(l.roomId, `${l.name} (${l.org}) left the room.`, ["room.guest_left", { name: l.name, org: l.org }], true);
       if (netRooms.sharedWith(l.roomId, clock.now()).includes(l.peerId)) roomLink.sendRoster(l.peerId, { roomId: l.roomId, roster: roomRosterOf(l.roomId) });
     }, reply: (r) => {
