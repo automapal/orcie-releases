@@ -3352,7 +3352,7 @@ async function addMissingImages(d, s0) {
       d.log(`${x.name} agents are now available.`);
     } else {
       s = { ...s, triedImages: { ...s.triedImages ?? {}, [x.key]: d.buildId } };
-      d.log(`Building the ${x.name} agent image failed (see above). Other agents work; run \`./orcie setup\` to try again.`);
+      d.log(`Building the ${x.name} agent image failed (see above). Other agents work; run \`${orcieCmd(d, "setup", "./orcie")}\` to try again.`);
     }
     writeSettings(d, s);
   }
@@ -3370,6 +3370,7 @@ var lockHolder = (d) => {
   }
 };
 var logFile = (d) => join7(d.dataDir, "server.log");
+var orcieCmd = (d, args, bin = "orcie") => `${bin} ${args}${d.stack ? ` --stack=${d.stack.name}` : ""}`;
 var stoppedMark = (d) => join7(d.dataDir, "stopped");
 var buildingMark = (d) => join7(d.dataDir, "images-building");
 var BUILDING_MAX_MS = 30 * 6e4;
@@ -3464,7 +3465,7 @@ var RELAY_TRUST_LINE = "Your public address goes through the Automapal cloud, wh
 async function printStatus(d) {
   const st = await status(d);
   if (!st.setUp) {
-    d.log(`Not set up yet in ${d.dataDir}. Run \`./orcie setup\`.`);
+    d.log(`Not set up yet in ${d.dataDir}. Run \`${orcieCmd(d, "setup", "./orcie")}\`.`);
     return 1;
   }
   d.log(`Data:      ${d.dataDir}`);
@@ -3494,16 +3495,16 @@ async function printStatus(d) {
     } else d.log(`           ${RELAY_TRUST_LINE}`);
   }
   const vm = readVmHardening(d.dataDir);
-  if (vm?.own && vm.gateway !== "on") d.log("Warning:   agents can reach this computer's localhost (Orcie's VM firewall rule isn't set). Run `orcie doctor`.");
-  if (vm?.own && vm.profile !== "loaded") d.log("Warning:   the agents' browser is off (its security profile isn't loaded in Orcie's VM). Run `orcie doctor`.");
-  if (vm?.shared && vm.consent !== true) d.log("Warning:   the agents' browser is off: Orcie may not load its security profile into your Colima VM. Run `orcie browser-profile on` to allow it.");
-  if (vm?.shared && vm.consent === true && vm.profile !== "loaded") d.log("Warning:   the agents' browser is off (its security profile isn't loaded in your Colima VM). Run `orcie doctor`.");
+  if (vm?.own && vm.gateway !== "on") d.log(`Warning:   agents can reach this computer's localhost (Orcie's VM firewall rule isn't set). Run \`${orcieCmd(d, "doctor", "orcie")}\`.`);
+  if (vm?.own && vm.profile !== "loaded") d.log(`Warning:   the agents' browser is off (its security profile isn't loaded in Orcie's VM). Run \`${orcieCmd(d, "doctor", "orcie")}\`.`);
+  if (vm?.shared && vm.consent !== true) d.log(`Warning:   the agents' browser is off: Orcie may not load its security profile into your Colima VM. Run \`${orcieCmd(d, "browser-profile on", "orcie")}\` to allow it.`);
+  if (vm?.shared && vm.consent === true && vm.profile !== "loaded") d.log(`Warning:   the agents' browser is off (its security profile isn't loaded in your Colima VM). Run \`${orcieCmd(d, "doctor", "orcie")}\`.`);
   return st.running ? 0 : 1;
 }
 async function up(d, o = {}) {
   const s0 = readSettings(d);
   if (!s0) {
-    d.log("Not set up yet. Run `./orcie setup` first.");
+    d.log(`Not set up yet. Run \`${orcieCmd(d, "setup", "./orcie")}\` first.`);
     return 1;
   }
   if (s0.mode === "docker" && !d.buildId) {
@@ -3531,7 +3532,7 @@ async function up(d, o = {}) {
     const stopped = await down(d);
     if (stopped !== 0) return stopped;
   }
-  if (s0.mode === "docker" && !o.fromSetup && await d.credentials.get("provider", "claude") === void 0) d.log("Claude is not signed in: agents on Claude wait until you sign in (on the page under Settings \u2192 AI providers, or `./orcie provider signin claude`).");
+  if (s0.mode === "docker" && !o.fromSetup && await d.credentials.get("provider", "claude") === void 0) d.log(`Claude is not signed in: agents on Claude wait until you sign in (on the page under Settings \u2192 AI providers, or \`${orcieCmd(d, "provider signin claude", "./orcie")}\`).`);
   if (s0.mode === "docker") {
     const e = await ensureEngine(engineIo(d, false), "up");
     if (!e.ok) {
@@ -3541,11 +3542,11 @@ async function up(d, o = {}) {
     await hardenVm(engineIo(d, false), d.root, d.dataDir, { ask: true });
   }
   if (!await d.portFree(s0.port)) {
-    d.log(`Port ${s0.port} is in use by something else. Run \`./orcie setup\` to choose another port.`);
+    d.log(`Port ${s0.port} is in use by something else. Run \`${orcieCmd(d, "setup", "./orcie")}\` to choose another port.`);
     return 1;
   }
   if (!existsSync7(join7(d.root, "packages/server/dist/main.js"))) {
-    d.log("The server is not built. Run `./orcie setup`.");
+    d.log(`The server is not built. Run \`${orcieCmd(d, "setup", "./orcie")}\`.`);
     return 1;
   }
   let s = s0;
@@ -3565,7 +3566,7 @@ async function up(d, o = {}) {
           d.log(`The agent images are not from this Orcie (${d.buildId}): ${old.join(", ")}. Rebuilding them (this can take a few minutes)...`);
           const built = await buildImages(d, s.codexImage !== void 0, s.geminiImage !== void 0);
           if (!built.agent) {
-            d.log("Agents can't start on an image from another build. Run `./orcie setup`.");
+            d.log(`Agents can't start on an image from another build. Run \`${orcieCmd(d, "setup", "./orcie")}\`.`);
             return 1;
           }
           if (s.codexImage && !built.codex) {
@@ -3596,7 +3597,7 @@ async function up(d, o = {}) {
         rmSync5(buildingMark(d), { force: true });
       }
     }
-    if (s.codexImage !== offered.codex || s.geminiImage !== offered.gemini) d.log("The agent images are ready. Providers added by this build appear after the next restart (`orcie restart`).");
+    if (s.codexImage !== offered.codex || s.geminiImage !== offered.gemini) d.log(`The agent images are ready. Providers added by this build appear after the next restart (\`${orcieCmd(d, "restart", "orcie")}\`).`);
     return 0;
   };
   mkdirSync6(d.dataDir, { recursive: true, mode: 448 });
@@ -3625,7 +3626,7 @@ async function up(d, o = {}) {
   };
   const holder = lockHolder(d);
   if (holder !== void 0 && d.alive(holder)) {
-    d.log(`Another Orcie server (pid ${holder}) is already using ${d.dataDir}. Run "orcie down${d.stack ? ` --stack=${d.stack.name}` : ""}" first.`);
+    d.log(`Another Orcie server (pid ${holder}) is already using ${d.dataDir}. Run "${orcieCmd(d, "down")}" first.`);
     return 1;
   }
   const refused = d.mayNotStart?.();
@@ -3817,8 +3818,7 @@ Orcie is running: ${url(port)}`);
   if (vmSize) d.log(`Docker VM: ${vmSize.cpus} CPUs, ${vmSize.memGiB} GB memory, ${vmSize.diskGiB} GB disk (change it in Settings \u2192 Docker VM).`);
   if (link) d.log(`Sign in with this one-time link (works once, within 10 minutes, on this machine only):
 ${link}`);
-  const sf = d.stack ? ` --stack=${d.stack.name}` : "";
-  d.log(`Later: ${["status", "down", "up", "signin"].map((c) => `\`./orcie ${c}${sf}\``).join(", ")}.`);
+  d.log(`Later: ${["status", "down", "up", "signin"].map((c) => `\`${orcieCmd(d, c, "./orcie")}\``).join(", ")}.`);
   if (mode === "docker") d.log(SETUP_PROVIDER_NEXT);
   return 0;
 }
