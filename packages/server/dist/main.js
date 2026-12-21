@@ -267,6 +267,10 @@ var M1_ROUTES = [
   { method: "DELETE", pattern: "/api/providers/:id/signin/:flow", access: "owner" },
   { method: "DELETE", pattern: "/api/providers/:id/signin", access: "owner" },
   { method: "PUT", pattern: "/api/providers/:id/signin", access: "owner" },
+  { method: "GET", pattern: "/api/providers/:id/accounts", access: "owner" },
+  // #474
+  { method: "PATCH", pattern: "/api/providers/:id/accounts/:accountId", access: "owner" },
+  { method: "DELETE", pattern: "/api/providers/:id/accounts/:accountId", access: "owner" },
   { method: "DELETE", pattern: "/api/providers/:id", access: "owner" },
   { method: "GET", pattern: "/api/agents", access: "owner" },
   { method: "POST", pattern: "/api/agents", access: "owner" },
@@ -1137,6 +1141,7 @@ var normalizeClaudeToken = (s) => s.replace(/[ \t\r\n\f\v]+/g, "");
 var isClaudeToken = (cleaned) => cleaned.length <= CLAUDE_TOKEN_MAX && CLAUDE_TOKEN_PATTERN.test(cleaned);
 var CLAUDE_TOKEN_HINT = "Paste the token that `claude setup-token` printed (it starts with sk-ant-oat).";
 var PROVIDER_SETUP_STEPS = ["pull", "build", "bootstrap", "verify"];
+var PROVIDER_SETUP_ERROR_CODES = ["build_failed", "verify_failed", "interrupted", "unknown"];
 
 // packages/contract/src/usage.ts
 var USAGE_RANGES = ["today", "7d", "30d"];
@@ -4788,34 +4793,103 @@ var SETUP_HELP = [
 ].join("\n");
 var DRAIN_TIMEOUT_MS = 10 * 6e4;
 
+// packages/server/src/domain/provider-setup.ts
+var STEPS = PROVIDER_SETUP_STEPS;
+var idle = () => ({ state: "idle", steps: STEPS, step: 0, percent: 0 });
+var READY = { state: "ready", steps: STEPS, step: STEPS.length - 1, percent: 100 };
+var FALLBACK = "The build did not finish. Try again; if it keeps failing, check the computer's internet connection and free disk space.";
+var SetupError = class extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+    this.name = "SetupError";
+  }
+  code;
+};
+var errorCodeOf = (e) => e instanceof SetupError && PROVIDER_SETUP_ERROR_CODES.includes(e.code) ? e.code : "unknown";
+function plainError(e) {
+  const raw = e instanceof Error ? e.message : typeof e === "string" ? e : "";
+  const line3 = raw.split("\n").map((l) => l.trim()).find((l) => l.length > 0 && !/^\s*at\s/.test(l) && !/^[A-Za-z]*Error:?\s*$/.test(l)) ?? "";
+  const clean3 = line3.replace(/^(?:[A-Za-z]*Error):\s*/, "").slice(0, 200);
+  return clean3.length > 0 ? clean3 : FALLBACK;
+}
+function createProviderSetup(d) {
+  const state = /* @__PURE__ */ new Map();
+  const running = /* @__PURE__ */ new Map();
+  const known = (id2) => d.buildable().includes(id2) || d.ready(id2);
+  const set = (id2, s) => {
+    state.set(id2, s);
+    d.publish(id2, s);
+  };
+  const current = (id2) => state.get(id2) ?? (d.ready(id2) ? READY : idle());
+  return {
+    status: (id2) => known(id2) ? current(id2) : void 0,
+    start(id2) {
+      if (!known(id2)) return void 0;
+      const now = current(id2);
+      if (now.state === "building" || now.state === "ready") return now;
+      set(id2, { state: "building", steps: STEPS, step: 0, percent: 0 });
+      d.audit("provider.setup_started", id2, "");
+      const report = (step, fraction = 0) => {
+        const prev = state.get(id2);
+        if (!prev || prev.state !== "building") return;
+        const s = Math.max(prev.step, Math.min(STEPS.length - 1, Math.floor(step)));
+        const f = Math.max(0, Math.min(1, fraction));
+        const percent = Math.max(prev.percent, Math.min(99, Math.floor((s + f) / STEPS.length * 100)));
+        if (s === prev.step && percent === prev.percent) return;
+        set(id2, { state: "building", steps: STEPS, step: s, percent });
+      };
+      const p = (async () => {
+        try {
+          await d.build(id2, report);
+          set(id2, READY);
+          d.audit("provider.setup_done", id2, "");
+        } catch (e) {
+          const prev = state.get(id2);
+          const error2 = plainError(e);
+          set(id2, { state: "failed", steps: STEPS, step: prev?.step ?? 0, percent: prev?.percent ?? 0, error: error2, errorCode: errorCodeOf(e) });
+          d.audit("provider.setup_failed", id2, error2);
+        } finally {
+          running.delete(id2);
+        }
+      })();
+      running.set(id2, p);
+      return current(id2);
+    },
+    settled: (id2) => running.get(id2) ?? Promise.resolve()
+  };
+}
+
 // packages/server/src/provider-image-builder.ts
 var PROVIDERS2 = {
   openai: { file: "packages/agent/Dockerfile.codex", key: "codex" },
   gemini: { file: "packages/agent/Dockerfile.gemini", key: "gemini" }
 };
 var docker = (args, cwd, timeoutMs) => new Promise((resolve5) => {
-  execFile2("docker", args, { cwd, timeout: timeoutMs, maxBuffer: 1 << 20 }, (e) => resolve5(!e));
+  execFile2("docker", args, { cwd, timeout: timeoutMs, maxBuffer: 1 << 20 }, (e) => resolve5(!e ? "ok" : e.killed ? "killed" : "failed"));
 });
 function createImageBuilder(o) {
   return async (id2, report) => {
     const p = PROVIDERS2[id2];
     if (!p) throw new Error("This provider's image can't be built from the page.");
     report(0);
-    if (!await docker(["version"], o.root, 2e4)) throw new Error("Docker isn't answering. Start Docker, then try again.");
+    const up = await docker(["version"], o.root, 2e4);
+    if (up !== "ok") throw new SetupError("Docker isn't answering. Start Docker, then try again.", up === "killed" ? "interrupted" : "build_failed");
     report(1);
     const tag = imagesFor(o.buildId)[p.key];
     const label2 = o.buildId ? ["--label", `${IMAGE_BUILD_LABEL}=${o.buildId}`] : [];
-    if (!await docker(["build", "-f", p.file, "-t", tag, ...label2, "."], o.root, 30 * 6e4)) throw new Error("The image build failed. Check the internet connection and free disk space, then try again.");
+    const built = await docker(["build", "-f", p.file, "-t", tag, ...label2, "."], o.root, 30 * 6e4);
+    if (built !== "ok") throw new SetupError(built === "killed" ? "The image build was stopped before it finished. Try again." : "The image build failed. Check the internet connection and free disk space, then try again.", built === "killed" ? "interrupted" : "build_failed");
     report(2);
     try {
       const f = join5(o.dataDir, "settings.json");
       const s = JSON.parse(readFileSync3(f, "utf8"));
       writeFileSync3(f, JSON.stringify({ ...s, ...p.key === "codex" ? { codexImage: CODEX_IMAGE } : { geminiImage: GEMINI_IMAGE } }, null, 2) + "\n", { mode: 384 });
     } catch {
-      throw new Error("The image was built but Orcie couldn't save it in its settings. Run setup on the computer that runs Orcie.");
+      throw new SetupError("The image was built but Orcie couldn't save it in its settings. Run setup on the computer that runs Orcie.", "verify_failed");
     }
     report(3);
-    if (!await docker(["image", "inspect", tag], o.root, 2e4)) throw new Error("The image was built but Docker can't find it. Try again.");
+    if (await docker(["image", "inspect", tag], o.root, 2e4) !== "ok") throw new SetupError("The image was built but Docker can't find it. Try again.", "verify_failed");
     o.onBuilt(id2, tag);
   };
 }
@@ -11115,6 +11189,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "DELETE /api/peers/codes/:id",
   "DELETE /api/peers/invites/:id",
   "DELETE /api/providers/:id",
+  "DELETE /api/providers/:id/accounts/:accountId",
   "DELETE /api/providers/:id/signin",
   "POST /api/providers/:id/setup",
   "DELETE /api/rooms/:id",
@@ -11220,6 +11295,8 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/conversations/:id/hire-plan",
   "GET /api/search",
   "GET /api/providers",
+  "GET /api/providers/:id/accounts",
+  "PATCH /api/providers/:id/accounts/:accountId",
   "GET /api/providers/:id/setup",
   "GET /api/providers/:id/signin/:flow",
   "DELETE /api/providers/:id/signin/:flow",
@@ -17065,6 +17142,10 @@ function createNameStatement(o) {
     return { name: v.value.name, publicKey: pk, instanceId: v.value.instanceId };
   };
 }
+async function nameHeldBy(lookup, name2, peerKey) {
+  const st = await lookup(name2);
+  return st !== void 0 && Buffer.from(st.publicKey).equals(Buffer.from(peerKey));
+}
 
 // packages/server/src/adapters/cloud-client.ts
 import { createPublicKey as createPublicKey6, randomBytes as randomBytes23, sign as sign5 } from "node:crypto";
@@ -19473,64 +19554,6 @@ function localCloudCerts(lc) {
     if (u !== GOOGLE_JWKS_URL) throw new Error("local cloud: only the Google key list is fetched here");
     return fetch(lc.googleCerts, init);
   });
-}
-
-// packages/server/src/domain/provider-setup.ts
-var STEPS = PROVIDER_SETUP_STEPS;
-var idle = () => ({ state: "idle", steps: STEPS, step: 0, percent: 0 });
-var READY = { state: "ready", steps: STEPS, step: STEPS.length - 1, percent: 100 };
-var FALLBACK = "The build did not finish. Try again; if it keeps failing, check the computer's internet connection and free disk space.";
-function plainError(e) {
-  const raw = e instanceof Error ? e.message : typeof e === "string" ? e : "";
-  const line3 = raw.split("\n").map((l) => l.trim()).find((l) => l.length > 0 && !/^\s*at\s/.test(l) && !/^[A-Za-z]*Error:?\s*$/.test(l)) ?? "";
-  const clean3 = line3.replace(/^(?:[A-Za-z]*Error):\s*/, "").slice(0, 200);
-  return clean3.length > 0 ? clean3 : FALLBACK;
-}
-function createProviderSetup(d) {
-  const state = /* @__PURE__ */ new Map();
-  const running = /* @__PURE__ */ new Map();
-  const known = (id2) => d.buildable().includes(id2) || d.ready(id2);
-  const set = (id2, s) => {
-    state.set(id2, s);
-    d.publish(id2, s);
-  };
-  const current = (id2) => state.get(id2) ?? (d.ready(id2) ? READY : idle());
-  return {
-    status: (id2) => known(id2) ? current(id2) : void 0,
-    start(id2) {
-      if (!known(id2)) return void 0;
-      const now = current(id2);
-      if (now.state === "building" || now.state === "ready") return now;
-      set(id2, { state: "building", steps: STEPS, step: 0, percent: 0 });
-      d.audit("provider.setup_started", id2, "");
-      const report = (step, fraction = 0) => {
-        const prev = state.get(id2);
-        if (!prev || prev.state !== "building") return;
-        const s = Math.max(prev.step, Math.min(STEPS.length - 1, Math.floor(step)));
-        const f = Math.max(0, Math.min(1, fraction));
-        const percent = Math.max(prev.percent, Math.min(99, Math.floor((s + f) / STEPS.length * 100)));
-        if (s === prev.step && percent === prev.percent) return;
-        set(id2, { state: "building", steps: STEPS, step: s, percent });
-      };
-      const p = (async () => {
-        try {
-          await d.build(id2, report);
-          set(id2, READY);
-          d.audit("provider.setup_done", id2, "");
-        } catch (e) {
-          const prev = state.get(id2);
-          const error2 = plainError(e);
-          set(id2, { state: "failed", steps: STEPS, step: prev?.step ?? 0, percent: prev?.percent ?? 0, error: error2 });
-          d.audit("provider.setup_failed", id2, error2);
-        } finally {
-          running.delete(id2);
-        }
-      })();
-      running.set(id2, p);
-      return current(id2);
-    },
-    settled: (id2) => running.get(id2) ?? Promise.resolve()
-  };
 }
 
 // packages/server/src/adapters/http/ws.ts
@@ -29333,8 +29356,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       const p = peerStore.peer(peerId2);
       if (!p) return false;
       if (!nameStatementOf) return true;
-      const st = await nameStatementOf(name2);
-      return st !== void 0 && Buffer.from(st.publicKey).equals(p.key) && st.instanceId === p.instanceId;
+      return nameHeldBy(nameStatementOf, name2, p.key);
     },
     sendApply: (peerId2, roomId) => roomLink.sendApply(peerId2, roomId),
     sendAnswer: (peerId2, roomId, accept) => roomLink.sendAnswer(peerId2, roomId, accept),
