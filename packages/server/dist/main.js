@@ -19307,6 +19307,19 @@ ${reason}`, t = d.now().getTime();
     posts.set(peerId, list2);
     return true;
   };
+  const RESENDS_PER_MINUTE = 120;
+  const resends = /* @__PURE__ */ new Map();
+  const resendOk = (peerId) => {
+    const t = d.now().getTime(), from = t - 6e4;
+    const list2 = (resends.get(peerId) ?? []).filter((x) => x > from);
+    if (list2.length >= RESENDS_PER_MINUTE) {
+      resends.set(peerId, list2);
+      return false;
+    }
+    list2.push(t);
+    resends.set(peerId, list2);
+    return true;
+  };
   const slowAt = /* @__PURE__ */ new Map();
   const slowOk = (peerId, roomId) => {
     const t = d.now().getTime(), k = `${peerId}
@@ -19352,7 +19365,9 @@ ${roomId}`, last = slowAt.get(k);
           refuse2(ctx, "room.post", "not_shared");
           return answer("not_shared");
         }
-        if (!d.hooks?.seen?.({ peerId: ctx.peerId, roomId: f.roomId, postId: f.postId }) && !postOk(ctx.peerId)) {
+        if (d.hooks?.seen?.({ peerId: ctx.peerId, roomId: f.roomId, postId: f.postId })) {
+          if (!resendOk(ctx.peerId)) return void refuse2(ctx, "room.post", "resend_rate");
+        } else if (!postOk(ctx.peerId)) {
           refuse2(ctx, "room.post", "rate");
           return answer("room_post_rate");
         }
@@ -19437,6 +19452,7 @@ ${roomId}`, last = slowAt.get(k);
       d.store.removePeer(peerId);
       replies.delete(peerId);
       posts.delete(peerId);
+      resends.delete(peerId);
       changes.delete(peerId);
       for (const k of slowAt.keys()) if (k.startsWith(`${peerId}
 `)) slowAt.delete(k);
@@ -19509,7 +19525,8 @@ function createRoomLink(d) {
     const f = got.frame;
     if (d.isMirror(f.roomId, ctx.peerId)) return refuse2(ctx, "room.invite", "already_known");
     const inv = { peerId: ctx.peerId, org: got.org, roomId: f.roomId, roomName: f.roomName, orgs: f.orgs };
-    const verdict = d.pending?.invited ? d.pending.invited(ctx.peerId, inv) : "adopt";
+    if (!d.pending?.invited) return refuse2(ctx, "room.invite", "not_offered");
+    const verdict = d.pending.invited(ctx.peerId, inv);
     if (verdict === "adopt") await d.guest.invited(inv);
   });
   d.peers.register("room.apply", (ctx) => {
@@ -30470,7 +30487,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       for (const p of peerStore.peers()) if (p.state === "active") roomPending.paired(p.name, p.id);
     } catch {
     }
-  }, 3e4);
+  }, opts.pendingSweepMs ?? 3e4);
   appliedSweep.unref();
   const offInvites = pairingStore?.onChange(() => store.publishEvent({ type: "invites", waiting: invitesWaiting(pairingStore.list()) })) ?? (() => void 0);
   const offRoomEvents = store.onEvent((_id, json2) => {
