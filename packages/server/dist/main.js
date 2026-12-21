@@ -12262,6 +12262,13 @@ function createTmuxBridge(d) {
       if (d.sessionOf?.(agentId) === void 0) return true;
       return isClaudeCommand((await t(["display-message", "-p", "-t", pane(agentId), "#{pane_current_command}"])).stdout);
     },
+    async folderShared(agentId) {
+      const me = d.sessionOf?.(agentId);
+      if (me === void 0) return false;
+      const all = await listTmuxSessions(d.runner, tmux);
+      const mine = all.find((s) => s.name === me);
+      return mine !== void 0 && all.some((s) => s.name !== me && s.folder === mine.folder && isClaudeCommand(s.command));
+    },
     async type(agentId, text4) {
       const claudeHere = () => bridge.claudeHere(agentId);
       if (!await claudeHere()) return false;
@@ -12337,12 +12344,12 @@ function createHostSessions(d) {
     if (!l) return false;
     return d.bridge.start(id2, l.folder, l.command, l.env);
   };
-  const attn = /* @__PURE__ */ new Set();
+  const attn = /* @__PURE__ */ new Map();
   return {
-    attention: (id2) => attn.has(id2) ? "not_claude" : void 0,
-    flagAttention(id2) {
-      attn.add(id2);
-      d.audit("host.not_claude", id2);
+    attention: (id2) => attn.get(id2),
+    flagAttention(id2, kind = "not_claude") {
+      attn.set(id2, kind);
+      d.audit(`host.${kind}`, id2);
     },
     // every refused turn is audited
     clearAttention(id2) {
@@ -12439,6 +12446,7 @@ async function runHostTurn(d, agentId, prompt, timeoutMs) {
   const poll = d.pollMs ?? 1e3;
   if (!await d.bridge.alive(agentId)) return { ok: false, reason: "not_running" };
   if (d.bridge.claudeHere && !await d.bridge.claudeHere(agentId)) return { ok: false, reason: "not_claude" };
+  if (d.bridge.folderShared && await d.bridge.folderShared(agentId)) return { ok: false, reason: "folder_shared" };
   const idleBy = d.now() + (d.waitIdleMs ?? 12e4);
   while (!await d.bridge.idle(agentId, Math.min(poll, 1500))) {
     if (d.now() >= idleBy) return { ok: false, reason: "busy" };
@@ -12530,6 +12538,10 @@ function createHostProvider(d) {
               if (r.reason === "not_claude") {
                 d.sessions.flagAttention?.(input.agentId);
                 throw new Error("this agent's tmux session is not running Claude Code any more; nothing was sent to it. Start claude in it, or unlink the agent");
+              }
+              if (r.reason === "folder_shared") {
+                d.sessions.flagAttention?.(input.agentId, "folder_shared");
+                throw new Error("another tmux session runs Claude Code in the same folder as this agent's session, so their transcripts can't be told apart; nothing was sent. Stop the other one, or unlink the agent");
               }
               if (r.reason === "busy") throw new Error(HOST_BUSY);
               if (r.reason === "no_reply") return;
@@ -13551,7 +13563,7 @@ function createHostWiring(d) {
     known: () => inner.known(),
     // #195: the wrapper must pass the attention calls through, or host-provider's flag is a no-op in the real server.
     attention: (id2) => inner.attention?.(id2),
-    flagAttention: (id2) => inner.flagAttention?.(id2),
+    flagAttention: (id2, kind) => inner.flagAttention?.(id2, kind),
     clearAttention: (id2) => inner.clearAttention?.(id2)
   };
   const turn = {
@@ -19915,7 +19927,7 @@ function agentShareable(agentIds, agent) {
 }
 
 // packages/server/src/domain/hiring.ts
-var HIRE_CAPS = { maxAgents: 40, perHour: 10, perTurn: 3 };
+var HIRE_CAPS = { maxAgents: 40, perHour: 10 };
 var MANAGER_HIRE_CAP = 5;
 function checkHireCaps(store, now, caps = HIRE_CAPS) {
   return hireCapHit(store, now, caps)?.reason;
@@ -19931,7 +19943,6 @@ function createHiring(d) {
     d.audit.record({ kind: "hr.refused", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `${name2}: ${reason}` }, d.clock.now());
     throw new Error(reason);
   };
-  const perTurn = /* @__PURE__ */ new WeakMap();
   const defaultProvider = async (own) => {
     if (await d.signedIn(own)) return own;
     const ids = d.providerIds();
@@ -20001,9 +20012,6 @@ function createHiring(d) {
               if (d.store.agents().some((a2) => agentNameKey(a2.name) === agentNameKey(parsed2.value.name))) return refuse2(ctx, name2, "an agent with that name exists");
               const capped2 = checkHireCaps(d.store, d.clock.now(), d.caps);
               if (capped2) return refuse2(ctx, name2, capped2);
-              const maxPerTurn = d.caps?.perTurn ?? HIRE_CAPS.perTurn;
-              if ((perTurn.get(ctx) ?? 0) >= maxPerTurn) return refuse2(ctx, name2, `at most ${maxPerTurn} hires in one turn`);
-              perTurn.set(ctx, (perTurn.get(ctx) ?? 0) + 1);
               const a = d.store.createAgent({ name: parsed2.value.name, providerId: parsed2.value.providerId, model, ...parsed2.value.resources ?? {}, ...parsed2.value.profile ? { profile: parsed2.value.profile } : {} });
               d.audit.record({ kind: "hr.hired", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `hired ${a.name}` }, d.clock.now());
               d.store.publishEvent({ type: "agent", agentId: a.id, status: "idle", workingIn: [] });
@@ -23930,7 +23938,7 @@ async function startServer(given) {
     const bs = browserStatusOf(a);
     const base0 = agentViewOf(a, browserAvailable, router.status(a.id), store.lastReplyAt(a.id), router.workingIn(a.id));
     const hostFolder = a.providerId === HOST_PROVIDER ? control.hostFolder?.(a.id) : void 0;
-    const view0 = a.providerId === HOST_PROVIDER ? { ...base0, host: { folder: hostFolder ?? "", ...control.hostLink?.(a.id) ? { tmuxSession: control.hostLink(a.id), noHook: true, ...hostSessions?.attention?.(a.id) ? { attention: "not_claude" } : {} } : {}, state: hostSessions?.state(a.id) ?? "stopped", ...control.hostAgentsSince?.() ? {} : { off: true } } } : base0;
+    const view0 = a.providerId === HOST_PROVIDER ? { ...base0, host: { folder: hostFolder ?? "", ...control.hostLink?.(a.id) ? { tmuxSession: control.hostLink(a.id), noHook: true, ...hostSessions?.attention?.(a.id) ? { attention: hostSessions.attention(a.id) } : {} } : {}, state: hostSessions?.state(a.id) ?? "stopped", ...control.hostAgentsSince?.() ? {} : { off: true } } } : base0;
     const actor = auditActor.getStore();
     const view = actor ? { ...view0, dmId: store.ensureCoOwnerDm(a.id, actor.id) ?? view0.dmId } : view0;
     const disk = a.providerId === EXTERNAL_PROVIDER ? void 0 : opts.containers?.diskInfo?.(a.id);
