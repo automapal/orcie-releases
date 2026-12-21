@@ -1142,6 +1142,11 @@ var isClaudeToken = (cleaned) => cleaned.length <= CLAUDE_TOKEN_MAX && CLAUDE_TO
 var CLAUDE_TOKEN_HINT = "Paste the token that `claude setup-token` printed (it starts with sk-ant-oat).";
 var PROVIDER_SETUP_STEPS = ["pull", "build", "bootstrap", "verify"];
 var PROVIDER_SETUP_ERROR_CODES = ["build_failed", "verify_failed", "interrupted", "unknown"];
+var PROVIDER_ACCOUNT_LABEL_MAX = 60;
+var normalizeAccountLabel = (s) => {
+  const t = s.trim();
+  return t.length >= 1 && [...t].length <= PROVIDER_ACCOUNT_LABEL_MAX ? t : void 0;
+};
 
 // packages/contract/src/usage.ts
 var USAGE_RANGES = ["today", "7d", "30d"];
@@ -7133,7 +7138,7 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash25, createPrivateKey as createPrivateKey7, randomBytes as randomBytes29, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey14, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash25, createPrivateKey as createPrivateKey7, randomBytes as randomBytes30, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey14, randomUUID as randomUUID6 } from "node:crypto";
 import { chmodSync as chmodSync11, createReadStream as createReadStream4, existsSync as existsSync16, mkdirSync as mkdirSync44, readFileSync as readFileSync14, realpathSync as realpathSync5, rmSync as rmSync12, statSync as statSync8, statfsSync as statfsSync2, writeFileSync as writeFileSync13 } from "node:fs";
 import { extname, join as join49, resolve as resolve3, sep as sep4 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
@@ -8923,7 +8928,7 @@ function isLocalRequest(req) {
 }
 
 // packages/server/src/adapters/sqlite-store.ts
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash10, randomBytes as randomBytes7 } from "node:crypto";
 import { createRequire as createRequire2 } from "node:module";
 import { mkdirSync as mkdirSync10 } from "node:fs";
 import { join as join12 } from "node:path";
@@ -9013,6 +9018,8 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "taint_local")) db.exec("ALTER TABLE messages ADD COLUMN taint_local INTEGER NOT NULL DEFAULT 0");
   ensureVisibleMessages(db);
   const agentCols = db.prepare("PRAGMA table_info(agents)").all().map((c) => c.name);
+  db.exec("CREATE TABLE IF NOT EXISTS provider_accounts (workspace_id TEXT NOT NULL, provider_id TEXT NOT NULL, id TEXT NOT NULL, label TEXT NOT NULL, kind TEXT NOT NULL, added_at TEXT NOT NULL, PRIMARY KEY (workspace_id, provider_id, id))");
+  if (!agentCols.includes("provider_account_id")) db.exec("ALTER TABLE agents ADD COLUMN provider_account_id TEXT NOT NULL DEFAULT 'default'");
   if (!agentCols.includes("role")) db.exec("ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT 'worker'");
   if (!agentCols.includes("cpus")) db.exec("ALTER TABLE agents ADD COLUMN cpus REAL NOT NULL DEFAULT 1");
   if (!agentCols.includes("memory_mb")) db.exec("ALTER TABLE agents ADD COLUMN memory_mb INTEGER NOT NULL DEFAULT 2048");
@@ -9184,6 +9191,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     id: r.id,
     name: r.name,
     providerId: r.provider_id,
+    providerAccountId: String(r.provider_account_id || "default"),
     model: r.model,
     dmId: r.dm_id,
     role: r.role === "hr" ? "hr" : "worker",
@@ -9202,6 +9210,8 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     ...r.hired_by ? { hiredBy: String(r.hired_by) } : {},
     org: { team: String(r.org_team ?? ""), manager: String(r.org_manager ?? ""), responsibilities: String(r.org_responsibilities ?? ""), ...r.org_manager_person ? { managerPerson: String(r.org_manager_person) } : {} }
   });
+  const accountOf = (r) => ({ id: String(r.id), providerId: String(r.provider_id), label: String(r.label), signedIn: false, kind: r.kind === "key" ? "key" : "oauth", addedAt: String(r.added_at) });
+  const labelTaken = (providerId, label2, except) => q("SELECT id, label FROM provider_accounts WHERE workspace_id=? AND provider_id=?").all(workspaceId2, providerId).some((r) => r.id !== except && String(r.label).toLowerCase() === label2.toLowerCase());
   const slug = (name2) => name2.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "agent";
   const uniqueId = (table, base, prefix = "") => {
     for (let n = 1; ; n++) {
@@ -9225,7 +9235,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       const r = q("SELECT * FROM agents WHERE workspace_id=? AND dm_id=?").get(workspaceId2, cid);
       return r ? agentRow(r) : void 0;
     },
-    createAgent({ name: name2, providerId, model, role: role2 = "worker", cpus: cpus3 = 1, memoryMb = 2048, profile = {}, web: webIn, browser: browserIn, hiredBy }) {
+    createAgent({ name: name2, providerId, model, role: role2 = "worker", cpus: cpus3 = 1, memoryMb = 2048, profile = {}, web: webIn, browser: browserIn, hiredBy, providerAccountId }) {
       const container = providerId !== EXTERNAL;
       const web = container && (webIn ?? true), browser = container && web && (browserIn ?? true);
       const setBy = webIn !== void 0 || browserIn !== void 0 ? "owner" : null;
@@ -9236,6 +9246,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       try {
         q("INSERT INTO agents (workspace_id, id, name, provider_id, model, dm_id, role, cpus, memory_mb, created_at, profile_role, profile_description, profile_instructions, profile_skills, profile_memory, web_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, name2, providerId, model, dmId, role2, cpus3, memoryMb, clock.now().toISOString(), prof.role, prof.description, prof.instructions, prof.skills, prof.startingMemory, web ? 1 : 0);
         q("INSERT OR IGNORE INTO conversations (workspace_id, id, kind, title) VALUES (?,?,?,?)").run(workspaceId2, dmId, "owner-dm", name2);
+        if (providerAccountId) q("UPDATE agents SET provider_account_id=? WHERE workspace_id=? AND id=?").run(providerAccountId, workspaceId2, id2);
         if (hiredBy) q("UPDATE agents SET hired_by=? WHERE workspace_id=? AND id=?").run(hiredBy, workspaceId2, id2);
         db.exec("COMMIT");
       } catch (e) {
@@ -9248,7 +9259,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       q("UPDATE agents SET browser_on=?, browser_set_by=? WHERE workspace_id=? AND id=?").run(browser ? 1 : 0, setBy, workspaceId2, id2);
       const sudo = role2 !== "hr" && providerId !== EXTERNAL && providerId !== HOST3;
       if (sudo) q("UPDATE agents SET sudo_on=1 WHERE workspace_id=? AND id=?").run(workspaceId2, id2);
-      return { id: id2, name: name2, providerId, model, dmId, role: role2, cpus: cpus3, memoryMb, profile: prof, web, browser, sudo, org: { team: "", manager: "", responsibilities: "" } };
+      return { id: id2, name: name2, providerId, providerAccountId: providerAccountId || "default", model, dmId, role: role2, cpus: cpus3, memoryMb, profile: prof, web, browser, sudo, org: { team: "", manager: "", responsibilities: "" } };
     },
     retire(agentId) {
       const r = q("UPDATE agents SET retired=1 WHERE workspace_id=? AND id=? AND retired=0").run(workspaceId2, agentId);
@@ -9295,6 +9306,42 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     setProvider(agentId, providerId, model) {
       const res = q("UPDATE agents SET provider_id=?, model=? WHERE workspace_id=? AND id=? AND retired=0").run(providerId, model, workspaceId2, agentId);
       return Number(res.changes) > 0 ? this.agent(agentId) : void 0;
+    },
+    setProviderAccount(agentId, accountId) {
+      const res = q("UPDATE agents SET provider_account_id=? WHERE workspace_id=? AND id=? AND retired=0").run(accountId, workspaceId2, agentId);
+      return Number(res.changes) > 0 ? this.agent(agentId) : void 0;
+    },
+    providerAccounts(providerId) {
+      return q("SELECT * FROM provider_accounts WHERE workspace_id=? AND provider_id=? ORDER BY added_at, id").all(workspaceId2, providerId).map(accountOf);
+    },
+    providerAccount(providerId, accountId) {
+      const r = q("SELECT * FROM provider_accounts WHERE workspace_id=? AND provider_id=? AND id=?").get(workspaceId2, providerId, accountId);
+      return r ? accountOf(r) : void 0;
+    },
+    ensureDefaultAccount(providerId, kind) {
+      q("INSERT OR IGNORE INTO provider_accounts (workspace_id, provider_id, id, label, kind, added_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, providerId, "default", "Default", kind, clock.now().toISOString());
+      return this.providerAccount(providerId, "default");
+    },
+    addProviderAccount(providerId, label2, kind) {
+      if (labelTaken(providerId, label2)) return { ok: false, code: "label_taken" };
+      let id2 = "";
+      do {
+        id2 = `a${randomBytes7(5).toString("hex")}`;
+      } while (this.providerAccount(providerId, id2));
+      q("INSERT INTO provider_accounts (workspace_id, provider_id, id, label, kind, added_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, providerId, id2, label2, kind, clock.now().toISOString());
+      return { ok: true, account: this.providerAccount(providerId, id2) };
+    },
+    renameProviderAccount(providerId, accountId, label2) {
+      if (!this.providerAccount(providerId, accountId)) return { ok: false, code: "account_unknown" };
+      if (labelTaken(providerId, label2, accountId)) return { ok: false, code: "label_taken" };
+      q("UPDATE provider_accounts SET label=? WHERE workspace_id=? AND provider_id=? AND id=?").run(label2, workspaceId2, providerId, accountId);
+      return { ok: true, account: this.providerAccount(providerId, accountId) };
+    },
+    removeProviderAccount(providerId, accountId) {
+      return Number(q("DELETE FROM provider_accounts WHERE workspace_id=? AND provider_id=? AND id=?").run(workspaceId2, providerId, accountId).changes) > 0;
+    },
+    agentsOnAccount(providerId, accountId) {
+      return q("SELECT * FROM agents WHERE workspace_id=? AND retired=0 AND provider_id=? AND provider_account_id=? ORDER BY id").all(workspaceId2, providerId, accountId).map(agentRow);
     },
     setDiskGb(agentId, gb) {
       const res = q("UPDATE agents SET disk_gb=? WHERE workspace_id=? AND id=? AND retired=0").run(gb, workspaceId2, agentId);
@@ -10064,7 +10111,7 @@ function openSqliteTurns(dataDir2, workspaceId2) {
 import { createRequire as createRequire4 } from "node:module";
 import { mkdirSync as mkdirSync13 } from "node:fs";
 import { join as join15 } from "node:path";
-import { randomBytes as randomBytes7 } from "node:crypto";
+import { randomBytes as randomBytes8 } from "node:crypto";
 var { DatabaseSync: DatabaseSync7 } = createRequire4(import.meta.url)("node:sqlite");
 function openSqliteWebSessions(dataDir2, workspaceId2) {
   mkdirSync13(dataDir2, { recursive: true, mode: 448 });
@@ -10081,7 +10128,7 @@ function openSqliteWebSessions(dataDir2, workspaceId2) {
   if (!cols.includes("person_id")) db.exec("ALTER TABLE web_sessions ADD COLUMN person_id TEXT NOT NULL DEFAULT 'owner'");
   if (!cols.includes("public_id")) {
     db.exec("ALTER TABLE web_sessions ADD COLUMN public_id TEXT NOT NULL DEFAULT ''");
-    for (const r of db.prepare("SELECT rowid AS id FROM web_sessions").all()) db.prepare("UPDATE web_sessions SET public_id=? WHERE rowid=?").run(randomBytes7(16).toString("base64url"), r.id);
+    for (const r of db.prepare("SELECT rowid AS id FROM web_sessions").all()) db.prepare("UPDATE web_sessions SET public_id=? WHERE rowid=?").run(randomBytes8(16).toString("base64url"), r.id);
   }
   if (!cols.includes("host")) db.exec("ALTER TABLE web_sessions ADD COLUMN host TEXT NOT NULL DEFAULT ''");
   if (!cols.includes("device")) db.exec("ALTER TABLE web_sessions ADD COLUMN device TEXT NOT NULL DEFAULT ''");
@@ -10260,7 +10307,7 @@ function dropMemberTwoFactor(dataDir2, workspaceId2) {
 import { existsSync as existsSync8, mkdirSync as mkdirSync15, readFileSync as readFileSync6, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname as dirname2, join as join17, relative, resolve, isAbsolute, win32 as win322 } from "node:path";
-import { createHash as createHash11, createHmac as createHmac2, randomBytes as randomBytes8 } from "node:crypto";
+import { createHash as createHash11, createHmac as createHmac2, randomBytes as randomBytes9 } from "node:crypto";
 function defaultKeyPath(env2 = process.env, os = platform()) {
   const local = env2["LOCALAPPDATA"];
   if (os === "win32" && !env2["XDG_CONFIG_HOME"] && local && win322.isAbsolute(local)) return win322.join(local, "Orcie", "config", "server.key");
@@ -10295,7 +10342,7 @@ function openServerKey(opts) {
       if (!create) return void 0;
       mkdirSync15(dirname2(path), { recursive: true, mode: 448 });
       makePrivate(dirname2(path), void 0, { dir: true });
-      const k = randomBytes8(32);
+      const k = randomBytes9(32);
       writeFileSync6(path, k.toString("base64") + "\n", { mode: 384, flag: "wx" });
       makePrivate(path);
       return cached = k;
@@ -10306,10 +10353,10 @@ var derive = (key2, purpose) => createHmac2("sha256", key2).update(`orcie/${purp
 var keyFingerprint = (key2) => createHash11("sha256").update(derive(key2, "fingerprint")).digest("hex").slice(0, 32);
 
 // packages/server/src/domain/twofa.ts
-import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHmac as createHmac4, randomBytes as randomBytes10, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
+import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHmac as createHmac4, randomBytes as randomBytes11, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 
 // packages/server/src/domain/totp.ts
-import { createHmac as createHmac3, randomBytes as randomBytes9, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHmac as createHmac3, randomBytes as randomBytes10, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 var B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 var TOTP_STEP_MS = 3e4;
 function base32Encode(buf) {
@@ -10340,7 +10387,7 @@ function base32Decode(s) {
   }
   return Buffer.from(out);
 }
-var newTotpSecret = () => base32Encode(randomBytes9(20));
+var newTotpSecret = () => base32Encode(randomBytes10(20));
 var stepAt = (ms) => Math.floor(ms / TOTP_STEP_MS);
 function codeAt(secret, step) {
   const msg = Buffer.alloc(8);
@@ -10370,7 +10417,7 @@ var LIMITS = { account: 5, session: 5, client: 10 };
 var RECOVERY_COUNT = 10;
 var RECOVERY_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 function seal(key2, text4) {
-  const iv = randomBytes10(12);
+  const iv = randomBytes11(12);
   const c = createCipheriv2("aes-256-gcm", derive(key2, "totp-secret"), iv);
   const body = Buffer.concat([c.update(text4, "utf8"), c.final()]);
   return [iv, c.getAuthTag(), body].map((b) => b.toString("base64")).join(".");
@@ -10387,7 +10434,7 @@ function open(key2, sealed) {
 }
 var recoveryHash = (key2, code) => createHmac4("sha256", derive(key2, "recovery-codes")).update(code.toLowerCase().replace(/-/g, "")).digest("hex");
 function newRecoveryCode() {
-  const b = randomBytes10(12);
+  const b = randomBytes11(12);
   const s = [...b].map((x) => RECOVERY_ALPHABET[x % RECOVERY_ALPHABET.length]).join("");
   return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8, 12)}`;
 }
@@ -10488,7 +10535,7 @@ function createTwoFactor(d) {
 import { createRequire as createRequire6 } from "node:module";
 import { mkdirSync as mkdirSync16 } from "node:fs";
 import { join as join18 } from "node:path";
-import { randomBytes as randomBytes11 } from "node:crypto";
+import { randomBytes as randomBytes12 } from "node:crypto";
 var { DatabaseSync: DatabaseSync9 } = createRequire6(import.meta.url)("node:sqlite");
 var LOCALES = ["en", "zh-CN"];
 var OWNER_ID = "owner";
@@ -10555,7 +10602,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
       return q("SELECT * FROM people WHERE workspace_id=? ORDER BY role='owner' DESC, created_at, id").all(workspaceId2).map(row);
     },
     create(p, at2) {
-      const id2 = `p_${randomBytes11(9).toString("base64url")}`;
+      const id2 = `p_${randomBytes12(9).toString("base64url")}`;
       q("INSERT INTO people (workspace_id, id, display_name, email, state, role, google_sub, created_at) VALUES (?,?,?,?, 'pending', 'member', ?, ?)").run(workspaceId2, id2, p.displayName, p.email, p.googleSub, at2.toISOString());
       return this.get(id2);
     },
@@ -10756,7 +10803,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
 import { createRequire as createRequire7 } from "node:module";
 import { mkdirSync as mkdirSync17 } from "node:fs";
 import { join as join19 } from "node:path";
-import { createHash as createHash12, randomBytes as randomBytes12, randomUUID } from "node:crypto";
+import { createHash as createHash12, randomBytes as randomBytes13, randomUUID } from "node:crypto";
 var { DatabaseSync: DatabaseSync10 } = createRequire7(import.meta.url)("node:sqlite");
 var INVITE_TTL_MS = 14 * 24 * 60 * 6e4;
 var hashInviteToken = (t) => createHash12("sha256").update(t).digest("hex");
@@ -10785,7 +10832,7 @@ function openSqliteInvites(dataDir2, workspaceId2) {
       if (open2) return void 0;
       const id2 = randomUUID();
       const createdAt = now.toISOString(), expiresAt = new Date(now.getTime() + INVITE_TTL_MS).toISOString();
-      const token = randomBytes12(32).toString("base64url");
+      const token = randomBytes13(32).toString("base64url");
       q("INSERT INTO invites (workspace_id, id, email, grants, created_at, expires_at, token_hash) VALUES (?,?,?,?,?,?,?)").run(workspaceId2, id2, e, JSON.stringify(grants), createdAt, expiresAt, hashInviteToken(token));
       return { id: id2, email: e, status: "open", createdAt, expiresAt, grants, token };
     },
@@ -10814,7 +10861,7 @@ function openSqliteInvites(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/password-hash.ts
-import { randomBytes as randomBytes13, scrypt as scrypt2, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
+import { randomBytes as randomBytes14, scrypt as scrypt2, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
 var SCRYPT = { logN: 17, r: 8, p: 1, saltBytes: 16, keyBytes: 32 };
 var PASSWORD_MIN = 12;
 var PASSWORD_MAX = 256;
@@ -10864,7 +10911,7 @@ function passwordRefusal(p) {
 }
 var derive2 = (password, salt, logN, r, p, keyBytes) => new Promise((ok2, bad2) => scrypt2(password.normalize("NFKC"), salt, keyBytes, { N: 2 ** logN, r, p, maxmem: 256 * 1024 * 1024 }, (e, k) => e ? bad2(e) : ok2(k)));
 async function hashPassword(password) {
-  const salt = randomBytes13(SCRYPT.saltBytes);
+  const salt = randomBytes14(SCRYPT.saltBytes);
   const key2 = await derive2(password, salt, SCRYPT.logN, SCRYPT.r, SCRYPT.p, SCRYPT.keyBytes);
   return ["scrypt", SCRYPT.logN, SCRYPT.r, SCRYPT.p, salt.toString("base64"), key2.toString("base64")].join("$");
 }
@@ -10879,13 +10926,13 @@ async function verifyPassword(password, stored) {
   return timingSafeEqual4(got, want);
 }
 var dummy;
-var dummyHash = () => dummy ??= hashPassword(randomBytes13(24).toString("base64"));
+var dummyHash = () => dummy ??= hashPassword(randomBytes14(24).toString("base64"));
 
 // packages/server/src/adapters/sqlite-passwords.ts
 import { createRequire as createRequire8 } from "node:module";
 import { mkdirSync as mkdirSync18 } from "node:fs";
 import { join as join20 } from "node:path";
-import { createHash as createHash13, randomBytes as randomBytes14, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash13, randomBytes as randomBytes15, randomUUID as randomUUID2 } from "node:crypto";
 var { DatabaseSync: DatabaseSync11 } = createRequire8(import.meta.url)("node:sqlite");
 var RESET_TTL_MS = 24 * 36e5;
 var EMAIL_FAILS = { max: 5, windowMs: 15 * 6e4 };
@@ -10921,7 +10968,7 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
     },
     has: (id2) => !!q("SELECT 1 AS x FROM member_passwords WHERE workspace_id=? AND person_id=?").get(workspaceId2, id2),
     createReset(personId, at2) {
-      const token = randomBytes14(32).toString("base64url");
+      const token = randomBytes15(32).toString("base64url");
       q("UPDATE password_resets SET used_at=? WHERE workspace_id=? AND person_id=? AND used_at IS NULL").run(at2.toISOString(), workspaceId2, personId);
       q("INSERT INTO password_resets (workspace_id, id, person_id, token_hash, created_at, expires_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, randomUUID2(), personId, hashToken(token), at2.toISOString(), new Date(at2.getTime() + RESET_TTL_MS).toISOString());
       return token;
@@ -10978,7 +11025,7 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
 import { createRequire as createRequire9 } from "node:module";
 import { mkdirSync as mkdirSync19 } from "node:fs";
 import { join as join21 } from "node:path";
-import { createHash as createHash14, randomBytes as randomBytes15, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash14, randomBytes as randomBytes16, randomUUID as randomUUID3 } from "node:crypto";
 var { DatabaseSync: DatabaseSync12 } = createRequire9(import.meta.url)("node:sqlite");
 var LINK_USES_MAX = 25;
 var LINK_DAYS_MAX = 30;
@@ -11003,7 +11050,7 @@ function openSqliteInviteLinks(dataDir2, workspaceId2) {
   const view = (r, now) => ({ id: r.id, uses: r.uses, used: r.used, createdAt: r.created_at, expiresAt: r.expires_at, letInWithoutAsking: r.let_in === 1, state: state(r, now), grants: JSON.parse(r.grants) });
   return {
     create(o, now) {
-      const id2 = randomUUID3(), token = randomBytes15(32).toString("base64url");
+      const id2 = randomUUID3(), token = randomBytes16(32).toString("base64url");
       const createdAt = now.toISOString(), expiresAt = new Date(now.getTime() + o.days * 864e5).toISOString();
       q("INSERT INTO invite_links (workspace_id, id, token_hash, uses, let_in, grants, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)").run(workspaceId2, id2, hashToken2(token), o.uses, o.letInWithoutAsking ? 1 : 0, JSON.stringify(o.grants), createdAt, expiresAt);
       return { row: { id: id2, uses: o.uses, used: 0, createdAt, expiresAt, letInWithoutAsking: o.letInWithoutAsking, state: "active", grants: o.grants }, token };
@@ -11029,8 +11076,16 @@ function openSqliteInviteLinks(dataDir2, workspaceId2) {
   };
 }
 
+// packages/server/src/domain/provider-accounts.ts
+var DEFAULT_ACCOUNT_ID = "default";
+function accountCredentialName(providerId, accountId) {
+  const name2 = accountId === DEFAULT_ACCOUNT_ID ? providerId : `${providerId}--${accountId}`;
+  if (!isValidId(name2)) throw new Error("invalid credential name");
+  return name2;
+}
+
 // packages/server/src/adapters/google-idp.ts
-import { createHash as createHash15, createPublicKey as createPublicKey2, generateKeyPairSync, randomBytes as randomBytes16, sign as sign2, verify as verify2 } from "node:crypto";
+import { createHash as createHash15, createPublicKey as createPublicKey2, generateKeyPairSync, randomBytes as randomBytes17, sign as sign2, verify as verify2 } from "node:crypto";
 var b64u2 = (b) => b.toString("base64url");
 var pkceChallenge = (verifier) => b64u2(createHash15("sha256").update(verifier).digest());
 async function verifyIdToken(idp, token, p) {
@@ -11102,7 +11157,7 @@ function createGoogleIdp(doFetch = fetch) {
 }
 function createFakeIdp(clock) {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const kid = b64u2(randomBytes16(8));
+  const kid = b64u2(randomBytes17(8));
   const codes = /* @__PURE__ */ new Map();
   const issuer = "https://issuer.test.invalid";
   const idp = {
@@ -11112,7 +11167,7 @@ function createFakeIdp(clock) {
       return `/api/test/google/authorize?${new URLSearchParams({ state: p.state })}`;
     },
     issue(p) {
-      const code = b64u2(randomBytes16(24));
+      const code = b64u2(randomBytes17(24));
       codes.set(code, { clientId: p.clientId, redirectUri: p.redirectUri, challenge: p.challenge, nonce: p.nonce, claims: { sub: p.sub, email: p.email, verified: p.verified, name: p.name ?? p.email.split("@")[0] }, exp: clock.now().getTime() + 12e4 });
       return code;
     },
@@ -11769,7 +11824,7 @@ function revealsEmail(name2, ownEmails) {
 }
 
 // packages/server/src/domain/file-tools.ts
-import { randomBytes as randomBytes17 } from "node:crypto";
+import { randomBytes as randomBytes18 } from "node:crypto";
 
 // packages/server/src/domain/files.ts
 var STRIP = /[\u0000-\u001f\u007f-\u009f\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\u061c\ufeff]/g;
@@ -11958,7 +12013,7 @@ function createFileTools(d) {
       if (agentTotal + size > FILE_LIMITS.agentTotalBytes) return refuse2("agentTotalBytes", "the space for files agents share is full");
       return refuse2("instanceBytes", "the file store is full");
     }
-    const fid = `f_${randomBytes17(16).toString("base64url")}`;
+    const fid = `f_${randomBytes18(16).toString("base64url")}`;
     try {
       d.disk.commit(got.tmp, fid);
     } catch {
@@ -12044,7 +12099,7 @@ function createHirePlans(publish) {
 
 // packages/server/src/adapters/file-disk.ts
 import { createReadStream as createReadStream3, createWriteStream as createWriteStream3, mkdirSync as mkdirSync21, readdirSync as readdirSync5, rmSync as rmSync7, statSync as statSync5 } from "node:fs";
-import { randomBytes as randomBytes18 } from "node:crypto";
+import { randomBytes as randomBytes19 } from "node:crypto";
 import { join as join23 } from "node:path";
 var HEAD_BYTES = 4096;
 var TEMP = /^\.up-[0-9a-f]{16}$/;
@@ -12056,7 +12111,7 @@ function openFileDisk(dataDir2) {
   return {
     receive(body, { maxBytes, take }) {
       return new Promise((done) => {
-        const tmp = join23(dir, `.up-${randomBytes18(8).toString("hex")}`);
+        const tmp = join23(dir, `.up-${randomBytes19(8).toString("hex")}`);
         const out = createWriteStream3(tmp, { flags: "wx", mode: 384 });
         const head = [];
         let headLen = 0;
@@ -12566,7 +12621,7 @@ function createHostProvider(d) {
 }
 
 // packages/server/src/adapters/host-tunnel.ts
-import { createHash as createHash16, randomBytes as randomBytes19 } from "node:crypto";
+import { createHash as createHash16, randomBytes as randomBytes20 } from "node:crypto";
 var HOST_KEY_PREFIX = "orcie-host-";
 var digest = (k) => createHash16("sha256").update(k).digest("hex");
 function createHostKeys() {
@@ -12575,7 +12630,7 @@ function createHostKeys() {
     issue(agentId) {
       const old = byAgent.get(agentId);
       if (old) byHash.delete(old);
-      const key2 = `${HOST_KEY_PREFIX}${randomBytes19(32).toString("hex")}`;
+      const key2 = `${HOST_KEY_PREFIX}${randomBytes20(32).toString("hex")}`;
       const h = digest(key2);
       byHash.set(h, agentId);
       byAgent.set(agentId, h);
@@ -13396,7 +13451,7 @@ import { join as join26 } from "node:path";
 // packages/server/src/adapters/host-tmux.ts
 import { execFile as execFile4 } from "node:child_process";
 import { chmodSync as chmodSync5, existsSync as existsSync10, mkdirSync as mkdirSync22, readdirSync as readdirSync7, readFileSync as readFileSync8, rmSync as rmSync8, statSync as statSync7, writeFileSync as writeFileSync7 } from "node:fs";
-import { randomBytes as randomBytes20 } from "node:crypto";
+import { randomBytes as randomBytes21 } from "node:crypto";
 import { join as join25 } from "node:path";
 var TMUX_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "SHELL"];
 function bareEnv(from) {
@@ -13432,7 +13487,7 @@ function hostAgentDir(dataDir2, agentId) {
 function privateTempFiles(dir) {
   return {
     write(text4) {
-      const p = join25(dir, `in-${randomBytes20(12).toString("hex")}`);
+      const p = join25(dir, `in-${randomBytes21(12).toString("hex")}`);
       writeFileSync7(p, text4, { mode: 384, flag: "wx" });
       return p;
     },
@@ -13604,7 +13659,7 @@ import { Readable as Readable2 } from "node:stream";
 
 // packages/server/src/adapters/sqlite-external.ts
 import { createRequire as createRequire11 } from "node:module";
-import { createHash as createHash17, randomBytes as randomBytes21 } from "node:crypto";
+import { createHash as createHash17, randomBytes as randomBytes22 } from "node:crypto";
 import { mkdirSync as mkdirSync24 } from "node:fs";
 import { join as join27 } from "node:path";
 var { DatabaseSync: DatabaseSync14 } = createRequire11(import.meta.url)("node:sqlite");
@@ -13623,7 +13678,7 @@ function openSqliteExternal(dataDir2, workspaceId2) {
   return {
     issue(a, now) {
       ensure(a);
-      const t = `orx_${randomBytes21(32).toString("base64url")}`;
+      const t = `orx_${randomBytes22(32).toString("base64url")}`;
       q("UPDATE external_agents SET token_hash=?, issued_at=? WHERE workspace_id=? AND agent_id=?").run(hash(t), now.toISOString(), workspaceId2, a);
       return t;
     },
@@ -13865,7 +13920,7 @@ function loadPeerIdentity(dataDir2) {
 }
 
 // packages/server/src/adapters/peer-link.ts
-import { createHmac as createHmac5, createPublicKey as createPublicKey4, randomBytes as randomBytes22, randomUUID as randomUUID4, sign as sign4, timingSafeEqual as timingSafeEqual5, verify as verify3 } from "node:crypto";
+import { createHmac as createHmac5, createPublicKey as createPublicKey4, randomBytes as randomBytes23, randomUUID as randomUUID4, sign as sign4, timingSafeEqual as timingSafeEqual5, verify as verify3 } from "node:crypto";
 import { constants as cryptoConstants } from "node:crypto";
 import tls from "node:tls";
 
@@ -16112,7 +16167,7 @@ orcie-auth: session\r
     });
     return true;
   }
-  const nonce = () => toBase64Url(randomBytes22(16));
+  const nonce = () => toBase64Url(randomBytes23(16));
   const pairAuth = (codeId, secret, target) => {
     const ts = now().getTime(), n = nonce();
     return `pair.${codeId}.${ts}.${n}.${toBase64Url(createHmac5("sha256", Buffer.from(secret)).update(peerPairText(codeId, ts, n, target)).digest())}`;
@@ -16272,7 +16327,7 @@ orcie-auth: session\r
       if (!d.listen && !relayName) return fail(409, "no_listener", "the peer listener is turned off on this instance, and it has no Automapal cloud name");
       if (d.store.codes(now()).length >= PEER_LIMITS.pendingCodesMax) return fail(429, "too_many", "too many codes are waiting; cancel one first");
       if (d.store.peers().filter((p) => p.state !== "cut").length >= PEER_LIMITS.peersMax) return fail(429, "too_many", "too many pairings");
-      const id2 = `code_${randomUUID4().replace(/-/g, "").slice(0, 16)}`, secret = randomBytes22(32);
+      const id2 = `code_${randomUUID4().replace(/-/g, "").slice(0, 16)}`, secret = randomBytes23(32);
       const expiresAt = new Date(now().getTime() + PEER_LIMITS.codeTtlMs).toISOString();
       d.store.addCode({ id: id2, label: label2, secret, expiresAt });
       await syncListener();
@@ -17165,7 +17220,7 @@ async function nameHeldBy(lookup, name2, peerKey) {
 }
 
 // packages/server/src/adapters/cloud-client.ts
-import { createPublicKey as createPublicKey6, randomBytes as randomBytes23, sign as sign5 } from "node:crypto";
+import { createPublicKey as createPublicKey6, randomBytes as randomBytes24, sign as sign5 } from "node:crypto";
 var CLOUD_URL = "https://orcie.automapal.com";
 var RELAY_URL = "https://relay.orcie.automapal.com";
 var CLOUD_ROOT_PUBLIC = "EZK7a6Alm5uyYTnx7QaXgef-U-WwC_27TSKfWjqaEbk";
@@ -17407,7 +17462,7 @@ ${iat}`), o.instanceKey).toString("base64url");
     async claimName(name2) {
       const instanceId = api.instanceId();
       if (!instanceId) return { ok: false, code: "not_registered" };
-      const r = await signedPost("/api/v1/names", { instance_id: instanceId, name: name2, nonce: randomBytes23(18).toString("base64url"), iat: o.nowS() });
+      const r = await signedPost("/api/v1/names", { instance_id: instanceId, name: name2, nonce: randomBytes24(18).toString("base64url"), iat: o.nowS() });
       if (r.status === 0 || r.status >= 500) return { ok: false, code: "cloud_unreachable" };
       const err2 = r.json?.["error"];
       if (r.status === 409) return { ok: false, code: err2 === "name_held" ? "name_held" : "name_taken" };
@@ -17425,7 +17480,7 @@ ${iat}`), o.instanceKey).toString("base64url");
     async reportLanAddresses(name2, addresses) {
       const instanceId = api.instanceId();
       if (!instanceId) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost("/api/v1/names/lan-address", { instance_id: instanceId, name: name2, addresses: [...addresses], nonce: randomBytes23(18).toString("base64url"), iat: o.nowS() }, SIGN_LAN_ADDRESS);
+      const r = await signedPost("/api/v1/names/lan-address", { instance_id: instanceId, name: name2, addresses: [...addresses], nonce: randomBytes24(18).toString("base64url"), iat: o.nowS() }, SIGN_LAN_ADDRESS);
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       if (r.status === 200) return { kind: "ok" };
       if (r.status === 429) {
@@ -17437,7 +17492,7 @@ ${iat}`), o.instanceKey).toString("base64url");
     async orderCert(name2, csrPem, opts) {
       const instanceId = api.instanceId();
       if (!instanceId) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, ...opts?.lan ? { lan: true } : {}, nonce: randomBytes23(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
+      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, ...opts?.lan ? { lan: true } : {}, nonce: randomBytes24(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       const id2 = r.json?.["order_id"];
       const readyBy = Number(r.json?.["ready_by"]);
@@ -17479,7 +17534,7 @@ ${iat}`), o.instanceKey).toString("base64url")
     },
     async deregister(instanceId, opts) {
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(instanceId)) return { result: "unknown" };
-      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes23(18).toString("base64url"), iat: o.nowS(), ...opts?.freeName ? { free_name: true } : {} }, SIGN_DELETE);
+      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes24(18).toString("base64url"), iat: o.nowS(), ...opts?.freeName ? { free_name: true } : {} }, SIGN_DELETE);
       if (r.status === 200 && r.json?.["deleted"] === true) return { result: "deleted" };
       const err2 = r.json?.["error"];
       if (r.status === 404 && err2 === "unknown_instance") return { result: "unknown" };
@@ -17490,7 +17545,7 @@ ${iat}`), o.instanceKey).toString("base64url")
     async completeName(requestId) {
       const instanceId = api.instanceId();
       if (!instanceId || !REQUEST_ID.test(requestId)) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost(`/api/v1/names/${requestId}/complete`, { instance_id: instanceId, request_id: requestId, nonce: randomBytes23(18).toString("base64url"), iat: o.nowS() });
+      const r = await signedPost(`/api/v1/names/${requestId}/complete`, { instance_id: instanceId, request_id: requestId, nonce: randomBytes24(18).toString("base64url"), iat: o.nowS() });
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       if (r.status === 202) return { kind: "waiting" };
       const name2 = r.json?.["name"];
@@ -17984,7 +18039,7 @@ function openSqliteCloud(dataDir2) {
 }
 
 // packages/server/src/adapters/test-cloud.ts
-import { createPublicKey as createPublicKey11, generateKeyPairSync as generateKeyPairSync5, randomBytes as randomBytes24, sign as sign7, verify as verify7 } from "node:crypto";
+import { createPublicKey as createPublicKey11, generateKeyPairSync as generateKeyPairSync5, randomBytes as randomBytes25, sign as sign7, verify as verify7 } from "node:crypto";
 
 // packages/server/src/domain/google-idtoken.ts
 import { verify as verify5 } from "node:crypto";
@@ -18174,7 +18229,7 @@ function jws(typ, payload, key2, kid, extraHeader = {}) {
 function createTestCloud(nowS, issuer = CLOUD_ISSUER) {
   const root = generateKeyPairSync5("ed25519");
   const signing = /* @__PURE__ */ new Map();
-  const addKey = (kid = randomBytes24(6).toString("base64url")) => {
+  const addKey = (kid = randomBytes25(6).toString("base64url")) => {
     const k = generateKeyPairSync5("ed25519");
     signing.set(kid, { priv: k.privateKey, pub: k.publicKey });
     return kid;
@@ -18205,7 +18260,7 @@ function createTestCloud(nowS, issuer = CLOUD_ISSUER) {
         aud: p.instanceId,
         purpose: p.purpose,
         nonce: p.nonce,
-        jti: randomBytes24(18).toString("base64url"),
+        jti: randomBytes25(18).toString("base64url"),
         iat,
         nbf: iat,
         exp: iat + 120,
@@ -18231,13 +18286,13 @@ function createInProcessCloud(nowS, keep, opts = {}) {
   const codes = /* @__PURE__ */ new Map();
   const requests = /* @__PURE__ */ new Map();
   const google = generateKeyPairSync5("rsa", { modulusLength: 2048 });
-  const googleKid = randomBytes24(8).toString("hex");
+  const googleKid = randomBytes25(8).toString("hex");
   const googleKeys = {
     check: async (token, c) => verifyGoogleIdToken(token, { keys: /* @__PURE__ */ new Map([[googleKid, google.publicKey]]), clientId: c.clientId, nonce: c.nonce, nowS: c.nowS }),
     fetches: () => 0
   };
   const securetoken = generateKeyPairSync5("rsa", { modulusLength: 2048 });
-  const idpKid = randomBytes24(8).toString("hex");
+  const idpKid = randomBytes25(8).toString("hex");
   const idpToken = (claims) => {
     const head = b64u3({ alg: "RS256", kid: idpKid, typ: "JWT" }), body = b64u3(claims);
     return `${head}.${body}.${sign7("RSA-SHA256", Buffer.from(`${head}.${body}`), securetoken.privateKey).toString("base64url")}`;
@@ -18291,7 +18346,7 @@ function createInProcessCloud(nowS, keep, opts = {}) {
       }
       const pk = b["public_key"];
       if (typeof pk !== "string") return new Response("", { status: 400 });
-      const id2 = randomBytes24(9).toString("base64url"), challenge = randomBytes24(32).toString("base64url");
+      const id2 = randomBytes25(9).toString("base64url"), challenge = randomBytes25(32).toString("base64url");
       if (b["sig"] !== void 0) {
         const { name: name2, nonce, iat, sig } = b;
         if (typeof name2 !== "string" || checkName(name2) !== "ok" || typeof nonce !== "string" || nonce.length !== 43 || typeof iat !== "number" || Math.abs(iat - nowS()) > 300 || typeof sig !== "string") return Response.json({ error: "malformed" }, { status: 400 });
@@ -18302,7 +18357,7 @@ ${name2}
 ${nonce}
 ${iat}`), key2, Buffer.from(sig, "base64url"))) return Response.json({ error: "bad_request" }, { status: 400 });
         requests.set(id2, { pk, challenge, d94: { name: name2, nonce } });
-        return Response.json({ request_id: id2, challenge, user_code: "BCDF-GHJK", link_url: `${base}/link`, approve_url: `${base}/approve?t=${randomBytes24(32).toString("base64url")}`, expires_in: 600, interval: 5 });
+        return Response.json({ request_id: id2, challenge, user_code: "BCDF-GHJK", link_url: `${base}/link`, approve_url: `${base}/approve?t=${randomBytes25(32).toString("base64url")}`, expires_in: 600, interval: 5 });
       }
       requests.set(id2, { pk, challenge });
       return Response.json({ request_id: id2, challenge, approve_url: `${base}/approve/${id2}` });
@@ -18327,12 +18382,12 @@ ${r.challenge}`), key2, Buffer.from(sig, "base64url"))) return new Response("", 
         }
         if (!r.d94.idToken) return Response.json({ status: "waiting" }, { status: 202 });
         requests.delete(m[1]);
-        const iid2 = opts.uniqueIds ? `inst_${randomBytes24(6).toString("hex")}` : "inst_test";
+        const iid2 = opts.uniqueIds ? `inst_${randomBytes25(6).toString("hex")}` : "inst_test";
         instances.set(iid2, r.pk);
         return Response.json({ instance_id: iid2, name: r.d94.name, id_token: r.d94.idToken });
       }
       requests.delete(m[1]);
-      const iid = opts.uniqueIds ? `inst_${randomBytes24(6).toString("hex")}` : "inst_test";
+      const iid = opts.uniqueIds ? `inst_${randomBytes25(6).toString("hex")}` : "inst_test";
       instances.set(iid, r.pk);
       return Response.json({ instance_id: iid });
     }
@@ -18370,7 +18425,7 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       if (c !== "ok") return Response.json({ error: c }, { status: 400 });
       const owner = [...names].find(([, v]) => v.name === name2);
       if (owner && owner[0] !== b["instance_id"]) return Response.json({ error: "name_taken" }, { status: 409 });
-      const id2 = randomBytes24(16).toString("base64url");
+      const id2 = randomBytes25(16).toString("base64url");
       nameRequests.set(id2, { instanceId: String(b["instance_id"]), name: name2 });
       return Response.json({ request_id: id2, approve_url: `${base}/approve?request=${id2}&purpose=name` });
     }
@@ -18613,7 +18668,7 @@ ${iat}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
      * `{ idp: uid }` (D149): an Automapal email account's sign-in instead, handing over Identity Platform's token for that uid.
      */
     authorize(p, google2) {
-      const code = randomBytes24(18).toString("base64url");
+      const code = randomBytes25(18).toString("base64url");
       const t = nowS();
       const tok = !google2 ? void 0 : "idp" in google2 ? idpToken({ iss: `https://securetoken.google.com/${TEST_IDP_PROJECT}`, aud: TEST_IDP_PROJECT, sub: google2.idp, user_id: google2.idp, email: p.email, email_verified: true, iat: t, auth_time: t - 5, exp: t + 3600, firebase: { sign_in_provider: "password", identities: {} }, ...google2.over }) : idToken({ iss: "https://accounts.google.com", aud: GOOGLE_CLIENT_ID, sub: google2.sub, email: p.email, email_verified: true, nonce: p.nonce, iat: t, exp: t + 3600, ...google2.over });
       codes.set(code, { assertion: cloud.assertion(p), exp: nowS() + 60, nonce: p.nonce, instanceId: p.instanceId, ...tok ? { idToken: tok } : {} });
@@ -18777,11 +18832,11 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-shared-agents.ts
 import { createRequire as createRequire17 } from "node:module";
-import { randomBytes as randomBytes25 } from "node:crypto";
+import { randomBytes as randomBytes26 } from "node:crypto";
 import { mkdirSync as mkdirSync33 } from "node:fs";
 import { join as join38 } from "node:path";
 var { DatabaseSync: DatabaseSync20 } = createRequire17(import.meta.url)("node:sqlite");
-var newRef = () => randomBytes25(12).toString("base64url");
+var newRef = () => randomBytes26(12).toString("base64url");
 function openSqliteSharedAgents(dataDir2, workspaceId2) {
   mkdirSync33(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync20(join38(dataDir2, "orcie.db"));
@@ -19996,7 +20051,8 @@ function createHiring(d) {
       if (name2 === "hire_agent") {
         if (typeof args === "object" && args !== null && "web" in args) return refuse2(ctx, name2, "only the owner can switch web access");
         if (typeof args === "object" && args !== null && "browser" in args) return refuse2(ctx, name2, "only the owner can switch the browser");
-        const { org: orgRaw, ...rest } = typeof args === "object" && args !== null && !Array.isArray(args) ? args : { org: void 0 };
+        const { org: orgRaw, providerAccountId: acctRaw, ...rest } = typeof args === "object" && args !== null && !Array.isArray(args) ? args : { org: void 0, providerAccountId: void 0 };
+        if (acctRaw !== void 0 && (typeof acctRaw !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(acctRaw))) return refuse2(ctx, name2, "account_not_for_provider: providerAccountId is not a valid id");
         const org = orgRaw === void 0 ? void 0 : orgArg(orgRaw);
         if (org && !org.ok) return refuse2(ctx, name2, org.error);
         if (org && !d.setOrg) return refuse2(ctx, name2, "org can't be set on this Orcie");
@@ -20011,15 +20067,23 @@ function createHiring(d) {
             const model = parsed2.value.model ?? (pid === caller.providerId ? caller.model : offered?.find((m) => modelSupported(pid, m)) ?? offered?.[0] ?? defaultModel(pid) ?? caller.model);
             const wrong = checkModelFor(pid, model, offered ? listsWith(pid, offered) : void 0);
             if (wrong) return refuse2(ctx, name2, `${wrong.code}: ${wrong.error}`);
-            return d.signedIn(pid).then((ok2) => {
+            return d.signedIn(pid).then(async (ok2) => {
               if (!ok2) {
                 const r = providerNotSignedIn(pid);
                 return refuse2(ctx, name2, `${r.code}: ${r.error}`);
               }
+              let account;
+              if (d.accounts) {
+                if (typeof acctRaw === "string") {
+                  const bad2 = await d.accounts.check(pid, acctRaw);
+                  if (bad2) return refuse2(ctx, name2, `${bad2.code}: ${bad2.error}`);
+                  account = acctRaw;
+                } else account = await d.accounts.first(pid);
+              }
               if (d.store.agents().some((a2) => agentNameKey(a2.name) === agentNameKey(parsed2.value.name))) return refuse2(ctx, name2, "an agent with that name exists");
               const capped2 = checkHireCaps(d.store, d.clock.now(), d.caps);
               if (capped2) return refuse2(ctx, name2, capped2);
-              const a = d.store.createAgent({ name: parsed2.value.name, providerId: parsed2.value.providerId, model, ...parsed2.value.resources ?? {}, ...parsed2.value.profile ? { profile: parsed2.value.profile } : {} });
+              const a = d.store.createAgent({ ...account ? { providerAccountId: account } : {}, name: parsed2.value.name, providerId: parsed2.value.providerId, model, ...parsed2.value.resources ?? {}, ...parsed2.value.profile ? { profile: parsed2.value.profile } : {} });
               d.audit.record({ kind: "hr.hired", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `hired ${a.name}` }, d.clock.now());
               d.store.publishEvent({ type: "agent", agentId: a.id, status: "idle", workingIn: [] });
               d.store.publishEvent({ type: "conversation", conversationId: a.dmId, unread: 0 });
@@ -20061,7 +20125,7 @@ function createHiring(d) {
 import { createRequire as createRequire19 } from "node:module";
 import { chmodSync as chmodSync10, existsSync as existsSync15, mkdirSync as mkdirSync35 } from "node:fs";
 import { join as join40 } from "node:path";
-import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, randomBytes as randomBytes26 } from "node:crypto";
+import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, randomBytes as randomBytes27 } from "node:crypto";
 var { DatabaseSync: DatabaseSync22 } = createRequire19(import.meta.url)("node:sqlite");
 var VaultRefused = class extends Error {
   constructor(code) {
@@ -20086,7 +20150,7 @@ var URL_RE = /^https:\/\/[^\s/@?#]{1,253}(\/.*)?$/;
 var SEAL_VERSION = "v1";
 var aad = (vaultId, entryId) => Buffer.from(`orcie/vault/${SEAL_VERSION}\0${vaultId}\0${entryId}`, "utf8");
 function sealSecret(key2, vaultId, entryId, secret) {
-  const iv = randomBytes26(12);
+  const iv = randomBytes27(12);
   const c = createCipheriv3("aes-256-gcm", key2, iv);
   c.setAAD(aad(vaultId, entryId));
   const body = Buffer.concat([c.update(secret, "utf8"), c.final()]);
@@ -20106,7 +20170,7 @@ function openSecret(key2, vaultId, entryId, sealed) {
     throw new VaultUnavailable(VAULT_ENTRY_UNREADABLE);
   }
 }
-var newEntryId = () => "v_" + randomBytes26(12).toString("base64url");
+var newEntryId = () => "v_" + randomBytes27(12).toString("base64url");
 var serviceKey = (service) => service.toLowerCase();
 function plusTagBase(requested) {
   const m = /^([^@+\s]+)\+([^@+\s]+)@([^@\s]+)$/.exec(requested);
@@ -20188,7 +20252,7 @@ function openSqliteVault(opts) {
       db.close();
       throw new VaultUnavailable(VAULT_ID_MISSING);
     }
-    vaultId = randomBytes26(16).toString("hex");
+    vaultId = randomBytes27(16).toString("hex");
     q("INSERT INTO vault_meta (k, v) VALUES ('vault_id', ?)").run(vaultId);
   }
   let sealKey;
@@ -20702,7 +20766,7 @@ function createCodeHost(o) {
 import { createRequire as createRequire20 } from "node:module";
 import { mkdirSync as mkdirSync36 } from "node:fs";
 import { join as join41 } from "node:path";
-import { randomBytes as randomBytes27 } from "node:crypto";
+import { randomBytes as randomBytes28 } from "node:crypto";
 var { DatabaseSync: DatabaseSync23 } = createRequire20(import.meta.url)("node:sqlite");
 function openSqliteReminders(dataDir2, workspaceId2) {
   mkdirSync36(dataDir2, { recursive: true, mode: 448 });
@@ -20729,7 +20793,7 @@ function openSqliteReminders(dataDir2, workspaceId2) {
     ...r.ended_at ? { endedAt: r.ended_at } : {},
     overdue: r.state === "open" && r.due_at !== null && r.due_at <= now.toISOString()
   });
-  const newId = (prefix) => `${prefix}-${randomBytes27(6).toString("hex")}`;
+  const newId = (prefix) => `${prefix}-${randomBytes28(6).toString("hex")}`;
   const agentFilter = (agentId) => agentId ? { sql: " AND agent_id=?", args: [agentId] } : { sql: "", args: [] };
   return {
     reminderConversation(id2) {
@@ -20783,7 +20847,7 @@ function openSqliteReminders(dataDir2, workspaceId2) {
 import { createRequire as createRequire21 } from "node:module";
 import { mkdirSync as mkdirSync37 } from "node:fs";
 import { join as join42 } from "node:path";
-import { randomBytes as randomBytes28 } from "node:crypto";
+import { randomBytes as randomBytes29 } from "node:crypto";
 var { DatabaseSync: DatabaseSync24 } = createRequire21(import.meta.url)("node:sqlite");
 function openSqliteTasks(dataDir2, workspaceId2) {
   mkdirSync37(dataDir2, { recursive: true, mode: 448 });
@@ -20830,7 +20894,7 @@ function openSqliteTasks(dataDir2, workspaceId2) {
       return tx(() => {
         const n = q("SELECT COUNT(*) AS n FROM tasks WHERE workspace_id=? AND agent_id=? AND state IN ('queued','blocked','running')").get(workspaceId2, t.agentId).n;
         if (n >= TASK_LIMITS.queuedPerAgent) return "limit";
-        const id2 = `t-${randomBytes28(6).toString("hex")}`;
+        const id2 = `t-${randomBytes29(6).toString("hex")}`;
         q("INSERT INTO tasks (workspace_id, id, agent_id, source, state, due_at, title, text, held, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, t.agentId, t.source, t.held ? "blocked" : "queued", t.dueAt.toISOString(), t.title, t.text, t.held ? 1 : 0, now.toISOString(), now.toISOString());
         return view(row(id2));
       });
@@ -22525,7 +22589,7 @@ var MIME = {
 };
 var BODY_LIMIT = 64 * 1024;
 var REPLAY_WINDOW = 1e3;
-var agentViewOf = (a, browserOn, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: a.providerId === EXTERNAL_PROVIDER ? "external" : a.providerId === HOST_PROVIDER ? "host" : "container", providerId: a.providerId, model: a.model, status, workingIn, ...lastReplyAt ? { lastReplyAt } : {}, role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web, browser: a.browser && browserOn, ...a.sudo ? { sudo: true } : {}, ...a.noSharedRooms ? { sharedRooms: false } : {}, org: a.org, ...a.profileBy ? { profileBy: a.profileBy } : {} });
+var agentViewOf = (a, browserOn, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: a.providerId === EXTERNAL_PROVIDER ? "external" : a.providerId === HOST_PROVIDER ? "host" : "container", providerId: a.providerId, ...a.providerAccountId && a.providerId !== EXTERNAL_PROVIDER && a.providerId !== HOST_PROVIDER ? { providerAccountId: a.providerAccountId } : {}, model: a.model, status, workingIn, ...lastReplyAt ? { lastReplyAt } : {}, role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web, browser: a.browser && browserOn, ...a.sudo ? { sudo: true } : {}, ...a.noSharedRooms ? { sharedRooms: false } : {}, org: a.org, ...a.profileBy ? { profileBy: a.profileBy } : {} });
 function packArchive(dir, out) {
   return new Promise((resolve5) => {
     const tar = tarCommand();
@@ -23166,7 +23230,7 @@ async function startServer(given) {
     const nowS = () => Math.floor(cloudMs() / 1e3);
     const p = createPairingStore({
       record: pairingRecord,
-      client: createInviteClient({ base, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key2), nowS, nonce: () => randomBytes29(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
+      client: createInviteClient({ base, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key2), nowS, nonce: () => randomBytes30(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
       myName: () => cloudStore.nameState().active,
       myKey: () => peerId.publicKey,
       sign: (m) => edSign(null, m, key2),
@@ -23179,8 +23243,8 @@ async function startServer(given) {
       },
       statement: nameStatementOf = createNameStatement({ base, fetch, root, ...profile ? { issuer: profile.cloud } : {}, keyList: () => cloudStore.keyList(), refreshKeys: () => cloud.refreshKeys(), nowS }),
       now: () => clock.now().getTime(),
-      random: (n) => randomBytes29(n),
-      newId: () => randomBytes29(12).toString("base64url"),
+      random: (n) => randomBytes30(n),
+      newId: () => randomBytes30(12).toString("base64url"),
       audit: (event, detail) => audit.record({ kind: event, detail: Object.entries(detail).map(([k, v]) => `${k}=${v}`).join(" ") }, clock.now()),
       // D101: a pairing that reached `paired` is a C2 peer too: the same row a relay pairing makes once both owners confirmed (the owner
       // confirmed here by accepting the code), so a room can be shared over it. The key is the one the cloud-signed statement gave.
@@ -23291,8 +23355,8 @@ async function startServer(given) {
     const now = clock.now().getTime();
     for (const [k, v] of flows) if (now - v.created > FLOW_MS) flows.delete(k);
     while (flows.size >= 1e3) flows.delete(flows.keys().next().value);
-    const state = randomBytes29(24).toString("base64url");
-    const flow = { ...f, created: now, used: false, nonce: randomBytes29(24).toString("base64url"), verifier: randomBytes29(48).toString("base64url") };
+    const state = randomBytes30(24).toString("base64url");
+    const flow = { ...f, created: now, used: false, nonce: randomBytes30(24).toString("base64url"), verifier: randomBytes30(48).toString("base64url") };
     flows.set(state, flow);
     return { state, flow };
   };
@@ -23420,6 +23484,25 @@ async function startServer(given) {
     return r;
   };
   const providerSignedIn = async (providerId) => providerId === EXTERNAL_PROVIDER || (opts.containers?.canRun?.(providerId) ?? true) && (await providers.resolve(providerId).catch(() => ({ ok: false }))).ok;
+  const accountSignedIn = async (providerId, accountId) => accountId === DEFAULT_ACCOUNT_ID ? providerSignedIn(providerId) : (() => {
+    try {
+      return credentials.get("provider", accountCredentialName(providerId, accountId)) !== void 0;
+    } catch {
+      return false;
+    }
+  })();
+  const accountsOf = async (pid) => {
+    if (!hireableProviderIds().includes(pid)) return [];
+    const oauth = opts.providerKeys?.[pid]?.kind() !== void 0 || deviceSignIns.has(pid) || codeSignIns.has(pid);
+    if (await providerSignedIn(pid)) store.ensureDefaultAccount(pid, oauth ? "oauth" : "key");
+    return Promise.all(store.providerAccounts(pid).map(async (x) => ({ ...x, signedIn: await accountSignedIn(pid, x.id) })));
+  };
+  const checkAccountPick = async (pid, accountId) => {
+    if (pid !== EXTERNAL_PROVIDER) await accountsOf(pid);
+    if (!store.providerAccount(pid, accountId)) return { error: "that account belongs to another provider, or doesn't exist", code: "account_not_for_provider" };
+    if (!await accountSignedIn(pid, accountId)) return providerNotSignedIn(pid);
+    return void 0;
+  };
   const providerSwitches = /* @__PURE__ */ new Map();
   const publishAgent = (agentId) => store.publishEvent({ type: "agent", agentId, status: router.status(agentId), workingIn: router.workingIn(agentId) });
   const providerName = (pid) => PROVIDERS[pid]?.name ?? pid;
@@ -23460,7 +23543,7 @@ async function startServer(given) {
     return out;
   };
   const NO_CONTAINER = (a) => ({ error: a.providerId === HOST_PROVIDER ? "an agent on this Mac has no container" : "an external agent has no container", code: "no_container" });
-  const switchProvider = async (res, a, body) => {
+  const switchProvider = async (res, a, body, accountId) => {
     const to = body["providerId"], model = body["model"];
     if (typeof to !== "string" || typeof model !== "string" || Object.keys(body).some((k) => k !== "providerId" && k !== "model")) {
       return send(res, 400, { error: "a provider switch is {providerId, model}, on its own", code: "bad_resources" });
@@ -23469,10 +23552,15 @@ async function startServer(given) {
     if (!await providerSignedIn(to)) return send(res, 400, providerNotSignedIn(to));
     const wrong = checkModelFor(to, model, listsWith(to, await providers.models(to)));
     if (wrong) return send(res, 400, wrong);
-    if (!runProviderSwitch(a, to, model)) return send(res, 409, { error: `${a.name} is already switching or being laid off`, code: "provider_switch_running" });
+    let account = accountId;
+    if (account !== void 0) {
+      const bad2 = await checkAccountPick(to, account);
+      if (bad2) return send(res, 400, bad2);
+    } else account = (await accountsOf(to)).find((x) => x.signedIn)?.id;
+    if (!runProviderSwitch(a, to, model, account)) return send(res, 409, { error: `${a.name} is already switching or being laid off`, code: "provider_switch_running" });
     return send(res, 202, { agent: agentView(a) });
   };
-  const runProviderSwitch = (a, to, model) => {
+  const runProviderSwitch = (a, to, model, accountId) => {
     const drained = providerSwitches.has(a.id) ? void 0 : router.beginSwitch(a.id);
     if (!drained) return false;
     const startedAt = clock.now().toISOString();
@@ -23484,9 +23572,10 @@ async function startServer(given) {
         publishAgent(a.id);
         const now = store.agent(a.id);
         if (!now) return;
-        const from = { providerId: now.providerId, model: now.model };
+        const from = { providerId: now.providerId, model: now.model, accountId: now.providerAccountId ?? DEFAULT_ACCOUNT_ID };
         const moved = store.setProvider(a.id, to, model);
         if (!moved) return;
+        if (accountId) store.setProviderAccount(a.id, accountId);
         if (opts.containers) {
           try {
             await opts.containers.recreate(a.id);
@@ -23499,6 +23588,7 @@ async function startServer(given) {
               console.error("provider switch retry failed:", startupError(retryError, a.id));
               if (await providerSignedIn(from.providerId)) {
                 store.setProvider(a.id, from.providerId, from.model);
+                store.setProviderAccount(a.id, from.accountId);
                 try {
                   await opts.containers.recreate(a.id);
                 } catch {
@@ -23528,6 +23618,7 @@ async function startServer(given) {
         }
         if (opts.containers?.hasBrowser?.(a.id) === false) await sidecars.remove(a.id).catch(() => void 0);
         audit.record({ kind: "agent.provider_changed", agentId: a.id, detail: `${from.providerId} ${from.model} -> ${to} ${model}` }, clock.now());
+        if (accountId && accountId !== from.accountId) audit.record({ kind: "agent.account_changed", agentId: a.id, detail: `${from.providerId} ${from.accountId} -> ${to} ${accountId}` }, clock.now());
         store.append({
           conversationId: moved.dmId,
           senderId: "system",
@@ -23612,6 +23703,7 @@ async function startServer(given) {
     store,
     providerIds: hireableProviderIds,
     signedIn: providerSignedIn,
+    accounts: { check: (pid, aid) => checkAccountPick(pid, aid), first: async (pid) => (await accountsOf(pid)).find((x) => x.signedIn)?.id },
     models: (pid) => providers.models(pid),
     host: hostSize,
     audit,
@@ -24220,7 +24312,7 @@ async function startServer(given) {
   const touchEvery = Math.min(6e4, Math.floor(sessionIdleMs / 100));
   const hash2 = (t) => createHash25("sha256").update(t).digest("hex");
   mkdirSync44(opts.dataDir, { recursive: true, mode: 448 });
-  const serviceToken = randomBytes29(32).toString("base64url");
+  const serviceToken = randomBytes30(32).toString("base64url");
   let drainSkip = false;
   let drainTimer;
   writeFileSync13(join49(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
@@ -24415,8 +24507,8 @@ async function startServer(given) {
   const rotate = (req, res, oldKey, passed, personId = OWNER_ID) => {
     const old = sessions.get(oldKey);
     sessions.delete(oldKey);
-    const sid = randomBytes29(32).toString("base64url");
-    addSession(req, sid, randomBytes29(24).toString("base64url"), passed, personId, old ? { created: old.created, ...old.device !== void 0 ? { device: old.device } : {}, ...old.deviceNew !== void 0 ? { deviceNew: old.deviceNew } : {} } : void 0);
+    const sid = randomBytes30(32).toString("base64url");
+    addSession(req, sid, randomBytes30(24).toString("base64url"), passed, personId, old ? { created: old.created, ...old.device !== void 0 ? { device: old.device } : {}, ...old.deviceNew !== void 0 ? { deviceNew: old.deviceNew } : {} } : void 0);
     res.setHeader("Set-Cookie", `${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`);
     const newKey = hash2(sid);
     for (const f of flows.values()) if (f.sessionKey === oldKey) f.sessionKey = newKey;
@@ -24776,13 +24868,13 @@ data: ${json2}
     if (!carry) {
       let dev = readCookie(req.headers.cookie, deviceCookieName(secureReq(req)));
       if (!dev || !/^[A-Za-z0-9_-]{43}$/.test(dev)) {
-        dev = randomBytes29(32).toString("base64url");
+        dev = randomBytes30(32).toString("base64url");
         devCookie = deviceCookie({ publicMode: secureReq(req), value: dev });
       }
       deviceNew = !sessions.knownDevice(personId, hash2(dev), now, !secureReq(req));
       device = deviceLabel(req.headers["user-agent"]);
     }
-    sessions.add(hash2(sid), { csrf, created: carry?.created ?? now, last: now, passed, personId, publicId: randomBytes29(16).toString("base64url"), host: isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? LAN_TLS_SESSION_HOST : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "" : "", device: device ?? "", deviceNew: deviceNew === true }, MAX_SESSIONS);
+    sessions.add(hash2(sid), { csrf, created: carry?.created ?? now, last: now, passed, personId, publicId: randomBytes30(16).toString("base64url"), host: isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? LAN_TLS_SESSION_HOST : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "" : "", device: device ?? "", deviceNew: deviceNew === true }, MAX_SESSIONS);
     return devCookie;
   };
   const liveViews = /* @__PURE__ */ new Map();
@@ -24797,7 +24889,7 @@ data: ${json2}
     const now = clock.now().getTime();
     for (const [k, exp] of signInTokens) if (exp < now) signInTokens.delete(k);
     while (signInTokens.size >= MAX_PENDING_LINKS) signInTokens.delete(signInTokens.keys().next().value);
-    const token = randomBytes29(32).toString("base64url");
+    const token = randomBytes30(32).toString("base64url");
     signInTokens.set(hash2(token), clock.now().getTime() + SIGNIN_TTL_MS);
     return `http://${linkHost()}/api/local-signin?token=${token}`;
   };
@@ -24806,7 +24898,7 @@ data: ${json2}
     const now = clock.now().getTime();
     for (const [k, exp] of publicSignInTokens) if (exp < now) publicSignInTokens.delete(k);
     while (publicSignInTokens.size >= MAX_PENDING_LINKS) publicSignInTokens.delete(publicSignInTokens.keys().next().value);
-    const token = randomBytes29(32).toString("base64url");
+    const token = randomBytes30(32).toString("base64url");
     publicSignInTokens.set(hash2(token), now + PUBLIC_SIGNIN_TTL_MS);
     return `https://${publicHost}/api/public-signin?token=${token}`;
   };
@@ -24815,7 +24907,7 @@ data: ${json2}
     const now = clock.now().getTime();
     for (const [k, exp] of tsSignInTokens) if (exp < now) tsSignInTokens.delete(k);
     while (tsSignInTokens.size >= MAX_PENDING_LINKS) tsSignInTokens.delete(tsSignInTokens.keys().next().value);
-    const token = randomBytes29(32).toString("base64url");
+    const token = randomBytes30(32).toString("base64url");
     tsSignInTokens.set(hash2(token), now + PUBLIC_SIGNIN_TTL_MS);
     return `https://${tsName}/api/tailscale-signin?token=${token}`;
   };
@@ -24828,7 +24920,7 @@ data: ${json2}
     const now = clock.now().getTime();
     for (const [k, t] of lanSignInTokens) if (t.exp < now) lanSignInTokens.delete(k);
     while (lanSignInTokens.size >= MAX_PENDING_LINKS) lanSignInTokens.delete(lanSignInTokens.keys().next().value);
-    const token = randomBytes29(32).toString("base64url");
+    const token = randomBytes30(32).toString("base64url");
     lanSignInTokens.set(hash2(token), { exp: now + PUBLIC_SIGNIN_TTL_MS, tls: tls2 });
     const base = tls2 ? `https://${st.tls.name}:${st.port}` : first;
     return `${base}/api/lan-signin?token=${token}`;
@@ -25059,8 +25151,8 @@ data: ${json2}
           const expiry = signInTokens.get(key3);
           if (token === "" || expiry === void 0 || expiry < clock.now().getTime()) return send(res, 401);
           signInTokens.delete(key3);
-          const sid = randomBytes29(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes29(24).toString("base64url"));
+          const sid = randomBytes30(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes30(24).toString("base64url"));
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
         }
@@ -25189,8 +25281,8 @@ data: ${json2}
             return send(res, 401);
           }
           tsSignInTokens.delete(k);
-          const sid = randomBytes29(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes29(24).toString("base64url"));
+          const sid = randomBytes30(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes30(24).toString("base64url"));
           audit.record({ kind: "tailscale.signin", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
@@ -25208,8 +25300,8 @@ data: ${json2}
           if (token === "" || minted === void 0 || minted.exp < clock.now().getTime()) return send(res, 401);
           if (minted.tls !== isLanTls(req)) return send(res, 401);
           lanSignInTokens.delete(k);
-          const sid = randomBytes29(32).toString("base64url");
-          addSession(req, sid, randomBytes29(24).toString("base64url"));
+          const sid = randomBytes30(32).toString("base64url");
+          addSession(req, sid, randomBytes30(24).toString("base64url"));
           audit.record({ kind: "lan.signin", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`], "Content-Length": 0 });
           return res.end();
@@ -25221,8 +25313,8 @@ data: ${json2}
           const expiry = publicSignInTokens.get(key3);
           if (token === "" || expiry === void 0 || expiry < clock.now().getTime()) return send(res, 401);
           publicSignInTokens.delete(key3);
-          const sid = randomBytes29(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes29(24).toString("base64url"));
+          const sid = randomBytes30(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes30(24).toString("base64url"));
           audit.record({ kind: "signin.public", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
@@ -25374,8 +25466,8 @@ data: ${json2}
             if (found.state === "disabled") return send(res, 403, { error: "disabled" });
             personId = found.id;
           }
-          const token = randomBytes29(32).toString("base64url");
-          const dev = addSession(req, token, randomBytes29(24).toString("base64url"), false, personId);
+          const token = randomBytes30(32).toString("base64url");
+          const dev = addSession(req, token, randomBytes30(24).toString("base64url"), false, personId);
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${token}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           return send(res, 200, { ok: true });
         }
@@ -25446,8 +25538,8 @@ data: ${json2}
           audit.record({ kind: linkUse ? "invite.link_used" : "invite.used", detail: `${linkUse ? `${linkUse.id}: ` : ""}${person.id} with a password` }, clock.now());
           audit.record({ kind: "password.set", detail: person.id }, clock.now());
           if (admitted) for (const r of grants.rooms) clearTrust(r, "invite_accepted");
-          const sid = randomBytes29(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes29(24).toString("base64url"), !passwordNeedsSecondFactor(req, people.get(person.id)), person.id);
+          const sid = randomBytes30(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes30(24).toString("base64url"), !passwordNeedsSecondFactor(req, people.get(person.id)), person.id);
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           audit.record({ kind: "person.signed_in", detail: `${person.id} with a password` }, clock.now());
           return send(res, admitted ? 201 : 202, { state: admitted ? "approved" : "pending", signedIn: true, ...passwordNeedsSecondFactor(req, people.get(person.id)) ? { secondFactor: "enrol" } : {} });
@@ -25479,8 +25571,8 @@ data: ${json2}
           passwords.clearFailures(email);
           passwords.clearBackoff(email);
           const needs = person.id === OWNER_ID || passwordNeedsSecondFactor(req, person);
-          const sid = randomBytes29(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes29(24).toString("base64url"), !needs, person.id);
+          const sid = randomBytes30(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes30(24).toString("base64url"), !needs, person.id);
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           audit.record({ kind: "person.signed_in", detail: `${person.id} with a password` }, clock.now());
           return send(res, 200, { state: person.state, ...needs ? { secondFactor: person.id === OWNER_ID ? "verify" : memberTwofa(person.id, person.email ?? person.id).enrolled() ? "verify" : "enrol" } : {} });
@@ -25631,7 +25723,7 @@ data: ${json2}
             if (cloudFlow) return redirect(cloud.authorizeUrl({ purpose: "link", state: state2, nonce: flow2.nonce, redirectUri }));
             return redirect(idp.authorizeUrl({ clientId: client.clientId, redirectUri, state: state2, nonce: flow2.nonce, codeChallenge: pkceChallenge(flow2.verifier) }));
           }
-          const pre = randomBytes29(24).toString("base64url");
+          const pre = randomBytes30(24).toString("base64url");
           const joinToken = url.searchParams.get("join");
           let joinHash;
           if (joinToken !== null) {
@@ -25786,8 +25878,8 @@ data: ${json2}
             audit.record({ kind: "google.signin_refused", detail: `${person.id} is disabled` }, clock.now());
             return land("/?signin=disabled");
           }
-          const sid = randomBytes29(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes29(24).toString("base64url"), false, person.id);
+          const sid = randomBytes30(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes30(24).toString("base64url"), false, person.id);
           audit.record({ kind: "person.signed_in", detail: `${person.id} with Google` }, clock.now());
           return land(flow.returnTo ?? "/", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
         }
@@ -26240,7 +26332,7 @@ data: ${json2}
             if (check !== "ok") return send(res, 400, { error: check === "name_reserved" ? "that name is reserved" : "3 to 32 characters: a-z, 0-9 and inner -", code: check });
             if (staticPublic) return send(res, 409, { error: "this Orcie has a fixed public address", code: "public_fixed" });
             if (pub) return notFound(res);
-            const nonce = randomBytes29(32).toString("base64url");
+            const nonce = randomBytes30(32).toString("base64url");
             const c = await cloud.connect(wantName, nonce);
             if (!c.ok) {
               audit.record({ kind: "cloud.register_failed", detail: c.reason }, clock.now());
@@ -26492,7 +26584,7 @@ data: ${json2}
           req.resume();
           if (!local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
           if (twofa.enrolled()) return send(res, 409, { error: "already_enrolled" });
-          const bytes = randomBytes29(8);
+          const bytes = randomBytes30(8);
           let raw = "";
           for (const b of bytes) raw += SETUP_CODE_ALPHABET[b % SETUP_CODE_ALPHABET.length];
           const until = clock.now().getTime() + SETUP_CODE_MS;
@@ -26541,7 +26633,7 @@ data: ${json2}
             const check = checkName(rb["name"]);
             if (check !== "ok") return send(res, 400, { error: check, code: check });
             if (cloudStore.pendingDelete() && await c1Deregister() === "pending") return send(res, 409, { error: "disconnect_pending", code: "disconnect_pending" });
-            const nonce = randomBytes29(32).toString("base64url");
+            const nonce = randomBytes30(32).toString("base64url");
             const c = await cloud.connect(rb["name"], nonce);
             if (!c.ok) {
               audit.record({ kind: "cloud.register_failed", detail: c.reason }, clock.now());
@@ -26989,6 +27081,42 @@ data: ${json2}
             return;
           }
           return send(res, 405, { error: "method_not_allowed" });
+        }
+        // #474: a provider's accounts. Add is the sign-in or key flow with {label} (it never replaces one); rename and sign out are here.
+        case "GET /api/providers/:id/accounts": {
+          const pid = hit.params["id"] ?? "";
+          if (!providers.ids().includes(pid)) return send(res, 404, { error: "provider_unknown", code: "provider_unknown" });
+          return send(res, 200, { accounts: await accountsOf(pid) });
+        }
+        case "PATCH /api/providers/:id/accounts/:accountId": {
+          const pid = hit.params["id"] ?? "", aid = hit.params["accountId"] ?? "";
+          if (!providers.ids().includes(pid)) return send(res, 404, { error: "provider_unknown", code: "provider_unknown" });
+          const body = await readJson(req);
+          const v = body.ok ? body.value : null;
+          if (!body.ok || !v || typeof v !== "object" || Array.isArray(v) || Object.keys(v).join() !== "label" || typeof v["label"] !== "string") return send(res, 400, { error: 'send exactly {"label": "..."}', code: "bad_label" });
+          const label2 = normalizeAccountLabel(v["label"]);
+          if (!label2) return send(res, 400, { error: `the label is 1 to ${PROVIDER_ACCOUNT_LABEL_MAX} characters`, code: "bad_label" });
+          await accountsOf(pid);
+          const r = store.renameProviderAccount(pid, aid, label2);
+          if (!r.ok) return r.code === "account_unknown" ? send(res, 404, { error: "account_unknown", code: "account_unknown" }) : send(res, 409, { error: "this provider already has an account with that label", code: "label_taken" });
+          return send(res, 200, { ...r.account, signedIn: await accountSignedIn(pid, aid) });
+        }
+        case "DELETE /api/providers/:id/accounts/:accountId": {
+          const pid = hit.params["id"] ?? "", aid = hit.params["accountId"] ?? "";
+          if (!providers.ids().includes(pid)) return send(res, 404, { error: "provider_unknown", code: "provider_unknown" });
+          await accountsOf(pid);
+          if (!store.providerAccount(pid, aid)) return send(res, 404, { error: "account_unknown", code: "account_unknown" });
+          if (aid === DEFAULT_ACCOUNT_ID) opts.providerKeys?.[pid]?.remove();
+          else credentials.remove("provider", accountCredentialName(pid, aid));
+          if (store.agentsOnAccount(pid, aid).length === 0 && aid !== DEFAULT_ACCOUNT_ID) store.removeProviderAccount(pid, aid);
+          audit.record({ kind: "provider.account_removed", detail: `${pid} ${aid}` }, clock.now());
+          try {
+            await checkProviders();
+          } catch {
+            console.error(`provider check after sign-out failed: ${pid}`);
+          }
+          res.writeHead(204).end();
+          return;
         }
         case "GET /api/agents": {
           const inc = url.searchParams.get("include");
@@ -27608,9 +27736,23 @@ data: ${json2}
           const a = store.agents().find((x) => x.id === id2);
           if (!a) return notFound(res);
           if (!hasContainer(a)) return send(res, 409, NO_CONTAINER(a));
+          let pickAccount;
+          if (body.value && typeof body.value === "object" && !Array.isArray(body.value) && "providerAccountId" in body.value) {
+            const { providerAccountId, ...rest } = body.value;
+            if (typeof providerAccountId !== "string" || !isValidId(providerAccountId)) return send(res, 400, { error: "providerAccountId is not a valid id", code: "account_not_for_provider" });
+            pickAccount = providerAccountId;
+            body.value = rest;
+            const target2 = typeof rest["providerId"] === "string" ? rest["providerId"] : a.providerId;
+            if (target2 === a.providerId && providerAccountId !== (a.providerAccountId ?? DEFAULT_ACCOUNT_ID)) {
+              const bad2 = await checkAccountPick(a.providerId, providerAccountId);
+              if (bad2) return send(res, 400, bad2);
+              if (Object.keys(rest).some((k) => k !== "providerId" && k !== "model")) return send(res, 400, { error: "an account switch is {providerAccountId} (with a model), on its own", code: "bad_resources" });
+              return switchProvider(res, a, { providerId: a.providerId, model: typeof rest["model"] === "string" ? rest["model"] : a.model }, providerAccountId);
+            }
+          }
           if (touchesProvider(body.value)) {
             const { providerId, ...rest } = body.value;
-            if (providerId !== a.providerId) return switchProvider(res, a, body.value);
+            if (providerId !== a.providerId) return switchProvider(res, a, body.value, pickAccount);
             body.value = rest;
           }
           const bodyModel = typeof body.value === "object" && body.value !== null ? body.value["model"] : void 0;
@@ -27692,6 +27834,13 @@ data: ${json2}
         case "POST /api/agents": {
           const body = await readJson(req);
           if (!body.ok) return send(res, body.status, { error: "bad_body" });
+          let pickedAccount;
+          if (body.value && typeof body.value === "object" && !Array.isArray(body.value) && "providerAccountId" in body.value) {
+            const { providerAccountId, ...rest } = body.value;
+            pickedAccount = providerAccountId;
+            body.value = rest;
+            if (typeof pickedAccount !== "string" || !isValidId(pickedAccount)) return send(res, 400, { error: "providerAccountId is not a valid id", code: "account_not_for_provider" });
+          }
           const parsed = parseCreateAgent(body.value, hireableProviderIds(), hostSize, { allowHost: true });
           if (!parsed.ok) return send(res, 400, refusal4(parsed));
           if (parsed.value.host) return hireHostAgent(res, { ...parsed.value, host: parsed.value.host });
@@ -27701,13 +27850,18 @@ data: ${json2}
           const wrongModel = checkModelFor(parsed.value.providerId, hireModel, listsWith(parsed.value.providerId, offered));
           if (wrongModel) return send(res, 400, wrongModel);
           if (!await providerSignedIn(parsed.value.providerId)) return send(res, 400, providerNotSignedIn(parsed.value.providerId));
+          let hireAccount = typeof pickedAccount === "string" ? pickedAccount : void 0;
+          if (hireAccount !== void 0) {
+            const bad2 = await checkAccountPick(parsed.value.providerId, hireAccount);
+            if (bad2) return send(res, 400, bad2);
+          } else hireAccount = (await accountsOf(parsed.value.providerId)).find((x) => x.signedIn)?.id;
           if (store.agents().some((a) => agentNameKey(a.name) === agentNameKey(parsed.value.name))) return send(res, 409, { error: "an agent with that name exists", code: "name_taken" });
           const capped2 = hireCapHit(store, clock.now(), opts.hireCaps);
           if (capped2) {
             audit.record({ kind: "hire.refused", detail: capped2.reason }, clock.now());
             return send(res, capped2.cap === "total" ? 409 : 429, { error: capped2.reason, code: capped2.cap === "total" ? "agent_limit" : "hire_rate" });
           }
-          const created = store.createAgent({ name: parsed.value.name, providerId: parsed.value.providerId, model: hireModel, ...parsed.value.resources ? parsed.value.resources : {}, ...parsed.value.profile ? { profile: parsed.value.profile } : {}, ...parsed.value.web !== void 0 ? { web: parsed.value.web } : {}, ...parsed.value.browser !== void 0 && parsed.value.providerId !== EXTERNAL_PROVIDER ? { browser: parsed.value.browser } : {} });
+          const created = store.createAgent({ ...hireAccount ? { providerAccountId: hireAccount } : {}, name: parsed.value.name, providerId: parsed.value.providerId, model: hireModel, ...parsed.value.resources ? parsed.value.resources : {}, ...parsed.value.profile ? { profile: parsed.value.profile } : {}, ...parsed.value.web !== void 0 ? { web: parsed.value.web } : {}, ...parsed.value.browser !== void 0 && parsed.value.providerId !== EXTERNAL_PROVIDER ? { browser: parsed.value.browser } : {} });
           if (opts.containers) {
             const p = opts.containers.ensure(created.id).then(() => void 0, (e) => {
               console.error("agent container failed:", e instanceof Error ? e.message : "unknown error");
@@ -28377,7 +28531,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             }
             return refuseUpload(req, res, 413, { error: "the file is over 25 MB", code: "too_large" });
           }
-          const fid = `f_${randomBytes29(16).toString("base64url")}`;
+          const fid = `f_${randomBytes30(16).toString("base64url")}`;
           const name2 = cleanFileName(typeof req.headers[FILE_NAME_HEADER.toLowerCase()] === "string" ? req.headers[FILE_NAME_HEADER.toLowerCase()] : void 0);
           const contentType = detectType(got.head);
           try {
@@ -28410,7 +28564,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const live = new Set(store.agents().map((a) => a.id));
           if (ids.some((a) => !live.has(a))) return notFound(res);
           if ([...exportsById.values()].some((e) => e.view.state === "running")) return send(res, 409, { error: "export_running" });
-          const id3 = randomBytes29(16).toString("base64url");
+          const id3 = randomBytes30(16).toString("base64url");
           const createdAt = clock.now().toISOString();
           const view = { id: id3, state: "running", scope: "agents", agents: ids.length, createdAt, progress: { done: 0, total: 0 } };
           const file = join49(exportsDir, `${id3}.orcie-bundle`);
