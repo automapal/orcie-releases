@@ -338,6 +338,7 @@ var M1_ROUTES = [
   /** C4 release 1 (room-views.ts): owner only; the handler also needs 2FA turned on. */
   { method: "POST", pattern: "/api/conversations/:id/peers", access: "owner" },
   { method: "DELETE", pattern: "/api/conversations/:id/peers/:peerId", access: "owner" },
+  { method: "POST", pattern: "/api/conversations/:id/orcies", access: "owner" },
   { method: "DELETE", pattern: "/api/conversations/:id/remote-members/:peerId/:agentId", access: "owner" },
   { method: "POST", pattern: "/api/conversations/:id/mirror/agents", access: "owner" },
   { method: "DELETE", pattern: "/api/conversations/:id/mirror/agents/:agentId", access: "owner" },
@@ -961,6 +962,11 @@ var isObj2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var exactly2 = (v, keys) => Object.keys(v).length === keys.length && keys.every((k) => k in v);
 function parseSharePeerBody(v) {
   return isObj2(v) && exactly2(v, ["peerId"]) && typeof v["peerId"] === "string" && ID2.test(v["peerId"]) ? { peerId: v["peerId"] } : void 0;
+}
+function parseInviteByIdentifierBody(v) {
+  if (!isObj2(v) || !exactly2(v, ["identifier"])) return void 0;
+  const name2 = parseOrcieIdentifier(v["identifier"]);
+  return name2 === void 0 ? void 0 : { identifier: v["identifier"], name: name2 };
 }
 function parseApplyBody(v) {
   if (!isObj2(v) || !exactly2(v, ["identifier", "roomId"])) return void 0;
@@ -11337,6 +11343,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "POST /api/cloud/register",
   "POST /api/conversations/:id/mirror/agents",
   "POST /api/conversations/:id/mirror/leave",
+  "POST /api/conversations/:id/orcies",
   "POST /api/conversations/:id/peers",
   "POST /api/invites",
   "POST /api/local/drain",
@@ -28853,6 +28860,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
         // C4 release 1 (room-views.ts): share a room with a paired Orcie, take it or one of its agents out (host); add one of your
         // agents to a room shared with you, take it out, or leave (guest). Owner only, 2FA, CSRF; anything not yours is the same 404.
         case "POST /api/conversations/:id/peers":
+        case "POST /api/conversations/:id/orcies":
         case "DELETE /api/conversations/:id/peers/:peerId":
         case "DELETE /api/conversations/:id/remote-members/:peerId/:agentId":
         case "POST /api/conversations/:id/mirror/agents":
@@ -28874,13 +28882,43 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           } else {
             const body = await readJson(req);
             if (!body.ok) return send(res, body.status, { error: "bad_body" });
-            if (key3.endsWith("/peers")) {
-              const b = parseSharePeerBody(body.value);
-              if (!b) return send(res, 400, { error: "send {peerId}", code: "bad_body" });
+            if (key3.endsWith("/peers") || key3.endsWith("/orcies")) {
+              let sharePeerId;
+              if (key3.endsWith("/orcies")) {
+                const ident = body.value && typeof body.value === "object" ? body.value["identifier"] : void 0;
+                if (typeof ident === "string" && parseOrcieIdentifier(ident) === void 0) return send(res, 400, { error: "bad_identifier", code: "bad_identifier" });
+                const ib = parseInviteByIdentifierBody(body.value);
+                if (!ib) return send(res, 400, { error: "send {identifier}", code: "bad_body" });
+                const target2 = peerStore.peers().find((p) => p.state === "active" && p.name.toLowerCase() === ib.name);
+                const own0 = store.conversation(id2);
+                if (!own0 || own0.kind !== "room" || mirrors.byConversation(id2)) return notFound(res);
+                if (!target2) return send(res, 409, { error: "not_paired", code: "not_paired" });
+                const nameCheck = opts.nameHeld ?? (nameStatementOf ? (n, k) => nameHeldBy(nameStatementOf, n, k) : void 0);
+                {
+                  let held;
+                  try {
+                    if (!nameCheck) throw new Error("no cloud");
+                    held = await nameCheck(ib.name, target2.key);
+                  } catch {
+                    held = false;
+                    c4Audit("room.refused", `invite to ${ib.identifier} refused: name not checked`);
+                    return send(res, 409, { error: "name_unchecked", code: "name_unchecked" });
+                  }
+                  if (!held) {
+                    c4Audit("room.refused", `invite to ${ib.identifier} refused: this name now belongs to a different Orcie`);
+                    return send(res, 409, { error: "name_changed", code: "name_changed" });
+                  }
+                }
+                sharePeerId = target2.id;
+              } else {
+                const b = parseSharePeerBody(body.value);
+                if (!b) return send(res, 400, { error: "send {peerId}", code: "bad_body" });
+                sharePeerId = b.peerId;
+              }
               const own = store.conversation(id2);
               const sc = own?.kind === "room" && !mirrors.byConversation(id2) ? shareable(own.memberIds) : void 0;
               if (sc && !sc.ok) return send(res, 409, NOT_SHAREABLE(sc.agent));
-              r = roomHost.share(id2, b.peerId);
+              r = roomHost.share(id2, sharePeerId);
               if (r.ok) {
                 recordSensitive(session, "peer_added", { roomId: id2 });
                 pushRoster(id2);
