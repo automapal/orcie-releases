@@ -1257,6 +1257,30 @@ var CREDENTIAL = PATTERNS.filter(([, to]) => to !== "[token:hex]" && to !== "$1 
 var HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 var safeHost = (h) => typeof h === "string" && HOST.test(h) ? h.toLowerCase() : void 0;
 
+// packages/server/src/domain/provider-accounts.ts
+var DEFAULT_ACCOUNT_ID = "default";
+function accountCredentialName(providerId, accountId) {
+  const name2 = accountId === DEFAULT_ACCOUNT_ID ? providerId : `${providerId}--${accountId}`;
+  if (!isValidId(name2)) throw new Error("invalid credential name");
+  return name2;
+}
+var scopedViews = /* @__PURE__ */ new WeakMap();
+function accountCredentials(base, accountId) {
+  if (!accountId || accountId === DEFAULT_ACCOUNT_ID) return base;
+  let m = scopedViews.get(base);
+  if (!m) {
+    m = /* @__PURE__ */ new Map();
+    scopedViews.set(base, m);
+  }
+  let v = m.get(accountId);
+  if (!v) {
+    const map = (kind2, name2) => kind2 === "provider" ? accountCredentialName(name2, accountId) : name2;
+    v = { put: (k, n, s) => base.put(k, map(k, n), s), get: (k, n) => base.get(k, map(k, n)), remove: (k, n) => base.remove(k, map(k, n)), list: (k) => base.list(k) };
+    m.set(accountId, v);
+  }
+  return v;
+}
+
 // packages/server/src/ports.ts
 var ProviderTurnError = class extends Error {
   constructor(message, code, reason) {
@@ -1342,7 +1366,7 @@ function createClaudeProvider(opts) {
       agentToken: opts.agentToken,
       fetch: doFetch,
       limiter,
-      credential: () => opts.credentials.get("provider", CLAUDE_PROVIDER_ID),
+      credential: () => accountCredentials(opts.credentials, opts.accountOf?.(input.agentId)).get("provider", CLAUDE_PROVIDER_ID),
       rules: anthropicRules(opts.modelUpstream),
       ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
       ...opts.modelLog ? { modelLog: opts.modelLog } : {}

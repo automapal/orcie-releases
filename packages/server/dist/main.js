@@ -2738,6 +2738,30 @@ async function proxyModelCall(d, l, signal) {
   }
 }
 
+// packages/server/src/domain/provider-accounts.ts
+var DEFAULT_ACCOUNT_ID = "default";
+function accountCredentialName(providerId, accountId) {
+  const name2 = accountId === DEFAULT_ACCOUNT_ID ? providerId : `${providerId}--${accountId}`;
+  if (!isValidId(name2)) throw new Error("invalid credential name");
+  return name2;
+}
+var scopedViews = /* @__PURE__ */ new WeakMap();
+function accountCredentials(base, accountId) {
+  if (!accountId || accountId === DEFAULT_ACCOUNT_ID) return base;
+  let m = scopedViews.get(base);
+  if (!m) {
+    m = /* @__PURE__ */ new Map();
+    scopedViews.set(base, m);
+  }
+  let v = m.get(accountId);
+  if (!v) {
+    const map = (kind, name2) => kind === "provider" ? accountCredentialName(name2, accountId) : name2;
+    v = { put: (k, n, s) => base.put(k, map(k, n), s), get: (k, n) => base.get(k, map(k, n)), remove: (k, n) => base.remove(k, map(k, n)), list: (k) => base.list(k) };
+    m.set(accountId, v);
+  }
+  return v;
+}
+
 // packages/server/src/ports.ts
 var ProviderTurnError = class extends Error {
   constructor(message, code, reason) {
@@ -2820,7 +2844,7 @@ function createClaudeProvider(opts) {
       agentToken: opts.agentToken,
       fetch: doFetch,
       limiter,
-      credential: () => opts.credentials.get("provider", CLAUDE_PROVIDER_ID),
+      credential: () => accountCredentials(opts.credentials, opts.accountOf?.(input.agentId)).get("provider", CLAUDE_PROVIDER_ID),
       rules: anthropicRules(opts.modelUpstream),
       ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
       ...opts.modelLog ? { modelLog: opts.modelLog } : {}
@@ -3647,7 +3671,7 @@ function createOpenAIProvider(opts) {
       fetch: doFetch,
       limiter,
       // Refreshed before each model call that needs it; the tokens never leave the server.
-      credential: () => freshChatGPTCredential(opts.credentials, { fetch: doFetch, ...issuer }),
+      credential: () => freshChatGPTCredential(accountCredentials(opts.credentials, opts.accountOf?.(input.agentId)), { fetch: doFetch, ...issuer }),
       rules,
       ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
       ...opts.modelLog ? { modelLog: opts.modelLog } : {}
@@ -3656,7 +3680,7 @@ function createOpenAIProvider(opts) {
 }
 function openaiProviderKeys(credentials, o = {}) {
   return {
-    deviceSignIns: (onEvent) => createDeviceSignIns({ credentials, ...o, onEvent }),
+    deviceSignIns: (onEvent, scoped) => createDeviceSignIns({ credentials: scoped ?? credentials, ...o, onEvent }),
     remove: () => credentials.remove("provider", OPENAI_PROVIDER_ID),
     kind: () => openaiKind(credentials)
   };
@@ -3963,14 +3987,14 @@ function createGeminiProvider(opts) {
   const doFetch = opts.fetch ?? fetch;
   const limiter = createModelLimiter();
   const rules = geminiRules(opts.hosts?.codeAssist ? { base: opts.hosts.codeAssist } : {});
-  const fresh = () => freshGoogleCredential(opts.credentials, { fetch: doFetch, ...opts.hosts ? { hosts: opts.hosts } : {} });
+  const freshOf = (c) => () => freshGoogleCredential(c, { fetch: doFetch, ...opts.hosts ? { hosts: opts.hosts } : {} });
   return {
     id: GEMINI_PROVIDER_ID,
     async signIn() {
       throw new Error("sign in with your Google account in Settings \u2192 AI providers, or with `orcie provider signin gemini`");
     },
     async checkLogin() {
-      return await fresh() === void 0 ? "missing" : "ok";
+      return await freshOf(opts.credentials)() === void 0 ? "missing" : "ok";
     },
     runTurn: (input) => runContainerTurn({
       providerId: GEMINI_PROVIDER_ID,
@@ -3979,7 +4003,7 @@ function createGeminiProvider(opts) {
       fetch: doFetch,
       limiter,
       // Refreshed before each model call that needs it; the tokens never leave the server.
-      credential: fresh,
+      credential: freshOf(accountCredentials(opts.credentials, opts.accountOf?.(input.agentId))),
       rules,
       ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
       ...opts.modelLog ? { modelLog: opts.modelLog } : {}
@@ -3988,7 +4012,7 @@ function createGeminiProvider(opts) {
 }
 function geminiProviderKeys(credentials, o = {}) {
   return {
-    codeSignIns: () => createGeminiSignIns({ credentials, ...o }),
+    codeSignIns: (scoped) => createGeminiSignIns({ credentials: scoped ?? credentials, ...o }),
     remove: () => credentials.remove("provider", GEMINI_PROVIDER_ID),
     kind: () => credentials.get("provider", GEMINI_PROVIDER_ID) === void 0 ? void 0 : "google",
     account: () => geminiAccount(credentials)
@@ -4032,7 +4056,7 @@ function createDeepSeekProvider(opts) {
       agentToken: opts.agentToken,
       fetch: doFetch,
       limiter,
-      credential: () => opts.credentials.get("provider", DEEPSEEK_PROVIDER_ID),
+      credential: () => accountCredentials(opts.credentials, opts.accountOf?.(input.agentId)).get("provider", DEEPSEEK_PROVIDER_ID),
       rules,
       ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
       ...opts.modelLog ? { modelLog: opts.modelLog } : {}
@@ -4119,7 +4143,7 @@ function createOpenRouterProvider(opts) {
       agentToken: opts.agentToken,
       fetch: doFetch,
       limiter,
-      credential: () => opts.credentials.get("provider", OPENROUTER_PROVIDER_ID),
+      credential: () => accountCredentials(opts.credentials, opts.accountOf?.(input.agentId)).get("provider", OPENROUTER_PROVIDER_ID),
       rules,
       ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
       ...opts.modelLog ? { modelLog: opts.modelLog } : {}
@@ -4282,6 +4306,7 @@ function createAgentContainers(opts) {
   const providerBrowser = (providerId) => BROWSER_PROVIDERS.includes(providerId) || relaxedOn() && RELAXED_BROWSER_PROVIDERS.includes(providerId);
   let browserOffFor;
   let providerFor = () => void 0;
+  let accountFor = () => void 0;
   const imageFor = (providerId) => {
     if (providerId === "claude" || providerId === "openrouter" || providerId === "deepseek") return opts.image;
     const img = opts.images?.[providerId];
@@ -4361,6 +4386,10 @@ function createAgentContainers(opts) {
     useProvider(fn) {
       providerFor = fn;
     },
+    useAccount(fn) {
+      accountFor = fn;
+    },
+    accountOf: (agentId) => accountFor(agentId),
     canRun: (providerId) => providerId === "claude" || providerId === "openrouter" || providerId === "deepseek" || !!opts.images?.[providerId],
     async startBrowser(agentId) {
       const providerId = providerFor(agentId) ?? "claude";
@@ -4462,7 +4491,7 @@ function createAgentContainers(opts) {
     async ensure(agentId) {
       await shrinking.get(agentId);
       const providerId = providerFor(agentId) ?? "claude";
-      if (!opts.credentials.get("provider", providerId)) throw new Error(`${providerId.slice(0, 40)} is not signed in`);
+      if (!accountCredentials(opts.credentials, accountFor(agentId)).get("provider", providerId)) throw new Error(`${providerId.slice(0, 40)} is not signed in`);
       const image2 = imageFor(providerId);
       await requireBuild(image2);
       let t = token(agentId);
@@ -9312,7 +9341,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       return Number(res.changes) > 0 ? this.agent(agentId) : void 0;
     },
     providerAccounts(providerId) {
-      return q("SELECT * FROM provider_accounts WHERE workspace_id=? AND provider_id=? ORDER BY added_at, id").all(workspaceId2, providerId).map(accountOf);
+      return q("SELECT * FROM provider_accounts WHERE workspace_id=? AND provider_id=? ORDER BY (id = 'default') DESC, added_at, id").all(workspaceId2, providerId).map(accountOf);
     },
     providerAccount(providerId, accountId) {
       const r = q("SELECT * FROM provider_accounts WHERE workspace_id=? AND provider_id=? AND id=?").get(workspaceId2, providerId, accountId);
@@ -11074,14 +11103,6 @@ function openSqliteInviteLinks(dataDir2, workspaceId2) {
     revoke: (id2, now) => Number(q("UPDATE invite_links SET revoked_at=? WHERE workspace_id=? AND id=? AND revoked_at IS NULL").run(now.toISOString(), workspaceId2, id2).changes) > 0,
     close: () => db.close()
   };
-}
-
-// packages/server/src/domain/provider-accounts.ts
-var DEFAULT_ACCOUNT_ID = "default";
-function accountCredentialName(providerId, accountId) {
-  const name2 = accountId === DEFAULT_ACCOUNT_ID ? providerId : `${providerId}--${accountId}`;
-  if (!isValidId(name2)) throw new Error("invalid credential name");
-  return name2;
 }
 
 // packages/server/src/adapters/google-idp.ts
@@ -14005,7 +14026,7 @@ function createUsageCounter(d) {
       const payer = r.get(conversationId) ?? [...r.values()].pop();
       remember(lineKey(agentId, conversationId), payer);
     },
-    count({ agentId, providerId, model, payer, inputTokens, cacheWriteTokens, cacheReadTokens, outputTokens, estimated, turn }) {
+    count({ agentId, providerId, model, providerAccountId, payer, inputTokens, cacheWriteTokens, cacheReadTokens, outputTokens, estimated, turn }) {
       const now = d.now();
       const day = utcDay(now);
       const n = (v) => Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
@@ -14017,6 +14038,7 @@ function createUsageCounter(d) {
         agentId,
         providerId: providerId.slice(0, 40),
         model: model.slice(0, 120),
+        providerAccountId: (providerAccountId ?? "default").slice(0, 40),
         turns: turn ? 1 : 0,
         inputTokens: n(inputTokens),
         cacheWriteTokens: n(cacheWriteTokens ?? 0),
@@ -14117,7 +14139,7 @@ function usageView(range, rows, since, agent, person, now) {
     ...line3(k, agent(k)?.name ?? "A laid-off agent", a),
     ...(() => {
       const r = ran.get(k), set = agent(k);
-      return r ? { ...r.model ? { ranModel: r.model } : {}, ranProviderId: r.providerId, ...set && !usageSameModel(r, set) ? { ranDiffers: true } : {} } : {};
+      return r ? { ...r.model ? { ranModel: r.model } : {}, ranProviderId: r.providerId, ...r.providerAccountId ? { providerAccountId: r.providerAccountId } : {}, ...set && !usageSameModel(r, set) ? { ranDiffers: true } : {} } : {};
     })(),
     ...days.length ? { daily: days.map((day) => ({ day, pricedTokens: perDay.get(k)?.get(day) ?? 0 })) } : {}
   });
@@ -14598,6 +14620,11 @@ function createRouter(d) {
       notice(conversationId, [found.reason === "unknown-provider" ? "turn.provider_unavailable" : "turn.provider_signed_out", { agent: agent.name, provider: agent.providerId }], `${agent.name} cannot answer: its AI provider is ${found.reason === "unknown-provider" ? "not available" : "not signed in"}.`, "provider_signed_out", false, agent.id);
       return;
     }
+    if (d.providerSignedOut?.(agent.id)) {
+      if (retry) putPending(retry);
+      notice(conversationId, ["turn.provider_signed_out", { agent: agent.name, provider: agent.providerId }], `${agent.name} cannot answer: its AI provider account is signed out.`, "provider_signed_out", false, agent.id);
+      return;
+    }
     if (!modelSupported(agent.providerId, agent.model)) {
       notice(conversationId, ["turn.model_not_supported", { agent: agent.name, provider: agent.providerId, model: agent.model }], `${agent.name} cannot answer: ${modelNotSupportedText(agent.providerId, agent.model)} Change its model under Resources.`, void 0, true, agent.id);
       return;
@@ -15005,7 +15032,7 @@ function createRouter(d) {
           usageEstimated = true;
         }
         const counted2 = fitUsageBuckets(usage, Math.max(priorT, usagePriced));
-        d.usage?.count({ agentId, providerId: agent.providerId, model: agent.model, payer, ...counted2, estimated: !sawUsage || usageEstimated, turn: true });
+        d.usage?.count({ agentId, providerId: agent.providerId, model: agent.model, providerAccountId: agent.providerAccountId, payer, ...counted2, estimated: !sawUsage || usageEstimated, turn: true });
         d.usage?.ended(agentId, conversationId);
         if (lateCounted) taintedInFlight.set(agentId, (taintedInFlight.get(agentId) ?? 1) - 1);
         if (!completed && ctx.tainted && saved?.ref && rt === void 0) d.sessions.put(agentId, conversationId, saved.ref, true, saved.profileHash, [.../* @__PURE__ */ new Set([...saved.taintFresh ? saved.taintOrgs ?? [] : [], ...orgs2])]);
@@ -15614,7 +15641,7 @@ async function startExternalApi(d) {
         const payer = d.usage.payer(c, handled);
         d.usage.started(agentId, c, payer);
         const ag = d.store.agent(agentId);
-        d.usage.count({ agentId, providerId: ag?.providerId ?? "", model: ag?.model ?? "", payer, inputTokens: estimatedTokens, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 0, estimated: true, turn: true });
+        d.usage.count({ agentId, providerId: ag?.providerId ?? "", model: ag?.model ?? "", providerAccountId: ag?.providerAccountId, payer, inputTokens: estimatedTokens, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 0, estimated: true, turn: true });
         d.usage.ended(agentId, c);
       }
       if (!ok2) {
@@ -19930,10 +19957,10 @@ function openSqliteUsage(dataDir2, workspaceId2) {
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS usage_names (workspace_id TEXT NOT NULL, person_key TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (workspace_id, person_key));`);
   const table = `CREATE TABLE IF NOT EXISTS usage_by_person (workspace_id TEXT NOT NULL, day TEXT NOT NULL, person_key TEXT NOT NULL, agent_id TEXT NOT NULL,
-      provider_id TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+      provider_id TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', provider_account_id TEXT NOT NULL DEFAULT 'default',
       turns INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0,
       output_tokens INTEGER NOT NULL DEFAULT 0, est_turns INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (workspace_id, day, person_key, agent_id, provider_id, model))`;
+      PRIMARY KEY (workspace_id, day, person_key, agent_id, provider_id, model, provider_account_id))`;
   const cols = db.prepare("PRAGMA table_info(usage_by_person)").all().map((c) => c.name);
   if (cols.length > 0 && !cols.includes("model")) {
     db.exec(`BEGIN; ALTER TABLE usage_by_person RENAME TO usage_by_person_old; ${table};
@@ -19945,17 +19972,23 @@ function openSqliteUsage(dataDir2, workspaceId2) {
     const have = new Set(cols);
     if (have.size > 0 && !have.has("cache_write_tokens")) db.exec("ALTER TABLE usage_by_person ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0");
     if (have.size > 0 && !have.has("cache_read_tokens")) db.exec("ALTER TABLE usage_by_person ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0");
+    if (have.size > 0 && !have.has("provider_account_id")) {
+      db.exec(`BEGIN; ALTER TABLE usage_by_person RENAME TO usage_by_person_old; ${table};
+        INSERT INTO usage_by_person (workspace_id, day, person_key, agent_id, provider_id, model, turns, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, est_turns)
+          SELECT workspace_id, day, person_key, agent_id, provider_id, model, turns, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, est_turns FROM usage_by_person_old;
+        DROP TABLE usage_by_person_old; COMMIT;`);
+    }
   }
-  const add = db.prepare(`INSERT INTO usage_by_person (workspace_id, day, person_key, agent_id, provider_id, model, turns, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, est_turns) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-    ON CONFLICT (workspace_id, day, person_key, agent_id, provider_id, model) DO UPDATE SET turns = turns + excluded.turns, input_tokens = input_tokens + excluded.input_tokens,
+  const add = db.prepare(`INSERT INTO usage_by_person (workspace_id, day, person_key, agent_id, provider_id, model, provider_account_id, turns, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, est_turns) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT (workspace_id, day, person_key, agent_id, provider_id, model, provider_account_id) DO UPDATE SET turns = turns + excluded.turns, input_tokens = input_tokens + excluded.input_tokens,
     cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens, cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
     output_tokens = output_tokens + excluded.output_tokens, est_turns = est_turns + excluded.est_turns`);
   return {
     add(r) {
-      add.run(workspaceId2, r.day, r.personKey, r.agentId, r.providerId, r.model, r.turns, r.inputTokens, r.cacheWriteTokens, r.cacheReadTokens, r.outputTokens, r.estTurns);
+      add.run(workspaceId2, r.day, r.personKey, r.agentId, r.providerId, r.model, r.providerAccountId ?? "default", r.turns, r.inputTokens, r.cacheWriteTokens, r.cacheReadTokens, r.outputTokens, r.estTurns);
     },
     rows(fromDay) {
-      return db.prepare("SELECT day, person_key, agent_id, provider_id, model, turns, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, est_turns FROM usage_by_person WHERE workspace_id=? AND day>=? ORDER BY day").all(workspaceId2, fromDay).map((r) => ({ day: r.day, personKey: r.person_key, agentId: r.agent_id, providerId: r.provider_id, model: r.model, turns: Number(r.turns), inputTokens: Number(r.input_tokens), cacheWriteTokens: Number(r.cache_write_tokens), cacheReadTokens: Number(r.cache_read_tokens), outputTokens: Number(r.output_tokens), estTurns: Number(r.est_turns) }));
+      return db.prepare("SELECT day, person_key, agent_id, provider_id, model, provider_account_id, turns, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, est_turns FROM usage_by_person WHERE workspace_id=? AND day>=? ORDER BY day").all(workspaceId2, fromDay).map((r) => ({ day: r.day, personKey: r.person_key, agentId: r.agent_id, providerId: r.provider_id, model: r.model, providerAccountId: r.provider_account_id, turns: Number(r.turns), inputTokens: Number(r.input_tokens), cacheWriteTokens: Number(r.cache_write_tokens), cacheReadTokens: Number(r.cache_read_tokens), outputTokens: Number(r.output_tokens), estTurns: Number(r.est_turns) }));
     },
     firstDay() {
       const r = db.prepare("SELECT MIN(day) AS d FROM usage_by_person WHERE workspace_id=?").get(workspaceId2);
@@ -22870,6 +22903,7 @@ async function startServer(given) {
   });
   const browserAvailable = opts.browserAvailable ?? BROWSER_AVAILABLE;
   opts.containers?.useProvider((id2) => store.agent(id2)?.providerId);
+  opts.containers?.useAccount?.((id2) => store.agent(id2)?.providerAccountId);
   opts.containers?.useBrowser((id2) => browserAvailable && store.agent(id2)?.browser === true);
   opts.containers?.useSudo?.((id2) => store.agent(id2)?.sudo === true);
   if (opts.hrProviderId !== void 0) {
@@ -23503,6 +23537,43 @@ async function startServer(given) {
     if (!await accountSignedIn(pid, accountId)) return providerNotSignedIn(pid);
     return void 0;
   };
+  const newAccount = async (pid, raw, kind) => {
+    const label2 = typeof raw === "string" ? normalizeAccountLabel(raw) : void 0;
+    if (!label2) return { ok: false, status: 400, body: { error: `the label is 1 to ${PROVIDER_ACCOUNT_LABEL_MAX} characters`, code: "bad_label" } };
+    await accountsOf(pid);
+    const r = store.addProviderAccount(pid, label2, kind);
+    if (!r.ok) return { ok: false, status: 409, body: { error: "you already have an account with that label", code: "label_taken" } };
+    return { ok: true, account: r.account };
+  };
+  const accountAdded = (pid, a) => audit.record({ kind: "provider.account_added", detail: `${pid} ${a.id} ${a.label}` }, clock.now());
+  const accountFlows = /* @__PURE__ */ new Map();
+  const dropPending = (id2) => {
+    const fl = accountFlows.get(id2);
+    if (!fl) return;
+    accountFlows.delete(id2);
+    clearTimeout(fl.ttl);
+    fl.device?.close();
+    if (!fl.done) store.removeProviderAccount(fl.pid, id2);
+  };
+  const armFlowTtl = (id2) => {
+    const fl = accountFlows.get(id2);
+    if (!fl) return;
+    const t = setTimeout(() => dropPending(id2), opts.accountFlowTtlMs ?? 20 * 6e4);
+    t.unref();
+    fl.ttl = t;
+  };
+  const sweepCredentialless = () => {
+    for (const pid of hireableProviderIds()) for (const a of store.providerAccounts(pid)) {
+      if (a.id === DEFAULT_ACCOUNT_ID || accountFlows.has(a.id) || store.agentsOnAccount(pid, a.id).length > 0) continue;
+      let has = false;
+      try {
+        has = credentials.get("provider", accountCredentialName(pid, a.id)) !== void 0;
+      } catch {
+        has = true;
+      }
+      if (!has) store.removeProviderAccount(pid, a.id);
+    }
+  };
   const providerSwitches = /* @__PURE__ */ new Map();
   const publishAgent = (agentId) => store.publishEvent({ type: "agent", agentId, status: router.status(agentId), workingIn: router.workingIn(agentId) });
   const providerName = (pid) => PROVIDERS[pid]?.name ?? pid;
@@ -24101,9 +24172,11 @@ async function startServer(given) {
     store.append({ conversationId: roomId, senderId: "system", senderName: "System", senderRole: "system", ...reasonFields(reason), text: text4, ...tainted ? { tainted: true } : {} });
   };
   const signedOut = /* @__PURE__ */ new Set();
+  const accountsOut = /* @__PURE__ */ new Set();
+  const accountKey = (a) => `${a.providerId}\0${a.providerAccountId ?? DEFAULT_ACCOUNT_ID}`;
   const providerSignedOut = (agentId) => {
     const a = store.agent(agentId);
-    return !!a && a.providerId !== EXTERNAL_PROVIDER && signedOut.has(a.providerId);
+    return !!a && a.providerId !== EXTERNAL_PROVIDER && (signedOut.has(a.providerId) || accountsOut.has(accountKey(a)));
   };
   let checking;
   const checkProviders = () => checking ??= (async () => {
@@ -24114,6 +24187,14 @@ async function startServer(given) {
       if (out) signedOut.add(pid);
       else signedOut.delete(pid);
       for (const a of store.agents()) if (a.providerId === pid) router.publishStatus(a.id);
+    }
+    for (const a of store.agents()) {
+      if (a.providerId === EXTERNAL_PROVIDER || !a.providerAccountId || a.providerAccountId === DEFAULT_ACCOUNT_ID) continue;
+      const k = accountKey(a), out = !await accountSignedIn(a.providerId, a.providerAccountId);
+      if (out === accountsOut.has(k)) continue;
+      if (out) accountsOut.add(k);
+      else accountsOut.delete(k);
+      for (const b of store.agents()) if (accountKey(b) === k) router.publishStatus(b.id);
     }
     await hrFollow();
   })().catch((e) => {
@@ -26972,11 +27053,36 @@ data: ${json2}
           if (byCode || req.method === "PUT") {
             if (!byCode) return send(res, 400, { error: "this provider signs in another way", code: "sign_in_not_here" });
             const sk2 = hash2(cookieToken(req) ?? "");
+            const mine = [...accountFlows.values()].find((x) => x.pid === pid && x.sk === sk2 && x.code);
             if (req.method === "POST") {
+              const body = await readCapped3(req, 4096);
+              let lb;
+              try {
+                lb = body.ok && body.text.trim() ? JSON.parse(body.text) : void 0;
+              } catch {
+                return send(res, 400, { error: "bad json", code: "bad_request" });
+              }
+              const label2 = lb && typeof lb === "object" && !Array.isArray(lb) ? lb.label : void 0;
+              if (label2 === void 0) {
+                audit.record({ kind: "provider.signin_started", detail: `${pid} google` }, clock.now());
+                return send(res, 200, byCode.start(sk2));
+              }
+              if (mine) dropPending(mine.account.id);
+              const a = await newAccount(pid, label2, "oauth");
+              if (!a.ok) return send(res, a.status, a.body);
+              const code = opts.providerKeys[pid].codeSignIns(accountCredentials(credentials, a.account.id));
+              accountFlows.set(a.account.id, { pid, sk: sk2, code, account: a.account, done: false });
+              armFlowTtl(a.account.id);
               audit.record({ kind: "provider.signin_started", detail: `${pid} google` }, clock.now());
-              return send(res, 200, byCode.start(sk2));
+              return send(res, 200, { ...code.start(sk2), accountId: a.account.id });
             }
             if (req.method === "DELETE") {
+              if (mine) {
+                mine.code.cancel(sk2);
+                dropPending(mine.account.id);
+                res.writeHead(204).end();
+                return;
+              }
               if (!byCode.cancel(sk2)) return send(res, 404, { error: "not_found" });
               res.writeHead(204).end();
               return;
@@ -26990,12 +27096,18 @@ data: ${json2}
                 v = void 0;
               }
               if (!v || typeof v !== "object" || Array.isArray(v) || Object.keys(v).join() !== "code" || typeof v.code !== "string") return send(res, 400, { error: 'send exactly {"code": "..."}', code: "bad_request" });
-              const r = await byCode.complete(sk2, v.code);
+              const r = await (mine?.code ?? byCode).complete(sk2, v.code);
               if (!r.ok) {
                 audit.record({ kind: "provider.signin_failed", detail: pid }, clock.now());
+                if (mine) dropPending(mine.account.id);
                 return send(res, 400, { error: "the code was not accepted; start the sign-in again", code: r.code });
               }
               audit.record({ kind: "provider.signed_in", detail: `${pid} google` }, clock.now());
+              if (mine) {
+                mine.done = true;
+                accountFlows.delete(mine.account.id);
+                accountAdded(pid, mine.account);
+              }
               noteSignIn();
               try {
                 await checkProviders();
@@ -27011,25 +27123,71 @@ data: ${json2}
           if (!signIns) return send(res, 400, { error: "this provider signs in with orcie setup on the server's machine", code: "sign_in_not_here" });
           const sk = hash2(cookieToken(req) ?? "");
           if (req.method === "POST") {
-            const r = await signIns.start(sk);
+            const body = await readCapped3(req, 4096);
+            let lb;
+            try {
+              lb = body.ok && body.text.trim() ? JSON.parse(body.text) : void 0;
+            } catch {
+              return send(res, 400, { error: "bad json", code: "bad_request" });
+            }
+            const label2 = lb && typeof lb === "object" && !Array.isArray(lb) ? lb.label : void 0;
+            let scoped = signIns, acct;
+            if (label2 !== void 0) {
+              const stale = [...accountFlows.values()].find((x) => x.pid === pid && x.sk === sk && x.device);
+              if (stale) dropPending(stale.account.id);
+              const a = await newAccount(pid, label2, "oauth");
+              if (!a.ok) return send(res, a.status, a.body);
+              acct = a.account;
+              const fl = { pid, sk, account: a.account, done: false };
+              fl.device = opts.providerKeys[pid].deviceSignIns((kind) => {
+                audit.record({ kind, detail: `${pid} chatgpt` }, clock.now());
+                if (kind === "provider.signed_in") {
+                  fl.done = true;
+                  accountAdded(pid, a.account);
+                  noteSignIn();
+                  void checkProviders().catch(() => void 0);
+                } else if (kind !== "provider.signin_started") setTimeout(() => dropPending(a.account.id), 0);
+              }, accountCredentials(credentials, a.account.id));
+              accountFlows.set(a.account.id, fl);
+              armFlowTtl(a.account.id);
+              scoped = fl.device;
+            }
+            const r = await scoped.start(sk);
+            if (!r.ok && acct) dropPending(acct.id);
+            if (r.ok && acct) return send(res, 200, { ...r.value, accountId: acct.id });
             if (!r.ok) return send(res, r.code === "signin_in_progress" ? 409 : r.code === "device_code_unavailable" ? 503 : 502, {
               error: r.code === "signin_in_progress" ? "a sign-in is already running; cancel it first" : r.code === "device_code_unavailable" ? "OpenAI has turned off sign-in by code; run `orcie provider signin openai --browser` on the computer running Orcie" : "OpenAI could not be reached; try again",
               code: r.code
             });
             return send(res, 200, r.value);
           }
+          const pending2 = [...accountFlows.values()].filter((x) => x.pid === pid && x.device);
           if (req.method === "DELETE" && hit.params["flow"] === void 0) {
+            const hitP = pending2.find((x) => x.device.cancelMine(sk));
+            if (hitP) {
+              dropPending(hitP.account.id);
+              res.writeHead(204).end();
+              return;
+            }
             if (!signIns.cancelMine(sk)) return send(res, 404, { error: "not_found" });
             res.writeHead(204).end();
             return;
           }
           const fid = hit.params["flow"] ?? "";
           if (req.method === "DELETE") {
+            const hitP = pending2.find((x) => x.device.cancel(fid, sk));
+            if (hitP) {
+              dropPending(hitP.account.id);
+              res.writeHead(204).end();
+              return;
+            }
             if (!signIns.cancel(fid, sk)) return send(res, 404, { error: "not_found" });
             res.writeHead(204).end();
             return;
           }
-          const st = signIns.status(fid, sk);
+          const owner = pending2.find((x) => x.device.status(fid, sk));
+          const st = owner ? owner.device.status(fid, sk) : signIns.status(fid, sk);
+          if (owner && st === "done") accountFlows.delete(owner.account.id);
           return st ? send(res, 200, { status: st }) : send(res, 404, { error: "not_found" });
         }
         case "PUT /api/providers/:id":
@@ -27052,11 +27210,27 @@ data: ${json2}
             } catch {
               return bad2();
             }
-            if (!v || typeof v !== "object" || Array.isArray(v) || Object.keys(v).join() !== "token" || typeof v.token !== "string") return bad2();
+            const ks = v && typeof v === "object" && !Array.isArray(v) ? Object.keys(v).sort().join() : "";
+            if (ks !== "token" && ks !== "label,token") return bad2();
+            if (typeof v.token !== "string") return bad2();
             const token = keys.check?.(v.token);
             if (!token) {
               audit.record({ kind: "provider.signin_failed", detail: pid }, clock.now());
               return send(res, 400, { error: keys.hint ?? CLAUDE_TOKEN_HINT, code: "token_invalid" });
+            }
+            if (ks === "label,token") {
+              const a = await newAccount(pid, v.label, "key");
+              if (!a.ok) return send(res, a.status, a.body);
+              credentials.put("provider", accountCredentialName(pid, a.account.id), token);
+              accountAdded(pid, a.account);
+              audit.record({ kind: "provider.signed_in", detail: `${pid} ${a.account.id}` }, clock.now());
+              noteSignIn();
+              try {
+                await checkProviders();
+              } catch {
+                console.error(`provider check after sign-in failed: ${pid}`);
+              }
+              return send(res, 200, { accountId: a.account.id });
             }
             keys.paste(token);
             audit.record({ kind: "provider.signed_in", detail: pid }, clock.now());
@@ -28802,6 +28976,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     })().catch(() => refuseUpgrade(sock, 500));
   };
   server2.on("upgrade", upgrade);
+  sweepCredentialless();
   await checkProviders();
   keepAlive(server2);
   await new Promise((ok2, bad2) => {
@@ -29666,6 +29841,8 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       }
       if (hostWiring) for (const id2 of hostWiring.sessions.known()) await hostWiring.sessions.stop(id2).catch(() => void 0);
       for (const d of deviceSignIns.values()) d.close();
+      for (const id2 of [...accountFlows.keys()]) dropPending(id2);
+      sweepCredentialless();
       c1Stop();
       pairingStore?.stop?.();
       pairingRecord?.close();
@@ -30171,18 +30348,18 @@ if (image) {
   const modelAudit = openSqliteAudit(dataDir, workspaceId);
   const audited = (agentId, detail) => modelAudit.record({ kind: "model.call", agentId, detail }, /* @__PURE__ */ new Date());
   diskAudit = (e) => modelAudit.record({ kind: e.kind, agentId: e.agentId, detail: "" }, /* @__PURE__ */ new Date());
-  providers.register(createClaudeProvider({ runtime, credentials, agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
+  providers.register(createClaudeProvider({ runtime, credentials, accountOf: (id2) => containers.accountOf?.(id2), agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
   const providerKeys = { claude: claudeProviderKeys(credentials) };
-  providers.register(createOpenRouterProvider({ runtime, credentials, agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
+  providers.register(createOpenRouterProvider({ runtime, credentials, accountOf: (id2) => containers.accountOf?.(id2), agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
   providerKeys["openrouter"] = openrouterProviderKeys(credentials);
-  providers.register(createDeepSeekProvider({ runtime, credentials, agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
+  providers.register(createDeepSeekProvider({ runtime, credentials, accountOf: (id2) => containers.accountOf?.(id2), agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
   providerKeys["deepseek"] = deepseekProviderKeys(credentials);
   const addOpenAI = () => {
-    providers.register(createOpenAIProvider({ runtime, credentials, agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3), ...openaiIssuer ? { modelUpstream: issuerOpt } : {} }));
+    providers.register(createOpenAIProvider({ runtime, credentials, accountOf: (id2) => containers.accountOf?.(id2), agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3), ...openaiIssuer ? { modelUpstream: issuerOpt } : {} }));
     providerKeys["openai"] = openaiProviderKeys(credentials, issuerOpt);
   };
   const addGemini = () => {
-    providers.register(createGeminiProvider({ runtime, credentials, agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
+    providers.register(createGeminiProvider({ runtime, credentials, accountOf: (id2) => containers.accountOf?.(id2), agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
     providerKeys["gemini"] = geminiProviderKeys(credentials);
   };
   if (codexImage) addOpenAI();
