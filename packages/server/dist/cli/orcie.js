@@ -464,7 +464,15 @@ var ROOM_LIMITS = {
   inviteTtlMs: 7 * 24 * 60 * 6e4,
   /** Release 2: pending invites and applications from one identifier in a day (the 6th is refused), and pending in total (the 51st). */
   pendingPerIdentifierPerDay: 5,
-  pendingTotal: 50
+  pendingTotal: 50,
+  /** #484: files named on one `room.msg`. */
+  filesPerMsg: 10,
+  /** #484: one `room.file_chunk` carries at most this many raw bytes (base64 in the frame, well inside frameMaxBytes). */
+  fileChunkBytes: 16 * 1024,
+  /** #484: `room.file_get` frames per peer per minute; the 11th is refused with `rate`. */
+  fileGetsPerMinute: 10,
+  /** #484: a file the host will serve to a guest, in bytes (the same as FILE_LIMITS.maxBytes). */
+  fileMaxBytes: 25 * 1024 * 1024
 };
 var NAME_BAD = new RegExp("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\u115f\\u1160\\u3164\\uffa0]|^\\p{M}", "u");
 

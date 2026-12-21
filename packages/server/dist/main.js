@@ -78,8 +78,8 @@ function json(p) {
 import { createPublicKey, sign, verify } from "node:crypto";
 var LABEL_TUNNEL = "orcie-c1-tunnel\n";
 var tunnelMessage = (challenge) => Buffer.from(LABEL_TUNNEL + challenge);
-function signWith(key2, msg) {
-  return sign(null, msg, key2).toString("base64url");
+function signWith(key3, msg) {
+  return sign(null, msg, key3).toString("base64url");
 }
 
 // packages/contract/src/ids.ts
@@ -780,11 +780,20 @@ var ROOM_LIMITS = {
   inviteTtlMs: 7 * 24 * 60 * 6e4,
   /** Release 2: pending invites and applications from one identifier in a day (the 6th is refused), and pending in total (the 51st). */
   pendingPerIdentifierPerDay: 5,
-  pendingTotal: 50
+  pendingTotal: 50,
+  /** #484: files named on one `room.msg`. */
+  filesPerMsg: 10,
+  /** #484: one `room.file_chunk` carries at most this many raw bytes (base64 in the frame, well inside frameMaxBytes). */
+  fileChunkBytes: 16 * 1024,
+  /** #484: `room.file_get` frames per peer per minute; the 11th is refused with `rate`. */
+  fileGetsPerMinute: 10,
+  /** #484: a file the host will serve to a guest, in bytes (the same as FILE_LIMITS.maxBytes). */
+  fileMaxBytes: 25 * 1024 * 1024
 };
+var ROOM_FILE_REFUSALS = ["not_found", "too_large", "rate"];
 var ROOM_ACTIVITY_STATES = ["working", "browsing", "idle"];
 var ROOM_POST_RESULTS = ["accepted", "room_post_rate", "not_shared"];
-var ROOM_FRAME_TYPES = ["room.invite", "room.apply", "room.answer", "room.agents", "room.msg", "room.reply", "room.post", "room.post_result", "room.ack", "room.orgs", "room.roster", "room.leave", "room.activity"];
+var ROOM_FRAME_TYPES = ["room.invite", "room.apply", "room.answer", "room.agents", "room.msg", "room.reply", "room.post", "room.post_result", "room.ack", "room.orgs", "room.roster", "room.leave", "room.activity", "room.file_get", "room.file", "room.file_chunk"];
 var isRoomFrameType = (t) => typeof t === "string" && ROOM_FRAME_TYPES.includes(t);
 var ID = /^[A-Za-z0-9_-]+$/;
 var TOOL_LABEL = /^[A-Za-z0-9_.-]{1,40}$/;
@@ -798,6 +807,8 @@ var label = (v, max) => typeof v === "string" && v.trim() === v && v.length >= 1
 var text = (v) => typeof v === "string" && v.length >= 1 && v.length <= ROOM_LIMITS.textMax && !TEXT_CONTROL.test(v.replace(/[\n\t]/g, "")) && !TEXT_BAD.test(v);
 var nat = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 var orgs = (v) => Array.isArray(v) && v.length <= ROOM_LIMITS.orgsMax && v.every((o) => label(o, ROOM_LIMITS.labelMax)) && new Set(v.map(labelKey)).size === v.length;
+var CONTENT_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,60}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,60}$/;
+var fileRefs = (v) => Array.isArray(v) && v.length >= 1 && v.length <= ROOM_LIMITS.filesPerMsg && v.every((f) => isObj(f) && exactly(f, ["fileId", "name", "size", "contentType"]) && id(f["fileId"]) && label(f["name"], 120) && typeof f["size"] === "number" && Number.isSafeInteger(f["size"]) && f["size"] >= 0 && f["size"] <= ROOM_LIMITS.fileMaxBytes && typeof f["contentType"] === "string" && CONTENT_TYPE.test(f["contentType"])) && new Set(v.map((f) => f.fileId)).size === v.length;
 var isRoomLabel = (v) => label(v, ROOM_LIMITS.labelMax);
 var exactly = (o, keys, optional = []) => Object.keys(o).every((k) => keys.includes(k) || optional.includes(k)) && keys.every((k) => k in o);
 function parseRoomFrame(raw) {
@@ -837,10 +848,11 @@ function parseRoomFrame(raw) {
       return o;
     }
     case "room.msg": {
-      if (!exactly(o, [...base, "roomId", "roomSeq", "sender", "text", "wake"], ["parentSeq"]) || !id(o["roomId"]) || !nat(o["roomSeq"]) || !text(o["text"])) return void 0;
+      if (!exactly(o, [...base, "roomId", "roomSeq", "sender", "text", "wake"], ["parentSeq", "files"]) || !id(o["roomId"]) || !nat(o["roomSeq"]) || !text(o["text"])) return void 0;
       const wake = o["wake"];
       if (!Array.isArray(wake) || wake.length > ROOM_LIMITS.remoteAgentsPerRoom || !wake.every(id) || new Set(wake).size !== wake.length) return void 0;
       if (o["parentSeq"] !== void 0 && !nat(o["parentSeq"])) return void 0;
+      if (o["files"] !== void 0 && !fileRefs(o["files"])) return void 0;
       const s = o["sender"];
       if (!isObj(s) || !exactly(s, ["org", "displayName", "kind"]) || !label(s["org"], ROOM_LIMITS.labelMax) || !label(s["displayName"], ROOM_LIMITS.labelMax) || s["kind"] !== "person" && s["kind"] !== "agent") return void 0;
       return o;
@@ -886,6 +898,24 @@ function parseRoomFrame(raw) {
       }
       return o;
     }
+    case "room.file_get":
+      if (!exactly(o, [...base, "roomId", "fileId"]) || !id(o["roomId"]) || !id(o["fileId"])) return void 0;
+      return o;
+    case "room.file": {
+      if (!exactly(o, [...base, "roomId", "fileId", "result"], ["size", "chunks"]) || !id(o["roomId"]) || !id(o["fileId"])) return void 0;
+      if (o["result"] === "ok") {
+        const size2 = o["size"], chunks = o["chunks"];
+        if (typeof size2 !== "number" || !Number.isSafeInteger(size2) || size2 < 0 || size2 > ROOM_LIMITS.fileMaxBytes) return void 0;
+        if (typeof chunks !== "number" || !Number.isSafeInteger(chunks) || chunks !== Math.ceil(size2 / ROOM_LIMITS.fileChunkBytes)) return void 0;
+        return o;
+      }
+      if (!ROOM_FILE_REFUSALS.includes(o["result"]) || o["size"] !== void 0 || o["chunks"] !== void 0) return void 0;
+      return o;
+    }
+    case "room.file_chunk":
+      if (!exactly(o, [...base, "roomId", "fileId", "n", "data"]) || !id(o["roomId"]) || !id(o["fileId"]) || typeof o["n"] !== "number" || !Number.isSafeInteger(o["n"]) || o["n"] < 0) return void 0;
+      if (typeof o["data"] !== "string" || o["data"].length > Math.ceil(ROOM_LIMITS.fileChunkBytes / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(o["data"]) || o["data"].length % 4 !== 0) return void 0;
+      return o;
     case "room.leave":
       if (!exactly(o, [...base, "roomId"], ["agentId", "ended"]) || !id(o["roomId"]) || o["agentId"] !== void 0 && !id(o["agentId"]) || o["ended"] !== void 0 && (o["ended"] !== true || o["agentId"] !== void 0)) return void 0;
       return o;
@@ -1415,14 +1445,14 @@ var InstanceLimits = class {
   /** One request without a session from `ip`. True: allowed (and counted). */
   allowRequest(ip, kind) {
     const t = this.now().getTime();
-    const key2 = `${kind} ${ip}`;
-    const list2 = (this.hits.get(key2) ?? []).filter((x) => x > t - 6e4);
+    const key3 = `${kind} ${ip}`;
+    const list2 = (this.hits.get(key3) ?? []).filter((x) => x > t - 6e4);
     if (list2.length >= (kind === "page" ? this.pageMax : this.apiMax)) {
-      this.hits.set(key2, list2);
+      this.hits.set(key3, list2);
       return false;
     }
     list2.push(t);
-    this.hits.set(key2, list2);
+    this.hits.set(key3, list2);
     if (this.hits.size > 1e4) {
       for (const [k, v] of this.hits) if (v.every((x) => x <= t - 6e4)) this.hits.delete(k);
     }
@@ -1919,16 +1949,16 @@ var aclCache = /* @__PURE__ */ new Map();
 var ACL_TTL_MS = 6e4;
 function isPrivate(path, p = hostPlatform, st = statSync(path)) {
   if (!isWin(p)) return (st.mode & 63) === 0;
-  const key2 = `${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
+  const key3 = `${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
   const hit = aclCache.get(path);
-  if (hit && hit.key === key2 && Date.now() - hit.at < ACL_TTL_MS) return hit.ok;
+  if (hit && hit.key === key3 && Date.now() - hit.at < ACL_TTL_MS) return hit.ok;
   let ok2 = false;
   try {
     ok2 = daclIsPrivate(readSddl(path, p), userSid(p));
   } catch {
     ok2 = false;
   }
-  aclCache.set(path, { key: key2, ok: ok2, at: Date.now() });
+  aclCache.set(path, { key: key3, ok: ok2, at: Date.now() });
   return ok2;
 }
 function makePrivate(path, p = hostPlatform, o = {}) {
@@ -4067,7 +4097,7 @@ function deepseekProviderKeys(credentials) {
   return {
     check: cleanDeepSeekKey,
     hint: DEEPSEEK_KEY_HINT,
-    paste: (key2) => credentials.put("provider", DEEPSEEK_PROVIDER_ID, key2),
+    paste: (key3) => credentials.put("provider", DEEPSEEK_PROVIDER_ID, key3),
     remove: () => credentials.remove("provider", DEEPSEEK_PROVIDER_ID),
     kind: () => void 0
   };
@@ -4154,7 +4184,7 @@ function openrouterProviderKeys(credentials) {
   return {
     check: cleanOpenRouterKey,
     hint: OPENROUTER_KEY_HINT,
-    paste: (key2) => credentials.put("provider", OPENROUTER_PROVIDER_ID, key2),
+    paste: (key3) => credentials.put("provider", OPENROUTER_PROVIDER_ID, key3),
     remove: () => credentials.remove("provider", OPENROUTER_PROVIDER_ID),
     kind: () => void 0
   };
@@ -4652,9 +4682,9 @@ function hostAllowed(host, binds, port, names = []) {
   return names.some((n) => n.toLowerCase() === h);
 }
 function diffBinds(prev, next) {
-  const key2 = (b) => `${b.address}/${b.prefix}`;
-  const p = new Set(prev.map(key2)), n = new Set(next.map(key2));
-  return { add: next.filter((b) => !p.has(key2(b))), remove: prev.filter((b) => !n.has(key2(b))) };
+  const key3 = (b) => `${b.address}/${b.prefix}`;
+  const p = new Set(prev.map(key3)), n = new Set(next.map(key3));
+  return { add: next.filter((b) => !p.has(key3(b))), remove: prev.filter((b) => !n.has(key3(b))) };
 }
 
 // packages/server/src/cli/mirrors.ts
@@ -5196,8 +5226,8 @@ function loadEnvLabelKey(dataDir2) {
   chmodSync3(file, 384);
   return k;
 }
-function envLabel(key2, imageId, env2) {
-  const h = createHmac("sha256", key2).update(`image\0${imageId}\0`);
+function envLabel(key3, imageId, env2) {
+  const h = createHmac("sha256", key3).update(`image\0${imageId}\0`);
   for (const k of Object.keys(env2).sort()) h.update(`${k}=${env2[k]}\0`);
   return h.digest("hex");
 }
@@ -5436,12 +5466,12 @@ function createDockerRuntime(opts) {
   }
   const egressName = `automapal-orcie-${opts.workspaceId}-browser-egress`.toLowerCase();
   const chains = /* @__PURE__ */ new Map();
-  function serial(key2, fn) {
-    const run = (chains.get(key2) ?? Promise.resolve()).catch(() => void 0).then(fn);
+  function serial(key3, fn) {
+    const run = (chains.get(key3) ?? Promise.resolve()).catch(() => void 0).then(fn);
     const tail = run.catch(() => void 0);
-    chains.set(key2, tail);
+    chains.set(key3, tail);
     void tail.then(() => {
-      if (chains.get(key2) === tail) chains.delete(key2);
+      if (chains.get(key3) === tail) chains.delete(key3);
     });
     return run;
   }
@@ -5615,9 +5645,9 @@ function createDockerRuntime(opts) {
     if (again.code !== 0 || again.stdout.trim() !== stamp || await runStampOf(id2) !== stamp) throw new HostBlockError();
   }
   async function sidecarConfined(j, agentId) {
-    const key2 = runKey(j);
-    if (!key2 || !j.Id) return false;
-    if (profileOk.has(key2)) return true;
+    const key3 = runKey(j);
+    if (!key3 || !j.Id) return false;
+    if (profileOk.has(key3)) return true;
     if (!sidecarInspectOk(j, `${nameOf(agentId)}-browser-net`)) return false;
     const st = await exec(["exec", j.Id, "cat", "/proc/1/status"], void 0, 1e4);
     if (st.code !== 0 || !sidecarStatusOk(st.stdout)) return false;
@@ -5628,7 +5658,7 @@ function createDockerRuntime(opts) {
     }
     if (ok2) {
       forget(j.Id);
-      profileOk.set(key2, j.Id);
+      profileOk.set(key3, j.Id);
       while (profileOk.size > PROFILE_CACHE_MAX) profileOk.delete(profileOk.keys().next().value);
     }
     return ok2;
@@ -5936,9 +5966,9 @@ function createDockerRuntime(opts) {
       }
       return { removed, left };
     },
-    async imageLabel(image2, key2) {
-      if (!/^[A-Za-z0-9][A-Za-z0-9._\/:@-]{0,254}$/.test(image2) || !/^[a-z0-9.-]{1,100}$/.test(key2)) throw new Error("invalid image or label");
-      const r = await exec(["image", "inspect", "--format", `{{ index .Config.Labels "${key2}" }}`, image2]);
+    async imageLabel(image2, key3) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._\/:@-]{0,254}$/.test(image2) || !/^[a-z0-9.-]{1,100}$/.test(key3)) throw new Error("invalid image or label");
+      const r = await exec(["image", "inspect", "--format", `{{ index .Config.Labels "${key3}" }}`, image2]);
       const v = r.code === 0 ? r.stdout.trim() : "";
       return v && v !== "<no value>" ? v : void 0;
     },
@@ -7208,7 +7238,7 @@ function kdfOk(k) {
   const n = o["N"], r = o["r"], p = o["p"], salt = o["salt"];
   return o["name"] === "scrypt" && Object.keys(o).length === 5 && typeof n === "number" && Number.isInteger(n) && n >= KDF_LIMITS.minN && n <= KDF_LIMITS.maxN && (n & n - 1) === 0 && r === KDF_LIMITS.r && typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= KDF_LIMITS.maxP && typeof salt === "string" && /^[A-Za-z0-9_-]{22}$/.test(salt) && Buffer.from(salt, "base64url").length === KDF.saltBytes;
 }
-var scrypt = (pass, salt, k) => new Promise((resolve5, reject) => scryptCb(pass.normalize("NFC"), salt, 32, { N: k.N, r: k.r, p: k.p, maxmem: KDF_LIMITS.maxmemBytes }, (e, key2) => e ? reject(e) : resolve5(key2)));
+var scrypt = (pass, salt, k) => new Promise((resolve5, reject) => scryptCb(pass.normalize("NFC"), salt, 32, { N: k.N, r: k.r, p: k.p, maxmem: KDF_LIMITS.maxmemBytes }, (e, key3) => e ? reject(e) : resolve5(key3)));
 async function deriveKeys(passphrase, kdf) {
   if (!kdfOk(kdf)) throw new BundleError("kdf_out_of_bounds");
   const salt = Buffer.from(kdf.salt, "base64url");
@@ -9037,6 +9067,8 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, json TEXT NOT NULL);
   `);
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "tainted")) db.exec("ALTER TABLE messages ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0");
+  for (const col of ["state", "remote_id"]) if (!db.prepare("PRAGMA table_info(files)").all().some((c) => c.name === col)) db.exec(`ALTER TABLE files ADD COLUMN ${col} TEXT`);
+  db.exec("UPDATE files SET state='failed' WHERE state='fetching'");
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "notice_code")) db.exec("ALTER TABLE messages ADD COLUMN notice_code TEXT");
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "notice_agent_id")) db.exec("ALTER TABLE messages ADD COLUMN notice_agent_id TEXT");
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "notice_reason")) db.exec("ALTER TABLE messages ADD COLUMN notice_reason TEXT");
@@ -9147,7 +9179,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     senderRole: r.sender_role,
     text: r.text,
     createdAt: r.created_at,
-    attachments: q("SELECT id, name, content_type, size FROM files WHERE workspace_id=? AND conversation_id=? AND message_seq=? ORDER BY rowid").all(workspaceId2, r.conversation_id, r.seq).map((f) => ({ url: fileUrl(f.id), contentType: f.content_type, name: f.name, size: Number(f.size) })),
+    attachments: q("SELECT id, name, content_type, size, state FROM files WHERE workspace_id=? AND conversation_id=? AND message_seq=? ORDER BY rowid").all(workspaceId2, r.conversation_id, r.seq).map((f) => ({ url: f.state ? "" : fileUrl(f.id), contentType: f.content_type, name: f.name, size: Number(f.size), ...f.state ? { id: f.id, state: f.state } : {} })),
     ...r.parent_seq !== null ? { parentSeq: r.parent_seq } : {},
     ...r.client_message_id !== null ? { clientMessageId: r.client_message_id } : {},
     ...r.tainted ? { tainted: true } : {},
@@ -9741,11 +9773,25 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       return q("SELECT COUNT(*) AS n FROM messages WHERE workspace_id=? AND conversation_id=? AND delivery='pending'").get(workspaceId2, cid).n;
     },
     addFile(f) {
-      q("INSERT INTO files (workspace_id, id, conversation_id, name, content_type, size, created_at) VALUES (?,?,?,?,?,?,?)").run(workspaceId2, f.id, f.conversationId, f.name, f.contentType, f.size, f.createdAt);
+      q("INSERT INTO files (workspace_id, id, conversation_id, name, content_type, size, created_at, state, remote_id) VALUES (?,?,?,?,?,?,?,?,?)").run(workspaceId2, f.id, f.conversationId, f.name, f.contentType, f.size, f.createdAt, f.state ?? null, f.remoteId ?? null);
+    },
+    setFileState(id2, state, size, contentType) {
+      if (state === "ready") q("UPDATE files SET state=NULL, size=COALESCE(?,size), content_type=COALESCE(?,content_type) WHERE workspace_id=? AND id=?").run(size ?? null, contentType ?? null, workspaceId2, id2);
+      else q("UPDATE files SET state=? WHERE workspace_id=? AND id=?").run(state, workspaceId2, id2);
     },
     file(id2) {
-      const r = q("SELECT id, conversation_id, name, content_type, size, created_at, message_seq FROM files WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
-      return r && { id: r.id, conversationId: r.conversation_id, name: r.name, contentType: r.content_type, size: Number(r.size), createdAt: r.created_at, messageSeq: r.message_seq };
+      const r = q("SELECT id, conversation_id, name, content_type, size, created_at, message_seq, state, remote_id FROM files WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
+      return r && {
+        id: r.id,
+        conversationId: r.conversation_id,
+        name: r.name,
+        contentType: r.content_type,
+        size: Number(r.size),
+        createdAt: r.created_at,
+        messageSeq: r.message_seq,
+        ...r.state ? { state: r.state } : {},
+        ...r.remote_id ? { remoteId: r.remote_id } : {}
+      };
     },
     unattachedFiles(before) {
       return q("SELECT id FROM files WHERE workspace_id=? AND message_seq IS NULL AND created_at<?").all(workspaceId2, before.toISOString()).map((r) => r.id);
@@ -10292,8 +10338,8 @@ function openSqliteTwoFactor(dataDir2, workspaceId2) {
     useRecovery(hash2, at2) {
       return Number(q("UPDATE twofa_recovery SET used_at=? WHERE workspace_id=? AND hash=? AND used_at IS NULL").run(at2, workspaceId2, hash2).changes) === 1;
     },
-    failures(scope, key2, since) {
-      return Number(q("SELECT COUNT(*) AS n FROM twofa_attempts WHERE workspace_id=? AND scope=? AND k=? AND at>=?").get(workspaceId2, scope, key2, since).n);
+    failures(scope, key3, since) {
+      return Number(q("SELECT COUNT(*) AS n FROM twofa_attempts WHERE workspace_id=? AND scope=? AND k=? AND at>=?").get(workspaceId2, scope, key3, since).n);
     },
     recordFailure(keys, at2) {
       tx(() => {
@@ -10378,8 +10424,8 @@ function openServerKey(opts) {
     }
   };
 }
-var derive = (key2, purpose) => createHmac2("sha256", key2).update(`orcie/${purpose}`).digest();
-var keyFingerprint = (key2) => createHash11("sha256").update(derive(key2, "fingerprint")).digest("hex").slice(0, 32);
+var derive = (key3, purpose) => createHmac2("sha256", key3).update(`orcie/${purpose}`).digest();
+var keyFingerprint = (key3) => createHash11("sha256").update(derive(key3, "fingerprint")).digest("hex").slice(0, 32);
 
 // packages/server/src/domain/twofa.ts
 import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHmac as createHmac4, randomBytes as randomBytes11, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
@@ -10445,23 +10491,23 @@ var LOCK_WINDOW_MS = 15 * 6e4;
 var LIMITS = { account: 5, session: 5, client: 10 };
 var RECOVERY_COUNT = 10;
 var RECOVERY_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
-function seal(key2, text4) {
+function seal(key3, text4) {
   const iv = randomBytes11(12);
-  const c = createCipheriv2("aes-256-gcm", derive(key2, "totp-secret"), iv);
+  const c = createCipheriv2("aes-256-gcm", derive(key3, "totp-secret"), iv);
   const body = Buffer.concat([c.update(text4, "utf8"), c.final()]);
   return [iv, c.getAuthTag(), body].map((b) => b.toString("base64")).join(".");
 }
-function open(key2, sealed) {
+function open(key3, sealed) {
   try {
     const [iv, tag, body] = sealed.split(".").map((p) => Buffer.from(p, "base64"));
-    const d = createDecipheriv2("aes-256-gcm", derive(key2, "totp-secret"), iv);
+    const d = createDecipheriv2("aes-256-gcm", derive(key3, "totp-secret"), iv);
     d.setAuthTag(tag);
     return Buffer.concat([d.update(body), d.final()]).toString("utf8");
   } catch {
     return void 0;
   }
 }
-var recoveryHash = (key2, code) => createHmac4("sha256", derive(key2, "recovery-codes")).update(code.toLowerCase().replace(/-/g, "")).digest("hex");
+var recoveryHash = (key3, code) => createHmac4("sha256", derive(key3, "recovery-codes")).update(code.toLowerCase().replace(/-/g, "")).digest("hex");
 function newRecoveryCode() {
   const b = randomBytes11(12);
   const s = [...b].map((x) => RECOVERY_ALPHABET[x % RECOVERY_ALPHABET.length]).join("");
@@ -10501,10 +10547,10 @@ function createTwoFactor(d) {
     enroll() {
       const row = d.store.get();
       if (row.enrolled) return { ok: false, refusal: "already_enrolled" };
-      const key2 = d.key.load(true);
-      if (!key2) return { ok: false, refusal: "2fa_key_unavailable" };
+      const key3 = d.key.load(true);
+      if (!key3) return { ok: false, refusal: "2fa_key_unavailable" };
       const secret = newTotpSecret();
-      d.store.setPending(seal(key2, secret), keyFingerprint(key2));
+      d.store.setPending(seal(key3, secret), keyFingerprint(key3));
       audit("2fa.enroll_started");
       return { ok: true, secret, otpauthUri: otpauthUri(secret, d.label ?? "owner") };
     },
@@ -10512,23 +10558,23 @@ function createTwoFactor(d) {
       const row = d.store.get();
       if (row.enrolled) return { ok: false, refusal: "already_enrolled" };
       if (!row.pendingEnc) return { ok: false, refusal: "not_enrolled" };
-      const key2 = keyFor(row.keyFp);
-      if (!key2) return { ok: false, refusal: "2fa_key_unavailable" };
+      const key3 = keyFor(row.keyFp);
+      if (!key3) return { ok: false, refusal: "2fa_key_unavailable" };
       if (locked(scopes)) return { ok: false, refusal: "too_many_attempts" };
-      const secret = open(key2, row.pendingEnc);
+      const secret = open(key3, row.pendingEnc);
       if (!secret) return { ok: false, refusal: "2fa_key_unavailable" };
       const step = typeof code === "string" ? matchStep(base32Decode(secret), code, now(), 0) : void 0;
       if (step === void 0) return fail2(scopes, "confirm");
       const codes = Array.from({ length: RECOVERY_COUNT }, newRecoveryCode);
-      d.store.confirm(step, codes.map((c) => recoveryHash(key2, c)));
+      d.store.confirm(step, codes.map((c) => recoveryHash(key3, c)));
       audit("2fa.enrolled");
       return { ok: true, recoveryCodes: codes };
     },
     verify(body, scopes) {
       const row = d.store.get();
       if (!row.enrolled || !row.secretEnc) return { ok: false, refusal: "not_enrolled" };
-      const key2 = keyFor(row.keyFp);
-      if (!key2) return { ok: false, refusal: "2fa_key_unavailable" };
+      const key3 = keyFor(row.keyFp);
+      if (!key3) return { ok: false, refusal: "2fa_key_unavailable" };
       if (locked(scopes)) {
         audit("2fa.refused_locked");
         return { ok: false, refusal: "too_many_attempts" };
@@ -10536,7 +10582,7 @@ function createTwoFactor(d) {
       const b = typeof body === "object" && body !== null && !Array.isArray(body) ? body : {};
       const keys = Object.keys(b);
       if (keys.length === 1 && keys[0] === "code" && typeof b["code"] === "string") {
-        const secret = open(key2, row.secretEnc);
+        const secret = open(key3, row.secretEnc);
         if (!secret) return { ok: false, refusal: "2fa_key_unavailable" };
         const step = matchStep(base32Decode(secret), b["code"], now(), row.lastStep);
         if (step === void 0 || !d.store.useStep(step)) return fail2(scopes, "code");
@@ -10544,7 +10590,7 @@ function createTwoFactor(d) {
         return { ok: true, method: "code" };
       }
       if (keys.length === 1 && keys[0] === "recoveryCode" && typeof b["recoveryCode"] === "string" && /^[A-Za-z0-9-]{8,32}$/.test(b["recoveryCode"])) {
-        const want = Buffer.from(recoveryHash(key2, b["recoveryCode"]));
+        const want = Buffer.from(recoveryHash(key3, b["recoveryCode"]));
         let match;
         for (const h of d.store.unusedRecovery()) if (timingSafeEqual3(Buffer.from(h), want) && match === void 0) match = h;
         if (!match || !d.store.useRecovery(match, now())) return fail2(scopes, "recovery code");
@@ -10941,15 +10987,15 @@ function passwordRefusal(p) {
 var derive2 = (password, salt, logN, r, p, keyBytes) => new Promise((ok2, bad2) => scrypt2(password.normalize("NFKC"), salt, keyBytes, { N: 2 ** logN, r, p, maxmem: 256 * 1024 * 1024 }, (e, k) => e ? bad2(e) : ok2(k)));
 async function hashPassword(password) {
   const salt = randomBytes14(SCRYPT.saltBytes);
-  const key2 = await derive2(password, salt, SCRYPT.logN, SCRYPT.r, SCRYPT.p, SCRYPT.keyBytes);
-  return ["scrypt", SCRYPT.logN, SCRYPT.r, SCRYPT.p, salt.toString("base64"), key2.toString("base64")].join("$");
+  const key3 = await derive2(password, salt, SCRYPT.logN, SCRYPT.r, SCRYPT.p, SCRYPT.keyBytes);
+  return ["scrypt", SCRYPT.logN, SCRYPT.r, SCRYPT.p, salt.toString("base64"), key3.toString("base64")].join("$");
 }
 async function verifyPassword(password, stored) {
-  const [alg, logN, r, p, salt, key2] = stored.split("$");
-  if (alg !== "scrypt" || !logN || !r || !p || !salt || !key2) return false;
+  const [alg, logN, r, p, salt, key3] = stored.split("$");
+  if (alg !== "scrypt" || !logN || !r || !p || !salt || !key3) return false;
   const [n, rr, pp] = [Number(logN), Number(r), Number(p)];
   if (!(n >= 12 && n <= 20 && rr >= 1 && rr <= 32 && pp >= 1 && pp <= 4)) return false;
-  const want = Buffer.from(key2, "base64");
+  const want = Buffer.from(key3, "base64");
   if (want.length < 16 || want.length > 64) return false;
   const got = await derive2(password, Buffer.from(salt, "base64"), n, rr, pp, want.length);
   return timingSafeEqual4(got, want);
@@ -10989,7 +11035,7 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
     CREATE TABLE IF NOT EXISTS password_backoff (workspace_id TEXT NOT NULL, key TEXT NOT NULL, level INTEGER NOT NULL, until_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, PRIMARY KEY (workspace_id, key));
   `);
   const q = (sql) => db.prepare(sql);
-  const count2 = (scope, key2, since) => Number(q("SELECT COUNT(*) AS n FROM password_failures WHERE workspace_id=? AND scope=? AND key=? AND at_ms>?").get(workspaceId2, scope, key2, since).n);
+  const count2 = (scope, key3, since) => Number(q("SELECT COUNT(*) AS n FROM password_failures WHERE workspace_id=? AND scope=? AND key=? AND at_ms>?").get(workspaceId2, scope, key3, since).n);
   return {
     hashOf: (id2) => q("SELECT hash FROM member_passwords WHERE workspace_id=? AND person_id=?").get(workspaceId2, id2)?.hash,
     set(id2, hash2, at2) {
@@ -11029,14 +11075,14 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
       q("DELETE FROM member_passwords WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
     },
     escalate(email, at2) {
-      const key2 = normalizeLogin(email), t = at2.getTime();
-      const cur = q("SELECT level, until_ms, last_ms FROM password_backoff WHERE workspace_id=? AND key=?").get(workspaceId2, key2);
+      const key3 = normalizeLogin(email), t = at2.getTime();
+      const cur = q("SELECT level, until_ms, last_ms FROM password_backoff WHERE workspace_id=? AND key=?").get(workspaceId2, key3);
       if (cur && cur.until_ms > t) return cur.until_ms;
-      if (count2("email", key2, t - EMAIL_FAILS.windowMs) < EMAIL_FAILS.max) return void 0;
+      if (count2("email", key3, t - EMAIL_FAILS.windowMs) < EMAIL_FAILS.max) return void 0;
       const level = cur && t - cur.last_ms < BACKOFF_RESET_MS ? cur.level + 1 : 0;
       const until = t + Math.min(BACKOFF_BASE_MS * 2 ** level, BACKOFF_CAP_MS);
-      q("INSERT INTO password_backoff (workspace_id, key, level, until_ms, last_ms) VALUES (?,?,?,?,?) ON CONFLICT (workspace_id, key) DO UPDATE SET level=excluded.level, until_ms=excluded.until_ms, last_ms=excluded.last_ms").run(workspaceId2, key2, level, until, t);
-      q("DELETE FROM password_failures WHERE workspace_id=? AND scope='email' AND key=?").run(workspaceId2, key2);
+      q("INSERT INTO password_backoff (workspace_id, key, level, until_ms, last_ms) VALUES (?,?,?,?,?) ON CONFLICT (workspace_id, key) DO UPDATE SET level=excluded.level, until_ms=excluded.until_ms, last_ms=excluded.last_ms").run(workspaceId2, key3, level, until, t);
+      q("DELETE FROM password_failures WHERE workspace_id=? AND scope='email' AND key=?").run(workspaceId2, key3);
       return until;
     },
     lockedUntil(email, at2) {
@@ -11120,9 +11166,9 @@ async function verifyIdToken(idp, token, p) {
     return void 0;
   }
   if (header?.alg !== "RS256" || typeof header.kid !== "string") return void 0;
-  const key2 = (await idp.keys()).get(header.kid);
-  if (!key2) return void 0;
-  if (!verify2("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key2, Buffer.from(parts[2], "base64url"))) return void 0;
+  const key3 = (await idp.keys()).get(header.kid);
+  if (!key3) return void 0;
+  if (!verify2("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key3, Buffer.from(parts[2], "base64url"))) return void 0;
   const nowS = Math.floor(p.now.getTime() / 1e3);
   const aud = payload.aud;
   if (!idp.issuers.includes(payload.iss)) return void 0;
@@ -11457,15 +11503,15 @@ function loadLanTls(o) {
   if ((st.mode & 63) !== 0) return { ok: false, why: "key_permissions" };
   const uid = o.uid ?? (typeof process.getuid === "function" ? process.getuid() : void 0);
   if (uid !== void 0 && st.uid !== uid) return { ok: false, why: "key_owner" };
-  let key2;
+  let key3;
   try {
-    key2 = readFileSync7(o.keyFile, "utf8");
+    key3 = readFileSync7(o.keyFile, "utf8");
   } catch {
     return { ok: false, why: "key_unreadable" };
   }
   let priv;
   try {
-    priv = createPrivateKey(key2);
+    priv = createPrivateKey(key3);
   } catch {
     return { ok: false, why: "key_invalid" };
   }
@@ -11485,7 +11531,7 @@ function loadLanTls(o) {
   const notAfter = Date.parse(x.validTo);
   if (!(Date.parse(x.validFrom) <= o.now) || !(notAfter > o.now)) return { ok: false, why: "cert_expired" };
   if (!x.checkPrivateKey(priv)) return { ok: false, why: "cert_key_mismatch" };
-  return { ok: true, creds: { key: key2, cert, notAfter } };
+  return { ok: true, creds: { key: key3, cert, notAfter } };
 }
 
 // packages/server/src/adapters/http/lan-manager.ts
@@ -11499,7 +11545,7 @@ function createLanManager(o) {
   let dropped2 = 0;
   let on = false;
   let timer;
-  const key2 = (b) => `${b.address}/${b.prefix}`;
+  const key3 = (b) => `${b.address}/${b.prefix}`;
   const binds = () => [...servers.values()].map((s) => s.bind);
   const own = () => ownAddresses(o.ifaces());
   const open2 = (bind) => new Promise((ok2) => {
@@ -11532,7 +11578,7 @@ function createLanManager(o) {
       ok2();
     });
     server2.listen(o.port, o.listenOn ? o.listenOn(bind) : bind.address, () => {
-      servers.set(key2(bind), { bind, server: server2, tls: tls2 });
+      servers.set(key3(bind), { bind, server: server2, tls: tls2 });
       ok2();
     });
   });
@@ -11548,7 +11594,7 @@ function createLanManager(o) {
     const sel = selectBinds(o.ifaces());
     skipped = sel.skipped;
     const d = diffBinds(binds(), sel.binds);
-    for (const b of d.remove) await close(key2(b));
+    for (const b of d.remove) await close(key3(b));
     for (const b of d.add) await open2(b);
   };
   const reloadTls = async () => {
@@ -11835,11 +11881,11 @@ function sanitizeDisplayName(raw, taken, fallback = "") {
 }
 function revealsEmail(name2, ownEmails) {
   if (name2.includes("@") || name2.includes("\uFF20")) return true;
-  const key2 = (s) => s.normalize("NFKC").toLowerCase().replace(/[\s._\-+]/gu, "");
-  const k = key2(name2);
+  const key3 = (s) => s.normalize("NFKC").toLowerCase().replace(/[\s._\-+]/gu, "");
+  const k = key3(name2);
   for (const e of ownEmails) {
     const local = e?.split("@")[0]?.split("+")[0] ?? "";
-    if (local && key2(local) === k) return true;
+    if (local && key3(local) === k) return true;
   }
   return false;
 }
@@ -11848,6 +11894,7 @@ function revealsEmail(name2, ownEmails) {
 import { randomBytes as randomBytes18 } from "node:crypto";
 
 // packages/server/src/domain/files.ts
+var isFileId = (s) => typeof s === "string" && FILE_ID_PATTERN.test(s);
 var STRIP = /[\u0000-\u001f\u007f-\u009f\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\u061c\ufeff]/g;
 function cleanFileName(header) {
   let s = "";
@@ -11958,16 +12005,16 @@ function createFileTools(d) {
   const served = /* @__PURE__ */ new Map();
   const sharedToday = /* @__PURE__ */ new Map();
   const shares = /* @__PURE__ */ new Map();
-  const arg = (args, key2, max, required = true) => {
-    const v = args && typeof args === "object" ? args[key2] : void 0;
+  const arg = (args, key3, max, required = true) => {
+    const v = args && typeof args === "object" ? args[key3] : void 0;
     if (v === void 0 && !required) return void 0;
-    if (typeof v !== "string" || v.length === 0 || v.length > max) throw new Error(`${key2} is missing or too long`);
+    if (typeof v !== "string" || v.length === 0 || v.length > max) throw new Error(`${key3} is missing or too long`);
     return v;
   };
   async function fetchFile(ctx, args, io) {
     const id2 = arg(args, "id", 40);
     const f = FILE_ID_PATTERN.test(id2) ? d.store.file(id2) : void 0;
-    if (!f || !d.isMember(ctx.agentId, f.conversationId)) throw new Error("no such file");
+    if (!f || f.state !== void 0 || !d.isMember(ctx.agentId, f.conversationId)) throw new Error("no such file");
     const now = d.clock.now().getTime();
     const recent = (served.get(ctx.agentId) ?? []).filter((x) => now - x.at < DAY_MS);
     const used = recent.reduce((a, x) => a + x.bytes, 0);
@@ -12651,15 +12698,15 @@ function createHostKeys() {
     issue(agentId) {
       const old = byAgent.get(agentId);
       if (old) byHash.delete(old);
-      const key2 = `${HOST_KEY_PREFIX}${randomBytes20(32).toString("hex")}`;
-      const h = digest(key2);
+      const key3 = `${HOST_KEY_PREFIX}${randomBytes20(32).toString("hex")}`;
+      const h = digest(key3);
       byHash.set(h, agentId);
       byAgent.set(agentId, h);
-      return key2;
+      return key3;
     },
-    who(key2) {
-      if (typeof key2 !== "string" || !key2.startsWith(HOST_KEY_PREFIX) || key2.length !== HOST_KEY_PREFIX.length + 64) return void 0;
-      return byHash.get(digest(key2));
+    who(key3) {
+      if (typeof key3 !== "string" || !key3.startsWith(HOST_KEY_PREFIX) || key3.length !== HOST_KEY_PREFIX.length + 64) return void 0;
+      return byHash.get(digest(key3));
     },
     revoke(agentId) {
       const h = byAgent.get(agentId);
@@ -12888,8 +12935,8 @@ var isLink = (p) => {
   }
 };
 var HOST_HOOK_MAX = 1024 * 1024;
-function hostHookDecide(d, key2, body) {
-  const agentId = key2 ? d.keys.who(key2) : void 0;
+function hostHookDecide(d, key3, body) {
+  const agentId = key3 ? d.keys.who(key3) : void 0;
   if (!agentId) return { status: 401, allow: false, reason: "not a key of a running host agent" };
   const b = typeof body === "object" && body !== null && !Array.isArray(body) ? body : {};
   const tool = b["tool"];
@@ -13419,8 +13466,8 @@ var OFFERED = HOST_MCP_TOOLS.filter((t) => HOST_TOOLS.includes(`mcp__orcie__${t.
 var err = (id2, code, message) => ({ jsonrpc: "2.0", id: id2, error: { code, message } });
 var ok = (id2, result) => ({ jsonrpc: "2.0", id: id2, result });
 var text3 = (id2, t, isError) => ok(id2, { content: [{ type: "text", text: t }], isError });
-async function hostMcpHandle(d, key2, body) {
-  const agentId = key2 ? d.keys.who(key2) : void 0;
+async function hostMcpHandle(d, key3, body) {
+  const agentId = key3 ? d.keys.who(key3) : void 0;
   if (!agentId) return { status: 401, body: err(null, -32001, "not a key of a running host agent") };
   if (typeof body !== "object" || body === null || Array.isArray(body)) return { status: 400, body: err(null, -32600, "one JSON-RPC request per call") };
   const m = body;
@@ -13617,11 +13664,11 @@ function createHostWiring(d) {
         return void 0;
       }
       const dir = hostAgentDir(d.dataDir, agentId);
-      const key2 = keys.issue(agentId);
+      const key3 = keys.issue(agentId);
       issued.add(agentId);
-      seedClaudeConfig(join26(dir, "config"), a.folder, key2);
-      const mcpConfigPath = d.mcpUrl ? writeHostMcpConfig(dir, { url: d.mcpUrl(), sessionKey: key2 }) : void 0;
-      const l = hostLaunch({ claude: d.cfg.claude, dir, settingsPath: settings(agentId), baseUrl: d.baseUrl(), sessionKey: key2, model: a.model, hookUrl: d.hookUrl(), ...mcpConfigPath ? { mcpConfigPath } : {} });
+      seedClaudeConfig(join26(dir, "config"), a.folder, key3);
+      const mcpConfigPath = d.mcpUrl ? writeHostMcpConfig(dir, { url: d.mcpUrl(), sessionKey: key3 }) : void 0;
+      const l = hostLaunch({ claude: d.cfg.claude, dir, settingsPath: settings(agentId), baseUrl: d.baseUrl(), sessionKey: key3, model: a.model, hookUrl: d.hookUrl(), ...mcpConfigPath ? { mcpConfigPath } : {} });
       return { folder: a.folder, command: l.command, env: l.env };
     },
     audit: (kind, agentId) => d.audit(kind, agentId),
@@ -13811,8 +13858,8 @@ function openSqlitePeers(dataDir2, workspaceId2) {
       purge(now);
       return q("SELECT COUNT(*) AS n FROM peer_codes WHERE workspace_id=? AND state IN ('waiting','taken','spoiled') AND expires_at>?").get(workspaceId2, now.toISOString()).n;
     },
-    anyByKey(key2) {
-      const r = q("SELECT * FROM peers WHERE workspace_id=? AND pub_key=? ORDER BY created_at DESC").get(workspaceId2, Buffer.from(key2));
+    anyByKey(key3) {
+      const r = q("SELECT * FROM peers WHERE workspace_id=? AND pub_key=? ORDER BY created_at DESC").get(workspaceId2, Buffer.from(key3));
       return r ? view(r) : void 0;
     },
     peers: () => q("SELECT * FROM peers WHERE workspace_id=? ORDER BY created_at").all(workspaceId2).map(view),
@@ -13820,8 +13867,8 @@ function openSqlitePeers(dataDir2, workspaceId2) {
       const r = q("SELECT * FROM peers WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
       return r ? view(r) : void 0;
     },
-    byKey(key2) {
-      const r = q("SELECT * FROM peers WHERE workspace_id=? AND pub_key=? AND state!='cut'").get(workspaceId2, Buffer.from(key2));
+    byKey(key3) {
+      const r = q("SELECT * FROM peers WHERE workspace_id=? AND pub_key=? AND state!='cut'").get(workspaceId2, Buffer.from(key3));
       return r ? view(r) : void 0;
     },
     byInstance(i) {
@@ -14072,10 +14119,10 @@ function fitUsageBuckets(b, target) {
   return { inputTokens: target - outputTokens - cache, cacheWriteTokens, cacheReadTokens, outputTokens };
 }
 var usageFromDay = (range, now) => utcDay(new Date(now.getTime() - (usageRangeDays(range) - 1) * 864e5));
-function usagePersonName(key2, current, lastSeen) {
-  if (key2 === USAGE_SYSTEM) return "Agents and reminders";
-  if (key2.startsWith("guest:")) return `Guests from ${key2.slice(6)}`;
-  return current(key2) ?? lastSeen.get(key2) ?? "A removed person";
+function usagePersonName(key3, current, lastSeen) {
+  if (key3 === USAGE_SYSTEM) return "Agents and reminders";
+  if (key3.startsWith("guest:")) return `Guests from ${key3.slice(6)}`;
+  return current(key3) ?? lastSeen.get(key3) ?? "A removed person";
 }
 function usageView(range, rows, since, agent, person, now) {
   const zero = () => ({ turns: 0, inputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 0, estTurns: 0, cost: 0, noPrice: false, included: false, billed: false });
@@ -14121,7 +14168,7 @@ function usageView(range, rows, since, agent, person, now) {
   }
   const totals = (a) => ({ inputTokens: a.inputTokens, cacheWriteTokens: a.cacheWriteTokens, cacheReadTokens: a.cacheReadTokens, outputTokens: a.outputTokens, legacyTokens: usageLegacyTokens(a), pricedTokens: usagePricedTokens(a) });
   const money = (a) => ({ ...a.billed ? { costUsd: a.noPrice ? null : Math.round(a.cost * 1e4) / 1e4 } : {}, ...a.included ? { included: true } : {} });
-  const line3 = (key2, name2, a) => ({ key: key2, name: name2, turns: a.turns, ...totals(a), estTurns: a.estTurns, ...money(a) });
+  const line3 = (key3, name2, a) => ({ key: key3, name: name2, turns: a.turns, ...totals(a), estTurns: a.estTurns, ...money(a) });
   const days = [];
   if (now && range !== "today") for (let i = usageRangeDays(range) - 1; i >= 0; i--) days.push(utcDay(new Date(now.getTime() - i * 864e5)));
   const perDay = /* @__PURE__ */ new Map();
@@ -14174,7 +14221,7 @@ function createReview(d) {
     const name2 = d.agentName(agentId);
     return name2 ? [{ id: agentId, name: name2 }] : [];
   };
-  const labelOf = (key2) => key2.startsWith("label:") ? key2.slice(6) || "another Orcie" : d.peerLabel(key2) ?? "another Orcie";
+  const labelOf = (key3) => key3.startsWith("label:") ? key3.slice(6) || "another Orcie" : d.peerLabel(key3) ?? "another Orcie";
   return {
     mentionSeq: (c, a) => mentionSeqs(c, memberOf(a)).get(a) ?? 0,
     tainting(conversationId, agentId, among, pulled) {
@@ -14201,7 +14248,7 @@ function createScheduler(run, onError, onDrainChange) {
   const state = /* @__PURE__ */ new Map();
   const active2 = /* @__PURE__ */ new Set();
   let draining = false;
-  const key2 = (a, c) => JSON.stringify([a, c]);
+  const key3 = (a, c) => JSON.stringify([a, c]);
   async function drain(agentId, conversationId, k) {
     const s = state.get(k);
     try {
@@ -14221,7 +14268,7 @@ function createScheduler(run, onError, onDrainChange) {
     }
   }
   function wake(agentId, conversationId, asked) {
-    const k = key2(agentId, conversationId);
+    const k = key3(agentId, conversationId);
     const s = state.get(k);
     if (draining) return s ? s.done : Promise.resolve();
     if (s) {
@@ -14253,7 +14300,7 @@ function createScheduler(run, onError, onDrainChange) {
       }
     },
     cancelIn(agentId, conversationId) {
-      const s = state.get(key2(agentId, conversationId));
+      const s = state.get(key3(agentId, conversationId));
       if (s) {
         s.again = false;
         s.asked = false;
@@ -15756,8 +15803,8 @@ function acceptAddressFrame(pinned, current, f, nowMs) {
   const sig = fromBase64Url(f.sig);
   if (!sig || sig.length !== 64) return void 0;
   try {
-    const key2 = createPublicKey4({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(pinned)]), format: "der", type: "spki" });
-    return verify3(null, Buffer.from(peerAddressText(f.address, f.at)), key2, Buffer.from(sig)) ? f.address : void 0;
+    const key3 = createPublicKey4({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(pinned)]), format: "der", type: "spki" });
+    return verify3(null, Buffer.from(peerAddressText(f.address, f.at)), key3, Buffer.from(sig)) ? f.address : void 0;
   } catch {
     return void 0;
   }
@@ -15969,8 +16016,8 @@ function createPeerLink(d) {
     }
   }
   function onIncoming(socket) {
-    const key2 = keyOf(socket);
-    if (!key2) {
+    const key3 = keyOf(socket);
+    if (!key3) {
       socket.destroy();
       return;
     }
@@ -15978,9 +16025,9 @@ function createPeerLink(d) {
     void firstFrame(c).then((f) => {
       if (!f || stopped) return;
       if (f.t === "hello") {
-        const p = d.store.byKey(key2);
+        const p = d.store.byKey(key3);
         if (!p) {
-          const gone = d.store.anyByKey(key2);
+          const gone = d.store.anyByKey(key3);
           if (gone?.state === "cut") {
             send(c, { t: "refused", reason: "cut" });
             const last = cutNoticeAt.get(gone.id) ?? 0;
@@ -15993,7 +16040,7 @@ function createPeerLink(d) {
           setTimeout(() => socket.destroy(), 500).unref();
           return;
         }
-        if (f.instanceId !== p.instanceId || f.instanceId !== instanceIdOf(key2)) {
+        if (f.instanceId !== p.instanceId || f.instanceId !== instanceIdOf(key3)) {
           audit("peer.refused", `pairing ${p.id}: the instance id does not match the pinned key`);
           socket.destroy();
           return;
@@ -16002,13 +16049,13 @@ function createPeerLink(d) {
         return;
       }
       if (f.t === "bind") {
-        void bind(c, key2, f);
+        void bind(c, key3, f);
         return;
       }
       socket.destroy();
     });
   }
-  async function bind(c, key2, f) {
+  async function bind(c, key3, f) {
     const refuse2 = (reason) => {
       send(c, { t: "refused", reason });
       c.socket.end();
@@ -16031,14 +16078,14 @@ function createPeerLink(d) {
       void syncListener();
       return;
     }
-    if (typeof f.instanceId !== "string" || f.instanceId !== instanceIdOf(key2) || typeof f.name !== "string") {
+    if (typeof f.instanceId !== "string" || f.instanceId !== instanceIdOf(key3) || typeof f.name !== "string") {
       d.store.endCode(code.id, "spoiled", now());
       audit("peer.code_spoiled", `pairing code ${code.id}: the other instance's id did not match its key`);
       refuse2("spoiled");
       void syncListener();
       return;
     }
-    if (d.store.byKey(key2) || d.store.byInstance(f.instanceId)) {
+    if (d.store.byKey(key3) || d.store.byInstance(f.instanceId)) {
       d.store.endCode(code.id, "spoiled", now());
       audit("peer.refused", `pairing code ${code.id}: already paired with that instance`);
       refuse2("already_paired");
@@ -16049,7 +16096,7 @@ function createPeerLink(d) {
       id: `peer_${randomUUID4().replace(/-/g, "").slice(0, 20)}`,
       instanceId: f.instanceId,
       name: cleanPeerName(f.name),
-      key: key2,
+      key: key3,
       address: "",
       state: "pending_confirm",
       confirmedByMe: false,
@@ -16311,10 +16358,10 @@ orcie-auth: session\r
     if (relayName && relayName === d.relay?.name()) return fail(400, "bad_code", "that code is from this instance");
     if (Date.parse(b.e) <= now().getTime()) return fail(410, "code_expired", "the code has expired; ask for a new one");
     if (b.i === d.identity.instanceId) return fail(400, "bad_code", "that code is from this instance");
-    const key2 = fromBase64Url(b.k), secret = fromBase64Url(b.s);
-    if (instanceIdOf(key2) !== b.i) return fail(400, "bad_code", "the code's instance id does not match its key");
-    if (d.store.byKey(key2) || d.store.byInstance(b.i)) return fail(409, "already_paired", "this instance is already paired with that one");
-    const c = await dial(b.a, key2, relayName ? pairAuth(b.c, secret, b.i) : void 0);
+    const key3 = fromBase64Url(b.k), secret = fromBase64Url(b.s);
+    if (instanceIdOf(key3) !== b.i) return fail(400, "bad_code", "the code's instance id does not match its key");
+    if (d.store.byKey(key3) || d.store.byInstance(b.i)) return fail(409, "already_paired", "this instance is already paired with that one");
+    const c = await dial(b.a, key3, relayName ? pairAuth(b.c, secret, b.i) : void 0);
     if (!c) return fail(502, "peer_unreachable", "could not reach that instance with the key in the code");
     const proof = createHmac5("sha256", Buffer.from(secret)).update(c.socket.exportKeyingMaterial(32, PEER_EXPORTER_LABEL, Buffer.alloc(0))).digest();
     const reply = firstFrame(c);
@@ -16334,7 +16381,7 @@ orcie-auth: session\r
       id: `peer_${randomUUID4().replace(/-/g, "").slice(0, 20)}`,
       instanceId: b.i,
       name: cleanPeerName(b.n),
-      key: Buffer.from(key2),
+      key: Buffer.from(key3),
       address: b.a,
       state: "pending_confirm",
       confirmedByMe: false,
@@ -16505,21 +16552,21 @@ orcie-auth: session\r
 }
 
 // packages/server/src/adapters/paired-peer.ts
-var existing = (s, key2) => s.byKey(key2) ?? s.byInstance(instanceIdOf(key2));
+var existing = (s, key3) => s.byKey(key3) ?? s.byInstance(instanceIdOf(key3));
 function pairedPeerRefusal(s, p) {
-  const key2 = Buffer.from(p.publicKey), address = `relay:${p.name}`;
-  if (s.peers().some((r) => r.state !== "cut" && r.address === address && !r.key.equals(key2))) return "conflict";
-  if (!existing(s, key2) && s.peers().filter((r) => r.state !== "cut").length >= PEER_LIMITS.peersMax) return "full";
+  const key3 = Buffer.from(p.publicKey), address = `relay:${p.name}`;
+  if (s.peers().some((r) => r.state !== "cut" && r.address === address && !r.key.equals(key3))) return "conflict";
+  if (!existing(s, key3) && s.peers().filter((r) => r.state !== "cut").length >= PEER_LIMITS.peersMax) return "full";
   return void 0;
 }
 function addPairedPeer(s, p, at2) {
-  const key2 = Buffer.from(p.publicKey);
-  if (existing(s, key2)) return false;
+  const key3 = Buffer.from(p.publicKey);
+  if (existing(s, key3)) return false;
   s.addPeer({
     id: `peer_${randomUUID5().replace(/-/g, "").slice(0, 20)}`,
-    instanceId: instanceIdOf(key2),
+    instanceId: instanceIdOf(key3),
     name: cleanPeerName(p.name),
-    key: key2,
+    key: key3,
     address: `relay:${p.name}`,
     state: "active",
     confirmedByMe: true,
@@ -16811,8 +16858,8 @@ function createPairing(p) {
       const want = kindOk[f.kind];
       if (!want || r.dir !== want[0] || r.state !== want[1]) return;
       if (f.kind === "respond") {
-        const key2 = unb64(f.payload.key, KEY_LEN), nonce = unb64(f.payload.nonce, NONCE_LEN);
-        if (!key2 || !nonce || Buffer.compare(Buffer.from(key2), Buffer.from(r.peer.publicKey)) !== 0) return fail2(r, "respond_key");
+        const key3 = unb64(f.payload.key, KEY_LEN), nonce = unb64(f.payload.nonce, NONCE_LEN);
+        if (!key3 || !nonce || Buffer.compare(Buffer.from(key3), Buffer.from(r.peer.publicKey)) !== 0) return fail2(r, "respond_key");
         r.peerNonce = nonce;
         r.code = pairCode(transcript(r));
         r.hash = pairTranscriptHash(transcript(r));
@@ -16826,13 +16873,13 @@ function createPairing(p) {
         return;
       }
       if (f.kind === "reveal") {
-        const key2 = unb64(f.payload.key, KEY_LEN), nonce = unb64(f.payload.nonce, NONCE_LEN);
-        if (!key2 || !nonce) return fail2(r, "reveal_shape");
-        if (!checkReveal(r.commit, key2, nonce)) {
+        const key3 = unb64(f.payload.key, KEY_LEN), nonce = unb64(f.payload.nonce, NONCE_LEN);
+        if (!key3 || !nonce) return fail2(r, "reveal_shape");
+        if (!checkReveal(r.commit, key3, nonce)) {
           p.audit("pairing.commit_mismatch", { id: r.id });
           return fail2(r, "commit_mismatch");
         }
-        if (Buffer.compare(Buffer.from(key2), Buffer.from(r.peer.publicKey)) !== 0) return fail2(r, "reveal_key");
+        if (Buffer.compare(Buffer.from(key3), Buffer.from(r.peer.publicKey)) !== 0) return fail2(r, "reveal_key");
         r.peerNonce = nonce;
         r.code = pairCode(transcript(r));
         r.hash = pairTranscriptHash(transcript(r));
@@ -16877,7 +16924,7 @@ function createPairing(p) {
 // packages/server/src/adapters/pairing-store.ts
 var UNFINISHED_OUT = /* @__PURE__ */ new Set(["waiting", "code"]);
 var UNFINISHED_IN = /* @__PURE__ */ new Set(["code", "confirming"]);
-var fingerprint = (key2) => createHash20("sha256").update(key2).digest("hex");
+var fingerprint = (key3) => createHash20("sha256").update(key3).digest("hex");
 var asInviteError = (e) => {
   throw e instanceof PairingError ? new InviteError(e.code) : e;
 };
@@ -17126,9 +17173,9 @@ function verifyKeyList(token, root, nowS, minVersion = KEY_LIST_MIN_VERSION, iss
     if (!int(k["exp"])) return no("key_exp");
     if (k["exp"] > b["iat"] + KEY_MAX_LIFETIME_S) return no("key_lifetime");
     if (keys.some((x) => x.kid === k["kid"])) return no("key_duplicate");
-    const key2 = ed25519Key(k["x"]);
-    if (!key2) return no("key");
-    keys.push({ kid: k["kid"], key: key2, exp: k["exp"] });
+    const key3 = ed25519Key(k["x"]);
+    if (!key3) return no("key");
+    keys.push({ kid: k["kid"], key: key3, exp: k["exp"] });
   }
   return { ok: true, value: { version: b["version"], iat: b["iat"], keys } };
 }
@@ -17145,9 +17192,9 @@ function verifyAssertion(token, o) {
   if (!p.ok) return p;
   const kid = p.value.header["kid"];
   if (typeof kid !== "string" || !KID.test(kid)) return no("kid");
-  const key2 = o.keys.find((k) => k.kid === kid && k.exp > o.nowS);
-  if (!key2) return no("unknown_kid");
-  if (!verify4(null, p.value.signed, key2.key, p.value.sig)) return no("signature");
+  const key3 = o.keys.find((k) => k.kid === kid && k.exp > o.nowS);
+  if (!key3) return no("unknown_kid");
+  if (!verify4(null, p.value.signed, key3.key, p.value.sig)) return no("signature");
   const b = p.value.payload;
   if (b["iss"] !== (o.issuer ?? CLOUD_ISSUER)) return no("iss");
   if (!INSTANCE.test(o.instanceId) || b["aud"] !== o.instanceId) return no("aud");
@@ -17172,9 +17219,9 @@ function verifyNameStatement(token, o) {
   if (!p.ok) return p;
   const kid = p.value.header["kid"];
   if (typeof kid !== "string" || !KID.test(kid)) return no("kid");
-  const key2 = o.keys.find((k) => k.kid === kid && k.exp > o.nowS);
-  if (!key2) return no("unknown_kid");
-  if (!verify4(null, p.value.signed, key2.key, p.value.sig)) return no("signature");
+  const key3 = o.keys.find((k) => k.kid === kid && k.exp > o.nowS);
+  if (!key3) return no("unknown_kid");
+  if (!verify4(null, p.value.signed, key3.key, p.value.sig)) return no("signature");
   const b = p.value.payload;
   if (b["iss"] !== (o.issuer ?? CLOUD_ISSUER)) return no("iss");
   if (b["name"] !== o.name || checkName(o.name) !== "ok") return no("name");
@@ -17183,7 +17230,7 @@ function verifyNameStatement(token, o) {
   if (typeof publicKey !== "string" || !ed25519Key(publicKey)) return no("public_key");
   const { iat, exp } = b;
   if (!int(iat) || !int(exp)) return no("time");
-  if (exp <= iat || exp - iat > NAME_STATEMENT_TTL_S || exp > key2.exp) return no("lifetime");
+  if (exp <= iat || exp - iat > NAME_STATEMENT_TTL_S || exp > key3.exp) return no("lifetime");
   if (iat > o.nowS + DRIFT_S) return no("not_yet_valid");
   if (exp + DRIFT_S <= o.nowS) return no("expired");
   return { ok: true, value: { name: o.name, instanceId, publicKey, iat, exp } };
@@ -17636,15 +17683,15 @@ function ensureInstanceTlsKey(opts) {
   if (existsSync12(path)) {
     if (!isPrivate(path)) makePrivate(path);
     const pem2 = readFileSync10(path, "utf8");
-    let key2;
+    let key3;
     try {
-      key2 = createPrivateKey3(pem2);
+      key3 = createPrivateKey3(pem2);
     } catch {
       throw new Error(`${TLS_KEY_FILE} is not a private key`);
     }
-    const d = key2.asymmetricKeyDetails;
-    if (key2.asymmetricKeyType !== "ec" || d?.namedCurve !== "prime256v1") throw new Error(`${TLS_KEY_FILE} is not an ECDSA P-256 key`);
-    return { key: key2, pem: pem2, created: false };
+    const d = key3.asymmetricKeyDetails;
+    if (key3.asymmetricKeyType !== "ec" || d?.namedCurve !== "prime256v1") throw new Error(`${TLS_KEY_FILE} is not an ECDSA P-256 key`);
+    return { key: key3, pem: pem2, created: false };
   }
   mkdirSync29(dirname4(path), { recursive: true, mode: 448 });
   const { privateKey } = generateKeyPairSync3("ec", { namedCurve: "prime256v1" });
@@ -17661,12 +17708,12 @@ function instanceCertSource(dir = defaultTlsDir(), now = () => /* @__PURE__ */ n
   return () => {
     try {
       const cert = readFileSync11(join33(dir, TLS_CERT_FILE), "utf8");
-      const key2 = readFileSync11(join33(dir, TLS_KEY_FILE), "utf8");
+      const key3 = readFileSync11(join33(dir, TLS_KEY_FILE), "utf8");
       const x = new X509Certificate3(cert);
-      if (!x.checkPrivateKey(createPrivateKey4(key2))) return void 0;
+      if (!x.checkPrivateKey(createPrivateKey4(key3))) return void 0;
       const t = now().getTime();
       if (t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return void 0;
-      return { cert, key: key2 };
+      return { cert, key: key3 };
     } catch {
       return void 0;
     }
@@ -17690,15 +17737,15 @@ var OID_CN = [85, 4, 3];
 var OID_EXT_REQ = [42, 134, 72, 134, 247, 13, 1, 9, 14];
 var OID_SAN = [85, 29, 17];
 var OID_ECDSA_SHA256 = [42, 134, 72, 206, 61, 4, 3, 2];
-function buildCsr(key2, name2) {
+function buildCsr(key3, name2) {
   const host = Buffer.from(name2, "ascii");
   if (host.length === 0 || host.length > 200 || !/^[a-z0-9.-]+$/.test(name2)) throw new Error("bad name");
-  const spki = createPublicKey7(key2).export({ type: "spki", format: "der" });
+  const spki = createPublicKey7(key3).export({ type: "spki", format: "der" });
   const subject = der(48, der(49, der(48, oid2(OID_CN), der(12, host))));
   const san = der(48, der(48, oid2(OID_SAN), der(4, der(48, der(130, host)))));
   const attrs = der(160, der(48, oid2(OID_EXT_REQ), der(49, san)));
   const info = der(48, der(2, Buffer.from([0])), subject, spki, attrs);
-  const sig = sign6("sha256", info, key2);
+  const sig = sign6("sha256", info, key3);
   const csr = der(48, info, der(48, oid2(OID_ECDSA_SHA256)), der(3, Buffer.from([0]), sig));
   const b642 = csr.toString("base64").replace(/(.{64})/g, "$1\n").trimEnd();
   return `-----BEGIN CERTIFICATE REQUEST-----
@@ -17751,8 +17798,8 @@ function createCertOrderer(o) {
     running = true;
     try {
       last = { state: have ? "renewing" : "ordering", ...have ? describe(have) : {} };
-      const key2 = createPrivateKey5(readFileSync12(keyPath, "utf8"));
-      const r = await o.cloud.orderCert(n, buildCsr(key2, fqdn(n)));
+      const key3 = createPrivateKey5(readFileSync12(keyPath, "utf8"));
+      const r = await o.cloud.orderCert(n, buildCsr(key3, fqdn(n)));
       if (r.kind === "cloud_unreachable") return fail2("cloud_unreachable");
       if (r.kind === "rate_limited") return fail2("rate_limited", r.retryAfterS * 1e3);
       if (r.kind === "busy") return fail2("order_in_progress", 6e4);
@@ -17852,14 +17899,14 @@ function createLanTlsOrderer(o) {
     retryAt = now() + wait;
     return last = { state: waitMs !== void 0 ? "waiting" : "error", error: why, retryAt: new Date(retryAt).toISOString() };
   };
-  const install = (key2, chainPem, n) => {
+  const install = (key3, chainPem, n) => {
     const x = new X509Certificate5(chainPem);
-    const mine = createPublicKey9(key2).export({ type: "spki", format: "der" });
+    const mine = createPublicKey9(key3).export({ type: "spki", format: "der" });
     const t = now();
     if (!x.checkHost(fqdn(n)) || x.subjectAltName?.split(",").length !== 1 || !x.publicKey.export({ type: "spki", format: "der" }).equals(mine) || t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return void 0;
     mkdirSync30(o.dir, { recursive: true, mode: 448 });
     const kt = `${keyPath}.${process.pid}.tmp`, ct = `${chainPath}.${process.pid}.tmp`;
-    writeFileSync12(kt, key2.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
+    writeFileSync12(kt, key3.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
     chmodSync9(kt, 384);
     writeFileSync12(ct, chainPem, { mode: 384 });
     chmodSync9(ct, 384);
@@ -17930,9 +17977,9 @@ function createLanTlsOrderer(o) {
         if (!open2) return fail2("order_forgotten", 6e4);
         const p = await o.cloud.pollCert(open2.orderId);
         if (p.kind === "done") {
-          const key2 = open2.key;
+          const key3 = open2.key;
           settle();
-          const s = install(key2, p.chainPem, n);
+          const s = install(key3, p.chainPem, n);
           if (!s) return fail2("cert_mismatch");
           failures = 0;
           retryAt = 0;
@@ -18102,10 +18149,10 @@ function verifyGoogleIdToken(token, o) {
   if (header["alg"] !== "RS256") return no2("alg");
   const kid = header["kid"];
   if (typeof kid !== "string" || !KID2.test(kid)) return no2("kid");
-  const key2 = o.keys.get(kid);
-  if (!key2) return no2("unknown_kid", kid);
-  if (key2.asymmetricKeyType !== "rsa") return no2("key");
-  if (!verify5("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key2, Buffer.from(parts[2], "base64url"))) return no2("signature");
+  const key3 = o.keys.get(kid);
+  if (!key3) return no2("unknown_kid", kid);
+  if (key3.asymmetricKeyType !== "rsa") return no2("key");
+  if (!verify5("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key3, Buffer.from(parts[2], "base64url"))) return no2("signature");
   const b = payload;
   if (!GOOGLE_ISSUERS.includes(b["iss"])) return no2("iss");
   if (!o.clientId) return no2("no_client_id");
@@ -18154,10 +18201,10 @@ function checkIdpToken(token, o) {
   const h = part2(parts[0]), b = part2(parts[1]);
   if (!h || !b) return void 0;
   if (h["alg"] !== "RS256" || typeof h["kid"] !== "string") return void 0;
-  const key2 = o.keys.get(h["kid"]);
-  if (!key2) return void 0;
+  const key3 = o.keys.get(h["kid"]);
+  if (!key3) return void 0;
   try {
-    if (!verify6("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key2, Buffer.from(parts[2], "base64url"))) return void 0;
+    if (!verify6("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key3, Buffer.from(parts[2], "base64url"))) return void 0;
   } catch {
     return void 0;
   }
@@ -18248,10 +18295,10 @@ function createIdpChecker(o) {
 var TEST_IDP_PROJECT = "orcie-test-idp";
 var b64u3 = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
 var rawX = (k) => k.export({ format: "jwk" }).x;
-function jws(typ, payload, key2, kid, extraHeader = {}) {
+function jws(typ, payload, key3, kid, extraHeader = {}) {
   const head = b64u3({ alg: "EdDSA", typ, ...kid ? { kid } : {}, ...extraHeader });
   const body = b64u3(payload);
-  return `${head}.${body}.${sign7(null, Buffer.from(`${head}.${body}`), key2).toString("base64url")}`;
+  return `${head}.${body}.${sign7(null, Buffer.from(`${head}.${body}`), key3).toString("base64url")}`;
 }
 function createTestCloud(nowS, issuer = CLOUD_ISSUER) {
   const root = generateKeyPairSync5("ed25519");
@@ -18377,12 +18424,12 @@ function createInProcessCloud(nowS, keep, opts = {}) {
       if (b["sig"] !== void 0) {
         const { name: name2, nonce, iat, sig } = b;
         if (typeof name2 !== "string" || checkName(name2) !== "ok" || typeof nonce !== "string" || nonce.length !== 43 || typeof iat !== "number" || Math.abs(iat - nowS()) > 300 || typeof sig !== "string") return Response.json({ error: "malformed" }, { status: 400 });
-        const key2 = createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" });
+        const key3 = createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" });
         if (!verify7(null, Buffer.from(`orcie-d84-register
 ${pk}
 ${name2}
 ${nonce}
-${iat}`), key2, Buffer.from(sig, "base64url"))) return Response.json({ error: "bad_request" }, { status: 400 });
+${iat}`), key3, Buffer.from(sig, "base64url"))) return Response.json({ error: "bad_request" }, { status: 400 });
         requests.set(id2, { pk, challenge, d94: { name: name2, nonce } });
         return Response.json({ request_id: id2, challenge, user_code: "BCDF-GHJK", link_url: `${base}/link`, approve_url: `${base}/approve?t=${randomBytes25(32).toString("base64url")}`, expires_in: 600, interval: 5 });
       }
@@ -18399,9 +18446,9 @@ ${iat}`), key2, Buffer.from(sig, "base64url"))) return Response.json({ error: "b
         sig = void 0;
       }
       if (!r || typeof sig !== "string") return new Response("", { status: 400 });
-      const key2 = createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: r.pk }, format: "jwk" });
+      const key3 = createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: r.pk }, format: "jwk" });
       if (!verify7(null, Buffer.from(`orcie-c0-register
-${r.challenge}`), key2, Buffer.from(sig, "base64url"))) return new Response("", { status: 404 });
+${r.challenge}`), key3, Buffer.from(sig, "base64url"))) return new Response("", { status: 404 });
       if (r.d94) {
         if (r.d94.taken) {
           requests.delete(m[1]);
@@ -18436,12 +18483,12 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
     };
     if (u.pathname === "/api/v1/name-check" && (init?.method ?? "GET") === "GET") {
       if (keep?.nameCheckDelayMs) await new Promise((r) => setTimeout(r, keep.nameCheckDelayMs));
-      const name2 = u.searchParams.get("name") ?? "", key2 = u.searchParams.get("key") ?? "";
-      if (name2.length > 64 || u.searchParams.has("key") && !/^[A-Za-z0-9_-]{43}$/.test(key2)) return Response.json({ error: "malformed" }, { status: 400 });
+      const name2 = u.searchParams.get("name") ?? "", key3 = u.searchParams.get("key") ?? "";
+      if (name2.length > 64 || u.searchParams.has("key") && !/^[A-Za-z0-9_-]{43}$/.test(key3)) return Response.json({ error: "malformed" }, { status: 400 });
       const c = checkName(name2);
       if (c !== "ok") return Response.json({ name: name2, available: false, reason: c === "name_reserved" ? "reserved" : "invalid" });
       const owner = [...names].find(([, v]) => v.name === name2);
-      if (owner && instances.get(owner[0]) !== key2) return Response.json({ name: name2, available: false, reason: "taken" });
+      if (owner && instances.get(owner[0]) !== key3) return Response.json({ name: name2, available: false, reason: "taken" });
       return Response.json({ name: name2, available: true });
     }
     if (u.pathname === "/api/v1/names" && init?.method === "POST") {
@@ -18988,7 +19035,7 @@ function createPeerDmDesk(d) {
   const byConversation = /* @__PURE__ */ new Map();
   const recent = /* @__PURE__ */ new Map();
   const giveUp = d.turnGiveUpMs ?? 15 * 6e4;
-  const key2 = (peerId, agentId) => `${peerId}
+  const key3 = (peerId, agentId) => `${peerId}
 ${agentId}`;
   const refusals = /* @__PURE__ */ new Map();
   const abuseAt = /* @__PURE__ */ new Map();
@@ -19060,7 +19107,7 @@ ${agentId}`;
     const agentId = d.agentOf(peerId, f.ref);
     if (agentId === void 0) return refuse2(peerId, f.dmId, "not_shared");
     if (!d.available(agentId, peerId)) return refuse2(peerId, f.dmId, "unavailable");
-    const k = key2(peerId, agentId);
+    const k = key3(peerId, agentId);
     const l = lines.get(k) ?? { peerId, agentId, queue: [] };
     unstick(k, l);
     lines.set(k, l);
@@ -19365,7 +19412,27 @@ function createRoomLink(d) {
     const f = got.frame;
     if (!d.isMirror(f.roomId, ctx.peerId)) return refuse2(ctx, "room.msg", "not_a_mirror");
     if (labelKey(f.sender.org) === labelKey(d.selfOrg())) return refuse2(ctx, "room.msg", "own_org");
-    await d.guest.msg({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, roomSeq: f.roomSeq, sender: f.sender, text: f.text, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {}, wake: f.wake });
+    await d.guest.msg({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, roomSeq: f.roomSeq, sender: f.sender, text: f.text, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {}, wake: f.wake, ...f.files ? { files: f.files } : {} });
+  });
+  d.peers.register("room.file_get", async (ctx) => {
+    const got = take(ctx, "room.file_get");
+    if (!got) return;
+    if (d.isMirror(got.frame.roomId, ctx.peerId) || !d.files) return refuse2(ctx, "room.file_get", "not_a_host_room");
+    await d.files.get(ctx.peerId, { roomId: got.frame.roomId, fileId: got.frame.fileId });
+  });
+  d.peers.register("room.file", async (ctx) => {
+    const got = take(ctx, "room.file");
+    if (!got) return;
+    const f = got.frame;
+    if (!d.isMirror(f.roomId, ctx.peerId) || !d.files) return refuse2(ctx, "room.file", "not_a_mirror");
+    d.files.onFile(ctx.peerId, { roomId: f.roomId, fileId: f.fileId, result: f.result, ...f.size !== void 0 ? { size: f.size } : {}, ...f.chunks !== void 0 ? { chunks: f.chunks } : {} });
+  });
+  d.peers.register("room.file_chunk", async (ctx) => {
+    const got = take(ctx, "room.file_chunk");
+    if (!got) return;
+    const f = got.frame;
+    if (!d.isMirror(f.roomId, ctx.peerId) || !d.files) return refuse2(ctx, "room.file_chunk", "not_a_mirror");
+    d.files.onChunk(ctx.peerId, { roomId: f.roomId, fileId: f.fileId, n: f.n, data: f.data });
   });
   d.peers.register("room.activity", async (ctx) => {
     const got = take(ctx, "room.activity");
@@ -19387,9 +19454,230 @@ function createRoomLink(d) {
     sendApply: (peerId, roomId) => send(peerId, "room.apply", { roomId }),
     sendAnswer: (peerId, roomId, accept) => send(peerId, "room.answer", { roomId, accept }),
     sendReply: (peerId, r) => send(peerId, "room.reply", { ...r }),
-    sendMsg: (peerId, r) => send(peerId, "room.msg", { roomId: r.roomId, roomSeq: r.roomSeq, sender: { org: roomLabel(r.sender.org, "Orcie"), displayName: roomLabel(r.sender.displayName), kind: r.sender.kind }, text: roomText(r.text) || "(empty)", wake: [...r.wake], ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {} }),
+    sendMsg: (peerId, r) => send(peerId, "room.msg", { roomId: r.roomId, roomSeq: r.roomSeq, sender: { org: roomLabel(r.sender.org, "Orcie"), displayName: roomLabel(r.sender.displayName), kind: r.sender.kind }, text: roomText(r.text) || "(empty)", wake: [...r.wake], ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {}, ...r.files && r.files.length > 0 ? { files: r.files.slice(0, ROOM_LIMITS.filesPerMsg).map((x) => ({ fileId: x.fileId, name: roomLabel(x.name, "file").slice(0, 120), size: x.size, contentType: x.contentType })) } : {} }),
     sendActivity: (peerId, r) => send(peerId, "room.activity", { roomId: r.roomId, agentId: r.agentId, state: r.state, ...r.tool !== void 0 ? { tool: r.tool } : {}, ...r.displayName !== void 0 ? { displayName: roomLabel(r.displayName) } : {} }),
     peerCut: (peerId) => receiver.peerCut(peerId)
+  };
+}
+
+// packages/server/src/domain/room-files.ts
+import { PassThrough } from "node:stream";
+var STALL_MS = 6e4;
+var MAX_PENDING = 40;
+var key2 = (peerId, fileId) => `${peerId}\0${fileId}`;
+var safeType = (s) => /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,60}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,60}$/.test(s) ? s.toLowerCase() : "application/octet-stream";
+function createRoomFiles(d) {
+  const asks = /* @__PURE__ */ new Map();
+  const rateOk = (peerId) => {
+    const t = d.now().getTime(), from = t - 6e4;
+    const list2 = (asks.get(peerId) ?? []).filter((x) => x > from);
+    if (list2.length >= ROOM_LIMITS.fileGetsPerMinute) {
+      asks.set(peerId, list2);
+      return false;
+    }
+    list2.push(t);
+    asks.set(peerId, list2);
+    return true;
+  };
+  const refuseGet = (peerId, f, result, why) => {
+    d.audit("room.file_refused", `pairing ${peerId}: file ${f.fileId} in room ${f.roomId}: ${why}`);
+    d.send(peerId, "room.file", { roomId: f.roomId, fileId: f.fileId, result });
+  };
+  async function get(peerId, f) {
+    const p = d.peer(peerId);
+    if (!p || p.state !== "active") return d.audit("room.file_refused", `pairing ${peerId}: file ${f.fileId}: pairing_not_active`);
+    if (!rateOk(peerId)) return refuseGet(peerId, f, "rate", "rate");
+    const file = d.file(f.fileId);
+    if (!file || file.messageSeq === null || file.state !== void 0 || file.remoteId !== void 0 || file.conversationId !== f.roomId || !d.sharedWith(f.roomId).includes(peerId)) return refuseGet(peerId, f, "not_found", "not_found");
+    if (file.size > ROOM_LIMITS.fileMaxBytes) return refuseGet(peerId, f, "too_large", "too_large");
+    const opened = d.disk.open(file.id);
+    if (!opened) return refuseGet(peerId, f, "not_found", "no_bytes");
+    const chunks = Math.ceil(opened.size / ROOM_LIMITS.fileChunkBytes);
+    if (opened.size > ROOM_LIMITS.fileMaxBytes) {
+      opened.stream.destroy();
+      return refuseGet(peerId, f, "too_large", "too_large");
+    }
+    if (!d.send(peerId, "room.file", { roomId: f.roomId, fileId: f.fileId, result: "ok", size: opened.size, chunks })) {
+      opened.stream.destroy();
+      return d.audit("room.file_refused", `pairing ${peerId}: file ${f.fileId}: link_down`);
+    }
+    let n = 0;
+    let sent = 0;
+    let pending = Buffer.alloc(0);
+    const flush = (b) => {
+      const ok2 = d.send(peerId, "room.file_chunk", { roomId: f.roomId, fileId: f.fileId, n: n++, data: b.toString("base64") });
+      if (ok2) sent += b.length;
+      return ok2;
+    };
+    try {
+      for await (const c of opened.stream) {
+        pending = Buffer.concat([pending, c]);
+        while (pending.length >= ROOM_LIMITS.fileChunkBytes) {
+          if (!flush(pending.subarray(0, ROOM_LIMITS.fileChunkBytes))) throw new Error("link_down");
+          pending = pending.subarray(ROOM_LIMITS.fileChunkBytes);
+          if (n % 16 === 0) await new Promise((ok2) => setImmediate(ok2));
+        }
+      }
+      if (pending.length > 0 && !flush(pending)) throw new Error("link_down");
+    } catch (e) {
+      opened.stream.destroy();
+      return d.audit("room.file_refused", `pairing ${peerId}: file ${f.fileId}: ${e instanceof Error ? e.message : "read_failed"} after ${sent} bytes`);
+    }
+    d.audit("room.file_served", `pairing ${peerId}: file ${file.id} in room ${f.roomId}, ${sent} bytes`);
+  }
+  const fetches = /* @__PURE__ */ new Map();
+  const queue = /* @__PURE__ */ new Map();
+  const sentAt = /* @__PURE__ */ new Map();
+  let drainTimer;
+  const arm = (fx) => {
+    if (fx.timer) clearTimeout(fx.timer);
+    fx.timer = setTimeout(() => end(fx, "failed", "stalled"), STALL_MS);
+    fx.timer.unref?.();
+  };
+  const end = (fx, state, why, ready) => {
+    if (fx.ended) return;
+    fx.ended = true;
+    if (fx.timer) clearTimeout(fx.timer);
+    fetches.delete(key2(fx.peerId, fx.remoteId));
+    const q = queue.get(fx.peerId);
+    if (q) queue.set(fx.peerId, q.filter((x) => x !== fx));
+    fx.claim?.release();
+    if (state !== "ready") {
+      fx.pass?.destroy();
+      d.audit("room.file_unavailable", `pairing ${fx.peerId}: file ${fx.remoteId} in room ${fx.roomId}: ${why}`);
+    }
+    try {
+      d.store.setFileState(fx.guestId, state, ready);
+    } catch {
+    }
+    d.changed(fx.conversationId);
+  };
+  const drain = () => {
+    drainTimer = void 0;
+    const now = d.now().getTime();
+    let wait = 0;
+    for (const [peerId, q] of queue) {
+      const list2 = (sentAt.get(peerId) ?? []).filter((t) => t > now - 6e4);
+      while (q.length > 0 && list2.length < ROOM_LIMITS.fileGetsPerMinute) {
+        const fx = q.shift();
+        if (fx.ended) continue;
+        if (d.peer(peerId)?.state !== "active") {
+          end(fx, "failed", "pairing_not_active");
+          continue;
+        }
+        fx.asked = true;
+        list2.push(now);
+        arm(fx);
+        if (!d.send(peerId, "room.file_get", { roomId: fx.roomId, fileId: fx.remoteId })) end(fx, "failed", "link_down");
+      }
+      sentAt.set(peerId, list2);
+      if (q.length > 0 && list2[0] !== void 0) wait = Math.max(wait, list2[0] + 6e4 - now + 50);
+    }
+    if (wait > 0) {
+      drainTimer = setTimeout(drain, wait);
+      drainTimer.unref?.();
+    }
+  };
+  return {
+    prepare(r) {
+      const ids = [];
+      const todo = [];
+      const now = d.now().toISOString();
+      for (const ref of r.files) {
+        const guestId = d.newId();
+        const tooBig = ref.size > ROOM_LIMITS.fileMaxBytes;
+        const pendingForPeer = [...fetches.values()].filter((x) => x.peerId === r.peerId).length;
+        const overCap = pendingForPeer + todo.length >= MAX_PENDING;
+        d.store.addFile({
+          id: guestId,
+          conversationId: r.conversationId,
+          name: ref.name,
+          contentType: safeType(ref.contentType),
+          size: ref.size,
+          createdAt: now,
+          state: tooBig || overCap ? "unavailable" : "fetching",
+          remoteId: ref.fileId
+        });
+        ids.push(guestId);
+        if (tooBig || overCap) {
+          d.audit("room.file_unavailable", `pairing ${r.peerId}: file ${ref.fileId} in room ${r.roomId}: ${tooBig ? "too_large" : "too_many"}`);
+          continue;
+        }
+        todo.push({ peerId: r.peerId, roomId: r.roomId, conversationId: r.conversationId, remoteId: ref.fileId, guestId, declared: ref.size, asked: false, next: 0, got: 0, ended: false });
+      }
+      return { ids, go: () => {
+        for (const fx of todo) {
+          if (fetches.has(key2(fx.peerId, fx.remoteId))) {
+            d.store.setFileState(fx.guestId, "failed");
+            d.audit("room.file_unavailable", `pairing ${fx.peerId}: file ${fx.remoteId} in room ${fx.roomId}: duplicate_in_flight`);
+            d.changed(fx.conversationId);
+            continue;
+          }
+          fetches.set(key2(fx.peerId, fx.remoteId), fx);
+          const q = queue.get(fx.peerId) ?? [];
+          q.push(fx);
+          queue.set(fx.peerId, q);
+        }
+        drain();
+      } };
+    },
+    get,
+    onFile(peerId, f) {
+      const fx = fetches.get(key2(peerId, f.fileId));
+      if (!fx || !fx.asked || fx.roomId !== f.roomId || fx.size !== void 0) return d.audit("room.refused", `pairing ${peerId}: room.file refused: not_asked`);
+      if (f.result !== "ok") return end(fx, f.result === "rate" ? "failed" : "unavailable", f.result);
+      const size = f.size;
+      if (size > ROOM_LIMITS.fileMaxBytes) return end(fx, "unavailable", "too_large");
+      fx.size = size;
+      fx.chunks = f.chunks;
+      const claim = d.budget();
+      fx.claim = claim;
+      const pass = new PassThrough();
+      fx.pass = pass;
+      fx.finished = d.disk.receive(pass, { maxBytes: ROOM_LIMITS.fileMaxBytes, take: claim.take }).then((got) => {
+        if (fx.ended) {
+          if (got.ok) d.disk.discard(got.tmp);
+          return;
+        }
+        if (!got.ok) return end(fx, "failed", got.code);
+        if (got.size !== size || fx.got !== size) {
+          d.disk.discard(got.tmp);
+          return end(fx, "failed", "size_mismatch");
+        }
+        try {
+          d.disk.commit(got.tmp, fx.guestId);
+        } catch {
+          d.disk.discard(got.tmp);
+          return end(fx, "failed", "write_failed");
+        }
+        end(fx, "ready", "stored", { size: got.size, contentType: detectType(got.head) });
+        d.audit("room.file_fetched", `pairing ${peerId}: file ${fx.remoteId} in room ${fx.roomId}, ${got.size} bytes`);
+      }, () => end(fx, "failed", "write_failed"));
+      arm(fx);
+      if (f.chunks === 0) pass.end();
+    },
+    onChunk(peerId, f) {
+      const fx = fetches.get(key2(peerId, f.fileId));
+      if (!fx || fx.size === void 0 || fx.roomId !== f.roomId || !fx.pass) return d.audit("room.refused", `pairing ${peerId}: room.file_chunk refused: not_asked`);
+      if (f.n !== fx.next || f.n >= fx.chunks) return end(fx, "failed", "chunk_order");
+      const bytes = Buffer.from(f.data, "base64");
+      if (fx.got + bytes.length > fx.size) return end(fx, "failed", "size_mismatch");
+      fx.next++;
+      fx.got += bytes.length;
+      arm(fx);
+      fx.pass.write(bytes);
+      if (fx.next === fx.chunks) fx.pass.end();
+    },
+    peerCut(peerId) {
+      for (const fx of [...fetches.values()]) if (fx.peerId === peerId) end(fx, "failed", "pairing_cut");
+      asks.delete(peerId);
+      sentAt.delete(peerId);
+      queue.delete(peerId);
+    },
+    close() {
+      if (drainTimer) clearTimeout(drainTimer);
+      for (const fx of [...fetches.values()]) end(fx, "failed", "closing");
+    }
   };
 }
 
@@ -19401,14 +19689,14 @@ var clean2 = (state, tool) => tool !== void 0 && state !== "idle" && SANE_TOOL.t
 function createRoomActivity(d) {
   const entries = /* @__PURE__ */ new Map();
   const rates = /* @__PURE__ */ new Map();
-  const key2 = (side, peerId, roomId, agentId) => `${side}\0${peerId}\0${roomId}\0${agentId}`;
+  const key3 = (side, peerId, roomId, agentId) => `${side}\0${peerId}\0${roomId}\0${agentId}`;
   const groupKey = (side, peerId, roomId) => `${side}\0${peerId}\0${roomId}`;
   const effective = (e, t) => t - e.at >= ROOM_LIMITS.activityTtlMs ? { state: "idle" } : clean2(e.state, e.tool);
   const nameOf = (e) => e.name ?? e.agentId;
   const same = (a, b) => (a?.state ?? "idle") === b.state && a?.tool === b.tool;
   return {
     get(side, peerId, roomId, agentId) {
-      const e = entries.get(key2(side, peerId, roomId, agentId));
+      const e = entries.get(key3(side, peerId, roomId, agentId));
       if (!e) return void 0;
       const t = d.now().getTime();
       return t - e.at >= ROOM_LIMITS.activityTtlMs ? void 0 : clean2(e.state, e.tool);
@@ -19421,7 +19709,7 @@ function createRoomActivity(d) {
     },
     set(r) {
       const now = d.now().getTime();
-      const k = key2(r.side, r.peerId, r.roomId, r.agentId);
+      const k = key3(r.side, r.peerId, r.roomId, r.agentId);
       const prevEntry = entries.get(k);
       const prev = prevEntry ? effective(prevEntry, now) : void 0;
       const prevName = prevEntry ? nameOf(prevEntry) : void 0;
@@ -19465,11 +19753,11 @@ function createRoomActivity(d) {
     },
     forget(side, peerId, roomId, agentId) {
       if (agentId !== void 0) {
-        entries.delete(key2(side, peerId, roomId, agentId));
+        entries.delete(key3(side, peerId, roomId, agentId));
         return;
       }
       const g = groupKey(side, peerId, roomId);
-      for (const [k, e] of entries) if (key2(e.side, e.peerId, e.roomId, e.agentId).startsWith(g + "\0")) entries.delete(k);
+      for (const [k, e] of entries) if (key3(e.side, e.peerId, e.roomId, e.agentId).startsWith(g + "\0")) entries.delete(k);
     },
     peerCut(peerId) {
       for (const [k, e] of entries) if (e.peerId === peerId) entries.delete(k);
@@ -19505,16 +19793,16 @@ function createOwnActivity(d) {
     const targets = d.targets(conversationId, agentId);
     const live = /* @__PURE__ */ new Set();
     for (const t of targets) {
-      const key2 = `${t.peerId}\0${t.roomId}`;
-      live.add(key2);
+      const key3 = `${t.peerId}\0${t.roomId}`;
+      live.add(key3);
       const shown2 = `${cur.state}\0${cur.tool ?? ""}`;
-      const had = s.sent.get(key2);
+      const had = s.sent.get(key3);
       if (had === shown2) continue;
       if (had === void 0 && cur.state === "idle") continue;
-      s.sent.set(key2, shown2);
+      s.sent.set(key3, shown2);
       d.send(t.peerId, { roomId: t.roomId, agentId, state: cur.state, ...cur.tool !== void 0 ? { tool: cur.tool } : {} });
     }
-    for (const key2 of s.sent.keys()) if (!live.has(key2)) s.sent.delete(key2);
+    for (const key3 of s.sent.keys()) if (!live.has(key3)) s.sent.delete(key3);
   };
   return {
     typing(conversationId, agentId, on) {
@@ -19757,9 +20045,9 @@ var WsConn = class {
   }
 };
 function acceptUpgrade(headers, sock, head, protocol, extra = "") {
-  const key2 = headers["sec-websocket-key"];
+  const key3 = headers["sec-websocket-key"];
   const offered = String(headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
-  if (typeof key2 !== "string" || !/^[A-Za-z0-9+/]{22}==$/.test(key2) || String(headers["upgrade"]).toLowerCase() !== "websocket" || headers["sec-websocket-version"] !== "13") {
+  if (typeof key3 !== "string" || !/^[A-Za-z0-9+/]{22}==$/.test(key3) || String(headers["upgrade"]).toLowerCase() !== "websocket" || headers["sec-websocket-version"] !== "13") {
     refuseUpgrade(sock, 400);
     return void 0;
   }
@@ -19767,7 +20055,7 @@ function acceptUpgrade(headers, sock, head, protocol, extra = "") {
     refuseUpgrade(sock, 400);
     return void 0;
   }
-  const accept = createHash23("sha1").update(key2 + GUID).digest("base64");
+  const accept = createHash23("sha1").update(key3 + GUID).digest("base64");
   sock.write(`HTTP/1.1 101 Switching Protocols\r
 Upgrade: websocket\r
 Connection: Upgrade\r
@@ -19998,8 +20286,8 @@ function openSqliteUsage(dataDir2, workspaceId2) {
       db.prepare("DELETE FROM usage_by_person WHERE workspace_id=? AND day<?").run(workspaceId2, beforeDay);
       db.prepare("DELETE FROM usage_names WHERE workspace_id=? AND person_key NOT IN (SELECT person_key FROM usage_by_person WHERE workspace_id=?)").run(workspaceId2, workspaceId2);
     },
-    setName(key2, name2) {
-      db.prepare("INSERT INTO usage_names (workspace_id, person_key, name) VALUES (?,?,?) ON CONFLICT (workspace_id, person_key) DO UPDATE SET name=excluded.name").run(workspaceId2, key2, name2.slice(0, 80));
+    setName(key3, name2) {
+      db.prepare("INSERT INTO usage_names (workspace_id, person_key, name) VALUES (?,?,?) ON CONFLICT (workspace_id, person_key) DO UPDATE SET name=excluded.name").run(workspaceId2, key3, name2.slice(0, 80));
     },
     names() {
       return new Map(db.prepare("SELECT person_key, name FROM usage_names WHERE workspace_id=?").all(workspaceId2).map((r) => [r.person_key, r.name]));
@@ -20182,20 +20470,20 @@ var SERVICE = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,63}$/;
 var URL_RE = /^https:\/\/[^\s/@?#]{1,253}(\/.*)?$/;
 var SEAL_VERSION = "v1";
 var aad = (vaultId, entryId) => Buffer.from(`orcie/vault/${SEAL_VERSION}\0${vaultId}\0${entryId}`, "utf8");
-function sealSecret(key2, vaultId, entryId, secret) {
+function sealSecret(key3, vaultId, entryId, secret) {
   const iv = randomBytes27(12);
-  const c = createCipheriv3("aes-256-gcm", key2, iv);
+  const c = createCipheriv3("aes-256-gcm", key3, iv);
   c.setAAD(aad(vaultId, entryId));
   const body = Buffer.concat([c.update(secret, "utf8"), c.final()]);
   return [SEAL_VERSION, iv.toString("base64"), c.getAuthTag().toString("base64"), body.toString("base64")].join(".");
 }
-function openSecret(key2, vaultId, entryId, sealed) {
+function openSecret(key3, vaultId, entryId, sealed) {
   try {
     const parts = sealed.split(".");
     if (parts.length !== 4 || parts[0] !== SEAL_VERSION) throw new Error();
     const [iv, tag, body] = parts.slice(1).map((p) => Buffer.from(p, "base64"));
     if (iv.length !== 12 || tag.length !== 16) throw new Error();
-    const d = createDecipheriv3("aes-256-gcm", key2, iv, { authTagLength: 16 });
+    const d = createDecipheriv3("aes-256-gcm", key3, iv, { authTagLength: 16 });
     d.setAAD(aad(vaultId, entryId));
     d.setAuthTag(tag);
     return Buffer.concat([d.update(body), d.final()]).toString("utf8");
@@ -20289,7 +20577,7 @@ function openSqliteVault(opts) {
     q("INSERT INTO vault_meta (k, v) VALUES ('vault_id', ?)").run(vaultId);
   }
   let sealKey;
-  const key2 = () => {
+  const key3 = () => {
     if (sealKey) return sealKey;
     const k = opts.serverKey.load(true);
     if (!k) throw new VaultUnavailable(VAULT_KEY_CHANGED);
@@ -20304,7 +20592,7 @@ function openSqliteVault(opts) {
   }
   if (entryCount() > 0) {
     try {
-      key2();
+      key3();
     } catch (e) {
       db.close();
       throw e;
@@ -20355,7 +20643,7 @@ function openSqliteVault(opts) {
       if (e && code && (e.account === void 0 || e.account === "")) e = { ...e, account: CODE_HOST_DEFAULT_ACCOUNT };
       if (e && code && typeof e.secret === "string" && e.secret.length > 0 && !codeHostSecretOk(e.host, e.secret)) throw new VaultRefused("not_a_token");
       if (!e || !SERVICE.test(e.service ?? "") || !text4(e.account) || typeof e.secret !== "string" || e.secret.length === 0 || e.secret.length > VAULT_SECRET_MAX || e.url !== void 0 && !URL_RE.test(e.url)) throw new VaultRefused("bad_request");
-      const k = key2();
+      const k = key3();
       return tx(() => {
         if (q("SELECT 1 FROM vault_entries WHERE workspace_id=? AND service_lc=?").get(workspaceId2, serviceKey(e.service))) throw new VaultRefused("duplicate_service");
         const id2 = newEntryId(), at2 = now();
@@ -20381,7 +20669,7 @@ function openSqliteVault(opts) {
     update(id2, p) {
       if (!p || p.account !== void 0 && !text4(p.account) || p.secret !== void 0 && (typeof p.secret !== "string" || p.secret.length === 0 || p.secret.length > VAULT_SECRET_MAX) || p.url !== void 0 && p.url !== "" && !URL_RE.test(p.url)) throw new VaultRefused("bad_request");
       if (p.access !== void 0 && p.access !== "read" && p.access !== "write") throw new VaultRefused("bad_request");
-      const k = p.secret !== void 0 ? key2() : void 0;
+      const k = p.secret !== void 0 ? key3() : void 0;
       return tx(() => {
         const r = must(id2);
         if (p.access !== void 0 && r.kind !== "code_host") throw new VaultRefused("bad_request");
@@ -20445,14 +20733,14 @@ function openSqliteVault(opts) {
     secretFor(id2) {
       const r = q("SELECT secret_enc FROM vault_entries WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
       if (!r) throw new VaultRefused("not_found");
-      return openSecret(key2(), vaultId, id2, r.secret_enc);
+      return openSecret(key3(), vaultId, id2, r.secret_enc);
     },
     redactionSecrets(agentId) {
       const rows = q("SELECT e.id, e.service, e.secret_enc, EXISTS (SELECT 1 FROM vault_grants g WHERE g.entry_id=e.id AND g.agent_id=?) AS granted FROM vault_entries e WHERE e.workspace_id=? AND e.short=0").all(agentId, workspaceId2);
       const out = [];
       for (const r of rows) {
         try {
-          out.push({ service: r.service, secret: openSecret(key2(), vaultId, r.id, r.secret_enc), granted: Number(r.granted) === 1 });
+          out.push({ service: r.service, secret: openSecret(key3(), vaultId, r.id, r.secret_enc), granted: Number(r.granted) === 1 });
         } catch {
         }
       }
@@ -21984,10 +22272,10 @@ function createRoomPending(d) {
     if (d.store.failApplied(identifier, roomId, d.now()) === 1) d.audit("room.apply_unsent", why);
   };
   const sendAfterCheck = async (identifier, name2, peerId, roomId) => {
-    const key2 = `${identifier}
+    const key3 = `${identifier}
 ${roomId}`;
-    if (inFlight.has(key2)) return;
-    inFlight.add(key2);
+    if (inFlight.has(key3)) return;
+    inFlight.add(key3);
     try {
       if (d.nameHolds && !await d.nameHolds(name2, peerId)) {
         d.store.takeApplied(identifier, roomId, d.now());
@@ -21999,7 +22287,7 @@ ${roomId}`;
     } catch {
       unsent(identifier, roomId, `pairing ${peerId}: name not checked`);
     } finally {
-      inFlight.delete(key2);
+      inFlight.delete(key3);
     }
   };
   return {
@@ -22325,7 +22613,7 @@ function createRoomGuest(d) {
         const added = new Set(d.store.agents(m.conversationId));
         if (f.wake.some((a) => !added.has(a))) return refuse2(f.peerId, "room.msg", "not_added");
         lastSeq.set(m.conversationId, Math.max(lastSeq.get(m.conversationId) ?? 0, f.roomSeq));
-        d.show({ conversationId: m.conversationId, peerId: f.peerId, roomSeq: f.roomSeq, sender: f.sender, text: f.text, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
+        d.show({ conversationId: m.conversationId, peerId: f.peerId, roomSeq: f.roomSeq, sender: f.sender, text: f.text, roomId: f.roomId, ...f.files ? { files: f.files } : {}, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
         if (f.wake.length === 0 || !d.turn) return;
         if (!turnOk(f.peerId, f.wake.length)) return refuse2(f.peerId, "room.msg", "rate");
         for (const a of new Set(f.wake)) wokenBy.set(wkey(m.conversationId, a), { roomSeq: f.roomSeq, gen: ++gen, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
@@ -23088,6 +23376,19 @@ async function startServer(given) {
   });
   const lastRetry = /* @__PURE__ */ new Map();
   const mirrorPostId = (conversationId, clientMessageId) => `p${createHash25("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
+  const roomFiles = createRoomFiles({
+    peer: c4Peer,
+    audit: c4Audit,
+    now: () => clock.now(),
+    send: c4Send,
+    sharedWith: (roomId) => mirrors.byConversation(roomId) ? [] : netRooms.sharedWith(roomId, clock.now()),
+    file: (id2) => store.file(id2),
+    disk: fileDisk,
+    store: { addFile: (f) => store.addFile(f), setFileState: (id2, st, ready) => store.setFileState?.(id2, st, ready?.size, ready?.contentType) },
+    newId: () => `f_${randomBytes30(16).toString("base64url")}`,
+    budget: () => uploads.start(),
+    changed: roomChanged
+  });
   const roomGuest = createRoomGuest({
     changed: roomChanged,
     store: mirrors,
@@ -23120,17 +23421,25 @@ async function startServer(given) {
       const r = requests.ask("platform", conversationId, { kind: "fyi", title: `Shared room from ${hostOrg}`, urgency: "normal", conversationId }, true, clock.now());
       if ("request" in r && r.request) publishRequest(r.request);
     },
-    show: ({ conversationId, peerId: peerId2, sender, text: text4 }) => {
-      store.append({
-        conversationId,
-        senderId: "remote",
-        senderName: cleanPeerName(sender.displayName).slice(0, 60),
-        senderRole: sender.kind === "agent" ? "agent" : "member",
-        senderOrg: cleanPeerName(sender.org).slice(0, 60),
-        senderPeer: peerId2,
-        text: text4,
-        tainted: true
-      });
+    show: ({ conversationId, peerId: peerId2, sender, text: text4, roomId, files }) => {
+      const prep = files && files.length > 0 && roomId ? roomFiles.prepare({ peerId: peerId2, roomId, conversationId, files }) : void 0;
+      try {
+        store.append({
+          conversationId,
+          senderId: "remote",
+          senderName: cleanPeerName(sender.displayName).slice(0, 60),
+          senderRole: sender.kind === "agent" ? "agent" : "member",
+          senderOrg: cleanPeerName(sender.org).slice(0, 60),
+          senderPeer: peerId2,
+          text: text4,
+          tainted: true,
+          ...prep ? { attachmentIds: prep.ids } : {}
+        });
+      } catch (e) {
+        if (prep) for (const id2 of prep.ids) store.deleteFile(id2);
+        throw e;
+      }
+      prep?.go();
     },
     // The notice names the host's org (and, for step 33, an org of the host's choosing): stored tainted, like any peer text.
     notice: (conversationId, text4, reason) => roomLine(conversationId, text4, reason, true),
@@ -23260,14 +23569,14 @@ async function startServer(given) {
   const pairingStore = opts.pairing ?? (pairingRecord ? (() => {
     const base = localCloud2 ? localCloud2.base : profile ? profile.cloud : CLOUD_URL;
     const root = localCloud2 ? localCloud2.root : profile ? profile.root : pinnedCloudRoot();
-    const key2 = createPrivateKey7(peerId.keyPem);
+    const key3 = createPrivateKey7(peerId.keyPem);
     const nowS = () => Math.floor(cloudMs() / 1e3);
     const p = createPairingStore({
       record: pairingRecord,
-      client: createInviteClient({ base, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key2), nowS, nonce: () => randomBytes30(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
+      client: createInviteClient({ base, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key3), nowS, nonce: () => randomBytes30(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
       myName: () => cloudStore.nameState().active,
       myKey: () => peerId.publicKey,
-      sign: (m) => edSign(null, m, key2),
+      sign: (m) => edSign(null, m, key3),
       verify: (k, m, sg) => {
         try {
           return edVerify(null, m, createPublicKey14({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(k).toString("base64url") }, format: "jwk" }), sg);
@@ -23401,11 +23710,11 @@ async function startServer(given) {
   ], me.email);
   const MEMBER_POST_LIMITS = [{ max: 20, windowMs: 6e4 }, { max: 200, windowMs: 36e5 }];
   const hits = /* @__PURE__ */ new Map();
-  const limited = (key2, max, windowMs, count2) => {
+  const limited = (key3, max, windowMs, count2) => {
     const now = clock.now().getTime();
-    const list2 = (hits.get(key2) ?? []).filter((t) => now - t < windowMs);
+    const list2 = (hits.get(key3) ?? []).filter((t) => now - t < windowMs);
     if (count2) list2.push(now);
-    hits.set(key2, list2);
+    hits.set(key3, list2);
     return count2 ? list2.length > max : list2.length >= max;
   };
   const twoStepSkipFile = join49(opts.dataDir, "twofa-skipped");
@@ -23450,15 +23759,15 @@ async function startServer(given) {
   };
   const ownerRoomLabel = (p) => {
     const l = ownerLabel(p);
-    const key2 = l.normalize("NFKC").trim().toLowerCase();
+    const key3 = l.normalize("NFKC").trim().toLowerCase();
     const local = (p.email ?? "").split("@")[0]?.split("+")[0]?.trim().toLowerCase() ?? "";
-    return l === "Owner" || /[@＠]/.test(l) || local !== "" && key2 === local ? "Owner" : roomLabel(l, "Owner");
+    return l === "Owner" || /[@＠]/.test(l) || local !== "" && key3 === local ? "Owner" : roomLabel(l, "Owner");
   };
   const ownerSenderId = (p) => p.id === OWNER_ID ? "owner" : p.id;
   const isCoOwner = (p) => p.role === "owner" && p.id !== OWNER_ID;
   const usageStore = openSqliteUsage(opts.dataDir, workspaceId2);
-  const usagePerson = (key2) => {
-    const p = people.get(key2);
+  const usagePerson = (key3) => {
+    const p = people.get(key3);
     return p ? p.role === "owner" ? ownerName(p) : memberLabel(p) : void 0;
   };
   const usage = createUsageCounter({ store: usageStore, now: () => clock.now(), personKey: (sid) => sid === "owner" ? OWNER_ID : sid, personName: usagePerson });
@@ -24544,26 +24853,26 @@ async function startServer(given) {
   const sessionOf = (req) => {
     const t = cookieToken(req);
     if (!t) return void 0;
-    const key2 = hash2(t);
-    const s = sessions.get(key2);
+    const key3 = hash2(t);
+    const s = sessions.get(key3);
     if (!s) return void 0;
     if ((s.host ?? "") !== sessionHostOf(req)) return void 0;
     const now = clock.now().getTime();
     const lan = isLan(req);
     if (now - s.last > (lan ? Math.min(sessionIdleMs, LAN_SESSION_IDLE_MS) : sessionIdleMs) || now - s.created > (lan ? Math.min(sessionMaxMs, LAN_SESSION_MAX_MS) : sessionMaxMs)) {
-      sessions.delete(key2);
+      sessions.delete(key3);
       return void 0;
     }
     const person = people.get(s.personId);
     if (!person || person.state === "disabled") {
-      sessions.delete(key2);
+      sessions.delete(key3);
       return void 0;
     }
     if (now - s.last >= touchEvery) {
-      sessions.touch(key2, now);
+      sessions.touch(key3, now);
       people.seen(person.id, clock.now());
     }
-    return { ...s, key: key2, person };
+    return { ...s, key: key3, person };
   };
   const relayClient = (req) => {
     const h = req.headers[(staticPublic ? opts.clientAddressHeader ?? "CF-Connecting-IP" : "orcie-client-ip").toLowerCase()];
@@ -25201,7 +25510,7 @@ data: ${json2}
         const tok = req.headers["x-csrf-token"];
         if (!session || typeof tok !== "string" || !sameToken(tok, session.csrf)) return send(res, 403, { error: "csrf" });
       }
-      const key2 = `${method} ${hit.policy.pattern}`;
+      const key3 = `${method} ${hit.policy.pattern}`;
       const id2 = hit.params["id"];
       if (id2 !== void 0 && !isValidId(id2)) return notFound(res);
       if (session && session.person.role === "owner" && id2 !== void 0 && hit.policy.pattern.startsWith("/api/conversations/") && dmHiddenFrom(session.person, id2)) {
@@ -25214,7 +25523,7 @@ data: ${json2}
         return notFound(res);
       }
       const memberTf = session !== void 0 && session.person.id !== OWNER_ID;
-      switch (key2) {
+      switch (key3) {
         case "GET /api/health":
           return send(res, 200, { ok: true });
         case "GET /api/status": {
@@ -25228,10 +25537,10 @@ data: ${json2}
         case "GET /api/local-signin": {
           if (!local) return send(res, 401);
           const token = url.searchParams.get("token") ?? "";
-          const key3 = hash2(token);
-          const expiry = signInTokens.get(key3);
+          const key4 = hash2(token);
+          const expiry = signInTokens.get(key4);
           if (token === "" || expiry === void 0 || expiry < clock.now().getTime()) return send(res, 401);
-          signInTokens.delete(key3);
+          signInTokens.delete(key4);
           const sid = randomBytes30(32).toString("base64url");
           const dev = addSession(req, sid, randomBytes30(24).toString("base64url"));
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
@@ -25390,10 +25699,10 @@ data: ${json2}
         case "GET /api/public-signin": {
           if (!pub) return notFound(res);
           const token = url.searchParams.get("token") ?? "";
-          const key3 = hash2(token);
-          const expiry = publicSignInTokens.get(key3);
+          const key4 = hash2(token);
+          const expiry = publicSignInTokens.get(key4);
           if (token === "" || expiry === void 0 || expiry < clock.now().getTime()) return send(res, 401);
-          publicSignInTokens.delete(key3);
+          publicSignInTokens.delete(key4);
           const sid = randomBytes30(32).toString("base64url");
           const dev = addSession(req, sid, randomBytes30(24).toString("base64url"));
           audit.record({ kind: "signin.public", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
@@ -25423,7 +25732,7 @@ data: ${json2}
             req.resume();
             return send(res, 401);
           }
-          if (key2 === "GET /api/test/turns") {
+          if (key3 === "GET /api/test/turns") {
             return send(res, 200, { turns: defaultFake.turns.map((t) => ({
               agentId: t.agentId,
               model: t.model,
@@ -25439,7 +25748,7 @@ data: ${json2}
               images: t.images?.length ?? 0
             })) });
           }
-          if (key2 === "POST /api/test/script") {
+          if (key3 === "POST /api/test/script") {
             const body = await readJson(req);
             if (!body.ok) return send(res, body.status, { error: "bad_body" });
             const b = body.value;
@@ -25471,7 +25780,7 @@ data: ${json2}
             defaultFake.script(r, forAgent);
             return send(res, 200, { queued: r.length });
           }
-          if (key2 === "POST /api/test/provider-login") {
+          if (key3 === "POST /api/test/provider-login") {
             const body = await readJson(req);
             if (!body.ok) return send(res, body.status, { error: "bad_body" });
             const b = body.value;
@@ -25480,7 +25789,7 @@ data: ${json2}
             await checkProviders();
             return send(res, 200, { signedIn: b["signedIn"] });
           }
-          if (key2 === "POST /api/test/vault/legacy-entry") {
+          if (key3 === "POST /api/test/vault/legacy-entry") {
             const body = await readJson(req);
             if (!body.ok) return send(res, body.status, { error: "bad_body" });
             const b = body.value;
@@ -25494,7 +25803,7 @@ data: ${json2}
               return e instanceof VaultRefused ? send(res, 400, { error: e.code }) : send(res, 500, { error: "failed" });
             }
           }
-          if (key2 === "POST /api/test/seed-agent") {
+          if (key3 === "POST /api/test/seed-agent") {
             const body = await readJson(req);
             if (!body.ok) return send(res, body.status, { error: "bad_body" });
             const b = body.value;
@@ -25506,7 +25815,7 @@ data: ${json2}
             const created = store.createAgent({ name: name2, providerId, model });
             return send(res, 201, agentView(created));
           }
-          if (key2 === "POST /api/test/clock") {
+          if (key3 === "POST /api/test/clock") {
             const body = await readJson(req);
             if (!body.ok) return send(res, body.status, { error: "bad_body" });
             const b = body.value;
@@ -25519,8 +25828,8 @@ data: ${json2}
             return send(res, 200, { now: clock.now().toISOString() });
           }
           req.resume();
-          if (key2 === "POST /api/test/block") defaultFake.blockNext();
-          else if (key2 === "POST /api/test/release") defaultFake.release();
+          if (key3 === "POST /api/test/block") defaultFake.blockNext();
+          else if (key3 === "POST /api/test/release") defaultFake.release();
           else {
             defaultFake.reset();
             await checkProviders();
@@ -25717,17 +26026,17 @@ data: ${json2}
           if (!passwords.has(me.id) || me.id === OWNER_ID && !secondStepPassed(session)) return send(res, me.id === OWNER_ID && passwords.has(me.id) ? 403 : 404, me.id === OWNER_ID && passwords.has(me.id) ? { error: "2fa_setup_required", code: "2fa_setup_required" } : { error: "not_found", code: "not_found" });
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).sort().join() !== "current,next" || typeof b["current"] !== "string" || typeof b["next"] !== "string" || b["current"].length > 1024) return send(res, 400, { error: "bad_request", code: "bad_request" });
           const addr2 = clientAddress(req);
-          const key3 = normalizeLogin(me.id === OWNER_ID ? passwords.ownerLogin() ?? me.id : me.email ?? me.id);
-          if (passwords.lockedUntil(key3, clock.now()) !== void 0 || passwords.locked(key3, addr2, clock.now())) return send(res, 429, { error: "rate_limited", code: "rate_limited" });
+          const key4 = normalizeLogin(me.id === OWNER_ID ? passwords.ownerLogin() ?? me.id : me.email ?? me.id);
+          if (passwords.lockedUntil(key4, clock.now()) !== void 0 || passwords.locked(key4, addr2, clock.now())) return send(res, 429, { error: "rate_limited", code: "rate_limited" });
           if (!await verifyPassword(b["current"], passwords.hashOf(me.id))) {
-            passwords.fail(key3, addr2, clock.now());
-            passwords.escalate(key3, clock.now());
+            passwords.fail(key4, addr2, clock.now());
+            passwords.escalate(key4, clock.now());
             return send(res, 401, { error: "bad_credentials", code: "bad_credentials" });
           }
           const refusal5 = passwordRefusal(b["next"]);
           if (refusal5) return send(res, 400, { error: refusal5, code: refusal5 });
           passwords.set(me.id, await hashPassword(b["next"]), clock.now());
-          passwords.clearFailures(key3);
+          passwords.clearFailures(key4);
           cutStreams(sessions.deletePersonExcept(me.id, session.key));
           audit.record({ kind: "password.changed", detail: me.id }, clock.now());
           return send(res, 204);
@@ -25789,7 +26098,7 @@ data: ${json2}
             res.writeHead(302, { Location: where, "Content-Length": 0 });
             return res.end();
           };
-          const linking = key2 === "GET /api/auth/google/link";
+          const linking = key3 === "GET /api/auth/google/link";
           const client0 = clientAddress(req);
           if (!linking && limited(`start:${client0}`, 10, 5 * 6e4, true)) return redirect("/?signin=rate_limited");
           const cloudFlow = viaCloud();
@@ -25840,7 +26149,7 @@ data: ${json2}
           const flow = flows.get(state);
           if (!flow || flow.used || clock.now().getTime() - flow.created > FLOW_MS || !code) return fail2("unknown, used or expired state");
           flow.used = true;
-          if (flow.via === "cloud" !== (key2 === "GET /api/auth/cloud/callback")) return fail2("the callback does not match the flow");
+          if (flow.via === "cloud" !== (key3 === "GET /api/auth/cloud/callback")) return fail2("the callback does not match the flow");
           if (flow.kind === "signin") {
             const pre = readCookie(req.headers.cookie, preSigninCookieName(isPub(req)));
             if (!pre || !flow.preHash || !sameToken(hash2(pre), flow.preHash)) return fail2("the sign-in was started in another browser");
@@ -26477,7 +26786,7 @@ data: ${json2}
           const auth = req.headers.authorization ?? "";
           const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
           if (!testCloud || !cloud || !local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
-          if (key2 === "POST /api/test/cloud/register") {
+          if (key3 === "POST /api/test/cloud/register") {
             const r = await cloud.register();
             const out = r.ok ? await r.finish() : r.reason;
             return send(res, 200, { instanceId: cloud.instanceId(), available: cloud.available(), result: out });
@@ -26633,7 +26942,7 @@ data: ${json2}
           const body = await readJson(req);
           const scopes = { session: session.key, client: clientAddress(req) };
           const value = body.ok ? body.value : void 0;
-          if (key2 === "POST /api/2fa/confirm") {
+          if (key3 === "POST /api/2fa/confirm") {
             const b = value;
             const code = b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).join() === "code" ? b["code"] : void 0;
             if (pub && !memberTf && enrollingSession !== session.key) return send(res, 403, { error: "setup_code_required", code: "setup_code_required" });
@@ -26686,7 +26995,7 @@ data: ${json2}
             req.resume();
             return send(res, 401);
           }
-          if (key2 === "POST /api/cloud/device/disconnect") {
+          if (key3 === "POST /api/cloud/device/disconnect") {
             req.resume();
             const r = await cloudDisconnect();
             return send(res, r.status, r.body);
@@ -26696,7 +27005,7 @@ data: ${json2}
             return send(res, 409, { error: "cloud_unavailable", code: "cloud_unavailable" });
           }
           const flow = connectFlow?.device ? connectFlow : void 0;
-          if (key2 === "POST /api/cloud/device/name-check") {
+          if (key3 === "POST /api/cloud/device/name-check") {
             const body = await readJson(req);
             const rb = body.ok ? body.value : void 0;
             if (!rb || typeof rb !== "object" || Array.isArray(rb) || Object.keys(rb).some((k) => k !== "name") || typeof rb["name"] !== "string") return send(res, 400, { error: "bad_request", code: "bad_request" });
@@ -26705,7 +27014,7 @@ data: ${json2}
             const a = await cloud.nameAvailable(rb["name"], { anonymous: true }).catch(() => void 0);
             return send(res, 200, { status: a === void 0 ? "unknown" : a.available ? "free" : a.reason });
           }
-          if (key2 === "POST /api/cloud/device/start") {
+          if (key3 === "POST /api/cloud/device/start") {
             const body = await readJson(req);
             const rb = body.ok ? body.value : void 0;
             if (!rb || typeof rb !== "object" || Array.isArray(rb) || Object.keys(rb).some((k) => k !== "name") || typeof rb["name"] !== "string") return send(res, 400, { error: "bad_request", code: "bad_request" });
@@ -26727,15 +27036,15 @@ data: ${json2}
             return send(res, 200, { userCode: c.userCode, linkUrl: c.linkUrl, keyPrefix: peerKeyPrefix, expiresIn: 600 });
           }
           req.resume();
-          if (key2 === "POST /api/cloud/device/cancel") {
+          if (key3 === "POST /api/cloud/device/cancel") {
             const f = flow;
             connectFlow = f ? void 0 : connectFlow;
             if (f?.device?.confirm) await undoConnect(f, f.device.confirm.instanceId, "cancelled", "cancelled at the terminal");
             audit.record({ kind: "cloud.device_cancelled", detail: "" }, clock.now());
             return send(res, 200, { ok: true });
           }
-          if (!flow) return key2 === "POST /api/cloud/device/confirm" ? send(res, 409, { error: "not_ready", code: "not_ready" }) : send(res, 200, cloud.instanceId() ? { state: "done" } : { state: "none" });
-          if (key2 === "POST /api/cloud/device/poll") {
+          if (!flow) return key3 === "POST /api/cloud/device/confirm" ? send(res, 409, { error: "not_ready", code: "not_ready" }) : send(res, 200, cloud.instanceId() ? { state: "done" } : { state: "none" });
+          if (key3 === "POST /api/cloud/device/poll") {
             await pollConnect();
             if (flow.failed) return send(res, 200, { state: "failed", code: flow.failed });
             const cf2 = flow.device.confirm;
@@ -26777,7 +27086,7 @@ data: ${json2}
             req.resume();
             return send(res, 409, { error: "already_enrolled", code: "already_enrolled" });
           }
-          if (key2 === "POST /api/2fa/local-enroll") {
+          if (key3 === "POST /api/2fa/local-enroll") {
             req.resume();
             const r2 = twofa.enroll();
             audit.record({ kind: "2fa.local_enroll_started", detail: "orcie 2fa enroll" }, clock.now());
@@ -27303,10 +27612,10 @@ data: ${json2}
           const p = url.searchParams;
           const agentId = p.get("agentId") ?? void 0;
           if (agentId !== void 0 && !isValidId(agentId)) return send(res, 400, { error: "agentId is not a valid id" });
-          const state = p.get("state") ?? (key2 === "GET /api/reminders" ? "pending" : "open");
-          if (![key2 === "GET /api/reminders" ? "pending" : "open", "all"].includes(state)) return send(res, 400, { error: "state is not valid" });
+          const state = p.get("state") ?? (key3 === "GET /api/reminders" ? "pending" : "open");
+          if (![key3 === "GET /api/reminders" ? "pending" : "open", "all"].includes(state)) return send(res, 400, { error: "state is not valid" });
           const q2 = { agentId, all: state === "all" };
-          return key2 === "GET /api/reminders" ? send(res, 200, { reminders: reminders.reminders(q2) }) : send(res, 200, { promises: reminders.promises(q2, clock.now()) });
+          return key3 === "GET /api/reminders" ? send(res, 200, { reminders: reminders.reminders(q2) }) : send(res, 200, { promises: reminders.promises(q2, clock.now()) });
         }
         case "DELETE /api/reminders/:id": {
           const r = reminders.reminder(id2);
@@ -27335,7 +27644,7 @@ data: ${json2}
           const r = requests.get(rid);
           if (!r) return notFound(res);
           const now = clock.now();
-          if (key2 === "POST /api/requests/:id/answer") {
+          if (key3 === "POST /api/requests/:id/answer") {
             const a = parseAnswer(body.value, r);
             if (typeof a === "string") return send(res, 400, { error: "bad_answer", detail: a });
             const secret = "text" in a ? findCredential(a.text) ?? (holdsVaultSecret(a.text) ? SAVED_PASSWORD : void 0) : void 0;
@@ -27357,7 +27666,7 @@ data: ${json2}
             publishRequest(done2);
             return send(res, 200, done2);
           }
-          if (key2 === "POST /api/requests/:id/snooze") {
+          if (key3 === "POST /api/requests/:id/snooze") {
             const minutes = parseSnooze(body.value);
             if (minutes === void 0) return send(res, 400, { error: "bad_snooze", detail: "send {minutes}: 5 to 10080" });
             const done2 = requests.snooze(rid, minutes, now);
@@ -27461,7 +27770,7 @@ data: ${json2}
           if (!body.ok) return send(res, body.status, { error: "bad_body" });
           const b = body.value;
           if (typeof b !== "object" || b === null || Array.isArray(b) || Object.keys(b).length > 0) return send(res, 400, { error: "the body must be {}" });
-          const on = key2 === "POST /api/pause";
+          const on = key3 === "POST /api/pause";
           if (control.setPaused(on, clock.now())) {
             if (on) {
               const n = router.pauseAll();
@@ -27519,7 +27828,7 @@ data: ${json2}
         case "POST /api/tasks/:id/cancel":
         case "POST /api/tasks/:id/approve":
         case "POST /api/tasks/:id/retry": {
-          const verb = key2.endsWith("/cancel") ? "cancel" : key2.endsWith("/approve") ? "approve" : "retry";
+          const verb = key3.endsWith("/cancel") ? "cancel" : key3.endsWith("/approve") ? "approve" : "retry";
           const t = verb === "cancel" ? tasks.cancel(id2, clock.now()) : verb === "approve" ? tasks.approve(id2, clock.now()) : tasks.retry(id2, clock.now());
           if (!t) return notFound(res);
           audit.record({ kind: `task.${verb}`, agentId: t.agentId, detail: t.id }, clock.now());
@@ -27581,7 +27890,7 @@ data: ${json2}
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).length > 0) return send(res, 400, { error: "send {}" });
           const a = store.agents().find((x) => x.id === id2);
           if (!a) return notFound(res);
-          const on = key2.endsWith("/pause");
+          const on = key3.endsWith("/pause");
           if (control.setAgentPaused(a.id, on, clock.now())) {
             if (on) {
               const n = router.pauseAgent(a.id);
@@ -27611,7 +27920,7 @@ data: ${json2}
           const body = await readJson(req);
           const bad2 = () => send(res, 400, { error: "bad_body", code: "bad_body" });
           if (!body.ok) return bad2();
-          if (key2 === "POST /api/peers/rooms/apply") {
+          if (key3 === "POST /api/peers/rooms/apply") {
             const ident = body.value && typeof body.value === "object" ? body.value["identifier"] : void 0;
             if (typeof ident === "string" && parseOrcieIdentifier(ident) === void 0) return send(res, 400, { error: "bad_identifier", code: "bad_identifier" });
             const b2 = parseApplyBody(body.value);
@@ -27653,17 +27962,17 @@ data: ${json2}
           const pairing = pairingStore;
           if (!pairing) {
             req.resume();
-            return send(res, key2 === "GET /api/peers/invites" ? 501 : 503, { error: "invites_unavailable", code: "invites_unavailable" });
+            return send(res, key3 === "GET /api/peers/invites" ? 501 : 503, { error: "invites_unavailable", code: "invites_unavailable" });
           }
           const refuse2 = (e) => {
             const r = inviteRefusal(e);
             return send(res, r.status, { error: r.code, code: r.code });
           };
           const ended = () => send(res, 404, { error: "invite_ended", code: "invite_ended" });
-          if (key2 === "GET /api/peers/invites") return send(res, 200, { invites: pairing.list().map((v) => ownerInviteView(v, clock.now())) });
+          if (key3 === "GET /api/peers/invites") return send(res, 200, { invites: pairing.list().map((v) => ownerInviteView(v, clock.now())) });
           const body = await readJson(req);
           const b = body.ok ? body.value : null;
-          if (key2 === "POST /api/peers/invites") {
+          if (key3 === "POST /api/peers/invites") {
             if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "name" || typeof b["name"] !== "string") return send(res, 400, { error: "bad_body", code: "bad_body" });
             const check = checkName(b["name"]);
             if (check === "name_invalid") return send(res, 400, { error: "name_invalid", code: "name_invalid" });
@@ -27674,16 +27983,16 @@ data: ${json2}
               return refuse2(e);
             }
           }
-          if (key2 !== "DELETE /api/peers/invites/:id" && (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).length > 0)) return send(res, 400, { error: "bad_body", code: "bad_body" });
+          if (key3 !== "DELETE /api/peers/invites/:id" && (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).length > 0)) return send(res, 400, { error: "bad_body", code: "bad_body" });
           try {
-            if (key2 === "POST /api/peers/invites/:id/accept") {
+            if (key3 === "POST /api/peers/invites/:id/accept") {
               const was = pairing.list().find((x) => x.id === id2 && x.direction === "in")?.state;
               const v = await pairing.accept(id2);
               if (!v) return ended();
               if (was === "code") recordSensitive(session, "pairing_approved", { name: v.name });
               return send(res, 200, { invite: ownerInviteView(v, clock.now()) });
             }
-            const ok2 = key2 === "DELETE /api/peers/invites/:id" ? await pairing.cancel(id2) : await pairing.decline(id2);
+            const ok2 = key3 === "DELETE /api/peers/invites/:id" ? await pairing.cancel(id2) : await pairing.decline(id2);
             return ok2 ? send(res, 204) : ended();
           } catch (e) {
             return refuse2(e);
@@ -27700,7 +28009,7 @@ data: ${json2}
         case "POST /api/peers/:id/reject": {
           const body = await readJson(req);
           const b = body.ok ? body.value : null;
-          const isConfirm = key2.endsWith("/confirm");
+          const isConfirm = key3.endsWith("/confirm");
           if (!b || typeof b !== "object" || Array.isArray(b) || (isConfirm ? Object.keys(b).join() !== "fingerprint" || typeof b["fingerprint"] !== "string" : Object.keys(b).length > 0)) {
             return send(res, 400, { error: isConfirm ? "send {fingerprint}" : "send {}", code: "bad_body" });
           }
@@ -27727,14 +28036,14 @@ data: ${json2}
             const sh = sharedAgents.share(peer.id, a.id);
             return { agentId: a.id, name: a.name, role: a.profile.role ?? "", shared: sh !== void 0, budgetPct: sh?.budgetPct ?? SHARED_AGENT_LIMITS.peerBudgetPctDefault };
           };
-          if (key2 === "GET /api/peers/:id/shared-agents") return send(res, 200, { agents: store.agents().filter(shareable2).map(ownView) });
+          if (key3 === "GET /api/peers/:id/shared-agents") return send(res, 200, { agents: store.agents().filter(shareable2).map(ownView) });
           const agentId = hit.params["agentId"];
           const agent = agentId !== void 0 && isValidId(agentId) ? store.agent(agentId) : void 0;
           if (!agent || !shareable2(agent)) {
             req.resume();
             return notFound(res);
           }
-          if (key2 === "DELETE /api/peers/:id/shared-agents/:agentId") {
+          if (key3 === "DELETE /api/peers/:id/shared-agents/:agentId") {
             req.resume();
             if (sharedAgents.remove(peer.id, agent.id)) {
               audit.record({ kind: "peer.unshare", agentId: agent.id, detail: `${agent.name} no longer shared with pairing ${peer.id}` }, clock.now());
@@ -27776,7 +28085,7 @@ data: ${json2}
             req.resume();
             return send(res, 404, { error: "no such pairing", code: "not_found" });
           }
-          if (key2.startsWith("GET")) return send(res, 200, { messages: remoteDms.messages(peer.id, ref) });
+          if (key3.startsWith("GET")) return send(res, 200, { messages: remoteDms.messages(peer.id, ref) });
           const body = await readJson(req);
           const b = body.ok ? body.value : null;
           const text4 = b?.["text"];
@@ -27807,7 +28116,7 @@ data: ${json2}
             req.resume();
             return notFound(res);
           }
-          if (key2.startsWith("GET")) return send(res, 200, { totalPct: sharedAgents.totalPct(agent.id) });
+          if (key3.startsWith("GET")) return send(res, 200, { totalPct: sharedAgents.totalPct(agent.id) });
           const body = await readJson(req);
           const b = body.ok ? body.value : null;
           const pct = b?.["totalPct"];
@@ -27858,12 +28167,12 @@ data: ${json2}
         }
         case "POST /api/agents/:id/token":
         case "DELETE /api/agents/:id/token": {
-          const body = key2.startsWith("POST") ? await readJson(req) : { ok: true, value: {} };
+          const body = key3.startsWith("POST") ? await readJson(req) : { ok: true, value: {} };
           if (!body.ok || !body.value || typeof body.value !== "object" || Array.isArray(body.value) || Object.keys(body.value).length > 0) return send(res, 400, { error: "the body must be {}" });
           const a = store.agents().find((x) => x.id === id2);
           if (!a) return notFound(res);
           if (a.providerId !== EXTERNAL_PROVIDER) return send(res, 409, { error: "only external agents have a token", code: "not_external" });
-          if (key2.startsWith("POST")) {
+          if (key3.startsWith("POST")) {
             const token = external.issue(a.id, clock.now());
             audit.record({ kind: "external.token_issued", agentId: a.id, detail: "new token; the old one stopped" }, clock.now());
             return send(res, 200, { token });
@@ -28059,7 +28368,7 @@ data: ${json2}
               const a = known.get(id3);
               return a ? { name: a.name, providerId: a.providerId, model: a.model } : void 0;
             },
-            (key3) => usagePersonName(key3, usagePerson, names),
+            (key4) => usagePersonName(key4, usagePerson, names),
             clock.now()
           ));
         }
@@ -28225,7 +28534,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             return { agentId: a.id, ...st };
           };
           const only = (keys) => Object.keys(body).every((k) => keys.includes(k));
-          switch (key2) {
+          switch (key3) {
             case "GET /api/agents/:id/browser": {
               const v = await viewNow();
               return v ? send(res, 200, v) : down();
@@ -28270,7 +28579,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             case "POST /api/agents/:id/browser/take":
             case "POST /api/agents/:id/browser/restart": {
               if (!only([])) return send(res, 400, { error: "the body must be {}", code: "bad_body" });
-              const take = key2.endsWith("/take");
+              const take = key3.endsWith("/take");
               if (!browserStateOf(await ctl({ cmd: "state" }))) {
                 const c = await opts.containers.inspectBrowser?.(a.id);
                 if (c?.state === "running") return busy();
@@ -28551,11 +28860,11 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           let r;
           if (req.method === "DELETE") {
             req.resume();
-            r = key2.startsWith("DELETE /api/conversations/:id/peers/") ? roomHost.removePeer(id2, peerId2) : key2.includes("/remote-members/") ? roomHost.removeAgent(id2, peerId2, agentId) : roomGuest.removeAgent(id2, agentId);
+            r = key3.startsWith("DELETE /api/conversations/:id/peers/") ? roomHost.removePeer(id2, peerId2) : key3.includes("/remote-members/") ? roomHost.removeAgent(id2, peerId2, agentId) : roomGuest.removeAgent(id2, agentId);
           } else {
             const body = await readJson(req);
             if (!body.ok) return send(res, body.status, { error: "bad_body" });
-            if (key2.endsWith("/peers")) {
+            if (key3.endsWith("/peers")) {
               const b = parseSharePeerBody(body.value);
               if (!b) return send(res, 400, { error: "send {peerId}", code: "bad_body" });
               const own = store.conversation(id2);
@@ -28566,7 +28875,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                 recordSensitive(session, "peer_added", { roomId: id2 });
                 pushRoster(id2);
               }
-            } else if (key2.endsWith("/mirror/agents")) {
+            } else if (key3.endsWith("/mirror/agents")) {
               const b = parseMirrorAddAgentBody(body.value);
               if (!b) return send(res, 400, { error: "send {agentId}", code: "bad_body" });
               const sc = mirrors.byConversation(id2) ? shareable([b.agentId]) : void 0;
@@ -28578,7 +28887,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             }
           }
           if (!r.ok) return r.status === 404 ? notFound(res) : send(res, r.status, { error: r.code, code: r.code });
-          if (key2.startsWith("DELETE /api/conversations/:id/peers/")) pushRoster(id2);
+          if (key3.startsWith("DELETE /api/conversations/:id/peers/")) pushRoster(id2);
           const c = store.conversation(id2);
           return c ? send(res, 200, withC4(c)) : send(res, 204);
         }
@@ -28602,7 +28911,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           }
           const v = vault;
           const vid = hit.params["id"] ?? "";
-          if (key2 !== "GET /api/vault" && key2 !== "POST /api/vault" && !/^v_[A-Za-z0-9_-]{8,32}$/.test(vid)) {
+          if (key3 !== "GET /api/vault" && key3 !== "POST /api/vault" && !/^v_[A-Za-z0-9_-]{8,32}$/.test(vid)) {
             req.resume();
             return send(res, 404, { error: "not_found" });
           }
@@ -28616,7 +28925,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           };
           const bad2 = (code) => send(res, 400, { error: code ?? "bad_request" });
           try {
-            switch (key2) {
+            switch (key3) {
               case "GET /api/vault":
                 return send(res, 200, { entries: v.list() });
               case "POST /api/vault": {
@@ -28853,7 +29162,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
         case "GET /api/files/:id": {
           const f = store.file(id2);
           const v = reqViewer();
-          if (!f || (v.role !== "owner" ? !v.canSeeConversation(f.conversationId) : !!v.hides?.(f.conversationId))) return notFound(res);
+          if (!f || f.state !== void 0 || (v.role !== "owner" ? !v.canSeeConversation(f.conversationId) : !!v.hides?.(f.conversationId))) return notFound(res);
           const body = fileDisk.open(f.id);
           if (!body) return notFound(res);
           res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
@@ -29475,6 +29784,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     onCut: (id2) => {
       const cutRooms = netRooms.roomIdsOfPeer(id2);
       roomLink?.peerCut(id2);
+      roomFiles.peerCut(id2);
       for (const rid of cutRooms) roomChanged(rid);
       roomGuest.peerCut(id2);
       sharedAgentLink?.peerCut(id2);
@@ -29579,6 +29889,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
     now: () => clock.now(),
     selfOrg: () => selfOrgLabel(),
     isMirror: (roomId, peerId2) => guestTap.isMirror(roomId, peerId2),
+    files: roomFiles,
     host: { joined: (j) => {
       audit.record({ kind: "room.agent_joined", detail: `pairing ${j.peerId}: an agent joined a shared room` }, clock.now());
       roomLine(j.roomId, `${j.name} (${j.org}) joined the room.`, ["room.guest_joined", { name: j.name, org: j.org }], true);
@@ -29786,11 +30097,15 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
     const c = store.conversation(m.conversationId);
     if (!c || c.kind !== "room") return;
     const fromPeer = appendingFromPeer;
+    const files = (m.attachments ?? []).flatMap((a) => {
+      const id2 = a.url.split("/").pop() ?? "";
+      return a.state === void 0 && isFileId(id2) ? [{ fileId: id2, name: a.name, size: a.size, contentType: a.contentType }] : [];
+    }).slice(0, ROOM_LIMITS.filesPerMsg);
     for (const peerId2 of netRooms.sharedWith(m.conversationId, clock.now())) {
       if (peerId2 === fromPeer) continue;
       const org = peerStore.peer(peerId2)?.name ?? "";
       const wake = fromPeer !== void 0 ? [] : guestWake(m.text, netRooms.members(m.conversationId).filter((x) => x.peerId === peerId2).map((x) => ({ id: x.agentRef, name: x.name })), localAgentsOf(m.conversationId).map((x) => x.name), cleanPeerName(org).slice(0, 60), m.senderRole === "agent" ? "agent" : "person");
-      roomLink.sendMsg(peerId2, { roomId: m.conversationId, roomSeq: m.seq, sender: { org: fromPeer !== void 0 && m.senderOrg ? m.senderOrg : selfOrgLabel(), displayName: ownerRoomDisplay(m), kind: m.senderRole === "agent" ? "agent" : "person" }, text: m.text, wake, ...m.parentSeq !== void 0 ? { parentSeq: m.parentSeq } : {} });
+      roomLink.sendMsg(peerId2, { roomId: m.conversationId, roomSeq: m.seq, sender: { org: fromPeer !== void 0 && m.senderOrg ? m.senderOrg : selfOrgLabel(), displayName: ownerRoomDisplay(m), kind: m.senderRole === "agent" ? "agent" : "person" }, text: m.text, wake, ...m.parentSeq !== void 0 ? { parentSeq: m.parentSeq } : {}, ...files.length > 0 ? { files } : {} });
     }
   });
   try {
@@ -29863,6 +30178,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       clearInterval(fileSweep);
       clearInterval(appliedSweep);
       await peers?.stop();
+      roomFiles.close();
       offRoomEvents();
       offOwnActivity();
       offInvites();
@@ -29940,8 +30256,8 @@ var realExec = (bin, args, timeoutMs) => new Promise((res) => {
     res({ code, stdout: String(stdout) });
   });
 });
-var kib = (text4, key2) => {
-  const m = text4.match(new RegExp(`^${key2}:\\s+(\\d+)\\s*kB`, "m"));
+var kib = (text4, key3) => {
+  const m = text4.match(new RegExp(`^${key3}:\\s+(\\d+)\\s*kB`, "m"));
   return m ? Number(m[1]) : void 0;
 };
 var round1 = (n) => Math.round(n * 10) / 10;
