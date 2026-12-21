@@ -795,7 +795,7 @@ var ROOM_LIMITS = {
 var ROOM_FILE_REFUSALS = ["not_found", "too_large", "rate"];
 var ROOM_ACTIVITY_STATES = ["working", "browsing", "idle"];
 var ROOM_POST_RESULTS = ["accepted", "room_post_rate", "not_shared"];
-var ROOM_FRAME_TYPES = ["room.invite", "room.apply", "room.answer", "room.agents", "room.msg", "room.reply", "room.post", "room.post_result", "room.ack", "room.orgs", "room.roster", "room.leave", "room.activity", "room.file_get", "room.file", "room.file_chunk"];
+var ROOM_FRAME_TYPES = ["room.invite", "room.apply", "room.answer", "room.agents", "room.msg", "room.reply", "room.post", "room.post_result", "room.ack", "room.slow", "room.orgs", "room.roster", "room.leave", "room.activity", "room.file_get", "room.file", "room.file_chunk"];
 var isRoomFrameType = (t) => typeof t === "string" && ROOM_FRAME_TYPES.includes(t);
 var ID = /^[A-Za-z0-9_-]+$/;
 var TOOL_LABEL = /^[A-Za-z0-9_.-]{1,40}$/;
@@ -873,6 +873,9 @@ function parseRoomFrame(raw) {
       return o;
     case "room.ack":
       if (!exactly(o, [...base, "roomId", "upTo"]) || !id(o["roomId"]) || !nat(o["upTo"])) return void 0;
+      return o;
+    case "room.slow":
+      if (!exactly(o, [...base, "roomId"]) || !id(o["roomId"])) return void 0;
       return o;
     case "room.orgs":
       if (!exactly(o, [...base, "roomId", "orgs"]) || !id(o["roomId"]) || !orgs(o["orgs"])) return void 0;
@@ -1318,6 +1321,7 @@ var NOTICE_REASONS = [
   "room.ended_by_host",
   "room.guest_joined",
   "room.guest_left",
+  "room.guest_slow",
   "guest.cannot_answer",
   "guest.owner_cannot_answer"
 ];
@@ -19220,6 +19224,14 @@ function createRoomReceiver(d) {
     posts.set(peerId, list2);
     return true;
   };
+  const slowAt = /* @__PURE__ */ new Map();
+  const slowOk = (peerId, roomId) => {
+    const t = d.now().getTime(), k = `${peerId}
+${roomId}`, last = slowAt.get(k);
+    if (last !== void 0 && t - last < 6e4) return false;
+    slowAt.set(k, t);
+    return true;
+  };
   const changes = /* @__PURE__ */ new Map();
   const changeOk = (peerId, n) => {
     const t = d.now().getTime(), from = t - 36e5;
@@ -19321,6 +19333,14 @@ function createRoomReceiver(d) {
         if (!(d.activity?.rateOk(ctx.peerId) ?? true)) return refuse2(ctx, "room.activity", "rate");
         d.activity?.set({ side: "host", peerId: ctx.peerId, roomId: f.roomId, agentId: f.agentId, name: member.name, state: f.state, ...f.tool !== void 0 ? { tool: f.tool } : {} });
       },
+      "room.slow": (ctx) => {
+        const got = take(ctx, "room.slow");
+        if (!got) return;
+        const f = got.frame;
+        if (!d.store.members(f.roomId).some((m) => m.peerId === ctx.peerId)) return refuse2(ctx, "room.slow", "not_in_room");
+        if (!slowOk(ctx.peerId, f.roomId)) return refuse2(ctx, "room.slow", "rate");
+        d.hooks?.slow?.({ peerId: ctx.peerId, org: got.org, roomId: f.roomId });
+      },
       "room.ack": (ctx) => {
         const got = take(ctx, "room.ack");
         if (!got) return;
@@ -19335,6 +19355,8 @@ function createRoomReceiver(d) {
       replies.delete(peerId);
       posts.delete(peerId);
       changes.delete(peerId);
+      for (const k of slowAt.keys()) if (k.startsWith(`${peerId}
+`)) slowAt.delete(k);
       d.activity?.peerCut(peerId);
     }
   };
@@ -19387,6 +19409,7 @@ function createRoomLink(d) {
   });
   d.peers.register("room.agents", receiver.handlers["room.agents"]);
   d.peers.register("room.ack", receiver.handlers["room.ack"]);
+  d.peers.register("room.slow", receiver.handlers["room.slow"]);
   d.peers.register("room.leave", async (ctx) => {
     const got = take(ctx, "room.leave");
     if (!got) return;
@@ -22718,6 +22741,13 @@ function createRoomGuest(d) {
     turns.set(peerId, list2);
     return true;
   };
+  const slowAt = /* @__PURE__ */ new Map();
+  const askSlow = (peerId, roomId) => {
+    const k = `${peerId}/${roomId}`, t = d.now().getTime();
+    if (t - (slowAt.get(k) ?? -Infinity) < 6e4) return;
+    slowAt.set(k, t);
+    d.send(peerId, "room.slow", { roomId });
+  };
   const pending = /* @__PURE__ */ new Map();
   const lastSeq = /* @__PURE__ */ new Map();
   const wokenBy = /* @__PURE__ */ new Map();
@@ -22818,7 +22848,10 @@ function createRoomGuest(d) {
         }
         d.show({ conversationId: m.conversationId, peerId: f.peerId, roomSeq: f.roomSeq, sender: listed ? f.sender : { ...f.sender, org: "" }, text: f.text, roomId: f.roomId, ...f.files ? { files: f.files } : {}, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
         if (f.wake.length === 0 || !d.turn) return;
-        if (!turnOk(f.peerId, f.wake.length)) return refuse2(f.peerId, "room.msg", "rate");
+        if (!turnOk(f.peerId, f.wake.length)) {
+          askSlow(f.peerId, f.roomId);
+          return refuse2(f.peerId, "room.msg", "rate");
+        }
         for (const a of new Set(f.wake)) wokenBy.set(wkey(m.conversationId, a), { roomSeq: f.roomSeq, gen: ++gen, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
         d.turn({ conversationId: m.conversationId, peerId: f.peerId, roomId: f.roomId, agentIds: [...new Set(f.wake)], text: f.text, hostOrg: m.hostOrg, roomSeq: f.roomSeq, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
       },
@@ -30142,6 +30175,9 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       if (clash) roomLine(j.roomId, clashNotice(cleanPeerName(j.name).slice(0, 60), cleanPeerName(j.org).slice(0, 60)), ["room.name_clash", { name: cleanPeerName(j.name).slice(0, 60), org: cleanPeerName(j.org).slice(0, 60) }], true);
       netRooms.addInvite({ roomId: j.roomId, peerId: j.peerId, agentRef: ORG_REF, delivery: "all", createdAt: clock.now().toISOString(), expiresAt: new Date(clock.now().getTime() + 365 * 864e5).toISOString() });
       roomLink.sendRoster(j.peerId, { roomId: j.roomId, roster: roomRosterOf(j.roomId) });
+    }, slow: (s) => {
+      audit.record({ kind: "room.slow", detail: `pairing ${s.peerId}: asked the host to slow down` }, clock.now());
+      roomLine(s.roomId, `${cleanPeerName(s.org).slice(0, 60)} asks to slow down.`, ["room.guest_slow", { org: cleanPeerName(s.org).slice(0, 60) }], true);
     }, left: (l) => {
       audit.record({ kind: "room.agent_left", detail: `pairing ${l.peerId}: an agent left a shared room` }, clock.now());
       roomChanged(l.roomId);
