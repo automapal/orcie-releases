@@ -18831,7 +18831,7 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
       return "ok";
     },
     addApplied(identifier, roomId, now, ttlMs, sent, kind = "apply") {
-      q("DELETE FROM net_applied WHERE workspace_id=? AND expires_at<=?").run(workspaceId2, now.toISOString());
+      q("DELETE FROM net_applied WHERE workspace_id=? AND kind<>'invite' AND expires_at<=?").run(workspaceId2, now.toISOString());
       q("INSERT OR REPLACE INTO net_applied (workspace_id, identifier, room_id, expires_at, sent, kind) VALUES (?,?,?,?,?,?)").run(workspaceId2, identifier, roomId, new Date(now.getTime() + ttlMs).toISOString(), sent ? 1 : 0, kind);
     },
     takeApplied(identifier, roomId, now, kind = "apply") {
@@ -18839,6 +18839,14 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
     },
     unsentApplied(identifier, now, kind = "apply") {
       return q("SELECT room_id FROM net_applied WHERE workspace_id=? AND identifier=? AND kind=? AND sent=0 AND expires_at>? AND (next_try_at IS NULL OR next_try_at<=?) ORDER BY rowid").all(workspaceId2, identifier, kind, now.toISOString(), now.toISOString()).map((r) => r.room_id);
+    },
+    appliedOfRoom(roomId, now, kind) {
+      return q("SELECT identifier, expires_at FROM net_applied WHERE workspace_id=? AND room_id=? AND kind=? AND expires_at>? ORDER BY rowid").all(workspaceId2, roomId, kind, now.toISOString()).map((r) => ({ identifier: r.identifier, expiresAt: r.expires_at }));
+    },
+    expireApplied(now, kind) {
+      const rows = q("SELECT identifier, room_id FROM net_applied WHERE workspace_id=? AND kind=? AND expires_at<=?").all(workspaceId2, kind, now.toISOString()).map((r) => ({ identifier: r.identifier, roomId: r.room_id }));
+      if (rows.length) q("DELETE FROM net_applied WHERE workspace_id=? AND kind=? AND expires_at<=?").run(workspaceId2, kind, now.toISOString());
+      return rows;
     },
     markAppliedSent(identifier, roomId, kind = "apply") {
       q("UPDATE net_applied SET sent=1 WHERE workspace_id=? AND identifier=? AND room_id=? AND kind=?").run(workspaceId2, identifier, roomId, kind);
@@ -19478,7 +19486,10 @@ function createRoomLink(d) {
     sendReply: (peerId, r) => send(peerId, "room.reply", { ...r }),
     sendMsg: (peerId, r) => send(peerId, "room.msg", { roomId: r.roomId, roomSeq: r.roomSeq, sender: { org: roomLabel(r.sender.org, "Orcie"), displayName: roomLabel(r.sender.displayName), kind: r.sender.kind }, text: roomText(r.text) || "(empty)", wake: [...r.wake], ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {}, ...r.files && r.files.length > 0 ? { files: r.files.slice(0, ROOM_LIMITS.filesPerMsg).map((x) => ({ fileId: x.fileId, name: roomLabel(x.name, "file").slice(0, 120), size: x.size, contentType: x.contentType })) } : {} }),
     sendActivity: (peerId, r) => send(peerId, "room.activity", { roomId: r.roomId, agentId: r.agentId, state: r.state, ...r.tool !== void 0 ? { tool: r.tool } : {}, ...r.displayName !== void 0 ? { displayName: roomLabel(r.displayName) } : {} }),
-    peerCut: (peerId) => receiver.peerCut(peerId)
+    peerCut: (peerId) => {
+      receiver.peerCut(peerId);
+      d.pending?.peerCut?.(peerId);
+    }
   };
 }
 
@@ -22304,6 +22315,14 @@ function createRoomPending(d) {
     const inv = p.kind === "invite" ? inviteOf(p.payload) : void 0;
     return { id: p.id, kind: p.kind, identifier: p.identifier, roomId: p.roomId, title: inv?.roomName ?? x.title, org: x.org, fingerprint: x.fingerprint, ...inv?.orgs ? { orgs: [...inv.orgs] } : {}, paired: name2 ? d.peerByName(name2.toLowerCase()) !== void 0 : false, createdAt: p.createdAt, expiresAt: p.expiresAt };
   };
+  const boundPeer = (payload) => {
+    try {
+      const v = payload ? JSON.parse(payload).peerId : void 0;
+      return typeof v === "string" ? v : void 0;
+    } catch {
+      return void 0;
+    }
+  };
   const list2 = () => d.store.pendingList(d.now()).map(view);
   const changed = () => d.changed(d.store.pendingList(d.now()).length);
   const inFlight = /* @__PURE__ */ new Set();
@@ -22322,6 +22341,7 @@ ${roomId}`;
     try {
       if (d.nameHolds && !await d.nameHolds(name2, peerId)) {
         d.store.takeApplied(identifier, roomId, d.now(), "invite");
+        d.roomChanged?.(roomId);
         d.audit("room.refused", `invite to ${identifier} refused: this name now belongs to a different Orcie`);
         return;
       }
@@ -22329,6 +22349,7 @@ ${roomId}`;
       if (r === "retry") fail2(`pairing ${peerId}: invite not sent`);
       else {
         d.store.takeApplied(identifier, roomId, d.now(), "invite");
+        d.roomChanged?.(roomId);
         if (r === "refused") d.audit("room.refused", `invite to ${identifier} refused when the pairing became active`);
       }
     } catch {
@@ -22356,6 +22377,13 @@ ${roomId}`;
       inFlight.delete(key3);
     }
   };
+  const drop = (p, why) => {
+    const h = d.store.pendingHandle(p.id);
+    if (!d.store.answerPending(p.id, d.now())) return;
+    if (h !== void 0) d.settle?.(h);
+    d.audit("room.pending_answered", `${p.kind} from ${p.identifier} dropped: ${why} (room ${p.roomId})`);
+    changed();
+  };
   return {
     list: list2,
     waiting: () => d.store.pendingList(d.now()).length,
@@ -22382,10 +22410,30 @@ ${roomId}`;
       if (r === "total_limit") return { ok: false, status: 429, code: "pending_full" };
       d.store.addApplied(identifier, roomId, d.now(), 7 * DAY_MS2, false, "invite");
       d.audit("room.invite_unpaired", `invite of ${identifier} kept for pairing`);
+      d.roomChanged?.(roomId);
       void Promise.resolve(d.startPairing?.(name2)).then((ok2) => {
         if (!ok2) d.audit("room.invite_unsent", `no pairing started with ${identifier}`);
       }, () => d.audit("room.invite_unsent", `pairing with ${identifier} not started`));
       return { ok: true };
+    },
+    /** The pairing `peerId` was cut: what it left waiting goes, so an answer cannot reach whoever takes its name next. */
+    peerCut(peerId) {
+      for (const p of d.store.pendingList(d.now())) if (boundPeer(p.payload) === peerId) drop(p, "its pairing was cut");
+    },
+    /** The invites of `roomId` still waiting for a pairing (the host owner's room view). `since` is the expiry minus the 7 days they are kept. */
+    invitesPending(roomId) {
+      return d.store.appliedOfRoom(roomId, d.now(), "invite").map((i) => ({
+        identifier: i.identifier,
+        name: i.identifier.endsWith(IDENTIFIER_SUFFIX) ? i.identifier.slice(0, -IDENTIFIER_SUFFIX.length) : i.identifier,
+        since: new Date(Date.parse(i.expiresAt) - 7 * DAY_MS2).toISOString()
+      }));
+    },
+    /** Drops the invites whose 7 days ran out, with an audit line each, and refreshes their rooms. */
+    sweepInvites() {
+      for (const e of d.store.expireApplied(d.now(), "invite")) {
+        d.audit("room.invite_expired", `invite of ${e.identifier} dropped: no pairing within 7 days`);
+        d.roomChanged?.(e.roomId);
+      }
     },
     /** A pairing with `name` became active: the applications waiting for it go out. */
     paired(name2, peerId) {
@@ -22405,7 +22453,7 @@ ${roomId}`;
         d.audit("room.applied_invited", `pairing ${peerId}: invited to ${inv.roomId} after our application`);
         return "adopt";
       }
-      const r = d.store.addPending({ kind: "invite", identifier, roomId: inv.roomId, payload: JSON.stringify(inv) }, d.now(), { perIdentifierPerDay: ROOM_LIMITS.pendingPerIdentifierPerDay, total: ROOM_LIMITS.pendingTotal, ttlMs: 7 * DAY_MS2 });
+      const r = d.store.addPending({ kind: "invite", identifier, roomId: inv.roomId, payload: JSON.stringify({ ...inv, peerId }) }, d.now(), { perIdentifierPerDay: ROOM_LIMITS.pendingPerIdentifierPerDay, total: ROOM_LIMITS.pendingTotal, ttlMs: 7 * DAY_MS2 });
       if (!r.ok) {
         d.audit("room.refused", `pairing ${peerId}: room.invite refused: ${r.reason}`);
         return "refused";
@@ -22455,7 +22503,7 @@ ${roomId}`;
         d.audit("room.refused", `pairing ${peerId}: room.apply refused: already_shared`);
         return;
       }
-      const r = d.store.addPending({ kind: "apply", identifier, roomId }, d.now(), { perIdentifierPerDay: ROOM_LIMITS.pendingPerIdentifierPerDay, total: ROOM_LIMITS.pendingTotal, ttlMs: 7 * DAY_MS2 });
+      const r = d.store.addPending({ kind: "apply", identifier, roomId, payload: JSON.stringify({ peerId }) }, d.now(), { perIdentifierPerDay: ROOM_LIMITS.pendingPerIdentifierPerDay, total: ROOM_LIMITS.pendingTotal, ttlMs: 7 * DAY_MS2 });
       if (!r.ok) {
         d.audit("room.refused", `pairing ${peerId}: room.apply refused: ${r.reason}`);
         return;
@@ -22493,6 +22541,14 @@ ${roomId}`;
     answer(id2, accept) {
       const p = d.store.pendingList(d.now()).find((x) => x.id === id2);
       if (!p) return { ok: false, status: 404, code: "pending_not_found" };
+      const bound = boundPeer(p.payload);
+      if (bound !== void 0) {
+        const name3 = p.identifier.endsWith(IDENTIFIER_SUFFIX) ? p.identifier.slice(0, -IDENTIFIER_SUFFIX.length) : void 0;
+        if ((name3 ? d.peerByName(name3.toLowerCase()) : void 0) !== bound) {
+          drop(p, "its pairing is gone");
+          return { ok: false, status: 404, code: "pending_not_found" };
+        }
+      }
       if (accept && p.kind === "invite") {
         const name3 = p.identifier.endsWith(IDENTIFIER_SUFFIX) ? p.identifier.slice(0, -IDENTIFIER_SUFFIX.length) : void 0;
         const pid = name3 ? d.peerByName(name3.toLowerCase()) : void 0;
@@ -22648,6 +22704,7 @@ function openSqliteMirrors(dataDir2, workspaceId2) {
 var NOT_FOUND = { ok: false, status: 404, code: "not_found" };
 var refusal2 = (code) => ({ ok: false, status: 409, code });
 function createRoomGuest(d) {
+  const orgAudited = /* @__PURE__ */ new Set();
   const refuse2 = (peerId, type, reason) => d.audit("room.refused", `pairing ${peerId}: ${type} refused: ${reason}`);
   const turns = /* @__PURE__ */ new Map();
   const turnOk = (peerId, n) => {
@@ -22753,7 +22810,13 @@ function createRoomGuest(d) {
         const added = new Set(d.store.agents(m.conversationId));
         if (f.wake.some((a) => !added.has(a))) return refuse2(f.peerId, "room.msg", "not_added");
         lastSeq.set(m.conversationId, Math.max(lastSeq.get(m.conversationId) ?? 0, f.roomSeq));
-        d.show({ conversationId: m.conversationId, peerId: f.peerId, roomSeq: f.roomSeq, sender: f.sender, text: f.text, roomId: f.roomId, ...f.files ? { files: f.files } : {}, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
+        const so = cleanPeerName(f.sender.org).toLowerCase();
+        const listed = so === "" || so === m.hostOrg.toLowerCase() || d.store.orgs(m.conversationId).some((o) => cleanPeerName(o).toLowerCase() === so);
+        if (!listed && so !== "" && !orgAudited.has(`${f.peerId}|${f.roomId}`)) {
+          orgAudited.add(`${f.peerId}|${f.roomId}`);
+          d.audit("room.sender_org", `pairing ${f.peerId}: room.msg sender org not listed for room ${f.roomId}; shown without an org`);
+        }
+        d.show({ conversationId: m.conversationId, peerId: f.peerId, roomSeq: f.roomSeq, sender: listed ? f.sender : { ...f.sender, org: "" }, text: f.text, roomId: f.roomId, ...f.files ? { files: f.files } : {}, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
         if (f.wake.length === 0 || !d.turn) return;
         if (!turnOk(f.peerId, f.wake.length)) return refuse2(f.peerId, "room.msg", "rate");
         for (const a of new Set(f.wake)) wokenBy.set(wkey(m.conversationId, a), { roomSeq: f.roomSeq, gen: ++gen, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
@@ -22962,14 +23025,14 @@ function createRoomHost(d) {
       d.shared?.(conversationId, peerId);
       return { ok: true };
     },
-    removePeer(conversationId, peerId, opts) {
+    removePeer(conversationId, peerId) {
       if (!d.room(conversationId)) return NOT_FOUND2;
       const now = d.now();
       const shared = d.store.sharedWith(conversationId, now).includes(peerId) || d.store.members(conversationId).some((m) => m.peerId === peerId);
       if (!shared) return NOT_FOUND2;
       d.store.leaveOrg(conversationId, peerId, now);
       d.activity?.forget("host", peerId, conversationId);
-      d.send(peerId, "room.leave", opts?.ended ? { roomId: conversationId, ended: true } : { roomId: conversationId });
+      d.send(peerId, "room.leave", { roomId: conversationId });
       d.audit("room.peer_removed", `room ${conversationId}: pairing ${peerId} removed`);
       d.changed?.(conversationId);
       return { ok: true };
@@ -23625,7 +23688,9 @@ async function startServer(given) {
     const h = roomHost.view(c.id);
     const of = delivery.ownerFacing?.(c.id);
     const t = { ...delivery.trusted(c.id) ? { trusted: true } : {}, ...of !== void 0 ? { ownerFacing: of } : {} };
-    return h.sharedWith.length || h.remoteMembers.length ? { ...c, ...t, sharedWith: h.sharedWith, remoteMembers: h.remoteMembers, ...selfOrgView() } : { ...c, ...t };
+    const ip = roomPending.invitesPending(c.id);
+    const inv = ip.length ? { invitesPending: ip } : {};
+    return h.sharedWith.length || h.remoteMembers.length ? { ...c, ...t, ...inv, sharedWith: h.sharedWith, remoteMembers: h.remoteMembers, ...selfOrgView() } : { ...c, ...t, ...inv, ...ip.length ? selfOrgView() : {} };
   };
   let roomLink;
   let externalApi;
@@ -30055,7 +30120,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
   if (sharedAgentsOn) peers.register("agent.reply", remoteAnswer("agent.reply"));
   if (sharedAgentsOn) peers.register("agent.refused", remoteAnswer("agent.refused"));
   roomLink = createRoomLink({
-    pending: { apply: (p, r) => roomPending.inboundApply(p, r), answer: (p, r, a) => roomPending.inboundAnswer(p, r, a), invited: (p, r) => roomPending.inboundInvite(p, r), holdUpdate: (p, r, u) => roomPending.holdUpdate(p, r, u), dropInvite: (p, r) => roomPending.dropInvite(p, r) },
+    pending: { peerCut: (p) => roomPending.peerCut(p), apply: (p, r) => roomPending.inboundApply(p, r), answer: (p, r, a) => roomPending.inboundAnswer(p, r, a), invited: (p, r) => roomPending.inboundInvite(p, r), holdUpdate: (p, r, u) => roomPending.holdUpdate(p, r, u), dropInvite: (p, r) => roomPending.dropInvite(p, r) },
     ...opts.roomPostAnswerDelayMs ? { answerDelayMs: opts.roomPostAnswerDelayMs } : {},
     peers,
     store: netRooms,
@@ -30239,6 +30304,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
     },
     audit: (kind, detail) => audit.record({ kind, detail }, clock.now()),
     changed: (waiting) => store.publishEvent({ type: "room_pending", waiting }),
+    roomChanged: (roomId) => roomChanged(roomId),
     notify: (item) => {
       const inv = item.kind === "invite";
       const r = requests.ask("platform", item.roomId, { kind: "fyi", title: inv ? `${item.identifier} wants to share the room "${item.title ?? "a room"}" with you` : `${item.identifier} asks to join this room`, urgency: "normal", ...inv ? {} : { conversationId: item.roomId }, detail: { kind: inv ? "room_invite" : "room_apply", pendingId: item.id, identifier: item.identifier, roomId: item.roomId, createdAt: item.createdAt, state: "open" } }, true, clock.now());
@@ -30265,6 +30331,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
   });
   const appliedSweep = setInterval(() => {
     try {
+      roomPending.sweepInvites();
       for (const p of peerStore.peers()) if (p.state === "active") roomPending.paired(p.name, p.id);
     } catch {
     }
