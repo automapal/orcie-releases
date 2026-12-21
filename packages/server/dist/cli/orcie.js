@@ -3748,7 +3748,7 @@ async function drainServer(d, timeoutMs = DRAIN_TIMEOUT_MS) {
   let st = left(await d.post(api, h, { json: { on: true, ttlMs } }).catch(() => void 0));
   if (!st) return 0;
   let waited = 0, said = -1;
-  while ((st.running?.length ?? 0) > 0 && waited < timeoutMs) {
+  while ((st.running?.length ?? 0) > 0 && waited < timeoutMs && !st.skip) {
     const n = st.running.length;
     if (n !== said) {
       d.log(`Updating Orcie: waiting for ${n} running turn${n === 1 ? "" : "s"} to finish (${st.running.map((r) => r.name ?? "an agent").join(", ")}).`);
@@ -3761,7 +3761,8 @@ async function drainServer(d, timeoutMs = DRAIN_TIMEOUT_MS) {
   }
   const cut = st.running?.length ?? 0;
   if (cut > 0) {
-    d.log(`${cut} turn${cut === 1 ? " was" : "s were"} still running after ${Math.round(timeoutMs / 1e3)} s; restarting anyway. Each is retried once after the restart.`);
+    if (st.skip) d.log(`Update now: restarting with ${cut} turn${cut === 1 ? "" : "s"} still running. Each is retried once after the restart.`);
+    else d.log(`${cut} turn${cut === 1 ? " was" : "s were"} still running after ${Math.round(timeoutMs / 1e3)} s; restarting anyway. Each is retried once after the restart.`);
     await d.post(api, h, { json: { on: true, cut, ttlMs } }).catch(() => void 0);
   }
   return cut;
