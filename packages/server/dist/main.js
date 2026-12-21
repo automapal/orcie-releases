@@ -19966,10 +19966,12 @@ function createHiring(d) {
     if (typeof o["responsibilities"] === "string") out.responsibilities = o["responsibilities"];
     if (typeof o["manager"] === "string") {
       const m = o["manager"].trim();
-      if (m === "" || m.toLowerCase() === "owner" || m.toLowerCase() === "the owner") out.manager = "";
+      const asAgent = d.store.agents().find((x) => x.id === m) ?? d.store.agents().find((x) => agentNameKey(x.name) === agentNameKey(m));
+      const owner = (d.ownerNames?.() ?? []).some((n) => n.trim().toLowerCase() === m.toLowerCase() || n.trim().toLowerCase() === m.replace(/ \(owner\)$/i, "").toLowerCase());
+      if (m === "" || !asAgent && (["owner", "the owner", "none"].includes(m.toLowerCase()) || owner)) out.manager = "";
       else {
-        const a = d.store.agents().find((x) => x.id === m) ?? d.store.agents().find((x) => agentNameKey(x.name) === agentNameKey(m));
-        if (!a) return { ok: false, error: `no agent named ${m.slice(0, 40)}` };
+        const a = asAgent;
+        if (!a) return { ok: false, error: `no agent named ${m.slice(0, 40)}; for the owner, give "owner" or an empty manager` };
         if (a.id === self) return { ok: false, error: "an agent can't report to itself" };
         out.manager = a.id;
       }
@@ -21966,6 +21968,22 @@ ${roomId}`;
       }
       d.audit("room.answered", `pairing ${peerId}: room ${accept ? "accepted" : "declined"} our application (${roomId})`);
     },
+    /** The host shared `roomId` with the pairing (an invite went out): its open application for that room is answered by it, with no frame. */
+    closeApply(roomId, peerId) {
+      const name2 = d.nameOf(peerId);
+      if (!name2) return;
+      const identifier = `${name2.toLowerCase()}${IDENTIFIER_SUFFIX}`;
+      let any = false;
+      for (const p of d.store.pendingList(d.now())) {
+        if (p.kind !== "apply" || p.identifier !== identifier || p.roomId !== roomId) continue;
+        const h = d.store.pendingHandle(p.id);
+        if (!d.store.answerPending(p.id, d.now())) continue;
+        if (h !== void 0) d.settle?.(h);
+        d.audit("room.pending_answered", `apply from ${p.identifier} closed: room shared with it at ${iso(d.now().getTime())}`);
+        any = true;
+      }
+      if (any) changed();
+    },
     answer(id2, accept) {
       const p = d.store.pendingList(d.now()).find((x) => x.id === id2);
       if (!p) return { ok: false, status: 404, code: "pending_not_found" };
@@ -22416,6 +22434,7 @@ function createRoomHost(d) {
           d.send(id2, "room.orgs", { roomId: conversationId, orgs: others });
         }
       }
+      d.shared?.(conversationId, peerId);
       return { ok: true };
     },
     removePeer(conversationId, peerId) {
@@ -22962,6 +22981,8 @@ async function startServer(given) {
     audit: c4Audit,
     now: () => clock.now(),
     activity: roomActivity,
+    shared: (cid, pid) => roomPending.closeApply(cid, pid),
+    // an open application for this room is answered by the invite
     room: (cid) => {
       const c = store.conversation(cid);
       return c && c.kind === "room" && !mirrors.byConversation(cid) ? { name: c.title, archived: c.archived === true } : void 0;
@@ -23587,6 +23608,7 @@ async function startServer(given) {
   const hiring = createHiring({
     plans: hirePlans,
     setOrg: (id2, org) => hrSetOrg(id2, org),
+    ownerNames: () => people.list().filter((o) => o.role === "owner").flatMap((o) => [o.id, o.displayName, ownerLabel(o)]),
     store,
     providerIds: hireableProviderIds,
     signedIn: providerSignedIn,
