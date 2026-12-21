@@ -6720,7 +6720,8 @@ function roomLines(rooms) {
     const names = r.agents.slice(0, ROOM_AGENTS_MAX).map((n) => neutralize(flatten(n)).slice(0, 60));
     const more = r.agents.length > ROOM_AGENTS_MAX ? ` and ${r.agents.length - ROOM_AGENTS_MAX} more` : "";
     const purpose = r.purpose ? ` | purpose: ${[...neutralize(flatten(r.purpose))].slice(0, ROOM_PURPOSE_MAX).join("")}` : "";
-    return `- #${neutralize(flatten(r.title)).slice(0, 80)} (id ${r.id}): agents ${names.join(", ")}${more}${purpose}`;
+    const from = r.sharedFrom !== void 0 ? ` | shared from ${neutralize(flatten(r.sharedFrom)).slice(0, 60)}, read-only` : "";
+    return `- #${neutralize(flatten(r.title)).slice(0, 80)} (id ${r.id}): agents ${names.join(", ")}${more}${purpose}${from}`;
   });
 }
 function roomByName(memory, ctx, raw) {
@@ -22161,15 +22162,24 @@ function openSqliteMemory(dataDir2, workspaceId2) {
   };
   const SELECT = `SELECT m.conversation_id, c.title, m.seq, m.sender_name, m.text, m.created_at FROM messages_visible m
     JOIN conversations c ON c.workspace_id=m.workspace_id AND c.id=m.conversation_id`;
+  const mirrorsOf = (agentId, turn) => {
+    if (!dmOf(agentId, turn) || !tableExists("net_mirrors") || !tableExists("net_mirror_agents")) return [];
+    return q(`SELECT c.id, c.title, n.host_org FROM net_mirrors n JOIN net_mirror_agents a ON a.workspace_id=n.workspace_id AND a.conversation_id=n.conversation_id
+      JOIN conversations c ON c.workspace_id=n.workspace_id AND c.id=n.conversation_id
+      WHERE n.workspace_id=? AND n.state='active' AND c.kind='room' AND c.archived=0 AND a.agent_id=? ORDER BY c.rowid`).all(workspaceId2, agentId).map((r) => ({ id: r.id, title: r.title, org: r.host_org }));
+  };
   const inList = (ids) => ids.map(() => "?").join(",");
   return {
     conversationIds,
     rooms(agentId, turn) {
       const ids = conversationIds(agentId, turn);
-      if (!ids.length) return [];
+      const mirrors = mirrorsOf(agentId, turn).map((m) => ({ id: m.id, title: m.title, sharedFrom: m.org, agents: [] }));
+      if (!ids.length) return mirrors;
       const rows = q(`SELECT c.id, c.title, c.purpose FROM conversations c WHERE c.workspace_id=? AND c.kind='room' AND c.archived=0 AND c.id IN (${inList(ids)}) ORDER BY c.rowid`).all(workspaceId2, ...ids);
       const who = q("SELECT a.name FROM room_members m JOIN agents a ON a.workspace_id=m.workspace_id AND a.id=m.agent_id WHERE m.workspace_id=? AND m.room_id=? AND a.retired=0 ORDER BY a.name");
-      return rows.map((r) => ({ id: r.id, title: r.title, ...r.purpose ? { purpose: r.purpose } : {}, agents: who.all(workspaceId2, r.id).map((a) => a.name) }));
+      const own = rows.map((r) => ({ id: r.id, title: r.title, ...r.purpose ? { purpose: r.purpose } : {}, agents: who.all(workspaceId2, r.id).map((a) => a.name) }));
+      const name2 = q("SELECT name FROM agents WHERE workspace_id=? AND id=?").get(workspaceId2, agentId);
+      return [...own, ...mirrors.map((m) => ({ ...m, agents: name2 ? [name2.name] : [] }))];
     },
     chats(agentId, turn) {
       const ids = conversationIds(agentId, turn);
@@ -22222,7 +22232,7 @@ function openSqliteMemory(dataDir2, workspaceId2) {
       return { notes, messages };
     },
     readRoom(agentId, conversationId, limit, before, turn) {
-      if (!conversationIds(agentId, turn).includes(conversationId)) return void 0;
+      if (!conversationIds(agentId, turn).includes(conversationId) && !mirrorsOf(agentId, turn).some((m) => m.id === conversationId)) return void 0;
       const n = Math.max(1, Math.min(100, Math.floor(limit)));
       const rows = before !== void 0 ? q(`${SELECT} WHERE m.workspace_id=? AND m.conversation_id=? AND m.sender_role != 'system' AND m.seq < ? ORDER BY m.seq DESC LIMIT ?`).all(workspaceId2, conversationId, Math.floor(before), n) : q(`${SELECT} WHERE m.workspace_id=? AND m.conversation_id=? AND m.sender_role != 'system' ORDER BY m.seq DESC LIMIT ?`).all(workspaceId2, conversationId, n);
       return rows.reverse().map(msg);
