@@ -1246,8 +1246,7 @@ var NOTICE_REASONS = [
   "room.guest_joined",
   "room.guest_left",
   "guest.cannot_answer",
-  "guest.owner_cannot_answer",
-  "agents.chat_paused"
+  "guest.owner_cannot_answer"
 ];
 var isNoticeReason = (v) => typeof v === "string" && NOTICE_REASONS.includes(v);
 function cleanNoticeParams(v) {
@@ -14030,8 +14029,6 @@ function lastBlock(blocks) {
   return "";
 }
 var AGENT_RUN_SENSE2 = 4;
-var AGENT_RUN_BACKSTOP = 30;
-var CHAT_PAUSED_TEXT = "Paused agent-to-agent chat here; post to continue.";
 function createRouter(d) {
   const replyStatsByDay = /* @__PURE__ */ new Map();
   const bump = (agentId, k) => {
@@ -14040,13 +14037,13 @@ function createRouter(d) {
     if (!a) replyStatsByDay.set(agentId, a = /* @__PURE__ */ new Map());
     let e = a.get(day);
     if (!e) {
-      a.set(day, e = { turns: 0, noReply: 0, runs: 0, paused: 0 });
+      a.set(day, e = { turns: 0, noReply: 0, runs: 0 });
       if (a.size > 35) a.delete(a.keys().next().value);
     }
     e[k]++;
   };
   function agentRun(conversationId) {
-    const got = d.delivery.recentBefore?.(conversationId, Number.MAX_SAFE_INTEGER, AGENT_RUN_BACKSTOP + 1).messages ?? [];
+    const got = d.delivery.recentBefore?.(conversationId, Number.MAX_SAFE_INTEGER, AGENT_RUN_SENSE2 + 1).messages ?? [];
     let count2 = 0, lastPersonAt;
     for (let i = got.length - 1; i >= 0; i--) {
       if (got[i].senderRole === "agent") {
@@ -14059,7 +14056,6 @@ function createRouter(d) {
     }
     return { count: count2, ...lastPersonAt ? { lastPersonAt } : {} };
   }
-  const chatPaused = /* @__PURE__ */ new Set();
   const wakeWhy = /* @__PURE__ */ new Map();
   const setWhy = (agentId, conversationId, reason) => {
     const k = pkey(agentId, conversationId), old = wakeWhy.get(k);
@@ -14798,17 +14794,9 @@ function createRouter(d) {
     const kind = d.delivery.kind(conversationId);
     if (!kind || m.senderRole === "system" || d.control?.paused()) return;
     if (d.wakesFromPeerOnly?.(conversationId) === true) return;
-    if (m.senderRole === "owner" || m.senderRole === "member") chatPaused.delete(conversationId);
     let run = { count: 0 };
     if (m.senderRole === "agent" && (kind === "room" || kind === "agent-pair")) {
-      if (chatPaused.has(conversationId)) return;
       run = agentRun(conversationId);
-      if (run.count >= AGENT_RUN_BACKSTOP) {
-        chatPaused.add(conversationId);
-        for (const x of d.delivery.members(conversationId)) bump(x.id, "paused");
-        notice(conversationId, ["agents.chat_paused", {}], CHAT_PAUSED_TEXT);
-        return;
-      }
       if (run.count === AGENT_RUN_SENSE2) for (const x of d.delivery.members(conversationId)) bump(x.id, "runs");
     }
     const sense = run.count >= AGENT_RUN_SENSE2;
@@ -14910,11 +14898,10 @@ function createRouter(d) {
     replyStats(fromDay) {
       const out = /* @__PURE__ */ new Map();
       for (const [id2, days] of replyStatsByDay) for (const [day, e] of days) if (day >= fromDay) {
-        const o = out.get(id2) ?? { turns: 0, noReply: 0, runs: 0, paused: 0 };
+        const o = out.get(id2) ?? { turns: 0, noReply: 0, runs: 0 };
         o.turns += e.turns;
         o.noReply += e.noReply;
         o.runs += e.runs;
-        o.paused += e.paused;
         out.set(id2, o);
       }
       return out;
@@ -27343,7 +27330,6 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
               replyTurns: rs.get(id3)?.turns ?? 0,
               noReplyRate: rs.get(id3)?.turns ? rs.get(id3).noReply / rs.get(id3).turns : null,
               agentOnlyRuns: rs.get(id3)?.runs ?? 0,
-              chatsPaused: rs.get(id3)?.paused ?? 0,
               prsLinked: links.some((l) => codeHostGrant(l, k.a) !== void 0) ? e.prs.size : null
             }];
           }).sort((x, y) => y.messages + y.turns + y.actions + y.tasksDone - (x.messages + x.turns + x.actions + x.tasksDone) || x.name.localeCompare(y.name));
