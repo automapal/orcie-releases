@@ -359,6 +359,8 @@ var M1_ROUTES = [
   /** External agents (spec 07.5, milestone X). */
   { method: "POST", pattern: "/api/agents/external", access: "owner" },
   { method: "POST", pattern: "/api/agents/:id/token", access: "owner" },
+  { method: "POST", pattern: "/api/agents/:id/link-code", access: "owner" },
+  { method: "GET", pattern: "/api/agents/:id/link-code", access: "owner" },
   { method: "DELETE", pattern: "/api/agents/:id/token", access: "owner" },
   { method: "GET", pattern: "/api/agents/:id/deny", access: "owner" },
   { method: "PUT", pattern: "/api/agents/:id/deny", access: "owner" },
@@ -540,7 +542,8 @@ var EXTERNAL_LIMITS = {
   denyMax: 100,
   requestsPerMinute: 120,
   failedAuthPerAddress: 10,
-  lockoutMs: 6e4
+  lockoutMs: 6e4,
+  linkCodeTtlMs: 6e5
 };
 
 // packages/contract/src/names.ts
@@ -11291,6 +11294,7 @@ var LAN_SECRET = /* @__PURE__ */ new Set([
   "PUT /api/owner/password",
   "POST /api/owner/password/reset",
   "POST /api/agents/:id/token",
+  "POST /api/agents/:id/link-code",
   "POST /api/agents/external",
   "POST /api/auth/password",
   "POST /api/invite-links",
@@ -11470,6 +11474,7 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/agents/:id/browser/screenshot",
   "GET /api/agents/:id/browser/live",
   "GET /api/agents/:id/deny",
+  "GET /api/agents/:id/link-code",
   "GET /api/external",
   "GET /api/agents/:id/limits",
   "GET /api/usage",
@@ -13745,6 +13750,8 @@ import { createHash as createHash17, randomBytes as randomBytes22 } from "node:c
 import { mkdirSync as mkdirSync24 } from "node:fs";
 import { join as join27 } from "node:path";
 var { DatabaseSync: DatabaseSync14 } = createRequire11(import.meta.url)("node:sqlite");
+var CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+var normCode = (c) => c.toUpperCase().replace(/[\s-]/g, "");
 var hash = (t) => createHash17("sha256").update(t, "utf8").digest("hex");
 function openSqliteExternal(dataDir2, workspaceId2) {
   mkdirSync24(dataDir2, { recursive: true, mode: 448 });
@@ -13753,8 +13760,14 @@ function openSqliteExternal(dataDir2, workspaceId2) {
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS external_agents (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, token_hash TEXT, deny TEXT NOT NULL DEFAULT '[]', issued_at TEXT, last_seen TEXT, PRIMARY KEY (workspace_id, agent_id));
+    CREATE TABLE IF NOT EXISTS external_link_codes (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id));
+    CREATE UNIQUE INDEX IF NOT EXISTS external_link_code_hash ON external_link_codes (code_hash);
     CREATE UNIQUE INDEX IF NOT EXISTS external_token ON external_agents (token_hash) WHERE token_hash IS NOT NULL;
   `);
+  try {
+    db.exec("ALTER TABLE external_agents ADD COLUMN linked_at TEXT");
+  } catch {
+  }
   const q = (sql) => db.prepare(sql);
   const ensure = (a) => q("INSERT OR IGNORE INTO external_agents (workspace_id, agent_id) VALUES (?,?)").run(workspaceId2, a);
   return {
@@ -13796,6 +13809,34 @@ function openSqliteExternal(dataDir2, workspaceId2) {
     },
     lastSeen(a) {
       return q("SELECT last_seen FROM external_agents WHERE workspace_id=? AND agent_id=?").get(workspaceId2, a)?.last_seen ?? void 0;
+    },
+    issueLinkCode(a, now, ttlMs) {
+      let raw = "";
+      for (const b of randomBytes22(8)) raw += CODE_ALPHABET[b % CODE_ALPHABET.length];
+      const expiresAt = new Date(now.getTime() + ttlMs).toISOString();
+      q("INSERT OR REPLACE INTO external_link_codes (workspace_id, agent_id, code_hash, expires_at) VALUES (?,?,?,?)").run(workspaceId2, a, hash(raw), expiresAt);
+      return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt };
+    },
+    redeemLinkCode(code, now) {
+      if (typeof code !== "string" || code.length > 32) return void 0;
+      const n = normCode(code);
+      if (!/^[A-Z2-9]{8}$/.test(n)) return void 0;
+      const h = hash(n);
+      const r = q("SELECT agent_id, expires_at FROM external_link_codes WHERE workspace_id=? AND code_hash=?").get(workspaceId2, h);
+      if (!r) return void 0;
+      if (Number(q("DELETE FROM external_link_codes WHERE workspace_id=? AND code_hash=?").run(workspaceId2, h).changes) !== 1) return void 0;
+      return Date.parse(r.expires_at) > now.getTime() ? r.agent_id : void 0;
+    },
+    pendingLink(a, now) {
+      const r = q("SELECT expires_at FROM external_link_codes WHERE workspace_id=? AND agent_id=?").get(workspaceId2, a);
+      return r && Date.parse(r.expires_at) > now.getTime() ? r.expires_at : void 0;
+    },
+    markLinked(a, now) {
+      ensure(a);
+      q("UPDATE external_agents SET linked_at=? WHERE workspace_id=? AND agent_id=?").run(now.toISOString(), workspaceId2, a);
+    },
+    linkedAt(a) {
+      return q("SELECT linked_at FROM external_agents WHERE workspace_id=? AND agent_id=?").get(workspaceId2, a)?.linked_at ?? void 0;
     },
     close: () => db.close()
   };
@@ -15581,6 +15622,36 @@ async function startExternalApi(d) {
     const ms = d.delivery.messagesAfter(conversationId, after, 500).filter((m) => m.senderId === agentId);
     return ms.length ? msgView(ms[ms.length - 1]) : null;
   };
+  async function link(req, out, ip, f) {
+    let raw = "";
+    for await (const c of req) {
+      raw += c;
+      if (raw.length > 1024) return out(413, { error: "body too large", code: "too_long" });
+    }
+    let code;
+    try {
+      const v = JSON.parse(raw);
+      const ks = v && typeof v === "object" && !Array.isArray(v) ? Object.keys(v) : [];
+      if (ks.length !== 1 || ks[0] !== "code") throw new Error();
+      code = v["code"];
+      if (typeof code !== "string") throw new Error();
+    } catch {
+      return out(400, { error: "send {code}", code: "bad_body" });
+    }
+    const agentId = d.external.redeemLinkCode(code, now());
+    const agent = agentId ? d.store.agent(agentId) : void 0;
+    if (!agentId || !agent || agent.providerId !== EXTERNAL_PROVIDER || !d.store.agents().some((a) => a.id === agentId)) {
+      const n = (f ? f.n : 0) + 1;
+      failures.set(ip, { n, until: n >= EXTERNAL_LIMITS.failedAuthPerAddress ? Date.now() + EXTERNAL_LIMITS.lockoutMs : 0 });
+      if (n === EXTERNAL_LIMITS.failedAuthPerAddress) refuse2(void 0, "repeated bad link codes from one address; locked out for 60 s");
+      await sleep(200);
+      return out(401, { error: "invalid or expired code", code: "bad_code" });
+    }
+    const token = d.external.issue(agentId, now());
+    d.external.markLinked(agentId, now());
+    d.audit.record({ kind: "external.linked", agentId, detail: "linked with a pairing code; new token issued, the old one stopped" }, now());
+    return out(200, { token, agentId, name: agent.name });
+  }
   async function handle(req, res) {
     const ip = req.socket.remoteAddress ?? "?";
     const out = (status, body2) => {
@@ -15592,6 +15663,7 @@ async function startExternalApi(d) {
       req.resume();
       return out(429, { error: "too many failed attempts; try again later", code: "rate_limited" });
     }
+    if (req.method === "POST" && new URL(req.url ?? "/", "http://x").pathname.replace(/\/+$/, "") === `${EXTERNAL_BASE}/link`) return link(req, out, ip, f);
     const auth = req.headers.authorization ?? "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
     const agentId = token ? d.external.agentFor(token) : void 0;
@@ -19185,7 +19257,18 @@ ${agentId}`;
 // packages/server/src/domain/room-receiver.ts
 function createRoomReceiver(d) {
   const replies = /* @__PURE__ */ new Map();
+  const refusedAt = /* @__PURE__ */ new Map();
   const refuse2 = (ctx, type, reason) => {
+    const key3 = `${ctx.peerId}
+${type}
+${reason}`, t = d.now().getTime();
+    const last = refusedAt.get(key3);
+    if (last !== void 0 && t - last < 6e4) return;
+    if (refusedAt.size >= 4096) {
+      for (const [k, v] of refusedAt) if (t - v >= 6e4) refusedAt.delete(k);
+    }
+    if (refusedAt.size >= 4096) return;
+    refusedAt.set(key3, t);
     d.audit("room.refused", `pairing ${ctx.peerId}: ${type} refused: ${reason}`);
   };
   const take = (ctx, type) => {
@@ -28417,6 +28500,22 @@ data: ${json2}
           }
           if (external.revoke(a.id)) audit.record({ kind: "external.token_revoked", agentId: a.id, detail: "token revoked" }, clock.now());
           return send(res, 204);
+        }
+        case "POST /api/agents/:id/link-code":
+        case "GET /api/agents/:id/link-code": {
+          const post = key3.startsWith("POST");
+          const body = post ? await readJson(req) : { ok: true, value: {} };
+          if (!body.ok || !body.value || typeof body.value !== "object" || Array.isArray(body.value) || Object.keys(body.value).length > 0) return send(res, 400, { error: "the body must be {}" });
+          const a = store.agents().find((x) => x.id === id2);
+          if (!a) return notFound(res);
+          if (a.providerId !== EXTERNAL_PROVIDER) return send(res, 409, { error: "only external agents can be linked", code: "not_external" });
+          if (post) {
+            const c = external.issueLinkCode(a.id, clock.now(), EXTERNAL_LIMITS.linkCodeTtlMs);
+            audit.record({ kind: "external.link_code", agentId: a.id, detail: "pairing code made; valid 10 minutes, single use" }, clock.now());
+            return send(res, 200, { ...c, endpoint: externalUrlOf() });
+          }
+          const expiresAt = external.pendingLink(a.id, clock.now()), lastSeenAt = external.lastSeen(a.id);
+          return send(res, 200, { pending: !!expiresAt, ...expiresAt ? { expiresAt } : {}, linked: !!lastSeenAt, ...external.linkedAt(a.id) ? { linkedAt: external.linkedAt(a.id) } : {}, ...lastSeenAt ? { lastSeenAt } : {} });
         }
         case "GET /api/agents/:id/deny": {
           const a = store.agents().find((x) => x.id === id2);
