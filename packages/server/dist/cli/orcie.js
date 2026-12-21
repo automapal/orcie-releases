@@ -1904,9 +1904,11 @@ var BrowserStartFailedError = class extends Error {
 var PROFILE_CACHE_MAX = 256;
 var AGENT_READY_MS = 3e4;
 var AGENT_READY_EVERY_MS = 250;
+var SUDO_RO_DIRS = ["/app", "/etc/claude-code", "/etc/codex", "/opt/claude-code", "/opt/dsh", "/opt/gemini-cli", "/usr/local/bin", "/usr/local/share/orcie"];
+var SUDO_GITCONFIG = "/usr/local/share/orcie/gitconfig";
 function sudoUserScript(uid, gid) {
   if (!/^\d{1,10}$/.test(uid) || !/^\d{1,10}$/.test(gid)) throw new Error("bad uid or gid");
-  return `u=$(getent passwd ${uid} | cut -d: -f1); if [ -z "$u" ]; then u=agent; echo "agent:x:${uid}:${gid}:agent:/data:/bin/bash" >> /etc/passwd; fi; grep -q "^$u:" /etc/shadow || echo "$u:*:20000:0:99999:7:::" >> /etc/shadow`;
+  return `u=$(getent passwd ${uid} | cut -d: -f1); if [ -z "$u" ]; then u=agent; echo "agent:x:${uid}:${gid}:agent:/data:/bin/bash" >> /etc/passwd; fi; grep -q "^$u:" /etc/shadow || echo "$u:*:20000:0:99999:7:::" >> /etc/shadow; rm -f /etc/ld.so.preload`;
 }
 var HOST_BLOCK_CHAIN = "ORCIE-HOSTBLOCK";
 var HOST_BLOCK_LABEL = "com.automapal.orcie.hostblock";
@@ -2144,6 +2146,55 @@ function createDockerRuntime(opts) {
     }
     await must(["volume", "create", "--label", label, vol]);
     return vol;
+  }
+  const roVolumes = /* @__PURE__ */ new Map();
+  async function ensureRoVolumes(image) {
+    const idr = await must(["image", "inspect", "--format", "{{.Id}}", image]);
+    const id = idr.stdout.trim().replace(/^sha256:/, "").slice(0, 12);
+    if (!/^[a-f0-9]{3,12}$/.test(id)) throw new Error("container runtime refused: unexpected image id");
+    let p = roVolumes.get(id);
+    if (!p) {
+      p = (async () => {
+        const vols = SUDO_RO_DIRS.map((d, i) => [`orcie-ro-${id}-${i}`, d]);
+        for (const [v] of vols) {
+          const r = await exec(["volume", "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, v]);
+          if (r.code === 0) {
+            if (r.stdout.trim() !== opts.workspaceId) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
+            continue;
+          }
+          await must(["volume", "create", "--label", label, v]);
+        }
+        const script = vols.map(([, d], i) => `if [ -d ${d} ]; then if [ ! -e /ro/${i}/.orcie-ro ]; then cp -a ${d}/. /ro/${i}/ && touch /ro/${i}/.orcie-ro; fi; echo ${i}; fi`).join("; ");
+        const run2 = await must([
+          "run",
+          "--rm",
+          "--network",
+          "none",
+          "--user",
+          "0",
+          "--cap-drop",
+          "ALL",
+          "--cap-add",
+          "DAC_OVERRIDE",
+          "--cap-add",
+          "CHOWN",
+          "--cap-add",
+          "FOWNER",
+          "--entrypoint",
+          "sh",
+          ...vols.flatMap(([v], i) => ["--mount", `type=volume,src=${v},dst=/ro/${i}`]),
+          "--",
+          image,
+          "-c",
+          script
+        ]);
+        const present = new Set(run2.stdout.split("\n").map((x) => x.trim()).filter((x) => /^\d+$/.test(x)).map(Number));
+        return vols.filter((_, i) => present.has(i));
+      })();
+      roVolumes.set(id, p);
+      p.catch(() => roVolumes.delete(id));
+    }
+    return p;
   }
   async function runStampOf(id) {
     const r = await exec(["exec", id, "sh", "-c", "readlink /proc/1/ns/net; cat /proc/sys/kernel/random/boot_id; cat /proc/1/stat"], void 0, 1e4);
@@ -2624,6 +2675,8 @@ function createDockerRuntime(opts) {
             "--label",
             `${HOST_BLOCK_LABEL}=${blockWant}`,
             ...block ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [],
+            // D152: a sudo container's Orcie files are read-only (root can't remount: no SYS_ADMIN), and git reads its system config from there.
+            ...spec.sudo === true ? [...(await ensureRoVolumes(spec.image)).flatMap(([v, d]) => ["--mount", `type=volume,src=${v},dst=${d},readonly`]), "--env", `GIT_CONFIG_SYSTEM=${SUDO_GITCONFIG}`] : [],
             ...restartFor(spec.disk, restartNo),
             "--",
             spec.image
@@ -3523,14 +3576,28 @@ async function up(d, o = {}) {
         d.log(`Already running at ${url(s0.port)}`);
         return 0;
       }
-      d.log(`Restarting Orcie so it offers ${m.added.join(" and ")} agents. Any agent turn running now is stopped; the agents and their storage are kept.`);
-      const stopped0 = await down(d);
-      if (stopped0 !== 0) return stopped0;
+      d.log(`Restarting Orcie so it offers ${m.added.join(" and ")} agents. Running turns finish first; the agents and their storage are kept.`);
+      await drainServer(d, o.drainTimeoutMs);
+      const stopped0 = await down(d).catch(async (e) => {
+        await endDrain(d);
+        throw e;
+      });
+      if (stopped0 !== 0) {
+        await endDrain(d);
+        return stopped0;
+      }
       return up(d);
     }
-    d.log(`Restarting Orcie because this is a new build (${d.buildId}; running ${st.build ?? "an unknown build"}). Any agent turn running now is stopped; the agents and their storage are kept.`);
-    const stopped = await down(d);
-    if (stopped !== 0) return stopped;
+    d.log(`Restarting Orcie because this is a new build (${d.buildId}; running ${st.build ?? "an unknown build"}). Running turns finish first; the agents and their storage are kept.`);
+    await drainServer(d, o.drainTimeoutMs);
+    const stopped = await down(d).catch(async (e) => {
+      await endDrain(d);
+      throw e;
+    });
+    if (stopped !== 0) {
+      await endDrain(d);
+      return stopped;
+    }
   }
   if (s0.mode === "docker" && !o.fromSetup && await d.credentials.get("provider", "claude") === void 0) d.log(`Claude is not signed in: agents on Claude wait until you sign in (on the page under Settings \u2192 AI providers, or \`${orcieCmd(d, "provider signin claude", "./orcie")}\`).`);
   if (s0.mode === "docker") {
@@ -3661,6 +3728,55 @@ async function up(d, o = {}) {
   rmSync5(buildingMark(d), { force: true });
   d.log(`The server did not answer in time. See ${logFile(d)}`);
   return 1;
+}
+var DRAIN_TIMEOUT_MS = 10 * 6e4;
+async function drainServer(d, timeoutMs = DRAIN_TIMEOUT_MS) {
+  const s = readSettings(d);
+  if (!s) return 0;
+  const token = (() => {
+    try {
+      return readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
+    } catch {
+      return "";
+    }
+  })();
+  if (!token) return 0;
+  const h = { authorization: `Bearer ${token}` };
+  const api = `${url(s.port)}/api/local/drain`;
+  const left = (r) => r?.status === 200 ? r.body : void 0;
+  const ttlMs = timeoutMs + 6e4;
+  let st = left(await d.post(api, h, { json: { on: true, ttlMs } }).catch(() => void 0));
+  if (!st) return 0;
+  let waited = 0, said = -1;
+  while ((st.running?.length ?? 0) > 0 && waited < timeoutMs) {
+    const n = st.running.length;
+    if (n !== said) {
+      d.log(`Updating Orcie: waiting for ${n} running turn${n === 1 ? "" : "s"} to finish (${st.running.map((r) => r.name ?? "an agent").join(", ")}).`);
+      said = n;
+    }
+    await d.sleep(1e3);
+    waited += 1e3;
+    st = left(await d.get(api, h).catch(() => void 0));
+    if (!st) return 0;
+  }
+  const cut = st.running?.length ?? 0;
+  if (cut > 0) {
+    d.log(`${cut} turn${cut === 1 ? " was" : "s were"} still running after ${Math.round(timeoutMs / 1e3)} s; restarting anyway. Each is retried once after the restart.`);
+    await d.post(api, h, { json: { on: true, cut, ttlMs } }).catch(() => void 0);
+  }
+  return cut;
+}
+async function endDrain(d) {
+  const s = readSettings(d);
+  const token = (() => {
+    try {
+      return readFileSync5(join7(d.dataDir, "service-token"), "utf8").trim();
+    } catch {
+      return "";
+    }
+  })();
+  if (!s || !token) return;
+  await d.post(`${url(s.port)}/api/local/drain`, { authorization: `Bearer ${token}` }, { json: { on: false } }).catch(() => void 0);
 }
 async function down(d, graceMs = 15e3) {
   const s = readSettings(d);
@@ -7390,8 +7506,15 @@ var run = async () => {
       if (server) return serverSetup(serverIo(), serverFlags());
       return setup(deps, { ...flag("--fake") ? { fake: true } : flag("--docker") ? { fake: false } : {}, yes: flag("--yes"), ...portValue !== void 0 ? { port: portValue } : {} });
     }
-    case "up":
-      return withNotice(up(deps));
+    case "up": {
+      const t = rest.find((a) => a.startsWith("--drain-timeout="));
+      const secs2 = t ? Number(t.slice(16)) : void 0;
+      if (secs2 !== void 0 && !(Number.isInteger(secs2) && secs2 >= 0 && secs2 <= 86400)) {
+        console.error("--drain-timeout must be 0 to 86400 seconds");
+        return 1;
+      }
+      return withNotice(up(deps, secs2 !== void 0 ? { drainTimeoutMs: secs2 * 1e3 } : {}));
+    }
     case "wait":
       return waitCommand(deps, rest);
     case "down":

@@ -215,6 +215,9 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/2fa/reset", access: "local" },
   /** Windows audit B3: `orcie down` asks the server to stop (a signal can't, on Windows). A local request with the service token. */
   { method: "POST", pattern: "/api/local/stop", access: "local" },
+  /** #453: `orcie up`/upgrade drains first: no new turns start, running ones finish. GET shows who is still working. Local request with the service token. */
+  { method: "POST", pattern: "/api/local/drain", access: "local" },
+  { method: "GET", pattern: "/api/local/drain", access: "local" },
   /** D85: `orcie 2fa setup-code` (service token): a single-use code, valid for 10 minutes, that first-time two-step setup on the public address needs. */
   { method: "POST", pattern: "/api/2fa/setup-code", access: "local" },
   /** D141: `orcie 2fa enroll` at the machine (service token): starts two-step enrolment and returns the secret for the terminal. Never from a browser, never over the network. */
@@ -4526,9 +4529,11 @@ var BrowserStartFailedError = class extends Error {
 var PROFILE_CACHE_MAX = 256;
 var AGENT_READY_MS = 3e4;
 var AGENT_READY_EVERY_MS = 250;
+var SUDO_RO_DIRS = ["/app", "/etc/claude-code", "/etc/codex", "/opt/claude-code", "/opt/dsh", "/opt/gemini-cli", "/usr/local/bin", "/usr/local/share/orcie"];
+var SUDO_GITCONFIG = "/usr/local/share/orcie/gitconfig";
 function sudoUserScript(uid, gid) {
   if (!/^\d{1,10}$/.test(uid) || !/^\d{1,10}$/.test(gid)) throw new Error("bad uid or gid");
-  return `u=$(getent passwd ${uid} | cut -d: -f1); if [ -z "$u" ]; then u=agent; echo "agent:x:${uid}:${gid}:agent:/data:/bin/bash" >> /etc/passwd; fi; grep -q "^$u:" /etc/shadow || echo "$u:*:20000:0:99999:7:::" >> /etc/shadow`;
+  return `u=$(getent passwd ${uid} | cut -d: -f1); if [ -z "$u" ]; then u=agent; echo "agent:x:${uid}:${gid}:agent:/data:/bin/bash" >> /etc/passwd; fi; grep -q "^$u:" /etc/shadow || echo "$u:*:20000:0:99999:7:::" >> /etc/shadow; rm -f /etc/ld.so.preload`;
 }
 var HOST_BLOCK_CHAIN = "ORCIE-HOSTBLOCK";
 var HOST_BLOCK_LABEL = "com.automapal.orcie.hostblock";
@@ -4773,6 +4778,55 @@ function createDockerRuntime(opts) {
     }
     await must(["volume", "create", "--label", label2, vol]);
     return vol;
+  }
+  const roVolumes = /* @__PURE__ */ new Map();
+  async function ensureRoVolumes(image2) {
+    const idr = await must(["image", "inspect", "--format", "{{.Id}}", image2]);
+    const id2 = idr.stdout.trim().replace(/^sha256:/, "").slice(0, 12);
+    if (!/^[a-f0-9]{3,12}$/.test(id2)) throw new Error("container runtime refused: unexpected image id");
+    let p = roVolumes.get(id2);
+    if (!p) {
+      p = (async () => {
+        const vols = SUDO_RO_DIRS.map((d, i) => [`orcie-ro-${id2}-${i}`, d]);
+        for (const [v] of vols) {
+          const r = await exec(["volume", "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, v]);
+          if (r.code === 0) {
+            if (r.stdout.trim() !== opts.workspaceId) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
+            continue;
+          }
+          await must(["volume", "create", "--label", label2, v]);
+        }
+        const script2 = vols.map(([, d], i) => `if [ -d ${d} ]; then if [ ! -e /ro/${i}/.orcie-ro ]; then cp -a ${d}/. /ro/${i}/ && touch /ro/${i}/.orcie-ro; fi; echo ${i}; fi`).join("; ");
+        const run = await must([
+          "run",
+          "--rm",
+          "--network",
+          "none",
+          "--user",
+          "0",
+          "--cap-drop",
+          "ALL",
+          "--cap-add",
+          "DAC_OVERRIDE",
+          "--cap-add",
+          "CHOWN",
+          "--cap-add",
+          "FOWNER",
+          "--entrypoint",
+          "sh",
+          ...vols.flatMap(([v], i) => ["--mount", `type=volume,src=${v},dst=/ro/${i}`]),
+          "--",
+          image2,
+          "-c",
+          script2
+        ]);
+        const present = new Set(run.stdout.split("\n").map((x) => x.trim()).filter((x) => /^\d+$/.test(x)).map(Number));
+        return vols.filter((_, i) => present.has(i));
+      })();
+      roVolumes.set(id2, p);
+      p.catch(() => roVolumes.delete(id2));
+    }
+    return p;
   }
   async function runStampOf(id2) {
     const r = await exec(["exec", id2, "sh", "-c", "readlink /proc/1/ns/net; cat /proc/sys/kernel/random/boot_id; cat /proc/1/stat"], void 0, 1e4);
@@ -5253,6 +5307,8 @@ function createDockerRuntime(opts) {
             "--label",
             `${HOST_BLOCK_LABEL}=${blockWant}`,
             ...block ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [],
+            // D152: a sudo container's Orcie files are read-only (root can't remount: no SYS_ADMIN), and git reads its system config from there.
+            ...spec.sudo === true ? [...(await ensureRoVolumes(spec.image)).flatMap(([v, d]) => ["--mount", `type=volume,src=${v},dst=${d},readonly`]), "--env", `GIT_CONFIG_SYSTEM=${SUDO_GITCONFIG}`] : [],
             ...restartFor(spec.disk, restartNo),
             "--",
             spec.image
@@ -5592,6 +5648,7 @@ function createAgentContainers(opts) {
   let browserFor = () => false;
   let sudoFor = () => false;
   let relaxedOn = () => false;
+  const tamperedIds = /* @__PURE__ */ new Set();
   const providerBrowser = (providerId) => BROWSER_PROVIDERS.includes(providerId) || relaxedOn() && RELAXED_BROWSER_PROVIDERS.includes(providerId);
   let browserOffFor;
   let providerFor = () => void 0;
@@ -5609,6 +5666,7 @@ function createAgentContainers(opts) {
     useSudo(fn) {
       sudoFor = fn;
     },
+    tampered: (agentId) => tamperedIds.has(agentId),
     useRelaxed(fn) {
       relaxedOn = fn;
     },
@@ -5806,6 +5864,16 @@ function createAgentContainers(opts) {
         ...diskOf(dataGbOf(agentId)),
         ...sudoFor(agentId) ? { sudo: true } : {}
       });
+      if (sudoFor(agentId)) {
+        let clean3 = false;
+        try {
+          clean3 = (await opts.runtime.exec(agentId, ["sh", "-c", "test ! -s /etc/ld.so.preload"])).code === 0;
+        } catch {
+          clean3 = false;
+        }
+        if (clean3) tamperedIds.delete(agentId);
+        else tamperedIds.add(agentId);
+      } else tamperedIds.delete(agentId);
       if (browser && info.browserOff) browserOffFor?.(agentId, info.browserOff);
       return info;
     }
@@ -6404,16 +6472,15 @@ ${msgs.map((m) => `#${m.seq} ${line(m)}`).join("\n")}` : "no messages";
 }
 
 // packages/server/src/domain/tool-gate.ts
-var TOOL_LIMITS = { perTurn: 30, inFlight: 4, rememberPerTurn: 10, perAgentPerMinute: 60, timeoutMs: 1e4, maxArgBytes: 64 * 1024 };
+var TOOL_LIMITS = { timeoutMs: 1e4, maxArgBytes: 64 * 1024 };
 var BROWSER_HELP_WAIT_S = 100;
 var TOOL_TIMEOUTS = { request_browser_help: (BROWSER_HELP_WAIT_S + 10) * 1e3, fetch_file: 6e4, share_file: 6e4 };
 var APPROVAL_TAINTED = "not available while handling untrusted input: an approval can't be used in a turn that handled untrusted content, and one requested from such a turn stays tainted; ask the owner again from a clean turn";
 function createToolGate(deps) {
   const L = { ...TOOL_LIMITS, ...deps.limits };
-  const windows = /* @__PURE__ */ new Map();
   return {
     begin(ctx) {
-      let ended = false, calls = 0, inFlight = 0, remembers = 0;
+      let ended = false;
       const refuse2 = (name2, reason) => {
         deps.audit.record({ kind: "tool.refused", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `${name2.slice(0, 40)}: ${reason}` }, deps.clock.now());
         throw new Error(reason);
@@ -6432,20 +6499,6 @@ function createToolGate(deps) {
             return refuse2(name2, "arguments are not valid data");
           }
           if (size > L.maxArgBytes) return refuse2(name2, "arguments too large");
-          if (inFlight >= L.inFlight) return refuse2(name2, "too many tool calls at once");
-          if (calls >= L.perTurn) return refuse2(name2, "tool call limit for this turn reached");
-          if (name2 === "remember" && remembers >= L.rememberPerTurn) return refuse2(name2, "remember limit for this turn reached");
-          const now = deps.clock.now().getTime();
-          const w = (windows.get(ctx.agentId) ?? []).filter((t) => now - t < 6e4);
-          if (w.length >= L.perAgentPerMinute) {
-            windows.set(ctx.agentId, w);
-            return refuse2(name2, "too many tool calls this minute");
-          }
-          w.push(now);
-          windows.set(ctx.agentId, w);
-          calls++;
-          inFlight++;
-          if (name2 === "remember") remembers++;
           let timer;
           try {
             return await Promise.race([
@@ -6456,7 +6509,6 @@ function createToolGate(deps) {
             ]);
           } finally {
             clearTimeout(timer);
-            inFlight--;
           }
         }
       };
@@ -8743,6 +8795,7 @@ var noticeParamsOf = (raw) => {
   }
 };
 var EXTERNAL = "external";
+var HOST3 = "host";
 var { DatabaseSync: DatabaseSync4 } = createRequire2(import.meta.url)("node:sqlite");
 function snippetOf(text4, words) {
   const lower = text4.toLowerCase();
@@ -8812,6 +8865,28 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   if (!agentCols.includes("browser_on")) db.exec("ALTER TABLE agents ADD COLUMN browser_on INTEGER NOT NULL DEFAULT 0");
   if (!agentCols.includes("shared_rooms_off")) db.exec("ALTER TABLE agents ADD COLUMN shared_rooms_off INTEGER NOT NULL DEFAULT 0");
   if (!agentCols.includes("sudo_on")) db.exec("ALTER TABLE agents ADD COLUMN sudo_on INTEGER NOT NULL DEFAULT 0");
+  if (!agentCols.includes("sudo_default")) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec("ALTER TABLE agents ADD COLUMN sudo_default INTEGER NOT NULL DEFAULT 1");
+      const off = /* @__PURE__ */ new Set();
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit'").get()) {
+        const last = /* @__PURE__ */ new Map();
+        for (const r of db.prepare("SELECT agent_id, detail FROM audit WHERE workspace_id=? AND kind='agent.sudo' AND agent_id IS NOT NULL ORDER BY id").all(workspaceId2)) last.set(r.agent_id, /-> true$/.test(r.detail));
+        for (const [id2, on] of last) if (!on) off.add(id2);
+      }
+      for (const r of db.prepare("SELECT id FROM agents WHERE workspace_id=? AND retired=0 AND role<>'hr' AND provider_id NOT IN (?,?) AND sudo_on=0").all(workspaceId2, EXTERNAL, HOST3)) {
+        if (!off.has(r.id)) db.prepare("UPDATE agents SET sudo_on=1 WHERE workspace_id=? AND id=?").run(workspaceId2, r.id);
+      }
+      db.exec("COMMIT");
+    } catch (e) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+      }
+      throw e;
+    }
+  }
   if (!agentCols.includes("browser_set_by")) {
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -9012,7 +9087,9 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
         throw e;
       }
       q("UPDATE agents SET browser_on=?, browser_set_by=? WHERE workspace_id=? AND id=?").run(browser ? 1 : 0, setBy, workspaceId2, id2);
-      return { id: id2, name: name2, providerId, model, dmId, role: role2, cpus: cpus3, memoryMb, profile: prof, web, browser, sudo: false, org: { team: "", manager: "", responsibilities: "" } };
+      const sudo = role2 !== "hr" && providerId !== EXTERNAL && providerId !== HOST3;
+      if (sudo) q("UPDATE agents SET sudo_on=1 WHERE workspace_id=? AND id=?").run(workspaceId2, id2);
+      return { id: id2, name: name2, providerId, model, dmId, role: role2, cpus: cpus3, memoryMb, profile: prof, web, browser, sudo, org: { team: "", manager: "", responsibilities: "" } };
     },
     retire(agentId) {
       const r = q("UPDATE agents SET retired=1 WHERE workspace_id=? AND id=? AND retired=0").run(workspaceId2, agentId);
@@ -10961,6 +11038,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "DELETE /api/rooms/:id/trust",
   "DELETE /api/vault/:id",
   "GET /api/auth/google/link",
+  "GET /api/local/drain",
   "PATCH /api/people/:id",
   "PATCH /api/rooms/:id",
   "POST /api/agents",
@@ -10975,6 +11053,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "POST /api/conversations/:id/mirror/leave",
   "POST /api/conversations/:id/peers",
   "POST /api/invites",
+  "POST /api/local/drain",
   "POST /api/local/stop",
   "POST /api/members/:id/two-factor-reset",
   "POST /api/org/agents",
@@ -13855,11 +13934,12 @@ function createReview(d) {
 function createScheduler(run, onError) {
   const state = /* @__PURE__ */ new Map();
   const active2 = /* @__PURE__ */ new Set();
+  let draining = false;
   const key2 = (a, c) => JSON.stringify([a, c]);
   async function drain(agentId, conversationId, k) {
     const s = state.get(k);
     try {
-      while (s.again) {
+      while (s.again && !draining) {
         s.again = false;
         const asked = s.asked;
         s.asked = false;
@@ -13876,6 +13956,7 @@ function createScheduler(run, onError) {
   function wake(agentId, conversationId, asked) {
     const k = key2(agentId, conversationId);
     const s = state.get(k);
+    if (draining) return s ? s.done : Promise.resolve();
     if (s) {
       s.again = true;
       s.asked ||= asked;
@@ -13911,6 +13992,11 @@ function createScheduler(run, onError) {
         s.asked = false;
       }
     },
+    setDraining(on) {
+      draining = on;
+    },
+    draining: () => draining,
+    running: () => [...state.entries()].map(([k, s]) => ({ agentId: s.agentId, conversationId: JSON.parse(k)[1] })),
     async idle() {
       while (active2.size > 0) await Promise.all([...active2]);
     }
@@ -14912,6 +14998,11 @@ function createRouter(d) {
       return post(agentId, conversationId, text4, tainted, void 0, void 0, true, void 0, attachmentIds);
     },
     idle: () => scheduler.idle(),
+    setDraining(on) {
+      scheduler.setDraining(on);
+      if (!on) this.resumeAll();
+    },
+    drainState: () => ({ draining: scheduler.draining(), running: scheduler.running() }),
     pauseAll() {
       const ids = /* @__PURE__ */ new Set([...aborts.keys(), ...d.store.agents().map((a) => a.id)]);
       let n = 0;
@@ -20180,7 +20271,7 @@ var VAULT_OFF = "the vault is not available on this Orcie yet";
 var VAULT_TAINTED = "not available while handling untrusted input";
 var FILL_CODES = ["origin_mismatch", "form_mismatch", "no_field", "owner_holds", "no_site", "no_browser", "page_scripted", "failed"];
 function createVaultTools(o) {
-  const record = (ctx, kind, detail) => o.audit.record({ kind, agentId: ctx.agentId, conversationId: ctx.conversationId, detail }, o.clock.now());
+  const record = (ctx, kind, detail) => o.audit.record({ kind, agentId: ctx.agentId, conversationId: ctx.conversationId, detail: (kind === "vault.get" || kind === "vault.fill") && o.sudo?.(ctx.agentId) ? `${detail} (sudo)` : detail }, o.clock.now());
   const args0 = (v, keys) => {
     if (typeof v !== "object" || v === null || Array.isArray(v) || Object.keys(v).some((k) => !keys.includes(k))) throw new Error("bad arguments");
     return v;
@@ -20238,9 +20329,11 @@ function createVaultTools(o) {
         record(ctx, "vault.off", name2);
         throw new Error(VAULT_OFF);
       }
-      if (name2 !== "vault_list" && o.sudo?.(ctx.agentId)) {
-        record(ctx, "vault.refused", `${name2}: vault_sudo`);
-        throw new Error("vault_sudo: passwords are not available to an agent with sudo in its container; the owner can turn sudo off in Settings \u2192 Agents");
+      if (o.tampered?.(ctx.agentId)) {
+        record(ctx, "vault.refused", `${name2} tampered`);
+        const m = "refused: this container's library preload was changed, so the vault is closed for this turn";
+        if (name2 === "vault_fill") return Promise.reject(new Error(m));
+        throw new Error(m);
       }
       if (name2 === "vault_fill") {
         if (o.fillEnabled === false) {
@@ -22175,7 +22268,7 @@ var hostCount2 = (raw) => {
   return n;
 };
 var PUBLIC_ACCESS = /* @__PURE__ */ new Set(["health", "public", "session", "viewer", "member", "owner"]);
-var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/2fa/local-enroll", "/api/2fa/local-confirm", "/api/2fa/local-status", "/api/cloud/device", "/api/local/stop", "/api/owner/password/reset"];
+var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/2fa/local-enroll", "/api/2fa/local-confirm", "/api/2fa/local-status", "/api/cloud/device", "/api/local/drain", "/api/local/stop", "/api/owner/password/reset"];
 var publicRouteAllowed = (p) => PUBLIC_ACCESS.has(p.access) && !PUBLIC_DENY.some((d) => p.pattern === d || p.pattern.startsWith(`${d}/`));
 var PASSWORD_PUBLIC_POSTS = /* @__PURE__ */ new Set(["/api/join/:token/password", "/api/auth/password", "/api/reset/:token"]);
 var FIRST_OWNER_ONLY = (_method, pattern) => pattern === "/api/auth/google/link" || pattern.startsWith("/api/auth/google/link/") || pattern === "/api/auth/google/unlink";
@@ -23267,6 +23360,7 @@ async function startServer(given) {
     clock,
     serverDecides: vaultProviderOk,
     sudo: (agentId) => store.agent(agentId)?.sudo === true,
+    tampered: (agentId) => opts.containers?.tampered?.(agentId) === true,
     onGet: async (ctx, held) => {
       if (ctx.relaxed === true) return;
       if (ctx.turnKey) egress.hold(ctx.agentId, ctx.turnKey, held);
@@ -23819,6 +23913,7 @@ async function startServer(given) {
   const hash2 = (t) => createHash25("sha256").update(t).digest("hex");
   mkdirSync44(opts.dataDir, { recursive: true, mode: 448 });
   const serviceToken = randomBytes29(32).toString("base64url");
+  let drainTimer;
   writeFileSync12(join48(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
   chmodSync11(join48(opts.dataDir, "service-token"), 384);
   const signInTokens = /* @__PURE__ */ new Map();
@@ -24620,7 +24715,7 @@ data: ${json2}
         const allowed2 = access === "local" ? local || !!session && session.person.role === "owner" : !!session;
         if (!allowed2) return send(res, 401);
       }
-      if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && hit.policy !== LISTENERS && hit.policy !== FLEET_RECREATE && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && (hit.policy.pattern === "/api/2fa/reset" || hit.policy.pattern === "/api/2fa/setup-code" || hit.policy.pattern === "/api/2fa/local-enroll" || hit.policy.pattern === "/api/2fa/local-confirm" || hit.policy.pattern === "/api/2fa/local-status" || hit.policy.pattern.startsWith("/api/cloud/device/") || hit.policy.pattern === "/api/local/stop" || hit.policy.pattern === "/api/owner/password/reset" || PASSWORD_PUBLIC_POSTS.has(hit.policy.pattern)))) {
+      if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && hit.policy !== LISTENERS && hit.policy !== FLEET_RECREATE && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && (hit.policy.pattern === "/api/2fa/reset" || hit.policy.pattern === "/api/2fa/setup-code" || hit.policy.pattern === "/api/2fa/local-enroll" || hit.policy.pattern === "/api/2fa/local-confirm" || hit.policy.pattern === "/api/2fa/local-status" || hit.policy.pattern.startsWith("/api/cloud/device/") || hit.policy.pattern === "/api/local/stop" || hit.policy.pattern === "/api/local/drain" || hit.policy.pattern === "/api/owner/password/reset" || PASSWORD_PUBLIC_POSTS.has(hit.policy.pattern)))) {
         const tok = req.headers["x-csrf-token"];
         if (!session || typeof tok !== "string" || !sameToken(tok, session.csrf)) return send(res, 403, { error: "csrf" });
       }
@@ -26226,6 +26321,45 @@ data: ${json2}
           setImmediate(() => opts.onStopRequest?.());
           return;
         }
+        case "GET /api/local/drain":
+        case "POST /api/local/drain": {
+          const auth = req.headers.authorization ?? "";
+          const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+          if (!local || !given2 || !sameToken(given2, serviceToken)) {
+            req.resume();
+            return send(res, 401);
+          }
+          const state = () => {
+            const s = router.drainState();
+            return { draining: s.draining, running: s.running.map((r) => ({ agentId: r.agentId, name: store.agent(r.agentId)?.name ?? r.agentId, conversationId: r.conversationId })) };
+          };
+          if (method === "GET") {
+            req.resume();
+            return send(res, 200, state());
+          }
+          const body = await readJson(req);
+          const b = body.ok && typeof body.value === "object" && body.value !== null && !Array.isArray(body.value) ? body.value : void 0;
+          if (!b || typeof b["on"] !== "boolean" || b["cut"] !== void 0 && (typeof b["cut"] !== "number" || !Number.isInteger(b["cut"]) || b["cut"] < 0) || b["ttlMs"] !== void 0 && (typeof b["ttlMs"] !== "number" || !Number.isInteger(b["ttlMs"]) || b["ttlMs"] < 1 || b["ttlMs"] > 864e5)) return send(res, 400, { error: "send {on: true or false}", code: "bad_request" });
+          const before = state();
+          router.setDraining(b["on"]);
+          if (drainTimer) {
+            clearTimeout(drainTimer);
+            drainTimer = void 0;
+          }
+          if (b["on"]) {
+            const ttl = typeof b["ttlMs"] === "number" ? b["ttlMs"] : 11 * 6e4;
+            drainTimer = setTimeout(() => {
+              drainTimer = void 0;
+              router.setDraining(false);
+              audit.record({ kind: "server.drain", detail: "drain expired; waiting messages are answered" }, clock.now());
+            }, ttl);
+            drainTimer.unref();
+          }
+          if (b["on"] && b["cut"] === void 0 && !before.draining) audit.record({ kind: "server.drain", detail: `waiting for ${before.running.length} running turn${before.running.length === 1 ? "" : "s"}${before.running.length ? `: ${before.running.map((r) => r.name).join(", ")}` : ""}` }, clock.now());
+          else if (b["on"] && typeof b["cut"] === "number") audit.record({ kind: "server.drain", detail: `${b["cut"]} turn${b["cut"] === 1 ? "" : "s"} still running were cut${before.running.length ? `: ${before.running.map((r) => r.name).join(", ")}` : ""}` }, clock.now());
+          else if (!b["on"]) audit.record({ kind: "server.drain", detail: "drain ended; waiting messages are answered" }, clock.now());
+          return send(res, 200, state());
+        }
         case "POST /api/2fa/reset": {
           const auth = req.headers.authorization ?? "";
           const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
@@ -26779,33 +26913,18 @@ data: ${json2}
           }
           return send(res, 200, limitsView(a));
         }
-        // D71: the owner's sudo switch. Turning it on for an agent holding vault grants is refused with the list of grants that
-        // would stop working, until sent again with confirm. Either way the container is recreated with or without sudo.
+        // D71/D152: the owner's sudo switch. It no longer conflicts with the vault; the container is recreated with or without sudo.
         case "PUT /api/agents/:id/sudo": {
           const body = await readJson(req);
           if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
           const b = body.value;
-          if (!b || typeof b !== "object" || Array.isArray(b) || typeof b["on"] !== "boolean" || Object.keys(b).some((k) => k !== "on" && k !== "confirm") || b["confirm"] !== void 0 && typeof b["confirm"] !== "boolean") {
-            return send(res, 400, { error: "send {on: true|false} (and confirm: true to go ahead despite grants)", code: "bad_body" });
+          if (!b || typeof b !== "object" || Array.isArray(b) || typeof b["on"] !== "boolean" || Object.keys(b).some((k) => k !== "on")) {
+            return send(res, 400, { error: "send {on: true|false}", code: "bad_body" });
           }
           const a = store.agent(id2 ?? "");
           if (!a) return notFound(res);
           if (!hasContainer(a)) return send(res, 409, NO_CONTAINER(a));
           const on = b["on"] === true;
-          if (on && !a.sudo && b["confirm"] !== true) {
-            const unscoped = (e) => {
-              try {
-                return !codeHostSudoScopeOk(e.host ?? "", vault.secretFor(e.id));
-              } catch {
-                return true;
-              }
-            };
-            const grants = [
-              ...vault?.grantedTo(a.id).map((e) => e.service) ?? [],
-              ...vault?.list().filter((e) => e.kind === "code_host" && codeHostGrant(e, a) !== void 0 && unscoped(e)).map((e) => e.service) ?? []
-            ];
-            if (grants.length > 0) return send(res, 409, { error: `With sudo, ${a.name} can no longer use its passwords. These grants will stop working: ${grants.join(", ")}.`, code: "sudo_has_grants", grants });
-          }
           if (on !== a.sudo) {
             const updated = store.setSudo(a.id, on);
             if (!updated) return notFound(res);
@@ -27878,8 +27997,6 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                 if (ids.some((a) => !active2.has(a))) return bad2();
                 if (ids.some((a) => active2.get(a).providerId === EXTERNAL_PROVIDER)) return send(res, 400, { error: "bad_request", code: "grant_not_container" });
                 const had = new Set(v.get(vid)?.grantedTo ?? []);
-                const sudoNew = v.get(vid)?.kind === "code_host" ? [] : ids.filter((a) => active2.get(a).sudo && !had.has(a));
-                if (sudoNew.length > 0) return send(res, 400, { error: `Not available to agents with sudo: ${sudoNew.map((a) => active2.get(a).name).join(", ")} can run anything as root in its container, so it could read the password. Turn its sudo off in Settings \u2192 Agents first.`, code: "grant_sudo" });
                 if (v.get(vid)?.kind === "code_host" && ids.some((a) => !had.has(a) && !codeHost.eligible(active2.get(a)).ok)) return send(res, 400, { error: "bad_request", code: "grant_not_eligible" });
                 if (v.get(vid)?.kind === "code_host" && ids.some((a) => !had.has(a) && active2.get(a).sudo) && !codeHostSudoScopeOk(v.get(vid).host ?? "", v.secretFor(vid))) return send(res, 400, { error: "bad_request", code: "token_scope" });
                 const e = v.setGrants(vid, ids, { grantPrefixes: p.value.grantPrefixes, excludePrefixes: p.value.excludePrefixes });
@@ -29007,6 +29124,10 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
     },
     browserSweep: () => sidecars.sweep(),
     async stop() {
+      if (drainTimer) {
+        clearTimeout(drainTimer);
+        drainTimer = void 0;
+      }
       if (hostWiring) for (const id2 of hostWiring.sessions.known()) await hostWiring.sessions.stop(id2).catch(() => void 0);
       for (const d of deviceSignIns.values()) d.close();
       c1Stop();
