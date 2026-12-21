@@ -1230,6 +1230,8 @@ var NOTICE_REASONS = [
   "turn.codex_model_not_supported",
   "turn.container_down",
   "turn.provider_limit",
+  "turn.host_folder_shared",
+  "turn.host_not_claude",
   "turn.images_building",
   "turn.failed",
   "turn.no_answer",
@@ -9813,6 +9815,7 @@ var FakeProvider = class {
         if (fail2 === "stopped_vault") throw new ProviderTurnError("stopped: another turn signed in with a password", "stopped_vault");
         if (fail2 === "container_down") throw new ProviderTurnError("agent container is not running", "container_down");
         if (fail2 === "provider_limit") throw new ProviderTurnError("the provider answered 429", "provider_limit");
+        if (fail2 === "host_folder_shared" || fail2 === "host_not_claude") throw new ProviderTurnError("scripted host session refusal", fail2);
         if (fail2 === "restricted_unsupported") throw new Error(RESTRICTED_UNSUPPORTED);
         if (fail2 === "transient") throw new Error("the provider is overloaded (scripted transient failure)");
         for (const c of calls) {
@@ -12537,11 +12540,11 @@ function createHostProvider(d) {
             if (!r.ok) {
               if (r.reason === "not_claude") {
                 d.sessions.flagAttention?.(input.agentId);
-                throw new Error("this agent's tmux session is not running Claude Code any more; nothing was sent to it. Start claude in it, or unlink the agent");
+                throw new ProviderTurnError("this agent's tmux session is not running Claude Code any more; nothing was sent to it. Start claude in it, or unlink the agent", "host_not_claude");
               }
               if (r.reason === "folder_shared") {
                 d.sessions.flagAttention?.(input.agentId, "folder_shared");
-                throw new Error("another tmux session runs Claude Code in the same folder as this agent's session, so their transcripts can't be told apart; nothing was sent. Stop the other one, or unlink the agent");
+                throw new ProviderTurnError("another tmux session runs Claude Code in the same folder as this agent's session, so their transcripts can't be told apart; nothing was sent. Stop the other one, or unlink the agent", "host_folder_shared");
               }
               if (r.reason === "busy") throw new Error(HOST_BUSY);
               if (r.reason === "no_reply") return;
@@ -15039,6 +15042,8 @@ function createRouter(d) {
       return notice(conversationId, ["turn.container_down", { agent: agent.name, ...r }], `${agent.name} could not answer: ${why2}. Restart it, then send the message again. If it keeps happening, run \`orcie doctor\`.`, "agent-container-down", true, agent.id);
     }
     if (e instanceof ProviderTurnError && e.code === "provider_limit") return notice(conversationId, ["turn.provider_limit", { agent: agent.name }], `${agent.name} could not answer: its AI provider's usage limit was reached. Try again later.`, "provider-limit", true, agent.id);
+    if (e instanceof ProviderTurnError && e.code === "host_folder_shared") return notice(conversationId, ["turn.host_folder_shared", { agent: agent.name }], `${agent.name} could not answer: another tmux session runs Claude Code in the same folder as its session, so their replies can't be told apart. Nothing was sent. Close the other session or unlink the agent, then send the message again.`, "agent-failed", true, agent.id);
+    if (e instanceof ProviderTurnError && e.code === "host_not_claude") return notice(conversationId, ["turn.host_not_claude", { agent: agent.name }], `${agent.name} could not answer: its tmux session is not running Claude Code any more. Nothing was sent. Start claude in it or unlink the agent, then send the message again.`, "agent-failed", true, agent.id);
     if (d.imagesBuilding?.()) {
       const k = pkey(agentId, conversationId);
       buildWaiting.set(k, { agentId, conversationId, asked: (buildWaiting.get(k)?.asked ?? false) || (lastAsked.get(k) ?? false) });
