@@ -30426,6 +30426,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
     nameHolds: async (name2, peerId2) => {
       const p = peerStore.peer(peerId2);
       if (!p) return false;
+      if (opts.nameHeld) return opts.nameHeld(name2, p.key);
       if (!nameStatementOf) return true;
       return nameHeldBy(nameStatementOf, name2, p.key);
     },
