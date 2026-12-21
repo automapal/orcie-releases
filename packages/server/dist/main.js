@@ -338,6 +338,7 @@ var M1_ROUTES = [
   /** C4 release 1 (room-views.ts): owner only; the handler also needs 2FA turned on. */
   { method: "POST", pattern: "/api/conversations/:id/peers", access: "owner" },
   { method: "DELETE", pattern: "/api/conversations/:id/peers/:peerId", access: "owner" },
+  { method: "DELETE", pattern: "/api/conversations/:id/orcies/:peerId", access: "owner" },
   { method: "POST", pattern: "/api/conversations/:id/orcies", access: "owner" },
   { method: "DELETE", pattern: "/api/conversations/:id/remote-members/:peerId/:agentId", access: "owner" },
   { method: "POST", pattern: "/api/conversations/:id/mirror/agents", access: "owner" },
@@ -11310,6 +11311,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "POST /api/cloud/device/disconnect",
   "DELETE /api/conversations/:id/messages/:seq",
   "DELETE /api/conversations/:id/mirror/agents/:agentId",
+  "DELETE /api/conversations/:id/orcies/:peerId",
   "DELETE /api/conversations/:id/peers/:peerId",
   "DELETE /api/conversations/:id/remote-members/:peerId/:agentId",
   "DELETE /api/invite-links/:id",
@@ -18783,7 +18785,7 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
     CREATE TABLE IF NOT EXISTS net_left (workspace_id TEXT NOT NULL, room_id TEXT NOT NULL, peer_id TEXT NOT NULL, agent_ref TEXT NOT NULL,
       left_at TEXT NOT NULL, PRIMARY KEY (workspace_id, room_id, peer_id, agent_ref));
   `);
-  for (const [col, ddl] of [["tries", "INTEGER NOT NULL DEFAULT 0"], ["next_try_at", "TEXT"]])
+  for (const [col, ddl] of [["tries", "INTEGER NOT NULL DEFAULT 0"], ["next_try_at", "TEXT"], ["kind", "TEXT NOT NULL DEFAULT 'apply'"]])
     if (!db.prepare("PRAGMA table_info(net_applied)").all().some((c) => c.name === col)) db.exec(`ALTER TABLE net_applied ADD COLUMN ${col} ${ddl}`);
   if (!db.prepare("PRAGMA table_info(net_pending)").all().some((c) => c.name === "payload")) db.exec("ALTER TABLE net_pending ADD COLUMN payload TEXT");
   if (!db.prepare("PRAGMA table_info(net_pending)").all().some((c) => c.name === "handle")) db.exec("ALTER TABLE net_pending ADD COLUMN handle TEXT");
@@ -18828,24 +18830,24 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
       q("INSERT INTO net_outgoing (workspace_id, identifier, at) VALUES (?,?,?)").run(workspaceId2, identifier, iso);
       return "ok";
     },
-    addApplied(identifier, roomId, now, ttlMs, sent) {
+    addApplied(identifier, roomId, now, ttlMs, sent, kind = "apply") {
       q("DELETE FROM net_applied WHERE workspace_id=? AND expires_at<=?").run(workspaceId2, now.toISOString());
-      q("INSERT OR REPLACE INTO net_applied (workspace_id, identifier, room_id, expires_at, sent) VALUES (?,?,?,?,?)").run(workspaceId2, identifier, roomId, new Date(now.getTime() + ttlMs).toISOString(), sent ? 1 : 0);
+      q("INSERT OR REPLACE INTO net_applied (workspace_id, identifier, room_id, expires_at, sent, kind) VALUES (?,?,?,?,?,?)").run(workspaceId2, identifier, roomId, new Date(now.getTime() + ttlMs).toISOString(), sent ? 1 : 0, kind);
     },
-    takeApplied(identifier, roomId, now) {
-      return Number(q("DELETE FROM net_applied WHERE workspace_id=? AND identifier=? AND room_id=? AND expires_at>?").run(workspaceId2, identifier, roomId, now.toISOString()).changes) > 0;
+    takeApplied(identifier, roomId, now, kind = "apply") {
+      return Number(q("DELETE FROM net_applied WHERE workspace_id=? AND identifier=? AND room_id=? AND kind=? AND expires_at>?").run(workspaceId2, identifier, roomId, kind, now.toISOString()).changes) > 0;
     },
-    unsentApplied(identifier, now) {
-      return q("SELECT room_id FROM net_applied WHERE workspace_id=? AND identifier=? AND sent=0 AND expires_at>? AND (next_try_at IS NULL OR next_try_at<=?) ORDER BY rowid").all(workspaceId2, identifier, now.toISOString(), now.toISOString()).map((r) => r.room_id);
+    unsentApplied(identifier, now, kind = "apply") {
+      return q("SELECT room_id FROM net_applied WHERE workspace_id=? AND identifier=? AND kind=? AND sent=0 AND expires_at>? AND (next_try_at IS NULL OR next_try_at<=?) ORDER BY rowid").all(workspaceId2, identifier, kind, now.toISOString(), now.toISOString()).map((r) => r.room_id);
     },
-    markAppliedSent(identifier, roomId) {
-      q("UPDATE net_applied SET sent=1 WHERE workspace_id=? AND identifier=? AND room_id=?").run(workspaceId2, identifier, roomId);
+    markAppliedSent(identifier, roomId, kind = "apply") {
+      q("UPDATE net_applied SET sent=1 WHERE workspace_id=? AND identifier=? AND room_id=? AND kind=?").run(workspaceId2, identifier, roomId, kind);
     },
-    failApplied(identifier, roomId, now) {
-      const r = q("SELECT tries FROM net_applied WHERE workspace_id=? AND identifier=? AND room_id=?").get(workspaceId2, identifier, roomId);
+    failApplied(identifier, roomId, now, kind = "apply") {
+      const r = q("SELECT tries FROM net_applied WHERE workspace_id=? AND identifier=? AND room_id=? AND kind=?").get(workspaceId2, identifier, roomId, kind);
       if (!r) return 0;
       const tries = r.tries + 1, delay = Math.min(3e4 * 2 ** (tries - 1), 6 * 60 * 6e4);
-      q("UPDATE net_applied SET tries=?, next_try_at=? WHERE workspace_id=? AND identifier=? AND room_id=?").run(tries, new Date(now.getTime() + delay).toISOString(), workspaceId2, identifier, roomId);
+      q("UPDATE net_applied SET tries=?, next_try_at=? WHERE workspace_id=? AND identifier=? AND room_id=? AND kind=?").run(tries, new Date(now.getTime() + delay).toISOString(), workspaceId2, identifier, roomId, kind);
       return tries;
     },
     addInvite(i) {
@@ -22308,6 +22310,33 @@ function createRoomPending(d) {
   const unsent = (identifier, roomId, why) => {
     if (d.store.failApplied(identifier, roomId, d.now()) === 1) d.audit("room.apply_unsent", why);
   };
+  const inviteFlight = /* @__PURE__ */ new Set();
+  const inviteAfterCheck = async (identifier, name2, peerId, roomId) => {
+    const key3 = `${identifier}
+${roomId}`;
+    if (inviteFlight.has(key3)) return;
+    inviteFlight.add(key3);
+    const fail2 = (why) => {
+      if (d.store.failApplied(identifier, roomId, d.now(), "invite") === 1) d.audit("room.invite_unsent", why);
+    };
+    try {
+      if (d.nameHolds && !await d.nameHolds(name2, peerId)) {
+        d.store.takeApplied(identifier, roomId, d.now(), "invite");
+        d.audit("room.refused", `invite to ${identifier} refused: this name now belongs to a different Orcie`);
+        return;
+      }
+      const r = d.inviteOut?.(roomId, peerId) ?? "refused";
+      if (r === "retry") fail2(`pairing ${peerId}: invite not sent`);
+      else {
+        d.store.takeApplied(identifier, roomId, d.now(), "invite");
+        if (r === "refused") d.audit("room.refused", `invite to ${identifier} refused when the pairing became active`);
+      }
+    } catch {
+      fail2(`pairing ${peerId}: name not checked`);
+    } finally {
+      inviteFlight.delete(key3);
+    }
+  };
   const sendAfterCheck = async (identifier, name2, peerId, roomId) => {
     const key3 = `${identifier}
 ${roomId}`;
@@ -22346,12 +22375,25 @@ ${roomId}`;
       }
       return { ok: true };
     },
+    /** The owner invites an Orcie that is not paired yet: the invite starts the pairing (D98) and `room.invite` goes out once it is active. */
+    inviteUnpaired(identifier, name2, roomId) {
+      const r = d.store.recordOutgoing(identifier, d.now(), { perIdentifierPerDay: ROOM_LIMITS.pendingPerIdentifierPerDay, total: ROOM_LIMITS.pendingTotal });
+      if (r === "identifier_limit") return { ok: false, status: 429, code: "rate_limited" };
+      if (r === "total_limit") return { ok: false, status: 429, code: "pending_full" };
+      d.store.addApplied(identifier, roomId, d.now(), 7 * DAY_MS2, false, "invite");
+      d.audit("room.invite_unpaired", `invite of ${identifier} kept for pairing`);
+      void Promise.resolve(d.startPairing?.(name2)).then((ok2) => {
+        if (!ok2) d.audit("room.invite_unsent", `no pairing started with ${identifier}`);
+      }, () => d.audit("room.invite_unsent", `pairing with ${identifier} not started`));
+      return { ok: true };
+    },
     /** A pairing with `name` became active: the applications waiting for it go out. */
     paired(name2, peerId) {
       const identifier = `${name2.toLowerCase()}${IDENTIFIER_SUFFIX}`;
       const id2 = peerId ?? d.peerByName(name2.toLowerCase());
       if (!id2) return;
       for (const roomId of d.store.unsentApplied(identifier, d.now())) void sendAfterCheck(identifier, name2.toLowerCase(), id2, roomId);
+      for (const roomId of d.store.unsentApplied(identifier, d.now(), "invite")) void inviteAfterCheck(identifier, name2.toLowerCase(), id2, roomId);
     },
     /** The host's `room.invite` for a room. One we applied for is answered (the caller makes the mirror: "adopt"). An unsolicited one waits
      *  for the owner (design §3.1): "held", with a Needs-you item and nothing created; over the limits it is refused and audited. */
@@ -22920,14 +22962,14 @@ function createRoomHost(d) {
       d.shared?.(conversationId, peerId);
       return { ok: true };
     },
-    removePeer(conversationId, peerId) {
+    removePeer(conversationId, peerId, opts) {
       if (!d.room(conversationId)) return NOT_FOUND2;
       const now = d.now();
       const shared = d.store.sharedWith(conversationId, now).includes(peerId) || d.store.members(conversationId).some((m) => m.peerId === peerId);
       if (!shared) return NOT_FOUND2;
       d.store.leaveOrg(conversationId, peerId, now);
       d.activity?.forget("host", peerId, conversationId);
-      d.send(peerId, "room.leave", { roomId: conversationId });
+      d.send(peerId, "room.leave", opts?.ended ? { roomId: conversationId, ended: true } : { roomId: conversationId });
       d.audit("room.peer_removed", `room ${conversationId}: pairing ${peerId} removed`);
       d.changed?.(conversationId);
       return { ok: true };
@@ -28943,6 +28985,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
         case "POST /api/conversations/:id/peers":
         case "POST /api/conversations/:id/orcies":
         case "DELETE /api/conversations/:id/peers/:peerId":
+        case "DELETE /api/conversations/:id/orcies/:peerId":
         case "DELETE /api/conversations/:id/remote-members/:peerId/:agentId":
         case "POST /api/conversations/:id/mirror/agents":
         case "DELETE /api/conversations/:id/mirror/agents/:agentId":
@@ -28959,7 +29002,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           let r;
           if (req.method === "DELETE") {
             req.resume();
-            r = key3.startsWith("DELETE /api/conversations/:id/peers/") ? roomHost.removePeer(id2, peerId2) : key3.includes("/remote-members/") ? roomHost.removeAgent(id2, peerId2, agentId) : roomGuest.removeAgent(id2, agentId);
+            r = key3.startsWith("DELETE /api/conversations/:id/peers/") ? roomHost.removePeer(id2, peerId2) : key3.startsWith("DELETE /api/conversations/:id/orcies/") ? roomHost.removePeer(id2, peerId2) : key3.includes("/remote-members/") ? roomHost.removeAgent(id2, peerId2, agentId) : roomGuest.removeAgent(id2, agentId);
           } else {
             const body = await readJson(req);
             if (!body.ok) return send(res, body.status, { error: "bad_body" });
@@ -28973,7 +29016,14 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                 const target2 = peerStore.peers().find((p) => p.state === "active" && p.name.toLowerCase() === ib.name);
                 const own0 = store.conversation(id2);
                 if (!own0 || own0.kind !== "room" || mirrors.byConversation(id2)) return notFound(res);
-                if (!target2) return send(res, 409, { error: "not_paired", code: "not_paired" });
+                if (!target2) {
+                  if (own0.archived) return send(res, 409, { error: "archived", code: "archived" });
+                  const scu = shareable(own0.memberIds);
+                  if (!scu.ok) return send(res, 409, NOT_SHAREABLE(scu.agent));
+                  const u = roomPending.inviteUnpaired(ib.identifier, ib.name, id2);
+                  if (!u.ok) return send(res, u.status, { error: u.code, code: u.code });
+                  return send(res, 202, { status: "pairing", identifier: ib.identifier });
+                }
                 const nameCheck = opts.nameHeld ?? (nameStatementOf ? (n, k) => nameHeldBy(nameStatementOf, n, k) : void 0);
                 {
                   let held;
@@ -29016,7 +29066,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             }
           }
           if (!r.ok) return r.status === 404 ? notFound(res) : send(res, r.status, { error: r.code, code: r.code });
-          if (key3.startsWith("DELETE /api/conversations/:id/peers/")) pushRoster(id2);
+          if (key3.startsWith("DELETE /api/conversations/:id/peers/") || key3.startsWith("DELETE /api/conversations/:id/orcies/")) pushRoster(id2);
           const c = store.conversation(id2);
           return c ? send(res, 200, withC4(c)) : send(res, 204);
         }
@@ -30161,6 +30211,18 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       if (!p) return false;
       if (!nameStatementOf) return true;
       return nameHeldBy(nameStatementOf, name2, p.key);
+    },
+    inviteOut: (roomId, peerId2) => {
+      const own = store.conversation(roomId);
+      if (!own || own.kind !== "room" || own.archived || mirrors.byConversation(roomId)) return "refused";
+      const sc = shareable(own.memberIds);
+      if (!sc.ok) return "refused";
+      const r = roomHost.share(roomId, peerId2);
+      if (r.ok) {
+        pushRoster(roomId);
+        return "sent";
+      }
+      return r.code === "peer_unreachable" ? "retry" : "refused";
     },
     sendApply: (peerId2, roomId) => roomLink.sendApply(peerId2, roomId),
     sendAnswer: (peerId2, roomId, accept) => roomLink.sendAnswer(peerId2, roomId, accept),
