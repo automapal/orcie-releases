@@ -4953,11 +4953,24 @@ function diffBinds(prev, next) {
   const p = new Set(prev.map(key3)), n = new Set(next.map(key3));
   return { add: next.filter((b) => !p.has(key3(b))), remove: prev.filter((b) => !n.has(key3(b))) };
 }
+var TAILNET = (() => {
+  const b = new BlockList();
+  b.addSubnet("100.64.0.0", 10, "ipv4");
+  return b;
+})();
+function tailnetAddress(ifaces) {
+  for (const list2 of Object.values(ifaces)) for (const x of list2 ?? []) {
+    const a = unwrap(x.address);
+    if (!x.internal && isIPv4(a) && TAILNET.check(a, "ipv4")) return a;
+  }
+  return void 0;
+}
 function defaultPeerHost(env2, ifaces) {
   const set = env2["ORCIE_PEER_HOST"];
   if (set) return set;
   const lanOn = Number.isInteger(Number(env2["ORCIE_LAN_PORT"])) && !!env2["ORCIE_LAN_PORT"];
-  return (lanOn ? selectBinds(ifaces).binds.find((b) => b.family === 4)?.address : void 0) ?? "127.0.0.1";
+  if (!lanOn) return "127.0.0.1";
+  return selectBinds(ifaces).binds.find((b) => b.family === 4)?.address ?? tailnetAddress(ifaces) ?? "127.0.0.1";
 }
 
 // packages/server/src/cli/mirrors.ts

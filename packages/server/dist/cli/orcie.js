@@ -3037,6 +3037,11 @@ var LOOPBACK = (() => {
   b.addAddress("::", "ipv6");
   return b;
 })();
+var TAILNET = (() => {
+  const b = new BlockList();
+  b.addSubnet("100.64.0.0", 10, "ipv4");
+  return b;
+})();
 
 // packages/server/src/cli/ops.ts
 import { createHash as createHash5 } from "node:crypto";
@@ -3661,6 +3666,8 @@ async function printStatus(d) {
   if (vm?.shared && vm.consent === true && vm.profile !== "loaded") d.log(`Warning:   the agents' browser is off (its security profile isn't loaded in your Colima VM). Run \`${orcieCmd(d, "doctor", "orcie")}\`.`);
   return st.running ? 0 : 1;
 }
+var SERVER_ENV_PASSTHROUGH = ["XDG_CONFIG_HOME", "ORCIE_REQUIRE_2FA", "ORCIE_SERVER_KEY", "ORCIE_OWNER_EMAIL", "ORCIE_EXTERNAL_HOST", "ORCIE_EXTERNAL_PORT", "ORCIE_PEER_HOST", "ORCIE_PEER_PORT", "ORCIE_INSTANCE_NAME", "ORCIE_SERVER_MODE", "ORCIE_SHARED_AGENTS"];
+var passthroughEnv = (env) => Object.fromEntries(SERVER_ENV_PASSTHROUGH.flatMap((k) => env[k] ? [[k, env[k]]] : []));
 async function up(d, o = {}) {
   const s0 = readSettings(d);
   if (!s0) {
@@ -7358,7 +7365,8 @@ var deps = {
       env: {
         // PATH and HOME, and on Windows what a child needs to run at all (SystemRoot, USERPROFILE, TEMP, ...: audit N3).
         ...childEnv(process.env),
-        ...Object.fromEntries(["XDG_CONFIG_HOME", "ORCIE_REQUIRE_2FA", "ORCIE_SERVER_KEY", "ORCIE_OWNER_EMAIL", "ORCIE_EXTERNAL_HOST", "ORCIE_EXTERNAL_PORT", "ORCIE_PEER_HOST", "ORCIE_PEER_PORT", "ORCIE_INSTANCE_NAME", "ORCIE_SERVER_MODE"].flatMap((k) => process.env[k] ? [[k, process.env[k]]] : [])),
+        ...passthroughEnv(process.env),
+        // ops.ts SERVER_ENV_PASSTHROUGH
         ...stack ? { ORCIE_PEER_PORT: String(stack.peerPort) } : {},
         ...env
       }
