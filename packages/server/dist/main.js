@@ -3292,37 +3292,40 @@ function createLocalFetch(resolve5) {
     const u = new URL(url);
     const a = await checkLocalAddress(`${u.protocol}//${u.host}`, resolve5);
     if (!a.ok) throw new Error("local_bad_url");
-    const mod = a.https ? https : http;
-    const body = init.body === void 0 ? void 0 : typeof init.body === "string" ? Buffer.from(init.body) : Buffer.from(init.body);
-    return new Promise((ok3, fail2) => {
-      const req = mod.request({
-        host: a.ip,
-        port: a.port,
-        path: `${u.pathname}${u.search}`,
-        method: init.method ?? "GET",
-        signal: init.signal,
-        headers: { host: u.host, ...init.headers ?? {}, ...body ? { "content-length": String(body.length) } : {} },
-        ...a.https ? { servername: a.host } : {}
-      }, (res) => {
-        const h = new Headers();
-        for (const [k, v] of Object.entries(res.headers)) if (v !== void 0) h.set(k, Array.isArray(v) ? v.join(", ") : v);
-        const status = res.statusCode ?? 502;
-        const nullBody = status === 204 || status === 304 || status >= 100 && status < 200;
-        ok3(new Response(nullBody ? null : new ReadableStream({
-          start(c) {
-            res.on("data", (d) => c.enqueue(new Uint8Array(d)));
-            res.on("end", () => c.close());
-            res.on("error", (e) => c.error(e));
-          },
-          cancel() {
-            res.destroy();
-          }
-        }), { status, headers: h }));
-      });
-      req.on("error", fail2);
-      req.end(body);
-    });
+    return pinnedRequest(a, u, init);
   };
+}
+function pinnedRequest(a, u, init = {}) {
+  const mod = a.https ? https : http;
+  const body = init.body === void 0 ? void 0 : typeof init.body === "string" ? Buffer.from(init.body) : Buffer.from(init.body);
+  return new Promise((ok3, fail2) => {
+    const req = mod.request({
+      host: a.ip,
+      port: a.port,
+      path: `${u.pathname}${u.search}`,
+      method: init.method ?? "GET",
+      signal: init.signal,
+      headers: { host: u.host, ...init.headers ?? {}, ...body ? { "content-length": String(body.length) } : {} },
+      ...a.https ? { servername: a.host } : {}
+    }, (res) => {
+      const h = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) if (v !== void 0) h.set(k, Array.isArray(v) ? v.join(", ") : v);
+      const status = res.statusCode ?? 502;
+      const nullBody = status === 204 || status === 304 || status >= 100 && status < 200;
+      ok3(new Response(nullBody ? null : new ReadableStream({
+        start(c) {
+          res.on("data", (d) => c.enqueue(new Uint8Array(d)));
+          res.on("end", () => c.close());
+          res.on("error", (e) => c.error(e));
+        },
+        cancel() {
+          res.destroy();
+        }
+      }), { status, headers: h }));
+    });
+    req.on("error", fail2);
+    req.end(body);
+  });
 }
 
 // packages/server/src/adapters/local-provider.ts
