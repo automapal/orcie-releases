@@ -178,7 +178,10 @@ var PROVIDERS = {
   // names on DeepSeek's Anthropic-API page (2026-12-17); any other non-Claude name is a 400 there, so the first release's deepseek-chat and
   // deepseek-reasoner are retired (agents on them move to the default at start-up).
   deepseek: { name: "DeepSeek", models: ["deepseek-flash", "deepseek-v4-pro"], retired: ["deepseek-chat", "deepseek-reasoner"] },
-  gemini: { name: "Gemini", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"] }
+  // #558: Claude Code against a model server the owner runs (vLLM, Ollama: POST /v1/messages). No fixed list: the models are whatever
+  // the registered endpoint lists. An endpoint is a provider account (#474) with a baseUrl; see LocalEndpoint.
+  gemini: { name: "Gemini", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"] },
+  local: { name: "Local model", models: [], accountList: true }
 };
 var PROVIDER_ORDER = Object.keys(PROVIDERS);
 
@@ -242,6 +245,7 @@ import { dirname as dirname2, join as join2 } from "node:path";
 
 // packages/server/src/cli/update.ts
 import { basename, dirname, join } from "node:path";
+var NPM_NAME = "@automapal/orcie";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
 var CHECK_EVERY_MS = 24 * 36e5;
@@ -267,7 +271,7 @@ function npmCommand(execPath = process.execPath, platform = process.platform, ex
 function npmLatest(timeoutMs = 15e3) {
   const { cmd, shell } = npmCommand();
   return new Promise((done) => {
-    execFile(cmd, ["view", "orcie@latest", "version", "--json"], { shell, timeout: timeoutMs, maxBuffer: 64 * 1024, windowsHide: true }, (err, stdout) => {
+    execFile(cmd, ["view", `${NPM_NAME}@latest`, "version", "--json"], { shell, timeout: timeoutMs, maxBuffer: 64 * 1024, windowsHide: true }, (err, stdout) => {
       if (err) return done(void 0);
       try {
         const v = JSON.parse(String(stdout));

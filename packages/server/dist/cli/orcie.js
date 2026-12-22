@@ -518,7 +518,10 @@ var PROVIDERS = {
   // names on DeepSeek's Anthropic-API page (2026-12-17); any other non-Claude name is a 400 there, so the first release's deepseek-chat and
   // deepseek-reasoner are retired (agents on them move to the default at start-up).
   deepseek: { name: "DeepSeek", models: ["deepseek-flash", "deepseek-v4-pro"], retired: ["deepseek-chat", "deepseek-reasoner"] },
-  gemini: { name: "Gemini", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"] }
+  // #558: Claude Code against a model server the owner runs (vLLM, Ollama: POST /v1/messages). No fixed list: the models are whatever
+  // the registered endpoint lists. An endpoint is a provider account (#474) with a baseUrl; see LocalEndpoint.
+  gemini: { name: "Gemini", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"] },
+  local: { name: "Local model", models: [], accountList: true }
 };
 var PROVIDER_ORDER = Object.keys(PROVIDERS);
 var CLAUDE_TOKEN_PATTERN = /^sk-ant-oat\d{2}-[A-Za-z0-9_-]{20,}$/;
@@ -986,11 +989,12 @@ async function proxyModelCall(d, l, signal) {
     }
     let up2;
     try {
-      up2 = await d.fetch(target.url, { method: l.method, headers: target.headers, ...body ? { body } : {}, redirect: "manual", signal });
+      up2 = await (d.upstreamFetch ?? d.fetch)(target.url, { method: l.method, headers: target.headers, ...body ? { body } : {}, redirect: "manual", signal });
     } catch (e) {
       remember(0);
       note("failed", { status: 0 });
       if (signal.aborted) return;
+      d.onUnreachable?.();
       return refuse(502, "the provider could not be reached");
     }
     if (up2.status >= 300 && up2.status < 400) {
@@ -1416,6 +1420,7 @@ function runContainerTurn(t, input) {
     const onStop = () => abort.abort();
     if (input.signal?.aborted) abort.abort();
     else input.signal?.addEventListener("abort", onStop, { once: true });
+    let unreachable = false;
     try {
       const info = await t.runtime.inspect(input.agentId);
       if (info.state !== "running") throw new ProviderTurnError("agent container is not running", "container_down", { cause: "not_running" });
@@ -1467,6 +1472,10 @@ function runContainerTurn(t, input) {
           ...input.restricted === true ? { maxTokens: RESTRICTED_MAX_TOKENS } : {},
           onUpstreamStatus: (status2) => {
             lastUpstream = status2;
+          },
+          ...t.upstreamFetch ? { upstreamFetch: t.upstreamFetch } : {},
+          onUnreachable: () => {
+            unreachable = true;
           }
         }, { id, provider: String(l["provider"]), method: String(l["method"]), path: String(l["path"]), headers: l["headers"], length: l["length"] }, signal).catch(() => void 0).finally(() => modelCalls.delete(id));
       };
@@ -1598,11 +1607,12 @@ function runContainerTurn(t, input) {
         reader.releaseLock();
       }
       if (buf.trim()) yield* handle(buf);
+      if (t.localLabel !== void 0 && unreachable) throw new ProviderTurnError(`Local model ${t.localLabel} can't be reached`, "local_unreachable");
       if (!sessionValue) throw new Error("turn ended without a session");
       resolveSession({ providerId: t.providerId, value: sessionValue });
     } catch (caught) {
       abort.abort();
-      const e = caught instanceof ProviderTurnError || input.signal?.aborted ? caught : await containerGone(t, input.agentId) ? new ProviderTurnError("the agent container stopped during the turn", "container_down") : caught;
+      const e = t.localLabel !== void 0 && unreachable && !(caught instanceof ProviderTurnError) && !input.signal?.aborted ? new ProviderTurnError(`Local model ${t.localLabel} can't be reached`, "local_unreachable") : caught instanceof ProviderTurnError || input.signal?.aborted ? caught : await containerGone(t, input.agentId) ? new ProviderTurnError("the agent container stopped during the turn", "container_down") : caught;
       rejectSession(e);
       throw e;
     } finally {
@@ -6950,6 +6960,7 @@ function stackRefusal(stack2, cmd2, flags) {
 
 // packages/server/src/cli/update.ts
 import { basename as basename2, dirname as dirname6, join as join19 } from "node:path";
+var NPM_NAME = "@automapal/orcie";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
 function newer(a, b) {
@@ -6961,15 +6972,16 @@ function installKind(p) {
   if (p.exists(p.serverEnv)) return "server";
   if (!p.exists(join19(p.root, "RELEASE"))) return "clone";
   try {
-    if (JSON.parse(p.read(join19(p.root, "package.json")) ?? "").name === "orcie") return "npm";
+    if (JSON.parse(p.read(join19(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
   } catch {
   }
   if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
   return "release";
 }
 function npmPrefixOf(root2, platform2) {
-  if (basename2(root2) !== "orcie" || basename2(dirname6(root2)) !== "node_modules") return void 0;
-  const above = dirname6(dirname6(root2));
+  const scope = dirname6(root2);
+  if (basename2(root2) !== "orcie" || basename2(scope) !== "@automapal" || basename2(dirname6(scope)) !== "node_modules") return void 0;
+  const above = dirname6(dirname6(scope));
   if (platform2 === "win32") return above;
   return basename2(above) === "lib" ? dirname6(above) : void 0;
 }
@@ -6996,7 +7008,7 @@ async function update(d, o = {}) {
   }
   const prefix = npmPrefixOf(d.root, d.platform);
   if (!prefix) {
-    d.log("This npm copy of Orcie is not a global install (npm i -g orcie), so it can't update itself.");
+    d.log("This npm copy of Orcie is not a global install (npm i -g @automapal/orcie), so it can't update itself.");
     return 1;
   }
   const latest = await d.latest();
@@ -7017,7 +7029,7 @@ async function update(d, o = {}) {
   d.log(`Updating Orcie ${current} to ${latest} ...`);
   const rc = await d.install(prefix, latest);
   if (rc !== 0) {
-    d.log(`npm could not install orcie@${latest} (exit ${rc}); Orcie ${current} is unchanged.`);
+    d.log(`npm could not install ${NPM_NAME}@${latest} (exit ${rc}); Orcie ${current} is unchanged.`);
     return rc;
   }
   d.log(`Orcie ${latest} is installed. Your data is kept.`);
@@ -7038,7 +7050,7 @@ async function update(d, o = {}) {
   }
   d.log(`Orcie ${latest} did not start. Putting ${current} back ...`);
   if (await d.install(prefix, current) !== 0) {
-    d.log(`npm could not reinstall orcie@${current}. Install it with: npm i -g orcie@${current}`);
+    d.log(`npm could not reinstall ${NPM_NAME}@${current}. Install it with: npm i -g ${NPM_NAME}@${current}`);
     return 1;
   }
   if (await d.restart() === 0 && await d.healthy()) {
@@ -7091,7 +7103,7 @@ function npmCommand(execPath = process.execPath, platform2 = process.platform, e
 function npmLatest(timeoutMs = 15e3) {
   const { cmd: cmd2, shell } = npmCommand();
   return new Promise((done) => {
-    execFile2(cmd2, ["view", "orcie@latest", "version", "--json"], { shell, timeout: timeoutMs, maxBuffer: 64 * 1024, windowsHide: true }, (err, stdout) => {
+    execFile2(cmd2, ["view", `${NPM_NAME}@latest`, "version", "--json"], { shell, timeout: timeoutMs, maxBuffer: 64 * 1024, windowsHide: true }, (err, stdout) => {
       if (err) return done(void 0);
       try {
         const v = JSON.parse(String(stdout));
@@ -7106,7 +7118,7 @@ function npmInstall(prefix, version2) {
   if (!validVersion(version2)) return Promise.resolve(2);
   const { cmd: cmd2, shell } = npmCommand();
   if (shell && /["%&|<>^!\r\n]/.test(prefix)) return Promise.resolve(2);
-  const args = ["install", "--global", "--prefix", shell ? `"${prefix}"` : prefix, `orcie@${version2}`, "--no-audit", "--no-fund"];
+  const args = ["install", "--global", "--prefix", shell ? `"${prefix}"` : prefix, `${NPM_NAME}@${version2}`, "--no-audit", "--no-fund"];
   return new Promise((done) => {
     const p = spawn2(cmd2, args, { shell, stdio: "inherit", windowsHide: true });
     p.on("error", () => done(1));

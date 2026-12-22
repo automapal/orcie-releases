@@ -103,6 +103,7 @@ function noticeVisibleToMembers(code) {
     case "provider_signed_out":
     case "agent-container-down":
     case "provider-limit":
+    case "local_unreachable":
     case "guest-tools-refused":
       return false;
     default:
@@ -269,6 +270,9 @@ var M1_ROUTES = [
   { method: "PUT", pattern: "/api/providers/:id/signin", access: "owner" },
   { method: "GET", pattern: "/api/providers/:id/accounts", access: "owner" },
   // #474
+  { method: "POST", pattern: "/api/providers/local/accounts", access: "owner" },
+  // #558
+  { method: "POST", pattern: "/api/providers/local/accounts/:accountId/check", access: "owner" },
   { method: "PATCH", pattern: "/api/providers/:id/accounts/:accountId", access: "owner" },
   { method: "DELETE", pattern: "/api/providers/:id/accounts/:accountId", access: "owner" },
   { method: "DELETE", pattern: "/api/providers/:id", access: "owner" },
@@ -678,10 +682,10 @@ var unb64u = (s) => {
 var toBase64Url = b64u;
 var fromBase64Url = unb64u;
 function allowedPeerHost(h) {
-  const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    if (v4.slice(1).some((x2) => Number(x2) > 255 || x2.length > 1 && x2.startsWith("0"))) return false;
+  const v42 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v42) {
+    const [a, b] = [Number(v42[1]), Number(v42[2])];
+    if (v42.slice(1).some((x2) => Number(x2) > 255 || x2.length > 1 && x2.startsWith("0"))) return false;
     return a === 127 || a === 10 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a === 100 && b >= 64 && b <= 127;
   }
   if (!/^[0-9a-fA-F:]+$/.test(h) || !h.includes(":") || (h.match(/::/g) ?? []).length > 1) return false;
@@ -1175,7 +1179,10 @@ var PROVIDERS = {
   // names on DeepSeek's Anthropic-API page (2026-12-17); any other non-Claude name is a 400 there, so the first release's deepseek-chat and
   // deepseek-reasoner are retired (agents on them move to the default at start-up).
   deepseek: { name: "DeepSeek", models: ["deepseek-flash", "deepseek-v4-pro"], retired: ["deepseek-chat", "deepseek-reasoner"] },
-  gemini: { name: "Gemini", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"] }
+  // #558: Claude Code against a model server the owner runs (vLLM, Ollama: POST /v1/messages). No fixed list: the models are whatever
+  // the registered endpoint lists. An endpoint is a provider account (#474) with a baseUrl; see LocalEndpoint.
+  gemini: { name: "Gemini", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview"] },
+  local: { name: "Local model", models: [], accountList: true }
 };
 var defaultModel = (providerId) => PROVIDERS[providerId]?.models[0];
 var PROVIDER_ORDER = Object.keys(PROVIDERS);
@@ -1224,6 +1231,7 @@ var USAGE_PRICES = {
 };
 var USAGE_API_KEY_PROVIDERS = ["openrouter", "deepseek"];
 function usageCost(providerId, model, inputTokens, outputTokens) {
+  if (providerId === "local") return 0;
   if (!USAGE_API_KEY_PROVIDERS.includes(providerId)) return "included";
   const p = USAGE_PRICES[providerId]?.[model];
   return p ? (inputTokens * p.input + outputTokens * p.output) / 1e6 : null;
@@ -1293,6 +1301,7 @@ var NOTICE_REASONS = [
   "turn.codex_model_not_supported",
   "turn.container_down",
   "turn.provider_limit",
+  "turn.local_unreachable",
   "turn.host_folder_shared",
   "turn.host_not_claude",
   "turn.images_building",
@@ -2675,6 +2684,16 @@ var DEEPSEEK_KEY = /^sk-[A-Za-z0-9]{24,40}$/;
 function deepseekRules(base = DEEPSEEK_API) {
   return bearerRules(base, DEEPSEEK_KEY, "the DeepSeek key is not usable; sign in again");
 }
+var NO_LOCAL_KEY = "-";
+function localRules(base) {
+  const r = bearerRules(base, /^.{0,500}$/, "the local model's key is not usable");
+  return { ...r, upstream: (path, client, credential) => {
+    const t = r.upstream(path, client, credential);
+    if ("refused" in t) return t;
+    if (credential === NO_LOCAL_KEY) delete t.headers["authorization"];
+    return t;
+  } };
+}
 function capOutput(raw, n) {
   let b;
   try {
@@ -2776,11 +2795,12 @@ async function proxyModelCall(d, l, signal) {
     }
     let up;
     try {
-      up = await d.fetch(target.url, { method: l.method, headers: target.headers, ...body ? { body } : {}, redirect: "manual", signal });
+      up = await (d.upstreamFetch ?? d.fetch)(target.url, { method: l.method, headers: target.headers, ...body ? { body } : {}, redirect: "manual", signal });
     } catch (e) {
       remember(0);
       note("failed", { status: 0 });
       if (signal.aborted) return;
+      d.onUnreachable?.();
       return refuse3(502, "the provider could not be reached");
     }
     if (up.status >= 300 && up.status < 400) {
@@ -2953,6 +2973,7 @@ function runContainerTurn(t, input) {
     const onStop = () => abort.abort();
     if (input.signal?.aborted) abort.abort();
     else input.signal?.addEventListener("abort", onStop, { once: true });
+    let unreachable = false;
     try {
       const info = await t.runtime.inspect(input.agentId);
       if (info.state !== "running") throw new ProviderTurnError("agent container is not running", "container_down", { cause: "not_running" });
@@ -3004,6 +3025,10 @@ function runContainerTurn(t, input) {
           ...input.restricted === true ? { maxTokens: RESTRICTED_MAX_TOKENS } : {},
           onUpstreamStatus: (status) => {
             lastUpstream = status;
+          },
+          ...t.upstreamFetch ? { upstreamFetch: t.upstreamFetch } : {},
+          onUnreachable: () => {
+            unreachable = true;
           }
         }, { id: id2, provider: String(l["provider"]), method: String(l["method"]), path: String(l["path"]), headers: l["headers"], length: l["length"] }, signal).catch(() => void 0).finally(() => modelCalls.delete(id2));
       };
@@ -3135,11 +3160,12 @@ function runContainerTurn(t, input) {
         reader.releaseLock();
       }
       if (buf.trim()) yield* handle(buf);
+      if (t.localLabel !== void 0 && unreachable) throw new ProviderTurnError(`Local model ${t.localLabel} can't be reached`, "local_unreachable");
       if (!sessionValue) throw new Error("turn ended without a session");
       resolveSession({ providerId: t.providerId, value: sessionValue });
     } catch (caught) {
       abort.abort();
-      const e = caught instanceof ProviderTurnError || input.signal?.aborted ? caught : await containerGone(t, input.agentId) ? new ProviderTurnError("the agent container stopped during the turn", "container_down") : caught;
+      const e = t.localLabel !== void 0 && unreachable && !(caught instanceof ProviderTurnError) && !input.signal?.aborted ? new ProviderTurnError(`Local model ${t.localLabel} can't be reached`, "local_unreachable") : caught instanceof ProviderTurnError || input.signal?.aborted ? caught : await containerGone(t, input.agentId) ? new ProviderTurnError("the agent container stopped during the turn", "container_down") : caught;
       rejectSession(e);
       throw e;
     } finally {
@@ -3149,6 +3175,168 @@ function runContainerTurn(t, input) {
     }
   }
   return Object.assign(events(), { session });
+}
+
+// packages/server/src/adapters/local-fetch.ts
+import http from "node:http";
+import https from "node:https";
+
+// packages/server/src/adapters/local-address.ts
+import { isIP as isIP2 } from "node:net";
+var BAD = { ok: false, code: "local_bad_url" };
+var v4 = (ip) => {
+  const p = ip.split(".").map(Number);
+  return p.length === 4 && p.every((n) => Number.isInteger(n) && n >= 0 && n < 256) ? p : void 0;
+};
+function groups(ip) {
+  if (!isIP2(ip) || ip.includes(".") && !ip.includes(":")) return void 0;
+  let s = ip.toLowerCase().replace(/%.*$/, "");
+  const d = /^(.*:)(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (d) {
+    const q = v4(d[2]);
+    if (!q) return void 0;
+    s = `${d[1]}${(q[0] << 8 | q[1]).toString(16)}:${(q[2] << 8 | q[3]).toString(16)}`;
+  }
+  const [head, tail, extra] = s.split("::");
+  if (extra !== void 0) return void 0;
+  const h = head ? head.split(":") : [], t = tail ? tail.split(":") : [];
+  const fill = s.includes("::") ? 8 - h.length - t.length : 0;
+  if (fill < 0 || !s.includes("::") && h.length !== 8) return void 0;
+  const g = [...h, ...Array(fill).fill("0"), ...t].map((x) => parseInt(x, 16));
+  return g.length === 8 && g.every((n) => Number.isInteger(n) && n >= 0 && n <= 65535) ? g : void 0;
+}
+function embedded(g) {
+  const q = (x, y) => `${x >> 8}.${x & 255}.${y >> 8}.${y & 255}`;
+  const z = (n) => g.slice(0, n).every((x) => x === 0);
+  if (z(5) && g[5] === 65535) return q(g[6], g[7]);
+  if (z(4) && g[4] === 65535 && g[5] === 0) return q(g[6], g[7]);
+  if (z(6) && (g[6] !== 0 || g[7] > 1)) return q(g[6], g[7]);
+  if (g[0] === 100 && g[1] === 65435 && g.slice(2, 6).every((x) => x === 0)) return q(g[6], g[7]);
+  if (g[0] === 8194) return q(g[1], g[2]);
+  return void 0;
+}
+function isForbiddenIp(ip) {
+  const a = v4(ip);
+  if (a) return a[0] === 169 && a[1] === 254 || a[0] === 0 || a[0] >= 224 || ip === "100.100.100.200";
+  const g = groups(ip);
+  if (!g) return true;
+  const e = embedded(g);
+  if (e && isForbiddenIp(e)) return true;
+  return g.every((x) => x === 0) || (g[0] & 65472) === 65152 || (g[0] & 65280) === 65280 || g[0] === 64768 && g[1] === 3778;
+}
+function isPrivateIp(ip) {
+  const a = v4(ip);
+  if (a) return a[0] === 127 || a[0] === 10 || a[0] === 172 && a[1] >= 16 && a[1] <= 31 || a[0] === 192 && a[1] === 168 || a[0] === 100 && a[1] >= 64 && a[1] <= 127;
+  const g = groups(ip);
+  if (!g) return false;
+  const e = embedded(g);
+  if (e) return isPrivateIp(e);
+  return g.slice(0, 7).every((x) => x === 0) && g[7] === 1 || (g[0] & 65024) === 64512;
+}
+async function checkLocalAddress(baseUrl, resolve5) {
+  let u;
+  try {
+    u = new URL(baseUrl);
+  } catch {
+    return BAD;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:" || u.username || u.password || u.search || u.hash) return BAD;
+  const https2 = u.protocol === "https:";
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host) return BAD;
+  let ips;
+  if (isIP2(host)) ips = [host];
+  else {
+    try {
+      ips = await resolve5(host);
+    } catch {
+      return BAD;
+    }
+  }
+  if (ips.length === 0 || ips.some((i) => !isIP2(i) || isForbiddenIp(i))) return BAD;
+  const ip = ips[0];
+  if (!https2 && !ips.every(isPrivateIp)) return BAD;
+  const port = u.port ? Number(u.port) : https2 ? 443 : 80;
+  return { ok: true, url: `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, "")}`, host, ip, port, https: https2 };
+}
+
+// packages/server/src/adapters/local-fetch.ts
+function createLocalFetch(resolve5) {
+  return async (url, init = {}) => {
+    const u = new URL(url);
+    const a = await checkLocalAddress(`${u.protocol}//${u.host}`, resolve5);
+    if (!a.ok) throw new Error("local_bad_url");
+    const mod = a.https ? https : http;
+    const body = init.body === void 0 ? void 0 : typeof init.body === "string" ? Buffer.from(init.body) : Buffer.from(init.body);
+    return new Promise((ok3, fail2) => {
+      const req = mod.request({
+        host: a.ip,
+        port: a.port,
+        path: `${u.pathname}${u.search}`,
+        method: init.method ?? "GET",
+        signal: init.signal,
+        headers: { host: u.host, ...init.headers ?? {}, ...body ? { "content-length": String(body.length) } : {} },
+        ...a.https ? { servername: a.host } : {}
+      }, (res) => {
+        const h = new Headers();
+        for (const [k, v] of Object.entries(res.headers)) if (v !== void 0) h.set(k, Array.isArray(v) ? v.join(", ") : v);
+        const status = res.statusCode ?? 502;
+        const nullBody = status === 204 || status === 304 || status >= 100 && status < 200;
+        ok3(new Response(nullBody ? null : new ReadableStream({
+          start(c) {
+            res.on("data", (d) => c.enqueue(new Uint8Array(d)));
+            res.on("end", () => c.close());
+            res.on("error", (e) => c.error(e));
+          },
+          cancel() {
+            res.destroy();
+          }
+        }), { status, headers: h }));
+      });
+      req.on("error", fail2);
+      req.end(body);
+    });
+  };
+}
+
+// packages/server/src/adapters/local-provider.ts
+var LOCAL_PROVIDER_ID = "local";
+function createLocalProvider(opts) {
+  const doFetch = opts.fetch ?? fetch;
+  const limiter = createModelLimiter();
+  const lf = createLocalFetch(opts.resolve);
+  const upstreamFetch = ((url, init) => lf(String(url), { ...init?.method ? { method: init.method } : {}, headers: init?.headers ?? {}, ...init?.body ? { body: init.body } : {}, ...init?.signal ? { signal: init.signal } : {} }));
+  return {
+    id: LOCAL_PROVIDER_ID,
+    async signIn() {
+      throw new Error("add a local model in Settings \u2192 AI providers");
+    },
+    async accountModels() {
+      const m = opts.allModels?.();
+      return m && m.length > 0 ? [...new Set(m)] : void 0;
+    },
+    async checkLogin() {
+      return "ok";
+    },
+    runTurn(input) {
+      const accountId = opts.accountOf(input.agentId);
+      const ep = accountId ? opts.endpointOf(accountId) : void 0;
+      if (!ep) throw new ProviderTurnError("Local model can't be reached", "local_unreachable");
+      return runContainerTurn({
+        providerId: LOCAL_PROVIDER_ID,
+        runtime: opts.runtime,
+        agentToken: opts.agentToken,
+        fetch: doFetch,
+        upstreamFetch,
+        localLabel: ep.label,
+        limiter,
+        credential: () => accountCredentials(opts.credentials, accountId).get("provider", LOCAL_PROVIDER_ID) ?? NO_LOCAL_KEY,
+        rules: localRules(ep.row.baseUrl),
+        ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
+        ...opts.modelLog ? { modelLog: opts.modelLog } : {}
+      }, input);
+    }
+  };
 }
 
 // packages/server/src/adapters/chatgpt-login.ts
@@ -4388,7 +4576,7 @@ function createAgentContainers(opts) {
   let providerFor = () => void 0;
   let accountFor = () => void 0;
   const imageFor = (providerId) => {
-    if (providerId === "claude" || providerId === "openrouter" || providerId === "deepseek") return opts.image;
+    if (providerId === "claude" || providerId === "openrouter" || providerId === "deepseek" || providerId === "local") return opts.image;
     const img = opts.images?.[providerId];
     if (!img) throw new Error(`no agent image for provider ${providerId.slice(0, 40)}`);
     return img;
@@ -4473,7 +4661,7 @@ function createAgentContainers(opts) {
       accountFor = fn;
     },
     accountOf: (agentId) => accountFor(agentId),
-    canRun: (providerId) => providerId === "claude" || providerId === "openrouter" || providerId === "deepseek" || !!opts.images?.[providerId],
+    canRun: (providerId) => providerId === "claude" || providerId === "openrouter" || providerId === "deepseek" || providerId === "local" || !!opts.images?.[providerId],
     async startBrowser(agentId) {
       const providerId = providerFor(agentId) ?? "claude";
       if (!opts.browser || !providerBrowser(providerId) || !browserFor(agentId)) throw new Error("this agent has no browser");
@@ -9146,6 +9334,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   ensureVisibleMessages(db);
   const agentCols = db.prepare("PRAGMA table_info(agents)").all().map((c) => c.name);
   db.exec("CREATE TABLE IF NOT EXISTS provider_accounts (workspace_id TEXT NOT NULL, provider_id TEXT NOT NULL, id TEXT NOT NULL, label TEXT NOT NULL, kind TEXT NOT NULL, added_at TEXT NOT NULL, PRIMARY KEY (workspace_id, provider_id, id))");
+  db.exec("CREATE TABLE IF NOT EXISTS local_endpoints (workspace_id TEXT NOT NULL, account_id TEXT NOT NULL, base_url TEXT NOT NULL, has_key INTEGER NOT NULL, models TEXT NOT NULL, tools_ok TEXT NOT NULL, last_check TEXT NOT NULL, PRIMARY KEY (workspace_id, account_id))");
   if (!agentCols.includes("provider_account_id")) db.exec("ALTER TABLE agents ADD COLUMN provider_account_id TEXT NOT NULL DEFAULT 'default'");
   if (!agentCols.includes("role")) db.exec("ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT 'worker'");
   if (!agentCols.includes("cpus")) db.exec("ALTER TABLE agents ADD COLUMN cpus REAL NOT NULL DEFAULT 1");
@@ -9464,7 +9653,18 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       q("UPDATE provider_accounts SET label=? WHERE workspace_id=? AND provider_id=? AND id=?").run(label3, workspaceId2, providerId, accountId);
       return { ok: true, account: this.providerAccount(providerId, accountId) };
     },
+    localEndpoint(accountId) {
+      const r = q("SELECT * FROM local_endpoints WHERE workspace_id=? AND account_id=?").get(workspaceId2, accountId);
+      return r ? { baseUrl: String(r.base_url), hasKey: !!r.has_key, models: JSON.parse(String(r.models)), toolsOk: JSON.parse(String(r.tools_ok)), lastCheck: String(r.last_check) } : void 0;
+    },
+    setLocalEndpoint(accountId, e) {
+      q("INSERT OR REPLACE INTO local_endpoints (workspace_id, account_id, base_url, has_key, models, tools_ok, last_check) VALUES (?,?,?,?,?,?,?)").run(workspaceId2, accountId, e.baseUrl, e.hasKey ? 1 : 0, JSON.stringify(e.models), JSON.stringify(e.toolsOk), e.lastCheck);
+    },
+    removeLocalEndpoint(accountId) {
+      q("DELETE FROM local_endpoints WHERE workspace_id=? AND account_id=?").run(workspaceId2, accountId);
+    },
     removeProviderAccount(providerId, accountId) {
+      if (providerId === "local") q("DELETE FROM local_endpoints WHERE workspace_id=? AND account_id=?").run(workspaceId2, accountId);
       return Number(q("DELETE FROM provider_accounts WHERE workspace_id=? AND provider_id=? AND id=?").run(workspaceId2, providerId, accountId).changes) > 0;
     },
     agentsOnAccount(providerId, accountId) {
@@ -11328,6 +11528,8 @@ function createFakeIdp(clock) {
 var LAN_SECRET = /* @__PURE__ */ new Set([
   "POST /api/exports",
   "GET /api/exports/:id/file",
+  "POST /api/providers/local/accounts",
+  // carries the endpoint's key
   "POST /api/imports",
   "POST /api/imports/:id/preview",
   "GET /api/reset/:token",
@@ -11382,6 +11584,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "DELETE /api/invite-links/:id",
   "DELETE /api/invites/:id",
   "DELETE /api/peers/:id",
+  "POST /api/providers/local/accounts/:accountId/check",
   "PUT /api/peers/:id/shared-agents/:agentId",
   "DELETE /api/peers/:id/shared-agents/:agentId",
   "PUT /api/agents/:id/peer-budget",
@@ -13909,7 +14112,69 @@ function createHostWiring(d) {
   return { tmux: { list: () => listTmuxSessions(runner, d.cfg.tmux) }, sessions, provider, tunnel, hook };
 }
 
+// packages/server/src/adapters/local-probe.ts
+var MAX_MODELS3 = 20;
+var TOOL = { name: "get_weather", description: "Weather for a city", input_schema: { type: "object", properties: { city: { type: "string" } }, required: ["city"] } };
+function localHeaders(key3) {
+  return { "content-type": "application/json", "anthropic-version": "2023-06-01", ...key3 ? { authorization: `Bearer ${key3}`, "x-api-key": key3 } : {} };
+}
+async function probeLocal(f, baseUrl, key3, timeoutMs = 6e4) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const call = async (path, body) => {
+    try {
+      const r = await f(`${baseUrl}${path}`, { method: body === void 0 ? "GET" : "POST", headers: localHeaders(key3), ...body === void 0 ? {} : { body: JSON.stringify(body) }, signal });
+      const t = await r.text().catch(() => "");
+      let json2;
+      try {
+        json2 = JSON.parse(t);
+      } catch {
+        json2 = void 0;
+      }
+      return { status: r.status, json: json2 };
+    } catch (e) {
+      return e instanceof Error && e.message === "local_bad_url" ? "bad_url" : "down";
+    }
+  };
+  const notApi = { ok: false, code: "local_not_anthropic_api" };
+  const fail2 = (r) => ({ ok: false, code: r === "bad_url" ? "local_bad_url" : "local_unreachable" });
+  const list2 = await call("/v1/models");
+  if (typeof list2 === "string") return fail2(list2);
+  const data = list2.json?.data;
+  if (list2.status !== 200 || !Array.isArray(data)) return notApi;
+  const models = data.flatMap((m) => typeof m?.id === "string" ? [m.id] : []).slice(0, MAX_MODELS3);
+  if (models.length === 0) return notApi;
+  const isMessage = (j) => typeof j === "object" && j !== null && j.type === "message" && Array.isArray(j.content);
+  const first = await call("/v1/messages", { model: models[0], max_tokens: 1, messages: [{ role: "user", content: "hi" }] });
+  if (typeof first === "string") return fail2(first);
+  if (first.status !== 200 || !isMessage(first.json)) {
+    const chat = await call("/v1/chat/completions", { model: models[0], max_tokens: 1, messages: [{ role: "user", content: "hi" }] });
+    if (typeof chat === "string") return chat === "bad_url" ? fail2(chat) : notApi;
+    const choices = chat.json?.choices;
+    return chat.status === 200 && Array.isArray(choices) ? { ok: false, code: "local_openai_only" } : notApi;
+  }
+  const toolsOk = {};
+  for (const model of models) {
+    const r = await call("/v1/messages", { model, max_tokens: 128, tools: [TOOL], tool_choice: { type: "any" }, messages: [{ role: "user", content: "What is the weather in Paris? Use the tool." }] });
+    if (typeof r === "string") return fail2(r);
+    const use = isMessage(r.json) ? r.json.content.find((b) => b?.type === "tool_use") : void 0;
+    if (!use || use.name !== TOOL.name) {
+      toolsOk[model] = false;
+      continue;
+    }
+    const id2 = use.id;
+    const back = await call("/v1/messages", { model, max_tokens: 64, tools: [TOOL], messages: [
+      { role: "user", content: "What is the weather in Paris? Use the tool." },
+      { role: "assistant", content: [use] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: id2, content: "Sunny, 21C" }] }
+    ] });
+    if (typeof back === "string") return fail2(back);
+    toolsOk[model] = back.status === 200 && isMessage(back.json);
+  }
+  return { ok: true, models, toolsOk };
+}
+
 // packages/server/src/adapters/http/server.ts
+import { lookup as dnsLookup } from "node:dns/promises";
 import { Readable as Readable2 } from "node:stream";
 
 // packages/server/src/adapters/sqlite-external.ts
@@ -14217,7 +14482,7 @@ import tls from "node:tls";
 
 // packages/server/src/adapters/http/external-api.ts
 import { createServer as createServer3 } from "node:http";
-import { isIP as isIP2 } from "node:net";
+import { isIP as isIP3 } from "node:net";
 
 // packages/server/src/domain/budget.ts
 var utcDay = (now) => now.toISOString().slice(0, 10);
@@ -15443,6 +15708,7 @@ function createRouter(d) {
       const why2 = r.cause === "no_port" ? "Docker published no port the server can call" : r.cause === "no_connect" ? `the server couldn't connect to it on 127.0.0.1:${r.port}` : r.cause === "http" ? `the agent answered the server with HTTP ${r.status}` : "its container isn't running";
       return notice(conversationId, ["turn.container_down", { agent: agent.name, ...r }], `${agent.name} could not answer: ${why2}. Restart it, then send the message again. If it keeps happening, run \`orcie doctor\`.`, "agent-container-down", true, agent.id);
     }
+    if (e instanceof ProviderTurnError && e.code === "local_unreachable") return notice(conversationId, ["turn.local_unreachable", { agent: agent.name }], `${agent.name} could not answer: ${e.message}. Nothing was sent anywhere else. Check that it is running, then send the message again.`, "local_unreachable", true, agent.id);
     if (e instanceof ProviderTurnError && e.code === "provider_limit") return notice(conversationId, ["turn.provider_limit", { agent: agent.name }], `${agent.name} could not answer: its AI provider's usage limit was reached. Try again later.`, "provider-limit", true, agent.id);
     if (e instanceof ProviderTurnError && e.code === "host_folder_shared") return notice(conversationId, ["turn.host_folder_shared", { agent: agent.name }], `${agent.name} could not answer: another tmux session runs Claude Code in the same folder as its session, so their replies can't be told apart. Nothing was sent. Close the other session or unlink the agent, then send the message again.`, "agent-failed", true, agent.id);
     if (e instanceof ProviderTurnError && e.code === "host_not_claude") return notice(conversationId, ["turn.host_not_claude", { agent: agent.name }], `${agent.name} could not answer: its tmux session is not running Claude Code any more. Nothing was sent. Start claude in it or unlink the agent, then send the message again.`, "agent-failed", true, agent.id);
@@ -15804,11 +16070,11 @@ var runbookNote = (names) => names.length === 0 ? "" : `Your runbooks (read one 
 
 // packages/server/src/adapters/http/external-api.ts
 function allowedExternalHost(h) {
-  if (isIP2(h) === 4) {
+  if (isIP3(h) === 4) {
     const [a, b] = h.split(".").map(Number);
     return a === 127 || a === 10 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a === 100 && b >= 64 && b <= 127;
   }
-  if (isIP2(h) === 6) {
+  if (isIP3(h) === 6) {
     const x = h.toLowerCase();
     return x === "::1" || /^f[cd][0-9a-f]{2}:/.test(x);
   }
@@ -24781,7 +25047,7 @@ async function startServer(given) {
     return r;
   };
   const providerSignedIn = async (providerId) => providerId === EXTERNAL_PROVIDER || (opts.containers?.canRun?.(providerId) ?? true) && (await providers.resolve(providerId).catch(() => ({ ok: false }))).ok;
-  const accountSignedIn = async (providerId, accountId) => accountId === DEFAULT_ACCOUNT_ID ? providerSignedIn(providerId) : (() => {
+  const accountSignedIn = async (providerId, accountId) => accountId === DEFAULT_ACCOUNT_ID ? providerSignedIn(providerId) : providerId === "local" ? store.localEndpoint(accountId) !== void 0 : (() => {
     try {
       return credentials.get("provider", accountCredentialName(providerId, accountId)) !== void 0;
     } catch {
@@ -24794,6 +25060,29 @@ async function startServer(given) {
     if (await providerSignedIn(pid)) store.ensureDefaultAccount(pid, oauth ? "oauth" : "key");
     return Promise.all(store.providerAccounts(pid).map(async (x) => ({ ...x, signedIn: await accountSignedIn(pid, x.id) })));
   };
+  const localResolve = opts.localResolve ?? (async (h) => (await dnsLookup(h, { all: true })).map((a) => a.address));
+  const localFetch = createLocalFetch(localResolve);
+  if (opts.localProvider) providers.register(opts.localProvider({
+    accountOf: (id2) => store.agent(id2)?.providerAccountId,
+    endpointOf: (aid) => {
+      const row = store.localEndpoint(aid), acct = store.providerAccount("local", aid);
+      return row && acct ? { row, label: acct.label } : void 0;
+    },
+    resolve: localResolve,
+    allModels: () => store.providerAccounts("local").flatMap((a) => store.localEndpoint(a.id)?.models ?? [])
+  }));
+  const localKeyOf = (aid) => {
+    try {
+      return credentials.get("provider", accountCredentialName("local", aid)) ?? void 0;
+    } catch {
+      return void 0;
+    }
+  };
+  const localView = (a) => {
+    const e = store.localEndpoint(a.id);
+    return e ? { ...a, signedIn: true, ...e } : void 0;
+  };
+  const localRefusal = (code) => code === "local_bad_url" ? { status: 400, body: { error: "that address can't be used for a local model", code } } : { status: 502, body: { error: code === "local_unreachable" ? "Orcie couldn't reach that address" : code === "local_openai_only" ? "that server only speaks the OpenAI API; put an Anthropic-API bridge such as LiteLLM in front of it and register the bridge's address" : "that address doesn't speak the Anthropic Messages API", code } };
   const checkAccountPick = async (pid, accountId) => {
     if (pid !== EXTERNAL_PROVIDER) await accountsOf(pid);
     if (!store.providerAccount(pid, accountId)) return { error: "that account belongs to another provider, or doesn't exist", code: "account_not_for_provider" };
@@ -28553,9 +28842,56 @@ data: ${json2}
           }
           return send(res, 405, { error: "method_not_allowed" });
         }
+        // #558: a local model endpoint. Registered only if the probe passes; the address is fixed here and never shown to an agent.
+        case "POST /api/providers/local/accounts": {
+          const body = await readJson(req);
+          const v = body.ok ? body.value : null;
+          const ks = v && typeof v === "object" && !Array.isArray(v) ? Object.keys(v).sort().join() : "";
+          if (!body.ok || !v || !["baseUrl,label", "baseUrl,key,label"].includes(ks) || typeof v["baseUrl"] !== "string" || v["key"] !== void 0 && (typeof v["key"] !== "string" || v["key"].length > 500))
+            return send(res, 400, { error: 'send {"label", "baseUrl", "key"?}', code: "bad_request" });
+          const label3 = typeof v["label"] === "string" ? normalizeAccountLabel(v["label"]) : void 0;
+          if (!label3) return send(res, 400, { error: `the label is 1 to ${PROVIDER_ACCOUNT_LABEL_MAX} characters`, code: "bad_label" });
+          await accountsOf("local");
+          if (store.providerAccounts("local").some((x) => x.label.toLowerCase() === label3.toLowerCase())) return send(res, 409, { error: "you already have an account with that label", code: "label_taken" });
+          const key4 = typeof v["key"] === "string" && v["key"] !== "" ? v["key"] : void 0;
+          const addr2 = await checkLocalAddress(v["baseUrl"], localResolve);
+          if (!addr2.ok) {
+            const r = localRefusal(addr2.code);
+            return send(res, r.status, r.body);
+          }
+          const probe = await probeLocal(localFetch, addr2.url, key4);
+          if (!probe.ok) {
+            const r = localRefusal(probe.code);
+            return send(res, r.status, r.body);
+          }
+          const a = await newAccount("local", label3, "key");
+          if (!a.ok) return send(res, a.status, a.body);
+          credentials.put("provider", accountCredentialName("local", a.account.id), key4 ?? NO_LOCAL_KEY);
+          store.setLocalEndpoint(a.account.id, { baseUrl: addr2.url, hasKey: key4 !== void 0, models: probe.models, toolsOk: probe.toolsOk, lastCheck: clock.now().toISOString() });
+          audit.record({ kind: "provider.local_added", detail: `local ${a.account.id} ${a.account.label}` }, clock.now());
+          return send(res, 200, { account: localView(a.account) });
+        }
+        case "POST /api/providers/local/accounts/:accountId/check": {
+          const aid = hit.params["accountId"] ?? "";
+          const acct = store.providerAccount("local", aid), e = acct ? store.localEndpoint(aid) : void 0;
+          if (!acct || !e) return send(res, 404, { error: "account_unknown", code: "account_unknown" });
+          const k = localKeyOf(aid);
+          const probe = await probeLocal(localFetch, e.baseUrl, k === void 0 || k === NO_LOCAL_KEY ? void 0 : k);
+          if (!probe.ok) {
+            const r = localRefusal(probe.code);
+            return send(res, r.status, r.body);
+          }
+          store.setLocalEndpoint(aid, { ...e, models: probe.models, toolsOk: probe.toolsOk, lastCheck: clock.now().toISOString() });
+          audit.record({ kind: "provider.local_checked", detail: `local ${aid} ${acct.label}` }, clock.now());
+          return send(res, 200, { account: localView(acct) });
+        }
         // #474: a provider's accounts. Add is the sign-in or key flow with {label} (it never replaces one); rename and sign out are here.
         case "GET /api/providers/:id/accounts": {
           const pid = hit.params["id"] ?? "";
+          if (pid === "local") return send(res, 200, { accounts: store.providerAccounts("local").flatMap((x) => {
+            const l = localView(x);
+            return l ? [l] : [];
+          }) });
           if (!providers.ids().includes(pid)) return send(res, 404, { error: "provider_unknown", code: "provider_unknown" });
           return send(res, 200, { accounts: await accountsOf(pid) });
         }
@@ -28574,6 +28910,15 @@ data: ${json2}
         }
         case "DELETE /api/providers/:id/accounts/:accountId": {
           const pid = hit.params["id"] ?? "", aid = hit.params["accountId"] ?? "";
+          if (pid === "local") {
+            if (!store.providerAccount("local", aid)) return send(res, 404, { error: "account_unknown", code: "account_unknown" });
+            credentials.remove("provider", accountCredentialName("local", aid));
+            store.removeLocalEndpoint(aid);
+            if (store.agentsOnAccount("local", aid).length === 0) store.removeProviderAccount("local", aid);
+            audit.record({ kind: "provider.account_removed", detail: `local ${aid}` }, clock.now());
+            res.writeHead(204).end();
+            return;
+          }
           if (!providers.ids().includes(pid)) return send(res, 404, { error: "provider_unknown", code: "provider_unknown" });
           await accountsOf(pid);
           if (!store.providerAccount(pid, aid)) return send(res, 404, { error: "account_unknown", code: "account_unknown" });
@@ -29271,13 +29616,13 @@ data: ${json2}
         case "GET /api/doctor":
           return send(res, 200, { checks: [...doctorChecks(await doctorFacts()), ...opts.containers?.inspect ? reachChecks(await reachFacts()) : []] });
         case "GET /api/models": {
-          const groups = await Promise.all(Object.entries(PROVIDERS).map(async ([pid, p]) => {
+          const groups2 = await Promise.all(Object.entries(PROVIDERS).map(async ([pid, p]) => {
             const signedIn = providers.ids().includes(pid) && await providerSignedIn(pid);
             const models = signedIn ? await providers.models(pid) : p.models;
             const unsupported = models.filter((m) => !modelSupported(pid, m));
             return { id: pid, name: p.name, signedIn, models, defaultModel: models.find((m) => modelSupported(pid, m)) ?? models[0] ?? p.models[0], ...unsupported.length ? { unsupported } : {} };
           }));
-          return send(res, 200, { providers: groups, models: AGENT_MODELS });
+          return send(res, 200, { providers: groups2, models: AGENT_MODELS });
         }
         case "PUT /api/agents/:id/resources": {
           const body = await readJson(req);
@@ -29404,6 +29749,7 @@ data: ${json2}
             const bad2 = await checkAccountPick(parsed.value.providerId, hireAccount);
             if (bad2) return send(res, 400, bad2);
           } else hireAccount = (await accountsOf(parsed.value.providerId)).find((x) => x.signedIn)?.id;
+          if (parsed.value.providerId === "local" && hireAccount !== void 0 && !(store.localEndpoint(hireAccount)?.models ?? []).includes(hireModel)) return send(res, 400, { error: `that endpoint doesn't serve ${hireModel}`, code: "model_not_for_provider" });
           if (store.agents().some((a) => agentNameKey(a.name) === agentNameKey(parsed.value.name))) return send(res, 409, { error: "an agent with that name exists", code: "name_taken" });
           const capped2 = hireCapHit(store, clock.now(), opts.hireCaps);
           if (capped2) {
@@ -31659,6 +32005,7 @@ function parseCloudProfile(env2) {
 
 // packages/server/src/cli/update.ts
 import { basename, dirname as dirname6, join as join54 } from "node:path";
+var NPM_NAME = "@automapal/orcie";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
 function newer(a, b) {
@@ -31670,7 +32017,7 @@ function installKind(p) {
   if (p.exists(p.serverEnv)) return "server";
   if (!p.exists(join54(p.root, "RELEASE"))) return "clone";
   try {
-    if (JSON.parse(p.read(join54(p.root, "package.json")) ?? "").name === "orcie") return "npm";
+    if (JSON.parse(p.read(join54(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
   } catch {
   }
   if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
@@ -31867,7 +32214,8 @@ if (image) {
       else if (pid === "gemini") addGemini();
     }
   });
-  real = { providers, containers, providerKeys, ...notSetUp.length ? { notSetUp, buildProviderImage } : {} };
+  const localProvider = (d) => createLocalProvider({ runtime, credentials, accountOf: d.accountOf, endpointOf: d.endpointOf, resolve: d.resolve, allModels: d.allModels, agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) });
+  real = { providers, containers, providerKeys, localProvider, ...notSetUp.length ? { notSetUp, buildProviderImage } : {} };
 }
 var testOpenAI = !real && openaiIssuer ? (() => {
   const credentials = openFileCredentials(dataDir, workspaceId);
@@ -31960,6 +32308,7 @@ var stopUpdateChecks = startUpdateChecks({
 });
 var hrStart = real ? hrProviderFor((id2) => openFileCredentials(dataDir, workspaceId).get("provider", id2) !== void 0, env["ORCIE_MODEL"] ?? "sonnet") : { providerId: "fake", model: "fake" };
 var server = await startServer({
+  ...real ? { localProvider: real.localProvider } : {},
   onStopRequest: () => stop(),
   // D121 head 4: the same condition that turns the runtime's host block on, so doctor reports it.
   ...hostBlockOn && image ? { hostBlock: true } : {},
