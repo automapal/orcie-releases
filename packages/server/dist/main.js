@@ -22069,6 +22069,7 @@ function createDownloadPump(p) {
       }
       const hash2 = createHash24("sha256");
       let off = 0;
+      let over = false;
       async function* body() {
         for (; ; ) {
           const c = await p.control(agentId, { cmd: "download_read", name: name2, offset: off, len: chunk }, 3e4);
@@ -22076,7 +22077,10 @@ function createDownloadPump(p) {
           const b = Buffer.from(c["data"], "base64");
           off += b.length;
           hash2.update(b);
-          if (off > max) throw new Error("the file grew past the cap");
+          if (off > max) {
+            over = true;
+            throw new Error("the file grew past the cap");
+          }
           if (b.length > 0) yield b;
           if (c["done"] === true) return;
           if (b.length === 0) throw new Error("the sidecar sent an empty chunk");
@@ -22086,6 +22090,10 @@ function createDownloadPump(p) {
       try {
         res = await p.put(agentId, name2, body(), size, max);
       } catch {
+        if (over) {
+          await drop(name2);
+          refuse3(agentId, name2, capText(max));
+        }
         continue;
       }
       if (res.ok) {
