@@ -187,6 +187,9 @@ var KDF_LIMITS = { minN: 131072, maxN: 262144, r: 8, maxP: 4, maxmemBytes: 288 *
 var BUNDLE_MAX_BYTES = 50 * 1024 ** 3;
 var UNPACKED_MAX_BYTES = 100 * 1024 ** 3;
 
+// packages/contract/src/self-edit.ts
+var SELF_EDIT_FIELD_MAX = { instructions: PROFILE_LIMITS.instructions, skills: PROFILE_LIMITS.skills };
+
 // packages/relay/src/rename.ts
 import { renameSync } from "node:fs";
 var RETRY = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);

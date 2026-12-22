@@ -548,6 +548,9 @@ var KDF_LIMITS = { minN: 131072, maxN: 262144, r: 8, maxP: 4, maxmemBytes: 288 *
 var BUNDLE_MAX_BYTES = 50 * 1024 ** 3;
 var UNPACKED_MAX_BYTES = 100 * 1024 ** 3;
 
+// packages/contract/src/self-edit.ts
+var SELF_EDIT_FIELD_MAX = { instructions: PROFILE_LIMITS.instructions, skills: PROFILE_LIMITS.skills };
+
 // packages/server/src/adapters/gemini-rules.ts
 var CODE_ASSIST = "https://cloudcode-pa.googleapis.com";
 var GEMINI_MODELS = PROVIDERS["gemini"]?.models ?? [];
@@ -1304,6 +1307,7 @@ var ProviderTurnError = class extends Error {
 var TOOL_USE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 var CLAUDE_PROVIDER_ID = "claude";
 var MAX_LINE_BYTES = 1024 * 1024;
+var MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}$/;
 var SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 var cleanPastedToken = (raw) => {
   const t = normalizeClaudeToken(raw);
@@ -1544,6 +1548,14 @@ function runContainerTurn(t, input) {
         } else if (l.type === "usage") {
           const n = (v) => Math.max(0, Math.round(Number(v) || 0));
           yield { type: "usage", inputTokens: n(l["inputTokens"]), cacheWriteTokens: n(l["cacheWriteTokens"]), cacheReadTokens: n(l["cacheReadTokens"]), outputTokens: n(l["outputTokens"]), ...l["estimated"] === true ? { estimated: true } : {} };
+        } else if (l.type === "ran" && typeof l["model"] === "string" && MODEL_ID.test(l["model"])) yield { type: "ran", model: l["model"] };
+        else if (l.type === "models" && Array.isArray(l["models"])) {
+          const n = (v) => Math.max(0, Math.round(Number(v) || 0));
+          const models = l["models"].slice(0, 8).flatMap((m) => {
+            const o = m;
+            return o && typeof o["model"] === "string" && MODEL_ID.test(o["model"]) ? [{ model: o["model"], inputTokens: n(o["inputTokens"]), cacheWriteTokens: n(o["cacheWriteTokens"]), cacheReadTokens: n(o["cacheReadTokens"]), outputTokens: n(o["outputTokens"]) }] : [];
+          });
+          if (models.length > 0) yield { type: "models", models };
         } else if (l.type === "model_request" && typeof l["id"] === "string" && typeof l["path"] === "string" && typeof l["method"] === "string") runModel(l);
         else if (l.type === "model_cancel" && typeof l["id"] === "string") modelCalls.get(l["id"])?.abort();
         else if (l.type === "decide" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["tool"] === "string" && l["tool"].length <= 200) answerDecision(l["id"], l["tool"], l["input"]);
@@ -1634,6 +1646,10 @@ import { createHash as createHash3, createHmac, randomBytes as randomBytes3 } fr
 import { chmodSync as chmodSync2, existsSync as existsSync2, statSync as statSync3, mkdirSync as mkdirSync2, mkdtempSync, readFileSync, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join2 } from "node:path";
+
+// packages/server/src/adapters/sudo-policy.ts
+var SUDO_LABEL = "com.automapal.orcie.sudo";
+var SUDO_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"];
 
 // packages/server/src/adapters/agent-disks.ts
 import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, rmSync, statSync as statSync2, writeFileSync } from "node:fs";
@@ -1872,8 +1888,6 @@ var ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 var WORKSPACE_LABEL = "com.automapal.orcie.workspace";
 var containerName = (workspaceId2, agentId) => `automapal-orcie-${workspaceId2}-${agentId}`.toLowerCase();
 var BROWSER_LABEL = "com.automapal.orcie.browser";
-var SUDO_LABEL = "com.automapal.orcie.sudo";
-var SUDO_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"];
 function agentSecurityFlags(sudo) {
   if (!sudo) return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only"];
   return ["--cap-drop", "ALL", ...SUDO_CAPS.flatMap((c) => ["--cap-add", c])];
@@ -2388,6 +2402,8 @@ function createDockerRuntime(opts) {
       addr,
       "--env",
       `ORCIE_EGRESS=${EGRESS_ALIAS}:3128`,
+      "--env",
+      `ORCIE_DOWNLOAD_MAX_MB=${Number.isInteger(b.downloadMaxMb) && b.downloadMaxMb >= 1 && b.downloadMaxMb <= 10240 ? b.downloadMaxMb : 100}`,
       "--user",
       user,
       "--cap-drop",
@@ -2793,7 +2809,7 @@ function createDockerRuntime(opts) {
       if (!USER_SPEC.test(user)) throw new Error("invalid user");
       if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
       await ensureSocketVolume(b.agentId);
-      await ensureBrowser({ agentId: b.agentId, browser: { image: b.image, storageDir: b.storageDir, seccompProfile: b.seccompProfile, ...b.disk ? { disk: b.disk } : {} } }, user, num(b.cpus, "cpus"));
+      await ensureBrowser({ agentId: b.agentId, browser: { image: b.image, storageDir: b.storageDir, seccompProfile: b.seccompProfile, ...b.downloadMaxMb ? { downloadMaxMb: b.downloadMaxMb } : {}, ...b.disk ? { disk: b.disk } : {} } }, user, num(b.cpus, "cpus"));
     },
     async removeBrowser(agentId) {
       await removeSidecarOnly(agentId);
