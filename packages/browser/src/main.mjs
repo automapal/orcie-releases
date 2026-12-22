@@ -427,7 +427,9 @@ async function command(c) {
     case "release": Object.assign(control, { holder: "agent", since: Date.now(), pending: false, note: String(c.note ?? "").slice(0, 1000) || null }); settle(); return view();
     case "hold": { const h = holdHosts(c.hosts); if (!h) return { error: "bad hosts" }; hold.hosts = h; await cacheHold.on(); return { held: true }; }
     // #568 hand-off: the server lists, reads in chunks and drops finished downloads (it has no mount of /browser).
-    case "downloads": { const refused = refusedDownloads.splice(0); return { files: listSaved(SAVED), refused, maxBytes: DOWNLOAD_MAX_BYTES }; }
+    case "downloads": { const refused = refusedDownloads.splice(0); return { files: listSaved(SAVED).map((f) => { const url = downloads.urlOf(f.name); return url ? { ...f, url } : f; }), refused, maxBytes: downloads.maxBytes }; }
+    // #633: the server's per-file cap and the URLs the owner allowed past it (one file each), sent whenever either changes.
+    case "download_limits": return downloads.limits(c.maxBytes, c.allow);
     case "download_read": return readSaved(SAVED, c.name, c.offset, c.len);
     case "download_drop": { const r = dropSaved(SAVED, c.name); if (r.ok) downloads.released(c.name); return r; }
     case "calls": return { calls: browserCalls.n }; // D129: read by the server before gated tools and at turn end
@@ -515,6 +517,23 @@ export const statusOk = (raw) => {
   return f("Seccomp") === "2" && f("NoNewPrivs") === "1" && /^0+$/.test(f("CapEff") ?? "x");
 };
 
+/**
+ * #635: `docker stop` sends SIGTERM. Chromium is closed over CDP first (Browser.close writes cookies and the session to the
+ * profile), and waited for, at most 8 s (the server's stop allows 10); only then the rest stop and this process exits. Before,
+ * it exited at once and the container went with Chromium still running, so the latest cookies of a sign-in were lost.
+ */
+async function shutdown() {
+  const chromium = cdp.proc;
+  if (chromium && chromium.exitCode === null) {
+    chromium.removeAllListeners("exit"); // closing for good: no restart
+    const gone = new Promise((r) => chromium.once("exit", r));
+    await cdpCall("Browser.close").catch(() => chromium.kill("SIGTERM"));
+    await Promise.race([gone, new Promise((r) => setTimeout(r, 8000))]);
+  }
+  for (const p of procs.values()) if (p.exitCode === null) p.kill("SIGTERM");
+  process.exit(0);
+}
+
 async function main() {
   // D58(d), first layer (QA on #96): read this process's own label and stop before Xvfb, x11vnc or Chromium start unless it is
   // the orcie-browser profile in enforce mode. An engine that dropped --security-opt apparmor= (docker-in-docker, an engine that
@@ -553,7 +572,7 @@ async function main() {
   startProxy();
   startMcpBridge();
   startControl();
-  process.on("SIGTERM", () => { for (const p of procs.values()) p.kill("SIGTERM"); process.exit(0); });
+  process.once("SIGTERM", () => { void shutdown(); });
 }
 
 if (process.argv[1]?.endsWith("main.mjs")) void main();

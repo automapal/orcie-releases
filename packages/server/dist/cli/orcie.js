@@ -1964,6 +1964,7 @@ var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resol
   else child.stdin?.end();
 });
 var IMAGE_REF = /^[a-z0-9][a-z0-9._\-/:@]{0,254}$/i;
+var SIDECAR_STOP_S = 10;
 var PIDS_LIMIT = 256;
 var USER_SPEC = /^\d{1,10}:\d{1,10}$/;
 var ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -2485,7 +2486,7 @@ function createDockerRuntime(opts) {
       "--env",
       `ORCIE_EGRESS=${EGRESS_ALIAS}:3128`,
       "--env",
-      `ORCIE_DOWNLOAD_MAX_MB=${Number.isInteger(b.downloadMaxMb) && b.downloadMaxMb >= 1 && b.downloadMaxMb <= 10240 ? b.downloadMaxMb : 100}`,
+      `ORCIE_DOWNLOAD_MAX_MB=${Number.isInteger(b.downloadMaxMb) && b.downloadMaxMb >= 1 ? b.downloadMaxMb : 100}`,
       "--user",
       user,
       "--cap-drop",
@@ -2638,7 +2639,14 @@ function createDockerRuntime(opts) {
   }
   async function removeSidecarOnlyNow(agentId) {
     const l = await lookup(agentId, "-browser");
-    if (l.kind === "ours") await removeSidecar(l.j.Id ?? `${nameOf(agentId)}-browser`, l.j.Id);
+    if (l.kind === "ours") {
+      const target = l.j.Id ?? `${nameOf(agentId)}-browser`;
+      await stopGracefully(target);
+      await removeSidecar(target, l.j.Id);
+    }
+  }
+  async function stopGracefully(target) {
+    await exec(["stop", "--time", String(SIDECAR_STOP_S), target], void 0, (SIDECAR_STOP_S + 10) * 1e3);
   }
   function removeBrowserAll(agentId) {
     return serial(`b:${agentId}`, () => removeBrowserAllNow(agentId));
@@ -2648,6 +2656,7 @@ function createDockerRuntime(opts) {
     const l = await lookup(agentId, "-browser");
     if (l.kind === "ours") {
       forget(l.j.Id);
+      await stopGracefully(`${base}-browser`);
       await exec(["rm", "--force", `${base}-browser`]);
     }
     await serial("egress", async () => {

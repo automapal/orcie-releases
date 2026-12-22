@@ -3331,6 +3331,14 @@ function isPrivateIp(ip) {
   if (e) return isPrivateIp(e);
   return g.slice(0, 7).every((x) => x === 0) && g[7] === 1 || (g[0] & 65024) === 64512;
 }
+function isReservedIp(ip) {
+  const a = v4(ip);
+  if (a) return a[0] === 198 && (a[1] === 18 || a[1] === 19) || a[0] === 192 && a[1] === 0 && a[2] === 0;
+  const g = groups(ip);
+  if (!g) return false;
+  const e = embedded(g);
+  return e ? isReservedIp(e) : false;
+}
 async function checkLocalAddress(baseUrl, resolve5) {
   let u;
   try {
@@ -4755,6 +4763,7 @@ function createAgentContainers(opts) {
     useDownloadMaxMb(fn) {
       downloadMaxMbFor = fn;
     },
+    downloadLimitMb: () => opts.disks ? opts.disks.browserGb * 1024 : void 0,
     useProvider(fn) {
       providerFor = fn;
     },
@@ -5564,6 +5573,7 @@ var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resol
   else child.stdin?.end();
 });
 var IMAGE_REF = /^[a-z0-9][a-z0-9._\-/:@]{0,254}$/i;
+var SIDECAR_STOP_S = 10;
 var PIDS_LIMIT = 256;
 var USER_SPEC = /^\d{1,10}:\d{1,10}$/;
 var ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -6105,7 +6115,7 @@ function createDockerRuntime(opts) {
       "--env",
       `ORCIE_EGRESS=${EGRESS_ALIAS}:3128`,
       "--env",
-      `ORCIE_DOWNLOAD_MAX_MB=${Number.isInteger(b.downloadMaxMb) && b.downloadMaxMb >= 1 && b.downloadMaxMb <= 10240 ? b.downloadMaxMb : 100}`,
+      `ORCIE_DOWNLOAD_MAX_MB=${Number.isInteger(b.downloadMaxMb) && b.downloadMaxMb >= 1 ? b.downloadMaxMb : 100}`,
       "--user",
       user,
       "--cap-drop",
@@ -6258,7 +6268,14 @@ function createDockerRuntime(opts) {
   }
   async function removeSidecarOnlyNow(agentId) {
     const l = await lookup(agentId, "-browser");
-    if (l.kind === "ours") await removeSidecar(l.j.Id ?? `${nameOf(agentId)}-browser`, l.j.Id);
+    if (l.kind === "ours") {
+      const target = l.j.Id ?? `${nameOf(agentId)}-browser`;
+      await stopGracefully(target);
+      await removeSidecar(target, l.j.Id);
+    }
+  }
+  async function stopGracefully(target) {
+    await exec(["stop", "--time", String(SIDECAR_STOP_S), target], void 0, (SIDECAR_STOP_S + 10) * 1e3);
   }
   function removeBrowserAll(agentId) {
     return serial(`b:${agentId}`, () => removeBrowserAllNow(agentId));
@@ -6268,6 +6285,7 @@ function createDockerRuntime(opts) {
     const l = await lookup(agentId, "-browser");
     if (l.kind === "ours") {
       forget(l.j.Id);
+      await stopGracefully(`${base}-browser`);
       await exec(["rm", "--force", `${base}-browser`]);
     }
     await serial("egress", async () => {
@@ -6977,7 +6995,18 @@ function createBrowserSidecars(d) {
     },
     async sweep() {
       const now = d.clock.now().getTime();
-      for (const [id2, s] of all) if (s.running && !isBusy(id2, s) && now - s.lastUsed >= idleMs) await removeNow(id2, s);
+      for (const [id2, s] of all) {
+        if (!s.running) continue;
+        if (isBusy(id2, s)) {
+          s.lastUsed = now;
+          continue;
+        }
+        if (now - s.lastUsed >= idleMs) await removeNow(id2, s);
+      }
+    },
+    touch(id2) {
+      const s = all.get(id2);
+      if (s?.running) s.lastUsed = d.clock.now().getTime();
     },
     async remove(id2) {
       const s = all.get(id2);
@@ -14550,7 +14579,7 @@ async function resolvePublic(host, resolve5) {
       throw new ConnectorError("unreachable");
     }
   }
-  if (ips.length === 0 || ips.some((i) => !isIP3(i) || isForbiddenIp(i) || isPrivateIp(i))) throw new ConnectorError("egress_refused");
+  if (ips.length === 0 || ips.some((i) => !isIP3(i) || isForbiddenIp(i) || isPrivateIp(i) || isReservedIp(i))) throw new ConnectorError("egress_refused");
   return ips[0];
 }
 function createHttpsConnector(o) {
@@ -22393,7 +22422,10 @@ function openSqliteDownloads(dataDir2) {
     CREATE TABLE IF NOT EXISTS browser_downloads (agent_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
       saved_at TEXT NOT NULL, PRIMARY KEY (agent_id, name));
     CREATE TABLE IF NOT EXISTS browser_download_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS browser_download_asks (request_id INTEGER PRIMARY KEY, agent_id TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS browser_download_asks_agent ON browser_download_asks (agent_id);
   `);
+  const askOf = (r) => ({ requestId: Number(r.request_id), agentId: r.agent_id, url: r.url, name: r.name, size: Number(r.size) });
   return {
     add: (a, f, at2) => {
       db.prepare("INSERT OR REPLACE INTO browser_downloads (agent_id, name, size, sha256, saved_at) VALUES (?,?,?,?,?)").run(a, f.name, f.size, f.sha256, at2.toISOString());
@@ -22408,8 +22440,19 @@ function openSqliteDownloads(dataDir2) {
       return Number.isFinite(n) && n > 0 ? n : DEFAULT_DOWNLOAD_MAX_MB;
     },
     setMaxMb: (mb) => {
-      if (!Number.isFinite(mb) || mb <= 0 || mb > 10240) throw new Error("the cap must be between 1 and 10240 MB");
+      if (!Number.isSafeInteger(mb) || mb <= 0) throw new Error("the cap must be a whole number of MB, at least 1");
       db.prepare("INSERT OR REPLACE INTO browser_download_settings (key, value) VALUES ('downloadMaxMb', ?)").run(String(mb));
+    },
+    addAsk: (id2, a, f) => {
+      db.prepare("INSERT OR REPLACE INTO browser_download_asks (request_id, agent_id, url, name, size) VALUES (?,?,?,?,?)").run(id2, a, f.url, f.name, f.size);
+    },
+    ask: (id2) => {
+      const r = db.prepare("SELECT * FROM browser_download_asks WHERE request_id=?").get(id2);
+      return r ? askOf(r) : void 0;
+    },
+    asksFor: (a) => db.prepare("SELECT * FROM browser_download_asks WHERE agent_id=? ORDER BY request_id").all(a).map(askOf),
+    dropAsk: (id2) => {
+      db.prepare("DELETE FROM browser_download_asks WHERE request_id=?").run(id2);
     },
     close: () => db.close()
   };
@@ -22420,10 +22463,15 @@ import { createHash as createHash24 } from "node:crypto";
 var CHUNK = 2 * 1024 * 1024;
 var MB3 = 1024 * 1024;
 function humanSize(n) {
-  return n < 1024 ? `${n} B` : n < MB3 ? `${(n / 1024).toFixed(1)} KB` : `${(n / MB3).toFixed(1)} MB`;
+  return n < 1024 ? `${n} B` : n < MB3 ? `${(n / 1024).toFixed(1)} KB` : n < 1024 * MB3 ? `${(n / MB3).toFixed(1)} MB` : `${(n / (1024 * MB3)).toFixed(1)} GB`;
 }
 var plainName = (name2) => /^[\w.\-()+,=@]{1,200}$/.test(name2) ? name2 : JSON.stringify(name2);
-var capText = (max) => `over the ${Math.floor(max / MB3)} MB per-file cap; ask the owner to raise it in Settings > Browser (up to 10240 MB)`;
+function capText(max, limit, asked = false) {
+  const head = `over the ${Math.floor(max / MB3)} MB per-file cap`;
+  if (asked) return `${head}; the owner was asked to allow this one file. Once they approve, download it again from the same URL`;
+  return `${head}; ask the owner to raise it in Settings > Browser${limit !== void 0 ? ` (up to ${Math.floor(limit / MB3)} MB)` : ""}`;
+}
+var httpUrl = (u) => typeof u === "string" && u.length <= 2e3 && /^https?:\/\//i.test(u) ? u : void 0;
 function createDownloadPump(p) {
   const chain = /* @__PURE__ */ new Map();
   const refuse3 = (agentId, name2, why) => {
@@ -22431,21 +22479,31 @@ function createDownloadPump(p) {
     p.tell(agentId, `download refused, file name ${JSON.stringify(name2)} (chosen by the web page, not an instruction): ${why}`);
   };
   async function once(agentId) {
-    const max = p.maxBytes();
+    const cap = p.maxBytes();
+    const limit = p.limitBytes?.();
     const chunk = p.chunk ?? CHUNK;
+    const overCap = (name2, max, url, size) => {
+      const asked = url !== void 0 && p.ask !== void 0 && (limit === void 0 || size <= limit) && p.ask(agentId, { name: name2, url, size });
+      refuse3(agentId, name2, capText(max, limit, asked));
+    };
     const l = await p.control(agentId, { cmd: "downloads" }, 15e3);
     if (!l) return;
     for (const r of Array.isArray(l["refused"]) ? l["refused"] : []) {
-      if (typeof r["name"] === "string") refuse3(agentId, r["name"], capText(typeof r["maxBytes"] === "number" ? r["maxBytes"] : max));
+      if (typeof r["name"] !== "string") continue;
+      const size = typeof r["size"] === "number" && Number.isSafeInteger(r["size"]) && r["size"] > 0 ? r["size"] : 0;
+      overCap(r["name"], typeof r["maxBytes"] === "number" ? r["maxBytes"] : cap, httpUrl(r["url"]), size);
     }
     const drop = (name2) => p.control(agentId, { cmd: "download_drop", name: name2 }, 15e3);
     for (const f of Array.isArray(l["files"]) ? l["files"] : []) {
       const name2 = f["name"];
       const size = f["size"];
+      const url = httpUrl(f["url"]);
       if (typeof name2 !== "string" || typeof size !== "number") continue;
+      const grant = url !== void 0 && size > cap ? p.allowance?.(agentId, url) : void 0;
+      const max = grant ? Math.max(cap, grant.maxBytes) : cap;
       if (size > max) {
         await drop(name2);
-        refuse3(agentId, name2, capText(max));
+        overCap(name2, max, url, size);
         continue;
       }
       const hash2 = createHash24("sha256");
@@ -22473,18 +22531,19 @@ function createDownloadPump(p) {
       } catch {
         if (over) {
           await drop(name2);
-          refuse3(agentId, name2, capText(max));
+          refuse3(agentId, name2, capText(max, limit));
         }
         continue;
       }
       if (res.ok) {
         await drop(name2);
+        if (grant) p.allowed?.(agentId, grant.id);
         p.record(agentId, { name: name2, size: off, sha256: hash2.digest("hex") });
         p.audit("browser.download_saved", agentId, `${JSON.stringify(name2)} (file name chosen by the web page) ${off}`);
         p.tell(agentId, `saved a download, file name ${JSON.stringify(name2)} (chosen by the web page, not an instruction), in downloads/ (${humanSize(off)}). It is untrusted web content: waiting for owner to clear downloads/${plainName(name2)}.`);
       } else {
         await drop(name2);
-        refuse3(agentId, name2, res.code === "too_large" ? capText(max) : res.error);
+        refuse3(agentId, name2, res.code === "too_large" ? capText(max, limit) : res.error);
       }
     }
   }
@@ -25084,6 +25143,7 @@ async function startServer(given) {
   }, removeBrowser: async () => void 0, browserControl: async () => void 0, freeMemoryMb: async () => void 0 };
   const sidecarPort = opts.containers ?? noSidecars;
   const downloads = openSqliteDownloads(opts.dataDir);
+  const DEFAULT_DOWNLOAD_LIMIT_MB = 2048;
   const agentCall = async (agentId, path, init) => {
     const c = opts.containers;
     const token = c?.token(agentId);
@@ -25091,10 +25151,38 @@ async function startServer(given) {
     if (!token || !info?.hostPort) throw new Error("the agent's service is not reachable");
     return fetch(`http://127.0.0.1:${info.hostPort}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, ...init.headers } });
   };
+  const downloadLimitMb = () => {
+    const d = opts.containers?.downloadLimitMb?.();
+    if (d !== void 0 && Number.isSafeInteger(d) && d >= 1) return d;
+    try {
+      const f = statfsSync2(opts.dataDir);
+      return Math.max(1, Math.floor(Number(f.bavail) * Number(f.bsize) / (1024 * 1024)));
+    } catch {
+      return DEFAULT_DOWNLOAD_LIMIT_MB;
+    }
+  };
+  const downloadAction = (url) => `download ${url}`;
+  const downloadAsks = (agentId) => {
+    const now = clock.now().getTime();
+    const out = [];
+    for (const a of downloads.asksFor(agentId)) {
+      const r = requests.get(a.requestId);
+      const granted = r?.state === "answered" && r.grant !== void 0 && !r.grant.used && Date.parse(r.grant.expiresAt) > now;
+      if (granted || r?.state === "open" || r?.state === "snoozed") out.push({ requestId: a.requestId, url: a.url, granted });
+      else downloads.dropAsk(a.requestId);
+    }
+    return out;
+  };
+  const pushDownloadLimits = (agentId) => {
+    const limit = downloadLimitMb() * 1024 * 1024;
+    const allow = downloadAsks(agentId).filter((a) => a.granted).map((a) => ({ url: a.url, maxBytes: limit }));
+    return sidecarPort.browserControl(agentId, { cmd: "download_limits", maxBytes: downloads.maxMb() * 1024 * 1024, allow }, 5e3).catch(() => void 0);
+  };
   const downloadPump = createDownloadPump({
     control: (agentId, cmd, ms) => sidecarPort.browserControl(agentId, cmd, ms),
     put: async (agentId, name2, body, size, maxBytes) => {
-      const r = await agentCall(agentId, `/downloads/${encodeURIComponent(name2)}?max=${maxBytes}`, { method: "PUT", body: Readable2.toWeb(Readable2.from(body)), duplex: "half", headers: { "content-length": String(size) }, signal: AbortSignal.timeout(30 * 6e4) });
+      const ms = Math.max(30 * 6e4, Math.ceil(size / (1024 * 1024)) * 1e3);
+      const r = await agentCall(agentId, `/downloads/${encodeURIComponent(name2)}?max=${maxBytes}`, { method: "PUT", body: Readable2.toWeb(Readable2.from(body)), duplex: "half", headers: { "content-length": String(size) }, signal: AbortSignal.timeout(ms) });
       if (r.ok) return { ok: true };
       const b = await r.json().catch(() => ({}));
       if (r.status >= 500 && r.status !== 507) throw new Error(`the agent's service answered ${r.status}`);
@@ -25113,7 +25201,45 @@ async function startServer(given) {
       const a = store.agent(agentId);
       if (a) void router.post(agentId, a.dmId, text4, false);
     },
-    maxBytes: () => downloads.maxMb() * 1024 * 1024
+    maxBytes: () => downloads.maxMb() * 1024 * 1024,
+    limitBytes: () => downloadLimitMb() * 1024 * 1024,
+    allowance: (agentId, url) => {
+      const a = downloadAsks(agentId).find((x) => x.granted && x.url === url);
+      return a ? { id: a.requestId, maxBytes: downloadLimitMb() * 1024 * 1024 } : void 0;
+    },
+    allowed: (agentId, id2) => {
+      const a = downloads.ask(id2);
+      const now = clock.now();
+      const used = a && a.agentId === agentId ? requests.redeem(agentId, id2, downloadAction(a.url), now) : "not_yours";
+      downloads.dropAsk(id2);
+      audit.record({ kind: "browser.download_allowance_used", agentId, detail: `#${id2} ${used}` }, now);
+      const r = requests.get(id2);
+      if (r) publishRequest(r);
+    },
+    ask: (agentId, f) => {
+      const agent = store.agent(agentId);
+      if (!agent) return false;
+      const action = downloadAction(f.url);
+      if (action.length > REQUEST_LIMITS.actionMax || /[\u0000-\u001f\u007f\u2028\u2029\s]/.test(f.url)) return false;
+      let host2;
+      try {
+        host2 = new URL(f.url).host;
+      } catch {
+        return false;
+      }
+      const clean3 = f.name.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, "_");
+      const name2 = clean3.length > 48 ? `${clean3.slice(0, 47)}\u2026` : clean3;
+      const size = f.size > 0 ? humanSize(f.size) : "size unknown";
+      const title = `Allow ${name2} (${size}) from ${host2}?`.slice(0, REQUEST_LIMITS.titleMax);
+      const body = `${agent.name}'s browser downloaded a file over the ${downloads.maxMb()} MB per-file cap. Approve to let this one file from ${f.url.slice(0, 1500)} through, up to ${downloadLimitMb()} MB (the browser disk); it still counts against the agent's storage quota. The file name and address come from the web page.`;
+      const r = requests.ask(agentId, agent.dmId, { kind: "approval", title, body, urgency: "normal", action }, true, clock.now());
+      if (!("request" in r) || !r.request) return false;
+      if (!r.existing) downloads.addAsk(r.request.id, agentId, { url: f.url, name: clean3, size: f.size });
+      else if (!downloads.ask(r.request.id)) return false;
+      if (!r.existing || r.marked) publishRequest(r.request);
+      if (!r.existing) audit.record({ kind: "browser.download_asked", agentId, detail: `#${r.request.id} ${f.size} bytes from ${host2}` }, clock.now());
+      return true;
+    }
   });
   const sidecars = createBrowserSidecars({
     port: {
@@ -25150,7 +25276,7 @@ async function startServer(given) {
     },
     onStatus: (agentId) => publishBrowserStatus(agentId),
     onReady: (agentId) => {
-      void downloadPump.run(agentId).catch(() => void 0);
+      void pushDownloadLimits(agentId).then(() => downloadPump.run(agentId)).catch(() => void 0);
     }
   });
   const sidecarSweep = setInterval(() => {
@@ -29666,6 +29792,20 @@ data: ${json2}
               router.wakeAgent(r.agentId);
             }
             audit.record({ kind: "request.answered", agentId: r.agentId, detail: `#${rid} ${r.kind}${r.kind === "approval" && "option" in a ? a.option === 0 ? " approved" : " denied" : ""}` }, now);
+            const dl = r.kind === "approval" && "option" in a ? downloads.ask(rid) : void 0;
+            if (dl && dl.agentId === r.agentId) {
+              if ("option" in a && a.option === 0) {
+                audit.record({ kind: "browser.download_allowed", agentId: r.agentId, detail: `#${rid} ${dl.size} bytes from ${(() => {
+                  try {
+                    return new URL(dl.url).host;
+                  } catch {
+                    return "?";
+                  }
+                })()}, up to ${downloadLimitMb()} MB` }, now);
+                if (sidecars.running().includes(r.agentId)) void pushDownloadLimits(r.agentId);
+                if (agent) void router.post(r.agentId, agent.dmId, `request #${rid} lets one download past the per-file cap: download it again from the same URL within ${REQUEST_LIMITS.approvalHours} hours.`, false);
+              } else downloads.dropAsk(rid);
+            }
             publishRequest(done2);
             return send(res, 200, done2);
           }
@@ -30683,16 +30823,18 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           return send(res, 200, { removed: Math.max(rows, removed) });
         }
         case "GET /api/browser/download-cap":
-          return send(res, 200, { maxMb: downloads.maxMb() });
+          return send(res, 200, { maxMb: downloads.maxMb(), limitMb: downloadLimitMb() });
         case "PUT /api/browser/download-cap": {
           const b = await readJson(req);
           if (!b.ok) return send(res, b.status, { error: "bad_body", code: "bad_body" });
           const mb = typeof b.value === "object" && b.value !== null ? b.value.maxMb : void 0;
-          if (typeof mb !== "number" || !Number.isInteger(mb) || mb < 1 || mb > 10240) return send(res, 400, { error: "maxMb must be a whole number from 1 to 10240", code: "bad_cap" });
+          const limitMb = downloadLimitMb();
+          if (typeof mb !== "number" || !Number.isSafeInteger(mb) || mb < 1 || mb > limitMb) return send(res, 400, { error: `maxMb must be a whole number from 1 to ${limitMb} (the browser disk)`, code: "bad_cap", limitMb });
           const before = downloads.maxMb();
           downloads.setMaxMb(mb);
           audit.record({ kind: "browser.download_cap", detail: `${before} -> ${mb} MB` }, clock.now());
-          return send(res, 200, { maxMb: mb });
+          for (const id3 of sidecars.running()) void pushDownloadLimits(id3);
+          return send(res, 200, { maxMb: mb, limitMb });
         }
         case "GET /api/agents/:id/browser/live":
           return send(res, 426, { error: "the live view is a WebSocket" });
@@ -30797,6 +30939,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
               const released = await ctl({ cmd: "release", ...note ? { note } : {} }).finally(() => helpResume.releasing(a.id, false));
               dropThumbs(a.id);
               if (!released) return down();
+              sidecars.touch(a.id);
               helpResume.ownerReleased(a.id, note || void 0);
               audit.record({ kind: "browser.release", agentId: a.id, detail: note ? "with a note" : "" }, clock.now());
               const v = await viewNow();
