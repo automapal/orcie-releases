@@ -4927,6 +4927,12 @@ function diffBinds(prev, next) {
   const p = new Set(prev.map(key3)), n = new Set(next.map(key3));
   return { add: next.filter((b) => !p.has(key3(b))), remove: prev.filter((b) => !n.has(key3(b))) };
 }
+function defaultPeerHost(env2, ifaces) {
+  const set = env2["ORCIE_PEER_HOST"];
+  if (set) return set;
+  const lanOn = Number.isInteger(Number(env2["ORCIE_LAN_PORT"])) && !!env2["ORCIE_LAN_PORT"];
+  return (lanOn ? selectBinds(ifaces).binds.find((b) => b.family === 4)?.address : void 0) ?? "127.0.0.1";
+}
 
 // packages/server/src/cli/mirrors.ts
 var NODE_IMAGE_TAG = "node:24.22.3-slim";
@@ -6579,7 +6585,7 @@ function createVmHostBlock(io, o = {}) {
 }
 
 // packages/server/src/main.ts
-import { homedir as homedir4, cpus as cpus2, totalmem as totalmem2 } from "node:os";
+import { homedir as homedir4, cpus as cpus2, totalmem as totalmem2, networkInterfaces as networkInterfaces2 } from "node:os";
 
 // packages/server/src/domain/provider-models.ts
 function checkModelFor(providerId, model, lists = PROVIDERS) {
@@ -32378,7 +32384,7 @@ var server = await startServer({
   repoDir: resolve4(dirname8(fileURLToPath2(import.meta.url)), "../../.."),
   // External agents' listener (spec 07.5): loopback by default; a private-network address to reach it from other machines. "off" disables it.
   // Peer listener for direct pairing (C2, D44): same rules; "off" disables it. It opens only while a code waits or a pairing exists.
-  ...env["ORCIE_PEER_HOST"] === "off" ? {} : { peer: { host: env["ORCIE_PEER_HOST"] ?? "127.0.0.1", port: Number(env["ORCIE_PEER_PORT"] ?? 7792) } },
+  ...env["ORCIE_PEER_HOST"] === "off" ? {} : { peer: { host: defaultPeerHost(env, networkInterfaces2()), port: Number(env["ORCIE_PEER_PORT"] ?? 7792) } },
   ...env["ORCIE_INSTANCE_NAME"] ? { instanceName: env["ORCIE_INSTANCE_NAME"] } : {},
   ...env["ORCIE_EXTERNAL_HOST"] === "off" ? {} : { external: { host: env["ORCIE_EXTERNAL_HOST"] ?? "127.0.0.1", port: Number(env["ORCIE_EXTERNAL_PORT"] ?? 7790) } }
 });
