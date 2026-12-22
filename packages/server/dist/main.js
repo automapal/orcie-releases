@@ -22075,6 +22075,7 @@ function createVaultEgress(o = {}) {
         const name2 = tool.startsWith(PLATFORM_PREFIX2) ? tool.slice(PLATFORM_PREFIX2.length) : tool;
         return PLATFORM_REFUSED.has(name2) ? refuse3(`${name2} is not allowed after vault_get`) : { allow: true };
       }
+      if (tool === "Bash") return refuse3("Bash is not allowed after vault_get; to hand your browser to the owner, call the MCP tool mcp__orcie__request_browser_help");
       return NATIVE_SAFE.has(tool) ? { allow: true } : refuse3(`${tool.slice(0, 60)} is not allowed after vault_get`);
     }
   };
