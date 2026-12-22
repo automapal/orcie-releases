@@ -3424,6 +3424,21 @@ async function imageBuild(d, image) {
   const v = r.code === 0 ? r.stdout.trim() : "";
   return v && v !== "<no value>" ? v : void 0;
 }
+async function obtainImage(d, file, tag, label) {
+  if (d.buildId && await imageBuild(d, tag) === d.buildId) return { ok: true, how: "kept" };
+  if (d.buildId && d.imageRegistry) {
+    const remote = `${d.imageRegistry}/${tag}`;
+    d.log(`Downloading ${tag} (prebuilt for this release)...`);
+    const p = await d.run("docker", ["pull", remote], { inherit: true });
+    if (p.code === 0 && await imageBuild(d, remote) === d.buildId && (await d.run("docker", ["tag", remote, tag])).code === 0) {
+      await d.run("docker", ["image", "rm", remote]);
+      return { ok: true, how: "pulled" };
+    }
+    d.log(`The prebuilt ${tag} isn't available; building it here instead (this takes a few minutes).`);
+  }
+  const r = await d.run("docker", ["build", "-f", file, "-t", tag, ...label, "."], { cwd: d.root, inherit: true });
+  return r.code === 0 ? { ok: true, how: "built" } : { ok: false, how: "failed" };
+}
 async function buildImages(d, hadCodex, hadGemini = false) {
   if (d.mirrors && !d.mirrors.ok) {
     d.log(`Not building the images: ${d.mirrors.error}.`);
@@ -3431,18 +3446,18 @@ async function buildImages(d, hadCodex, hadGemini = false) {
   }
   const label = [...d.buildId ? ["--label", `${IMAGE_BUILD_LABEL}=${d.buildId}`] : [], ...mirrorBuildArgs(d.mirrors?.mirrors)];
   const img = imagesFor(d.buildId);
-  const r = await d.run("docker", ["build", "-f", "packages/agent/Dockerfile", "-t", img.agent, ...label, "."], { cwd: d.root, inherit: true });
-  if (r.code !== 0) {
+  const r = await obtainImage(d, "packages/agent/Dockerfile", img.agent, label);
+  if (!r.ok) {
     d.log("Building the agent image failed (see above).");
     return { agent: false, codex: false, gemini: false };
   }
-  const b = await d.run("docker", ["build", "-f", "packages/browser/Dockerfile", "-t", img.browser, ...label, "."], { cwd: d.root, inherit: true });
-  if (b.code !== 0) d.log("Building the browser image failed (see above). Agents work; an agent's browser will not start until setup builds it.");
-  const c = await d.run("docker", ["build", "-f", "packages/agent/Dockerfile.codex", "-t", img.codex, ...label, "."], { cwd: d.root, inherit: true });
-  if (c.code !== 0) d.log(`Building the Codex (OpenAI) agent image failed (see above). Claude agents work; OpenAI agents are ${hadCodex ? "no longer" : "not"} offered until setup builds it.`);
-  const g = await d.run("docker", ["build", "-f", "packages/agent/Dockerfile.gemini", "-t", img.gemini, ...label, "."], { cwd: d.root, inherit: true });
-  if (g.code !== 0) d.log(`Building the Gemini agent image failed (see above). Other agents work; Gemini agents are ${hadGemini ? "no longer" : "not"} offered until setup builds it.`);
-  return { agent: true, codex: c.code === 0, gemini: g.code === 0 };
+  const b = await obtainImage(d, "packages/browser/Dockerfile", img.browser, label);
+  if (!b.ok) d.log("Building the browser image failed (see above). Agents work; an agent's browser will not start until setup builds it.");
+  const c = await obtainImage(d, "packages/agent/Dockerfile.codex", img.codex, label);
+  if (!c.ok) d.log(`Building the Codex (OpenAI) agent image failed (see above). Claude agents work; OpenAI agents are ${hadCodex ? "no longer" : "not"} offered until setup builds it.`);
+  const g = await obtainImage(d, "packages/agent/Dockerfile.gemini", img.gemini, label);
+  if (!g.ok) d.log(`Building the Gemini agent image failed (see above). Other agents work; Gemini agents are ${hadGemini ? "no longer" : "not"} offered until setup builds it.`);
+  return { agent: true, codex: c.ok, gemini: g.ok };
 }
 async function addMissingImages(d, s0) {
   if (s0.mode !== "docker" || !d.buildId || d.mirrors && !d.mirrors.ok) return { s: s0, added: [] };
@@ -3456,8 +3471,8 @@ async function addMissingImages(d, s0) {
   const added = [];
   for (const x of want) {
     d.log(`${x.name} agents aren't set up on this Orcie yet. Building the ${x.name} agent image (this can take a few minutes)...`);
-    const r = await d.run("docker", ["build", "-f", x.file, "-t", x.tag, ...label, "."], { cwd: d.root, inherit: true });
-    if (r.code === 0) {
+    const r = await obtainImage(d, x.file, x.tag, label);
+    if (r.ok) {
       s = { ...s, ...x.record };
       added.push(x.name);
       d.log(`${x.name} agents are now available.`);
@@ -7216,12 +7231,21 @@ function buildIdOf(dir) {
     return void 0;
   }
 }
+function imageRegistryOf(env, release2) {
+  const v = env.ORCIE_IMAGE_REGISTRY?.trim();
+  if (v === "off") return {};
+  if (v) return /^[a-z0-9.-]+(:[0-9]+)?(\/[a-z0-9._-]+)*$/.test(v) ? { imageRegistry: v.replace(/\/+$/, "") } : {};
+  const mirrored = Object.keys(env).some((k) => /^ORCIE_(NODE_IMAGE|NPM_REGISTRY|APT_MIRROR|PROTOC_BASE|FFMPEG_BASE|WHISPER_SRC_BASE|WHISPER_BASE)$/.test(k) && env[k]);
+  return release2 && !mirrored ? { imageRegistry: "ghcr.io/automapal" } : {};
+}
 var deps = {
   buildId: buildIdOf(root),
   // D139(c): ORCIE_NODE_IMAGE, ORCIE_NPM_REGISTRY, ORCIE_APT_MIRROR, ORCIE_PROTOC_BASE, ORCIE_FFMPEG_BASE, ORCIE_WHISPER_SRC_BASE,
   // ORCIE_WHISPER_BASE for the image builds.
   ...stack ? { stack: { name: stack.name, port: stack.port, peerPort: stack.peerPort } } : {},
   mirrors: mirrorsFromEnv(process.env),
+  // Owner #581: a release pulls its prebuilt images; ORCIE_IMAGE_REGISTRY moves it, `off` (or any mirror setting) builds here.
+  ...imageRegistryOf(process.env, existsSync17(join21(root, "RELEASE")) && !existsSync17(join21(root, "TEST-BUILD"))),
   root,
   prebuilt: existsSync17(join21(root, "RELEASE")),
   testBuild: existsSync17(join21(root, "TEST-BUILD")),

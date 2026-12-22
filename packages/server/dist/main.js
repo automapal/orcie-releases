@@ -14696,7 +14696,7 @@ function usageView(range, rows, since, agent, person, now, mismatch24h) {
     ...line3(k, agent(k)?.name ?? "A laid-off agent", a),
     ...(() => {
       const r = ran.get(k), set = agent(k);
-      return r ? { ...r.model ? { ranModel: r.model } : {}, ranProviderId: r.providerId, ...r.providerAccountId ? { providerAccountId: r.providerAccountId } : {}, ...set && !usageSameModel(r, set) ? { ranDiffers: true } : {} } : {};
+      return r ? { ...r.model ? { ranModel: r.model } : {}, ranProviderId: r.providerId, ...r.providerAccountId ? { providerAccountId: r.providerAccountId } : {}, ...set && r.providerId !== "local" && !usageSameModel(r, set) ? { ranDiffers: true } : {} } : {};
     })(),
     ...models.has(k) ? { models: [...models.get(k).values()].sort((x, y) => y.tokens.pricedTokens - x.tokens.pricedTokens || y.turns - x.turns) } : {},
     ...mismatch24h?.has(k) ? { ranMismatch24h: true } : {},
@@ -15603,7 +15603,7 @@ function createRouter(d) {
         const counted2 = fitUsageBuckets(usage, Math.max(priorT, usagePriced));
         const estimatedNow = !sawUsage || usageEstimated;
         const recorded = (m) => usageSameModel({ providerId: agent.providerId, model: m }, agent) ? agent.model : m;
-        const foreign = [...ranIds].find((m) => !usageSameModel({ providerId: agent.providerId, model: m }, agent));
+        const foreign = agent.providerId === "local" ? void 0 : [...ranIds].find((m) => !usageSameModel({ providerId: agent.providerId, model: m }, agent));
         if (foreign !== void 0 && d.usage) {
           const dayKey = `${agentId}|${day}`;
           if (!mismatchAudited.has(dayKey)) {
