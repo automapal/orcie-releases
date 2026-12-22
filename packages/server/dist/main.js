@@ -2893,16 +2893,41 @@ function claudeProviderKeys(credentials) {
   };
 }
 var TOKEN_PATTERN = /sk-ant-[A-Za-z0-9_-]{20,}/;
+var redactTokens = (text4) => text4.replace(new RegExp(TOKEN_PATTERN.source, "g"), "sk-ant-\u2026(hidden)");
 var extractToken = (output) => TOKEN_PATTERN.exec(output)?.[0];
 var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve5, reject) => {
   const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
   let out = "";
+  let pending = "";
+  const echo = (text4) => {
+    process.stdout.write(redactTokens(text4));
+  };
   child.stdout.on("data", (d) => {
-    out += d.toString();
-    process.stdout.write(d);
+    const s = d.toString();
+    out += s;
+    pending += s;
+    const at2 = pending.lastIndexOf("sk-ant");
+    let keep = "";
+    if (at2 >= 0) {
+      const run = /^sk-ant[A-Za-z0-9_-]*/.exec(pending.slice(at2))[0];
+      if (at2 + run.length === pending.length) {
+        keep = pending.slice(at2);
+        pending = pending.slice(0, at2);
+      }
+    } else for (let k = 5; k >= 1; k--) if (pending.endsWith("sk-ant".slice(0, k))) {
+      keep = pending.slice(-k);
+      pending = pending.slice(0, -k);
+      break;
+    }
+    if (pending) echo(pending);
+    pending = keep;
   });
   child.on("error", reject);
-  child.on("close", (code) => code === 0 ? resolve5(out) : reject(new Error(`claude sign-in exited with code ${code}`)));
+  child.on("close", (code) => {
+    if (pending) echo(pending);
+    pending = "";
+    return code === 0 ? resolve5(out) : reject(new Error(`claude sign-in exited with code ${code}`));
+  });
 });
 function createClaudeProvider(opts) {
   const doFetch = opts.fetch ?? fetch;
@@ -27236,10 +27261,12 @@ data: ${json2}
               return typeof o["name"] === "string" && /^(?:[a-z_]{1,40}|WebSearch|WebFetch|Bash|Write|Edit|Read)$/.test(o["name"]) && typeof o["args"] === "object" && o["args"] !== null && !Array.isArray(o["args"]);
             };
             const okFail = (x) => typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).join() === "fail" && ["model_not_found", "transient", "restricted_unsupported", "container_down", "provider_limit"].includes(x.fail);
-            const okReply = (x) => okText(x) || okFail(x) || typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).every((k) => k === "text" || k === "tools") && (x.text === void 0 || okText(x.text)) && Array.isArray(x.tools) && x.tools.length >= 1 && x.tools.length <= 5 && x.tools.every(okCall);
+            const okTokens = (u) => typeof u === "object" && u !== null && !Array.isArray(u) && Object.entries(u).every(([k, v]) => ["inputTokens", "cacheWriteTokens", "cacheReadTokens", "outputTokens"].includes(k) && typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 1e9);
+            const okModelId = (m) => typeof m === "string" && /^[A-Za-z0-9._:/-]{1,100}$/.test(m);
+            const okReply = (x) => okText(x) || okFail(x) || typeof x === "object" && x !== null && !Array.isArray(x) && Object.keys(x).every((k) => ["text", "tools", "ran", "usage", "models"].includes(k)) && (x.text === void 0 || okText(x.text)) && (x.text !== void 0 || x.tools !== void 0) && (x.tools === void 0 || Array.isArray(x.tools) && x.tools.length >= 1 && x.tools.length <= 5 && x.tools.every(okCall)) && (x.ran === void 0 || okModelId(x.ran)) && (x.usage === void 0 || okTokens(x.usage)) && (x.models === void 0 || Array.isArray(x.models) && x.models.length <= 5 && x.models.every((m) => typeof m === "object" && m !== null && okModelId(m["model"]) && okTokens(Object.fromEntries(Object.entries(m).filter(([k]) => k !== "model")))));
             const forAgent = b && typeof b === "object" ? b["agentId"] : void 0;
             if (!b || !["replies", "agentId,replies"].includes(Object.keys(b).sort().join()) || forAgent !== void 0 && !(typeof forAgent === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(forAgent)) || !Array.isArray(r) || r.length > 20 || !r.every(okReply)) {
-              return send(res, 400, { error: "replies must be up to 20 entries: a string, { fail: model_not_found | transient }, or { text?, tools: [{ name, args, hold? }] } with 1 to 5 calls" });
+              return send(res, 400, { error: "replies must be up to 20 entries: a string, { fail: model_not_found | transient }, or { text?, tools?: [{ name, args, hold? }], ran?, usage?, models? } with text or 1 to 5 calls" });
             }
             defaultFake.script(r, forAgent);
             return send(res, 200, { queued: r.length });

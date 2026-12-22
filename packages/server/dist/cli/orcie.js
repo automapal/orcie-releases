@@ -1318,11 +1318,21 @@ var cleanPastedToken = (raw) => {
   return isClaudeToken(t) ? t : void 0;
 };
 var TOKEN_PATTERN = /sk-ant-[A-Za-z0-9_-]{20,}/;
+var redactTokens = (text) => text.replace(new RegExp(TOKEN_PATTERN.source, "g"), "sk-ant-\u2026(hidden)");
 var extractToken = (output) => TOKEN_PATTERN.exec(output)?.[0];
 function signInCommand(o) {
   if (o.claudeBin) return { cmd: o.claudeBin, args: ["setup-token"] };
-  if (o.image) return { cmd: o.dockerBin ?? "docker", args: ["run", "--rm", "-it", "--entrypoint", "claude", o.image, "setup-token"] };
+  if (o.image) return { cmd: o.dockerBin ?? "docker", args: ["run", "--rm", "-it", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint", "claude", o.image, "setup-token"] };
   return void 0;
+}
+var signInImage = (st, buildAgentImage) => st && st.mode === "docker" ? st.image.startsWith("orcie-agent:") ? buildAgentImage : st.image : void 0;
+function claudeSignInPlan(o) {
+  const plan = o.paste ? void 0 : signInCommand({ ...o.claudeBin ? { claudeBin: o.claudeBin } : {}, ...o.dockerBin ? { dockerBin: o.dockerBin } : {}, ...o.image ? { image: o.image } : {} });
+  return {
+    ...plan ? { signInCmd: plan } : {},
+    skipRun: !plan,
+    ...!o.paste && !o.claudeBin && plan ? { notice: "The Claude CLI is not on this computer: signing in with the one inside the agent image." } : {}
+  };
 }
 function extraBinDirs(env, nodeDir) {
   const home = env["SUDO_USER"] && env["SUDO_USER"] !== "root" ? `/home/${env["SUDO_USER"]}` : env["HOME"];
@@ -1343,12 +1353,36 @@ function locateBin(name2, o) {
 var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve4, reject) => {
   const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
   let out = "";
+  let pending = "";
+  const echo = (text) => {
+    process.stdout.write(redactTokens(text));
+  };
   child.stdout.on("data", (d) => {
-    out += d.toString();
-    process.stdout.write(d);
+    const s = d.toString();
+    out += s;
+    pending += s;
+    const at = pending.lastIndexOf("sk-ant");
+    let keep = "";
+    if (at >= 0) {
+      const run2 = /^sk-ant[A-Za-z0-9_-]*/.exec(pending.slice(at))[0];
+      if (at + run2.length === pending.length) {
+        keep = pending.slice(at);
+        pending = pending.slice(0, at);
+      }
+    } else for (let k = 5; k >= 1; k--) if (pending.endsWith("sk-ant".slice(0, k))) {
+      keep = pending.slice(-k);
+      pending = pending.slice(0, -k);
+      break;
+    }
+    if (pending) echo(pending);
+    pending = keep;
   });
   child.on("error", reject);
-  child.on("close", (code) => code === 0 ? resolve4(out) : reject(new Error(`claude sign-in exited with code ${code}`)));
+  child.on("close", (code) => {
+    if (pending) echo(pending);
+    pending = "";
+    return code === 0 ? resolve4(out) : reject(new Error(`claude sign-in exited with code ${code}`));
+  });
 });
 function createClaudeProvider(opts) {
   const doFetch = opts.fetch ?? fetch;
@@ -7450,19 +7484,17 @@ Google then shows a code. Paste it here.`);
     const claudeBin = locateBin("claude", { ...found, ...process.env["ORCIE_CLAUDE_BIN"] ? { override: process.env["ORCIE_CLAUDE_BIN"] } : {} });
     const dockerBin = locateBin("docker", found);
     const st = readSettings(deps);
-    const image = st && st.mode === "docker" ? st.image.startsWith("orcie-agent:") ? imagesFor(deps.buildId).agent : st.image : void 0;
-    const plan = paste ? void 0 : signInCommand({ ...claudeBin ? { claudeBin } : {}, ...dockerBin ? { dockerBin } : {}, ...image ? { image } : {} });
-    if (!paste && !claudeBin && plan) console.log("The Claude CLI is not on this computer: signing in with the one inside the agent image.");
+    const image = signInImage(st, imagesFor(deps.buildId).agent);
+    const sp = claudeSignInPlan({ paste: !!paste, ...claudeBin ? { claudeBin } : {}, ...dockerBin ? { dockerBin } : {}, ...image ? { image } : {} });
+    if (sp.notice) console.log(sp.notice);
     return createClaudeProvider({
       runtime,
       credentials,
       agentToken: () => void 0,
       askToken: () => askHidden(),
-      ...plan ? { signInCmd: plan } : {},
-      ...paste ? { runSignIn: async () => "" } : {},
-      // --paste: do not run the tool, go straight to the prompt
-      ...!paste && !plan ? { runSignIn: async () => "" } : {}
-      // no CLI and no image: straight to the paste prompt
+      ...sp.signInCmd ? { signInCmd: sp.signInCmd } : {},
+      ...sp.skipRun ? { runSignIn: async () => "" } : {}
+      // --paste, or no CLI and no image: straight to the paste prompt
     }).signIn();
   }
 };
