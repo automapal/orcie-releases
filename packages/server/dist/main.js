@@ -10541,6 +10541,14 @@ function openSqliteWebSessions(dataDir2, workspaceId2) {
       q("DELETE FROM web_sessions WHERE workspace_id=? AND host=?").run(workspaceId2, host);
       return keys;
     },
+    deleteHostPrefix(prefix, keep) {
+      if (prefix === "") return [];
+      const where = "workspace_id=? AND substr(host,1,?)=? AND host<>?";
+      const args = [workspaceId2, prefix.length, prefix, keep ?? ""];
+      const keys = q(`SELECT key_hash FROM web_sessions WHERE ${where}`).all(...args).map((r) => r.key_hash);
+      q(`DELETE FROM web_sessions WHERE ${where}`).run(...args);
+      return keys;
+    },
     purge(now, idleMs, maxMs) {
       q("DELETE FROM web_sessions WHERE workspace_id=? AND (? - last > ? OR ? - created > ?)").run(workspaceId2, now, idleMs, now, maxMs);
     },
@@ -18783,6 +18791,7 @@ function checkIdpToken(token, o) {
   if (!num(b["exp"]) || b["exp"] <= o.nowS - DRIFT_S2) return void 0;
   if (!num(b["iat"]) || b["iat"] > o.nowS + DRIFT_S2 || b["iat"] < o.nowS - IDP_MAX_IAT_AGE_S) return void 0;
   if (!num(b["auth_time"]) || b["auth_time"] > o.nowS + DRIFT_S2 || b["auth_time"] < o.nowS - IDP_MAX_AUTH_AGE_S) return void 0;
+  if (o.notBeforeS !== void 0 && b["auth_time"] < o.notBeforeS - DRIFT_S2) return void 0;
   const sub = b["sub"];
   if (typeof sub !== "string" || sub.length < 1 || sub.length > 128 || b["user_id"] !== sub) return void 0;
   const email = b["email"];
@@ -18846,7 +18855,7 @@ function createIdpChecker(o) {
   };
   return {
     /** The identity for a token Google issued just now, once; undefined for any failure, a replay or Google's keys unreachable. */
-    async check(token) {
+    async check(token, c = {}) {
       if (typeof token !== "string" || token.length > 16384) return void 0;
       const nowS = Math.floor(nowMs() / 1e3);
       let keys;
@@ -18855,7 +18864,7 @@ function createIdpChecker(o) {
       } catch {
         return void 0;
       }
-      const who = checkIdpToken(token, { keys, project: o.project, nowS });
+      const who = checkIdpToken(token, { keys, project: o.project, nowS, ...c.notBeforeS !== void 0 ? { notBeforeS: c.notBeforeS } : {} });
       if (!who) return void 0;
       return replay.once(token, idpTokenExp(token) ?? nowS, nowS) ? who : void 0;
     }
@@ -24076,11 +24085,13 @@ var LAN_COOKIE = "orcie_lan_sid";
 var LAN_SESSION_HOST = "lan";
 var LAN_TLS_COOKIE = "orcie_lan_tls_sid";
 var LAN_TLS_SESSION_HOST = "lan-tls";
+var lanTlsSessionHost = (port) => `${LAN_TLS_SESSION_HOST}:${port ?? 0}`;
 var TS_COOKIE = "orcie_ts_sid";
 var tsSessionHost = (name2) => `ts:${name2}`;
 var TAILSCALE_SIGNIN = { method: "GET", pattern: "/api/tailscale-signin", access: "public" };
 var LAN_SESSION_MAX_MS = 2 * 36e5;
 var LAN_SESSION_IDLE_MS = 20 * 6e4;
+var LAN_TLS_REMEMBER_MS = 30 * 24 * 36e5;
 var LOCAL_HOSTNAMES = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
 var LOCAL_PORT_ONLY = "this is the local port, for 127.0.0.1 and localhost only; point the tunnel at ORCIE_PUBLIC_PORT instead";
 var CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
@@ -24253,7 +24264,7 @@ async function startServer(given) {
   const localCookieAttrs = sessionCookieAttrs({ publicMode: false, maxAgeSec: Math.floor(sessionMaxMs / 1e3) });
   const publicCookieAttrs = sessionCookieAttrs({ publicMode: true, maxAgeSec: Math.floor(sessionMaxMs / 1e3) });
   const lanCookieAttrs = `Path=/; HttpOnly; SameSite=Strict; Max-Age=${LAN_SESSION_MAX_MS / 1e3}`;
-  const lanTlsCookieAttrs = `Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${LAN_SESSION_MAX_MS / 1e3}`;
+  const lanTlsCookieAttrs = `Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${LAN_TLS_REMEMBER_MS / 1e3}`;
   const tsCookieAttrs = `Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.floor(sessionMaxMs / 1e3)}`;
   const cookieAttrsOf = (req) => isTs(req) ? tsCookieAttrs : isLanTls(req) ? lanTlsCookieAttrs : isLan(req) ? lanCookieAttrs : isPub(req) ? publicCookieAttrs : localCookieAttrs;
   const workspaceId2 = opts.workspaceId ?? "default";
@@ -24884,7 +24895,7 @@ async function startServer(given) {
       if (isIdpToken(out.idToken)) {
         if (!f.device) return await undoConnect(f, out.instanceId, "email_unavailable", "token: email account on a browser Connect");
         if (!emailIdp) return await undoConnect(f, out.instanceId, "email_unavailable", "token: email accounts not set up");
-        const i = await emailIdp.check(out.idToken);
+        const i = await emailIdp.check(out.idToken, { notBeforeS: Math.floor(f.created / 1e3) });
         if (!i) return await undoConnect(f, out.instanceId, "token_invalid", "token: idp");
         who = { sub: `idp:${i.uid}`, email: i.email };
       } else {
@@ -26105,7 +26116,7 @@ async function startServer(given) {
     res.end(data);
   };
   const sidOf = (req) => isTs(req) ? TS_COOKIE : isLanTls(req) ? LAN_TLS_COOKIE : isLan(req) ? LAN_COOKIE : sessionCookieName(isPub(req));
-  const sessionHostOf = (req) => isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? LAN_TLS_SESSION_HOST : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "\0" : "";
+  const sessionHostOf = (req) => isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? lanTlsSessionHost(lanPort) : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "\0" : "";
   const secureReq = (req) => isPub(req) || isTs(req);
   const cookieToken = (req) => readCookie(req.headers.cookie, sidOf(req));
   const sessionOf = (req) => {
@@ -26116,8 +26127,9 @@ async function startServer(given) {
     if (!s) return void 0;
     if ((s.host ?? "") !== sessionHostOf(req)) return void 0;
     const now = clock.now().getTime();
-    const lan = isLan(req);
-    if (now - s.last > (lan ? Math.min(sessionIdleMs, LAN_SESSION_IDLE_MS) : sessionIdleMs) || now - s.created > (lan ? Math.min(sessionMaxMs, LAN_SESSION_MAX_MS) : sessionMaxMs)) {
+    const lanTls = isLanTls(req), lan = !lanTls && isLan(req);
+    const expired = lanTls ? now - s.last > LAN_TLS_REMEMBER_MS : now - s.last > (lan ? Math.min(sessionIdleMs, LAN_SESSION_IDLE_MS) : sessionIdleMs) || now - s.created > (lan ? Math.min(sessionMaxMs, LAN_SESSION_MAX_MS) : sessionMaxMs);
+    if (expired) {
       sessions.delete(key3);
       return void 0;
     }
@@ -26126,11 +26138,12 @@ async function startServer(given) {
       sessions.delete(key3);
       return void 0;
     }
-    if (now - s.last >= touchEvery) {
+    const touched = now - s.last >= touchEvery;
+    if (touched) {
       sessions.touch(key3, now);
       people.seen(person.id, clock.now());
     }
-    return { ...s, key: key3, person };
+    return { ...s, key: key3, person, touched };
   };
   const relayClient = (req) => {
     const h = req.headers[(staticPublic ? opts.clientAddressHeader ?? "CF-Connecting-IP" : "orcie-client-ip").toLowerCase()];
@@ -26522,7 +26535,7 @@ data: ${json2}
       deviceNew = !sessions.knownDevice(personId, hash2(dev), now, !secureReq(req));
       device = deviceLabel(req.headers["user-agent"]);
     }
-    sessions.add(hash2(sid), { csrf, created: carry?.created ?? now, last: now, passed, personId, publicId: randomBytes31(16).toString("base64url"), host: isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? LAN_TLS_SESSION_HOST : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "" : "", device: device ?? "", deviceNew: deviceNew === true }, MAX_SESSIONS);
+    sessions.add(hash2(sid), { csrf, created: carry?.created ?? now, last: now, passed, personId, publicId: randomBytes31(16).toString("base64url"), host: isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? lanTlsSessionHost(lanPort) : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "" : "", device: device ?? "", deviceNew: deviceNew === true }, MAX_SESSIONS);
     return devCookie;
   };
   const liveViews = /* @__PURE__ */ new Map();
@@ -26691,6 +26704,7 @@ data: ${json2}
       if (origin !== void 0 && origin !== (pub ? `https://${publicHost}` : ts ? `https://${tsName}` : `${isLanTls(req) ? "https" : "http"}://${hostHeader}`)) return send(res, 403, { error: "bad_origin" });
       const hit = registry.lookup(method, path);
       const session = sessionOf(req);
+      if (session?.touched && isLanTls(req)) res.setHeader("Set-Cookie", `${LAN_TLS_COOKIE}=${cookieToken(req)}; ${lanTlsCookieAttrs}`);
       if (session && isCoOwner(session.person)) auditActor.enterWith({ id: session.person.id });
       if (hit && session && (session.person.id === OWNER_ID || session.person.state === "approved") && method !== "GET" && (hit.policy.pattern === "/api/vault" || hit.policy.pattern.startsWith("/api/vault/"))) {
         const pattern = hit.policy.pattern, entry = hit.params["id"], by = session.person.role === "owner" ? session.person.id === OWNER_ID ? "owner" : `co-owner ${session.person.id}` : `member ${session.person.id}`;
@@ -27225,6 +27239,8 @@ data: ${json2}
             passwords.fail(email, addr2, clock.now());
             if (passwords.escalate(email, clock.now()) !== void 0) audit.record({ kind: "password.locked", detail: "" }, clock.now());
             audit.record({ kind: "password.signin_failed", detail: "" }, clock.now());
+            const ownerSub = isLanTls(req) && person?.id === OWNER_ID && passwords.ownerLogin() === void 0 ? person.googleSub : null;
+            if (ownerSub) return send(res, 401, ownerSub.startsWith("idp:") ? { error: "signs_in_with_automapal", code: "signs_in_with_automapal" } : { error: "signs_in_with_google", code: "signs_in_with_google" });
             return send(res, 401, { error: "bad_credentials", code: "bad_credentials" });
           }
           if (person.state === "disabled") {
@@ -27364,8 +27380,10 @@ data: ${json2}
         // D107: Google is hidden on the Tailscale name (the cloud accepts only its own callback); the one-time link signs in there.
         // `lan`: the home-network page. #184: there `google` is true only on its https listener with the cloud (whose callback comes
         // back to that listener); the plain listener and a local Google client can't finish a sign-in there, so it shows only the link card.
-        case "GET /api/auth/methods":
-          return send(res, 200, { google: !ts && (lan ? isLanTls(req) && viaCloud() : googleConfigured()), ...lan ? { lan: true } : {} });
+        case "GET /api/auth/methods": {
+          const automapal = lan && isLanTls(req) && viaCloud();
+          return send(res, 200, { google: !ts && (lan ? automapal : googleConfigured()), ...lan ? { lan: true } : {}, ...automapal ? { automapal: true, memberPassword: true } : {} });
+        }
         case "GET /api/auth/google/start":
         case "GET /api/auth/google/link": {
           req.resume();
@@ -27445,7 +27463,7 @@ data: ${json2}
             claims = { ...assertion, sub: `cloud:${assertion.sub}` };
             cloudToken = void 0;
             if (idToken && isIdpToken(idToken)) {
-              const i = emailIdp ? await emailIdp.check(idToken) : void 0;
+              const i = emailIdp ? await emailIdp.check(idToken, { notBeforeS: Math.floor(flow.created / 1e3) }) : void 0;
               const ownerSub = people.get(OWNER_ID)?.googleSub;
               if (i && i.email === assertion.email.toLowerCase() && ownerSub === `idp:${i.uid}`) {
                 claims = { ...assertion, sub: ownerSub };
@@ -30869,14 +30887,14 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     }
     audit.record({ kind: "lan.on", detail: `port ${port}, ${m.status().addresses.length} address(es)` }, clock.now());
   };
-  const stopLan = async (why) => {
+  const stopLan = async (why, keepTls = false) => {
     const m = lanManager;
     if (!m) return;
     lanManager = void 0;
     lanPort = void 0;
     lanSignInTokens.clear();
     cutStreams(sessions.deleteHost(LAN_SESSION_HOST));
-    cutStreams(sessions.deleteHost(LAN_TLS_SESSION_HOST));
+    if (!keepTls) cutStreams(sessions.deleteHostPrefix(LAN_TLS_SESSION_HOST));
     if (lanTlsTimer) {
       clearInterval(lanTlsTimer);
       lanTlsTimer = void 0;
@@ -30884,6 +30902,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     await m.stop();
     audit.record({ kind: "lan.off", detail: why }, clock.now());
   };
+  cutStreams(sessions.deleteHostPrefix(LAN_TLS_SESSION_HOST, opts.lan?.on ? lanTlsSessionHost(opts.lan.port) : void 0));
   if (opts.lan?.on) await startLan(opts.lan.port);
   let tsServer;
   let tsTimer;
@@ -31713,7 +31732,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       for (const s of streams) s.end();
       server2.closeAllConnections();
       await new Promise((ok3) => server2.close(() => ok3()));
-      await stopLan("stopped");
+      await stopLan("stopped", true);
       if (publicServer) {
         const ps = publicServer;
         ps.closeAllConnections();
