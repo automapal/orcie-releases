@@ -1066,6 +1066,45 @@ function renameWithRetry(from, to, o = {}) {
 var MB = 1024 * 1024;
 var DEFAULT_CAP = { globalBytes: 900 * MB, perNameBytes: 300 * MB, unauthNameBytes: 50 * MB, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
 
+// packages/relay/src/offline-page.ts
+var T = {
+  en: {
+    title: "Orcie isn't connected",
+    off: "This Orcie is linked, but its cloud access is turned off.",
+    never: "This Orcie is linked, but it hasn't connected to the cloud yet.",
+    offline: "This Orcie isn't connected right now. It may be switched off or offline.",
+    seen: (d) => `Last seen ${d}.`,
+    owner: "If it's yours, to connect it:",
+    step1: "On your own network, open Orcie, go to Settings, and turn on cloud access.",
+    step2: (cmd2) => `Not linked yet? On the machine Orcie runs on, run ${cmd2} and open the cloud link it prints.`
+  },
+  "zh-CN": {
+    title: "Orcie \u672A\u8FDE\u63A5",
+    off: "\u8FD9\u4E2A Orcie \u5DF2\u5173\u8054\uFF0C\u4F46\u5B83\u7684\u4E91\u7AEF\u8BBF\u95EE\u5DF2\u5173\u95ED\u3002",
+    never: "\u8FD9\u4E2A Orcie \u5DF2\u5173\u8054\uFF0C\u4F46\u8FD8\u6CA1\u6709\u8FDE\u63A5\u8FC7\u4E91\u7AEF\u3002",
+    offline: "\u8FD9\u4E2A Orcie \u73B0\u5728\u672A\u8FDE\u63A5\uFF0C\u53EF\u80FD\u5DF2\u5173\u673A\u6216\u79BB\u7EBF\u3002",
+    seen: (d) => `\u6700\u8FD1\u4E00\u6B21\u5728\u7EBF\uFF1A${d}\u3002`,
+    owner: "\u5982\u679C\u8FD9\u662F\u4F60\u7684 Orcie\uFF0C\u6309\u4EE5\u4E0B\u6B65\u9AA4\u8FDE\u63A5\uFF1A",
+    step1: "\u5728\u4F60\u81EA\u5DF1\u7684\u7F51\u7EDC\u4E2D\u6253\u5F00 Orcie\uFF0C\u8FDB\u5165\u201C\u8BBE\u7F6E\u201D\uFF0C\u5F00\u542F\u4E91\u7AEF\u8BBF\u95EE\u3002",
+    step2: (cmd2) => `\u8FD8\u6CA1\u6709\u5173\u8054\uFF1F\u5728\u8FD0\u884C Orcie \u7684\u673A\u5668\u4E0A\u8FD0\u884C ${cmd2}\uFF0C\u7136\u540E\u6253\u5F00\u5B83\u663E\u793A\u7684\u4E91\u7AEF\u94FE\u63A5\u3002`
+  }
+};
+var OFF_TEXT_EN = T.en.off;
+var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+function seenDay(ms, lang) {
+  const d = new Date(ms);
+  if (lang === "zh-CN") return `${d.getUTCFullYear()}\u5E74${d.getUTCMonth() + 1}\u6708${d.getUTCDate()}\u65E5`;
+  return `${d.getUTCDate()} ${d.toLocaleString("en-GB", { month: "long", timeZone: "UTC" })} ${d.getUTCFullYear()}`;
+}
+var CSS = "body{font-family:system-ui,sans-serif;line-height:1.5;max-width:34rem;margin:3rem auto;padding:0 1rem;color:#1a1a1a;background:#fff}h1{font-size:1.375rem;margin:0 0 .75rem}p{margin:.5rem 0}ol{margin:.5rem 0;padding-left:1.5rem}li{margin:.375rem 0}code{font-family:ui-monospace,monospace;background:#f2f2f2;border-radius:4px;padding:.1em .35em;white-space:nowrap}.seen{color:#555}@media (prefers-color-scheme:dark){body{color:#eee;background:#151515}code{background:#2a2a2a}.seen{color:#bbb}}";
+function offlinePage(kind2, lang, lastSeen) {
+  const t = T[lang];
+  const cmd2 = "<code>sudo orcie setup --server</code>";
+  const seen = kind2 === "offline" && lastSeen !== void 0 && Number.isFinite(lastSeen) && lastSeen > 0 ? `<p class="seen">${esc(t.seen(seenDay(lastSeen, lang)))}</p>` : "";
+  const steps = kind2 === "off" ? `<li>${esc(t.step1)}</li>` : `<li>${esc(t.step1)}</li><li>${esc(t.step2("\0")).replace("\0", cmd2)}</li>`;
+  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(t.title)}</title><style>${CSS}</style></head><body><main><h1>${esc(t.title)}</h1><p>${esc(t[kind2])}</p>${seen}<p>${esc(t.owner)}</p><ol>${steps}</ol></main></body></html>`;
+}
+
 // packages/relay/src/sni.ts
 var HELLO_MAX = 16 * 1024;
 var ALERT_UNRECOGNIZED_NAME = Buffer.from([21, 3, 3, 0, 2, 2, 112]);
@@ -1080,9 +1119,8 @@ var PRE_SESSION_BODY2 = 256 * 1024;
 var PRE_SESSION_UPGRADE2 = 16 * 1024;
 
 // packages/relay/src/client.ts
-var NOT_CONNECTED_TEXT = "This Orcie isn't connected to the cloud yet. Turn it on in Settings on your own network.";
-var NOT_CONNECTED_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Orcie</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem"><p>${NOT_CONNECTED_TEXT.replace("'", "&#39;")}</p></body></html>`;
-var NOT_CONNECTED_HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'", "x-content-type-options": "nosniff", "content-length": String(Buffer.byteLength(NOT_CONNECTED_PAGE)) };
+var NOT_CONNECTED = { en: offlinePage("off", "en"), "zh-CN": offlinePage("off", "zh-CN") };
+var NOT_CONNECTED_PAGE = NOT_CONNECTED.en;
 
 // packages/server/src/adapters/platform.ts
 var hostPlatform = {

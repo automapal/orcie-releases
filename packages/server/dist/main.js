@@ -1415,6 +1415,62 @@ var MB = 1024 * 1024;
 var DEFAULT_CAP = { globalBytes: 900 * MB, perNameBytes: 300 * MB, unauthNameBytes: 50 * MB, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
 var hashedAsset = (path) => /^\/assets\/[A-Za-z0-9._-]+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?|svg|png|webp|ico)$/.test(path.split("?")[0] ?? "");
 
+// packages/relay/src/offline-page.ts
+var T = {
+  en: {
+    title: "Orcie isn't connected",
+    off: "This Orcie is linked, but its cloud access is turned off.",
+    never: "This Orcie is linked, but it hasn't connected to the cloud yet.",
+    offline: "This Orcie isn't connected right now. It may be switched off or offline.",
+    seen: (d) => `Last seen ${d}.`,
+    owner: "If it's yours, to connect it:",
+    step1: "On your own network, open Orcie, go to Settings, and turn on cloud access.",
+    step2: (cmd) => `Not linked yet? On the machine Orcie runs on, run ${cmd} and open the cloud link it prints.`
+  },
+  "zh-CN": {
+    title: "Orcie \u672A\u8FDE\u63A5",
+    off: "\u8FD9\u4E2A Orcie \u5DF2\u5173\u8054\uFF0C\u4F46\u5B83\u7684\u4E91\u7AEF\u8BBF\u95EE\u5DF2\u5173\u95ED\u3002",
+    never: "\u8FD9\u4E2A Orcie \u5DF2\u5173\u8054\uFF0C\u4F46\u8FD8\u6CA1\u6709\u8FDE\u63A5\u8FC7\u4E91\u7AEF\u3002",
+    offline: "\u8FD9\u4E2A Orcie \u73B0\u5728\u672A\u8FDE\u63A5\uFF0C\u53EF\u80FD\u5DF2\u5173\u673A\u6216\u79BB\u7EBF\u3002",
+    seen: (d) => `\u6700\u8FD1\u4E00\u6B21\u5728\u7EBF\uFF1A${d}\u3002`,
+    owner: "\u5982\u679C\u8FD9\u662F\u4F60\u7684 Orcie\uFF0C\u6309\u4EE5\u4E0B\u6B65\u9AA4\u8FDE\u63A5\uFF1A",
+    step1: "\u5728\u4F60\u81EA\u5DF1\u7684\u7F51\u7EDC\u4E2D\u6253\u5F00 Orcie\uFF0C\u8FDB\u5165\u201C\u8BBE\u7F6E\u201D\uFF0C\u5F00\u542F\u4E91\u7AEF\u8BBF\u95EE\u3002",
+    step2: (cmd) => `\u8FD8\u6CA1\u6709\u5173\u8054\uFF1F\u5728\u8FD0\u884C Orcie \u7684\u673A\u5668\u4E0A\u8FD0\u884C ${cmd}\uFF0C\u7136\u540E\u6253\u5F00\u5B83\u663E\u793A\u7684\u4E91\u7AEF\u94FE\u63A5\u3002`
+  }
+};
+var OFF_TEXT_EN = T.en.off;
+var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+function pickLang(accept) {
+  if (typeof accept !== "string" || accept.length > 512) return "en";
+  const tags = accept.split(",").map((p, i) => {
+    const [tag = "", ...params] = p.trim().toLowerCase().split(";");
+    const q = params.map((x) => x.trim()).find((x) => x.startsWith("q="));
+    const qv = q ? Number(q.slice(2)) : 1;
+    return { tag, q: Number.isFinite(qv) ? qv : 0, i };
+  }).filter((t) => t.q > 0 && (t.tag === "en" || t.tag.startsWith("en-") || t.tag === "zh" || t.tag.startsWith("zh-")));
+  tags.sort((a, b) => b.q - a.q || a.i - b.i);
+  const top = tags[0]?.tag;
+  if (!top || !top.startsWith("zh")) return "en";
+  return /^zh-(tw|hk|mo|hant)/.test(top) ? "en" : "zh-CN";
+}
+function seenDay(ms, lang) {
+  const d = new Date(ms);
+  if (lang === "zh-CN") return `${d.getUTCFullYear()}\u5E74${d.getUTCMonth() + 1}\u6708${d.getUTCDate()}\u65E5`;
+  return `${d.getUTCDate()} ${d.toLocaleString("en-GB", { month: "long", timeZone: "UTC" })} ${d.getUTCFullYear()}`;
+}
+var CSS = "body{font-family:system-ui,sans-serif;line-height:1.5;max-width:34rem;margin:3rem auto;padding:0 1rem;color:#1a1a1a;background:#fff}h1{font-size:1.375rem;margin:0 0 .75rem}p{margin:.5rem 0}ol{margin:.5rem 0;padding-left:1.5rem}li{margin:.375rem 0}code{font-family:ui-monospace,monospace;background:#f2f2f2;border-radius:4px;padding:.1em .35em;white-space:nowrap}.seen{color:#555}@media (prefers-color-scheme:dark){body{color:#eee;background:#151515}code{background:#2a2a2a}.seen{color:#bbb}}";
+function offlinePage(kind, lang, lastSeen) {
+  const t = T[lang];
+  const cmd = "<code>sudo orcie setup --server</code>";
+  const seen = kind === "offline" && lastSeen !== void 0 && Number.isFinite(lastSeen) && lastSeen > 0 ? `<p class="seen">${esc(t.seen(seenDay(lastSeen, lang)))}</p>` : "";
+  const steps = kind === "off" ? `<li>${esc(t.step1)}</li>` : `<li>${esc(t.step1)}</li><li>${esc(t.step2("\0")).replace("\0", cmd)}</li>`;
+  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(t.title)}</title><style>${CSS}</style></head><body><main><h1>${esc(t.title)}</h1><p>${esc(t[kind])}</p>${seen}<p>${esc(t.owner)}</p><ol>${steps}</ol></main></body></html>`;
+}
+var OFFLINE_CSP = "default-src 'none'; style-src 'unsafe-inline'";
+function offlineHeaders(body) {
+  return { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": OFFLINE_CSP, "x-content-type-options": "nosniff", "content-language": body.includes('lang="zh-CN"') ? "zh-CN" : "en", vary: "accept-language", "content-length": String(Buffer.byteLength(body)) };
+}
+
 // packages/relay/src/sni.ts
 var HELLO_MAX = 16 * 1024;
 var ALERT_UNRECOGNIZED_NAME = Buffer.from([21, 3, 3, 0, 2, 2, 112]);
@@ -1523,9 +1579,13 @@ var InstanceLimits = class {
 };
 
 // packages/relay/src/client.ts
-var NOT_CONNECTED_TEXT = "This Orcie isn't connected to the cloud yet. Turn it on in Settings on your own network.";
-var NOT_CONNECTED_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Orcie</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem"><p>${NOT_CONNECTED_TEXT.replace("'", "&#39;")}</p></body></html>`;
-var NOT_CONNECTED_HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'", "x-content-type-options": "nosniff", "content-length": String(Buffer.byteLength(NOT_CONNECTED_PAGE)) };
+var NOT_CONNECTED = { en: offlinePage("off", "en"), "zh-CN": offlinePage("off", "zh-CN") };
+var NOT_CONNECTED_PAGE = NOT_CONNECTED.en;
+var notConnected = (acceptLanguage) => {
+  const body = NOT_CONNECTED[pickLang(acceptLanguage)];
+  return { body, headers: offlineHeaders(body) };
+};
+var acceptOf = (headers) => headers && typeof headers === "object" ? headers["accept-language"] : void 0;
 var rawHead = (method, path, headers, host) => {
   const lines = [`${method} ${path} HTTP/1.1`, `host: ${host}`];
   for (const [k, v] of Object.entries(headers)) {
@@ -1594,8 +1654,9 @@ function openTunnel(o) {
     const method = String(h?.["method"] ?? "");
     if (!path || !METHOD.test(method)) return send(FRAME.RESET, id2);
     if (o.enabled && !o.enabled()) {
-      send(FRAME.RESPONSE, id2, { status: 503, headers: NOT_CONNECTED_HEADERS });
-      if (method !== "HEAD") data(id2, Buffer.from(NOT_CONNECTED_PAGE));
+      const p = notConnected(acceptOf(h?.["headers"]));
+      send(FRAME.RESPONSE, id2, { status: 503, headers: p.headers });
+      if (method !== "HEAD") data(id2, Buffer.from(p.body));
       send(FRAME.END, id2);
       return;
     }
@@ -1664,8 +1725,9 @@ function openTunnel(o) {
       return;
     }
     if (o.enabled && !o.enabled()) {
+      const p = notConnected(req2.headers["accept-language"]);
       req2.resume();
-      res.writeHead(503, { ...NOT_CONNECTED_HEADERS, connection: "close" }).end(req2.method === "HEAD" ? void 0 : NOT_CONNECTED_PAGE);
+      res.writeHead(503, { ...p.headers, connection: "close" }).end(req2.method === "HEAD" ? void 0 : p.body);
       return;
     }
     const headers = {};
@@ -6700,9 +6762,9 @@ function createProviderRegistry() {
 }
 
 // packages/server/src/domain/addressing.ts
-var esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var word = (name2) => new RegExp(`(?<![\\p{L}\\p{N}_@])${esc(name2.trim()).replace(/\s+/g, "\\s+")}(?![\\p{L}\\p{N}_])`, "iu");
-var phrase = (s) => esc(s.trim()).replace(/\s+/g, "\\s+");
+var esc2 = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var word = (name2) => new RegExp(`(?<![\\p{L}\\p{N}_@])${esc2(name2.trim()).replace(/\s+/g, "\\s+")}(?![\\p{L}\\p{N}_])`, "iu");
+var phrase = (s) => esc2(s.trim()).replace(/\s+/g, "\\s+");
 var orgAlt = (orgs2) => orgs2.filter((o) => o.trim()).map(phrase).join("|");
 var at = (name2, self = [], qualified = false) => {
   const alt = orgAlt(self);
@@ -6712,7 +6774,7 @@ var at = (name2, self = [], qualified = false) => {
 };
 var atOrg = (name2, org) => new RegExp(`(?<![\\p{L}\\p{N}_])@${phrase(name2)}@${phrase(org)}(?![\\p{L}\\p{N}_@])`, "iu");
 var atPlain = (text4, name2) => at(name2).test(text4);
-var leading = (name2) => new RegExp(`^\\s*${esc(name2.trim()).replace(/\s+/g, "\\s+")}\\s*[,:]`, "iu");
+var leading = (name2) => new RegExp(`^\\s*${esc2(name2.trim()).replace(/\s+/g, "\\s+")}\\s*[,:]`, "iu");
 var ALL = /(?<![\p{L}\p{N}_])(@here|@everyone|everyone|each of you)(?![\p{L}\p{N}_])/iu;
 function addressing(text4, from, members, opts = {}) {
   const asked = /* @__PURE__ */ new Set();
@@ -14447,16 +14509,18 @@ function openSqliteRemoteDms(dataDir2, workspaceId2) {
       at TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, reply_text TEXT, reply_at TEXT, PRIMARY KEY (workspace_id, dm_id));
     CREATE INDEX IF NOT EXISTS remote_dms_peer ON remote_dms (workspace_id, peer_id, ref, at);
   `);
+  const cols = db.prepare("PRAGMA table_info(remote_dms)").all();
+  if (!cols.some((c) => c.name === "tainted")) db.exec("ALTER TABLE remote_dms ADD COLUMN tainted INTEGER NOT NULL DEFAULT 1");
   const q = (sql) => db.prepare(sql);
   return {
     add: (d) => {
-      q("INSERT INTO remote_dms (workspace_id, dm_id, peer_id, ref, text, at, state) VALUES (?,?,?,?,?,?, 'sent')").run(workspaceId2, d.dmId, d.peerId, d.ref, d.text, d.at);
+      q("INSERT INTO remote_dms (workspace_id, dm_id, peer_id, ref, text, at, state, tainted) VALUES (?,?,?,?,?,?, 'sent', 1)").run(workspaceId2, d.dmId, d.peerId, d.ref, d.text, d.at);
     },
     messages(peerId, ref) {
       const out = [];
       for (const r of q("SELECT * FROM remote_dms WHERE workspace_id=? AND peer_id=? AND ref=? ORDER BY at, rowid").all(workspaceId2, peerId, ref)) {
         out.push({ dmId: r.dm_id, from: "me", text: r.text, at: r.at, state: r.state === "refused" ? "refused" : r.state === "answered" ? "answered" : "sent", ...r.state === "refused" && r.reason ? { reason: r.reason } : {} });
-        if (r.state === "answered" && r.reply_text !== null) out.push({ dmId: r.dm_id, from: "agent", text: r.reply_text, at: r.reply_at ?? r.at, state: "answered" });
+        if (r.state === "answered" && r.reply_text !== null) out.push({ dmId: r.dm_id, from: "agent", text: r.reply_text, at: r.reply_at ?? r.at, state: "answered", ...r.tainted === 1 ? { tainted: true } : {} });
       }
       return out;
     },
@@ -14465,7 +14529,7 @@ function openSqliteRemoteDms(dataDir2, workspaceId2) {
       return r ? { ref: r.ref } : void 0;
     },
     answer: (dmId, text4, at2) => {
-      q("UPDATE remote_dms SET state='answered', reply_text=?, reply_at=? WHERE workspace_id=? AND dm_id=? AND state='sent'").run(text4, at2, workspaceId2, dmId);
+      q("UPDATE remote_dms SET state='answered', reply_text=?, reply_at=?, tainted=1 WHERE workspace_id=? AND dm_id=? AND state='sent'").run(text4, at2, workspaceId2, dmId);
     },
     refuse: (dmId, reason, at2) => {
       q("UPDATE remote_dms SET state='refused', reason=?, reply_at=? WHERE workspace_id=? AND dm_id=? AND state='sent'").run(reason, at2, workspaceId2, dmId);
@@ -24910,7 +24974,7 @@ async function startServer(given) {
     }
     roomGuest.resend({ conversationId: p.conversationId, seq: p.seq, text: p.text, postId: mirrorPostId(p.conversationId, p.clientMessageId), since: Date.parse(p.createdAt) });
   }
-  const roomIsShared = (cid) => mirrors.byConversation(cid) !== void 0 || netRooms.sharedWith(cid, clock.now()).length > 0 || netRooms.members(cid).length > 0;
+  const roomIsShared = (cid) => mirrors.byConversation(cid)?.state === "active" || netRooms.sharedWith(cid, clock.now()).length > 0 || netRooms.members(cid).length > 0;
   const shareable = (agentIds) => agentShareable(agentIds, (id2) => store.agent(id2));
   const NOT_SHAREABLE = (name2) => ({ error: `${name2} is set to "Don't add to shared rooms"`, code: "agent_not_shareable", agent: name2 });
   const sharedRoomsOf = (agentId) => store.conversations().filter((c) => c.kind === "room" && (mirrors.byConversation(c.id) ? mirrors.byConversation(c.id).state === "active" && mirrors.hasAgent(c.id, agentId) : c.memberIds.includes(agentId) && roomIsShared(c.id))).map((c) => ({ id: c.id, title: c.title }));
