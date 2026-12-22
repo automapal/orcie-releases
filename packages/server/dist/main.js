@@ -1349,6 +1349,7 @@ var NOTICE_REASONS = [
   "room.guest_joined",
   "room.guest_left",
   "room.guest_slow",
+  "room.not_delivered",
   "guest.cannot_answer",
   "guest.owner_cannot_answer"
 ];
@@ -16489,11 +16490,29 @@ function createPeerLink(d) {
     d.store.update(p.id, { lastSeenAt: now().toISOString() });
     c.onFrame = (f) => onSessionFrame(c, f);
     c.socket.once("close", () => {
-      if (sessions.get(p.id) === c) sessions.delete(p.id);
+      if (sessions.get(p.id) === c) {
+        sessions.delete(p.id);
+        try {
+          d.onSessionGone?.(p.id);
+        } catch {
+        }
+      }
     });
+    try {
+      d.onSessionGone?.(p.id);
+    } catch {
+    }
     const cur = d.store.peer(p.id);
     if (cur?.confirmedByMe && cur.state !== "cut") void fingerprint2(cur).then((fp) => {
       if (!stopped) send(c, { t: "confirm", fingerprint: fp });
+    });
+    if (d.onSession) setImmediate(() => {
+      if (!stopped && sessions.get(p.id) === c) {
+        try {
+          d.onSession(p.id);
+        } catch {
+        }
+      }
     });
   }
   function onSessionFrame(c, f) {
@@ -19360,6 +19379,9 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
       PRIMARY KEY (workspace_id, identifier, room_id));
     CREATE TABLE IF NOT EXISTS net_left (workspace_id TEXT NOT NULL, room_id TEXT NOT NULL, peer_id TEXT NOT NULL, agent_ref TEXT NOT NULL,
       left_at TEXT NOT NULL, PRIMARY KEY (workspace_id, room_id, peer_id, agent_ref));
+    CREATE TABLE IF NOT EXISTS net_resend (workspace_id TEXT NOT NULL, peer_id TEXT NOT NULL, room_id TEXT NOT NULL, room_seq INTEGER NOT NULL,
+      body TEXT NOT NULL, bytes INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (workspace_id, peer_id, room_id, room_seq));
+    CREATE TABLE IF NOT EXISTS net_resend_peers (workspace_id TEXT NOT NULL, peer_id TEXT NOT NULL, PRIMARY KEY (workspace_id, peer_id));
   `);
   for (const [col, ddl] of [["tries", "INTEGER NOT NULL DEFAULT 0"], ["next_try_at", "TEXT"], ["kind", "TEXT NOT NULL DEFAULT 'apply'"]])
     if (!db.prepare("PRAGMA table_info(net_applied)").all().some((c) => c.name === col)) db.exec(`ALTER TABLE net_applied ADD COLUMN ${col} ${ddl}`);
@@ -19369,6 +19391,7 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
   const q = (sql) => db.prepare(sql);
   const view = (r) => ({ roomId: r.room_id, peerId: r.peer_id, agentRef: r.agent_ref, name: r.name, delivery: r.delivery, joinedAt: r.joined_at, ackedUpTo: r.acked });
   const num2 = (v) => Number(v.n);
+  const rview = (r) => ({ peerId: r.peer_id, roomId: r.room_id, roomSeq: Number(r.room_seq), body: r.body, bytes: Number(r.bytes), at: r.at });
   const pview = (r) => ({ id: r.id, kind: r.kind, identifier: r.identifier, roomId: r.room_id, createdAt: r.created_at, expiresAt: r.expires_at, ...r.payload ? { payload: r.payload } : {} });
   return {
     addPending(p, now, limits) {
@@ -19476,6 +19499,7 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
       const had = q("DELETE FROM net_members WHERE workspace_id=? AND room_id=? AND peer_id=?").run(workspaceId2, roomId, peerId);
       q("DELETE FROM net_invites WHERE workspace_id=? AND room_id=? AND peer_id=?").run(workspaceId2, roomId, peerId);
       q("INSERT OR IGNORE INTO net_left (workspace_id, room_id, peer_id, agent_ref, left_at) VALUES (?,?,?,?,?)").run(workspaceId2, roomId, peerId, ORG_REF, now.toISOString());
+      q("DELETE FROM net_resend WHERE workspace_id=? AND room_id=? AND peer_id=?").run(workspaceId2, roomId, peerId);
       return Number(had.changes);
     },
     hasLeft(roomId, peerId, agentRef) {
@@ -19488,7 +19512,49 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
     removePeer(peerId) {
       const a = q("DELETE FROM net_members WHERE workspace_id=? AND peer_id=?").run(workspaceId2, peerId);
       q("DELETE FROM net_invites WHERE workspace_id=? AND peer_id=?").run(workspaceId2, peerId);
+      q("DELETE FROM net_resend WHERE workspace_id=? AND peer_id=?").run(workspaceId2, peerId);
+      q("DELETE FROM net_resend_peers WHERE workspace_id=? AND peer_id=?").run(workspaceId2, peerId);
       return Number(a.changes);
+    },
+    queueResend(r) {
+      q("INSERT OR REPLACE INTO net_resend (workspace_id, peer_id, room_id, room_seq, body, bytes, at) VALUES (?,?,?,?,?,?,?)").run(workspaceId2, r.peerId, r.roomId, r.roomSeq, r.body, Buffer.byteLength(r.body, "utf8"), r.at.toISOString());
+    },
+    resendQueue(peerId) {
+      return q("SELECT peer_id, room_id, room_seq, body, bytes, at FROM net_resend WHERE workspace_id=? AND peer_id=? ORDER BY rowid").all(workspaceId2, peerId).map(rview);
+    },
+    ackResend(peerId, roomId, upTo) {
+      return Number(q("DELETE FROM net_resend WHERE workspace_id=? AND peer_id=? AND room_id=? AND room_seq<=?").run(workspaceId2, peerId, roomId, upTo).changes);
+    },
+    trimResend(peerId, maxBytes) {
+      let total = num2(q("SELECT COALESCE(SUM(bytes),0) AS n FROM net_resend WHERE workspace_id=? AND peer_id=?").get(workspaceId2, peerId));
+      if (total <= maxBytes) return [];
+      const out = [];
+      for (const r of q("SELECT peer_id, room_id, room_seq, body, bytes, at FROM net_resend WHERE workspace_id=? AND peer_id=? ORDER BY rowid").all(workspaceId2, peerId).map(rview)) {
+        if (total <= maxBytes) break;
+        q("DELETE FROM net_resend WHERE workspace_id=? AND peer_id=? AND room_id=? AND room_seq=?").run(workspaceId2, peerId, r.roomId, r.roomSeq);
+        total -= r.bytes;
+        out.push(r);
+      }
+      return out;
+    },
+    expireResend(before) {
+      const iso = before.toISOString();
+      const rows = q("SELECT peer_id, room_id, room_seq, body, bytes, at FROM net_resend WHERE workspace_id=? AND at<=? ORDER BY rowid").all(workspaceId2, iso).map(rview);
+      if (rows.length) q("DELETE FROM net_resend WHERE workspace_id=? AND at<=?").run(workspaceId2, iso);
+      return rows;
+    },
+    resendPeers() {
+      return q("SELECT DISTINCT peer_id FROM net_resend WHERE workspace_id=? ORDER BY peer_id").all(workspaceId2).map((r) => r.peer_id);
+    },
+    dropResend(peerId, roomId) {
+      if (roomId === void 0) q("DELETE FROM net_resend_peers WHERE workspace_id=? AND peer_id=?").run(workspaceId2, peerId);
+      return Number((roomId === void 0 ? q("DELETE FROM net_resend WHERE workspace_id=? AND peer_id=?").run(workspaceId2, peerId) : q("DELETE FROM net_resend WHERE workspace_id=? AND peer_id=? AND room_id=?").run(workspaceId2, peerId, roomId)).changes);
+    },
+    markAcks(peerId) {
+      q("INSERT OR IGNORE INTO net_resend_peers (workspace_id, peer_id) VALUES (?,?)").run(workspaceId2, peerId);
+    },
+    acks(peerId) {
+      return q("SELECT 1 AS n FROM net_resend_peers WHERE workspace_id=? AND peer_id=?").get(workspaceId2, peerId) !== void 0;
     },
     roomIdsOfPeer(peerId) {
       return q("SELECT room_id FROM net_members WHERE workspace_id=? AND peer_id=? UNION SELECT room_id FROM net_invites WHERE workspace_id=? AND peer_id=?").all(workspaceId2, peerId, workspaceId2, peerId).map((r) => r.room_id);
@@ -19944,8 +20010,9 @@ ${roomId}`, last = slowAt.get(k);
         if (!got) return;
         const f = got.frame;
         const mine = d.store.members(f.roomId).filter((m) => m.peerId === ctx.peerId);
-        if (mine.length === 0) return refuse3(ctx, "room.ack", "not_in_room");
+        if (mine.length === 0 && !d.store.invite(f.roomId, ctx.peerId, ORG_REF, d.now())) return refuse3(ctx, "room.ack", "not_in_room");
         for (const m of mine) d.store.ack(f.roomId, ctx.peerId, m.agentRef, f.upTo);
+        d.hooks?.acked?.({ peerId: ctx.peerId, roomId: f.roomId, upTo: f.upTo });
       }
     },
     peerCut(peerId) {
@@ -19967,6 +20034,7 @@ var roomLabel = (raw, fallback = "Someone") => {
   return s || fallback;
 };
 var roomText = (raw) => raw.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\ufeff\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}]/gu, "").slice(0, 8e3);
+var msgBody = (r) => ({ roomId: r.roomId, roomSeq: r.roomSeq, sender: { org: roomLabel(r.sender.org, "Orcie"), displayName: roomLabel(r.sender.displayName), kind: r.sender.kind }, text: roomText(r.text) || "(empty)", wake: [...r.wake], ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {}, ...r.files && r.files.length > 0 ? { files: r.files.slice(0, ROOM_LIMITS.filesPerMsg).map((x) => ({ fileId: x.fileId, name: roomLabel(x.name, "file").slice(0, 120), size: x.size, contentType: x.contentType })) } : {} });
 function createRoomLink(d) {
   const receiver = createRoomReceiver({
     store: d.store,
@@ -20107,11 +20175,84 @@ function createRoomLink(d) {
     sendApply: (peerId, roomId) => send(peerId, "room.apply", { roomId }),
     sendAnswer: (peerId, roomId, accept) => send(peerId, "room.answer", { roomId, accept }),
     sendReply: (peerId, r) => send(peerId, "room.reply", { ...r }),
-    sendMsg: (peerId, r) => send(peerId, "room.msg", { roomId: r.roomId, roomSeq: r.roomSeq, sender: { org: roomLabel(r.sender.org, "Orcie"), displayName: roomLabel(r.sender.displayName), kind: r.sender.kind }, text: roomText(r.text) || "(empty)", wake: [...r.wake], ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {}, ...r.files && r.files.length > 0 ? { files: r.files.slice(0, ROOM_LIMITS.filesPerMsg).map((x) => ({ fileId: x.fileId, name: roomLabel(x.name, "file").slice(0, 120), size: x.size, contentType: x.contentType })) } : {} }),
+    sendMsg: (peerId, r) => send(peerId, "room.msg", msgBody(r)),
+    sendMsgBody: (peerId, body) => send(peerId, "room.msg", body),
     sendActivity: (peerId, r) => send(peerId, "room.activity", { roomId: r.roomId, agentId: r.agentId, state: r.state, ...r.tool !== void 0 ? { tool: r.tool } : {}, ...r.displayName !== void 0 ? { displayName: roomLabel(r.displayName) } : {} }),
     peerCut: (peerId) => {
       receiver.peerCut(peerId);
       d.pending?.peerCut?.(peerId);
+    }
+  };
+}
+
+// packages/server/src/domain/room-outbox.ts
+var RESEND_LIMITS = { maxBytesPerPeer: 5 * 1024 * 1024, maxAgeMs: 24 * 60 * 60 * 1e3 };
+function createRoomOutbox(d) {
+  const maxBytes = d.maxBytesPerPeer ?? RESEND_LIMITS.maxBytesPerPeer;
+  const maxAge = d.maxAgeMs ?? RESEND_LIMITS.maxAgeMs;
+  const waiting = /* @__PURE__ */ new Set();
+  const report = (rows) => {
+    const n = /* @__PURE__ */ new Map();
+    for (const r of rows) {
+      const k = `${r.peerId}
+${r.roomId}`;
+      const e = n.get(k) ?? { peerId: r.peerId, roomId: r.roomId, count: 0 };
+      e.count++;
+      n.set(k, e);
+    }
+    for (const e of n.values()) {
+      try {
+        d.notDelivered(e);
+      } catch {
+      }
+    }
+  };
+  const parse = (body) => {
+    try {
+      const v = JSON.parse(body);
+      return v && typeof v === "object" && !Array.isArray(v) ? v : void 0;
+    } catch {
+      return void 0;
+    }
+  };
+  return {
+    msg(peerId, body) {
+      if (!d.store.acks(peerId)) {
+        d.send(peerId, body);
+        return;
+      }
+      d.store.queueResend({ peerId, roomId: body.roomId, roomSeq: body.roomSeq, body: JSON.stringify(body), at: d.now() });
+      const trimmed = d.store.trimResend(peerId, maxBytes);
+      report(trimmed);
+      if (trimmed.some((r) => r.roomId === body.roomId && r.roomSeq === body.roomSeq)) return;
+      if (waiting.has(peerId)) return;
+      if (!d.send(peerId, body)) waiting.add(peerId);
+    },
+    onSession(peerId) {
+      waiting.delete(peerId);
+      if (!d.store.acks(peerId)) return;
+      for (const r of d.store.resendQueue(peerId)) {
+        const body = parse(r.body);
+        if (!body) continue;
+        if (!d.send(peerId, body)) {
+          waiting.add(peerId);
+          return;
+        }
+      }
+    },
+    acked(r) {
+      d.store.markAcks(r.peerId);
+      d.store.ackResend(r.peerId, r.roomId, r.upTo);
+    },
+    offline(peerId) {
+      waiting.add(peerId);
+    },
+    drop(peerId, roomId) {
+      d.store.dropResend(peerId, roomId);
+      if (roomId === void 0) waiting.delete(peerId);
+    },
+    sweep() {
+      report(d.store.expireResend(new Date(d.now().getTime() - maxAge)));
     }
   };
 }
@@ -23626,6 +23767,10 @@ function openSqliteMirrors(dataDir2, workspaceId2) {
     db.exec("ALTER TABLE net_mirrors ADD COLUMN roster TEXT NOT NULL DEFAULT '[]'");
   } catch {
   }
+  try {
+    db.exec("ALTER TABLE net_mirrors ADD COLUMN last_seq INTEGER NOT NULL DEFAULT 0");
+  } catch {
+  }
   const row = (r) => r === void 0 ? void 0 : {
     conversationId: r.conversation_id,
     peerId: r.peer_id,
@@ -23683,6 +23828,10 @@ function openSqliteMirrors(dataDir2, workspaceId2) {
     },
     setRoster: (id2, roster) => {
       db.prepare("UPDATE net_mirrors SET roster = ? WHERE workspace_id = ? AND conversation_id = ?").run(JSON.stringify(roster.map((e) => ({ org: e.org, kind: e.kind, name: e.name }))), w, id2);
+    },
+    lastSeq: (id2) => Number(db.prepare("SELECT last_seq AS n FROM net_mirrors WHERE workspace_id = ? AND conversation_id = ?").get(w, id2)?.n ?? 0),
+    setLastSeq: (id2, seq2) => {
+      db.prepare("UPDATE net_mirrors SET last_seq = MAX(last_seq, ?) WHERE workspace_id = ? AND conversation_id = ?").run(seq2, w, id2);
     },
     close: () => db.close()
   };
@@ -23801,9 +23950,25 @@ function createRoomGuest(d) {
       },
       msg(f) {
         const m = d.store.byRoom(f.peerId, f.roomId);
-        if (!m || m.state !== "active") return refuse3(f.peerId, "room.msg", "no_mirror");
+        if (!m) return refuse3(f.peerId, "room.msg", "no_mirror");
+        if (m.state !== "active") {
+          d.send(f.peerId, "room.ack", { roomId: f.roomId, upTo: f.roomSeq });
+          return refuse3(f.peerId, "room.msg", "no_mirror");
+        }
+        const ack = () => {
+          d.store.setLastSeq(m.conversationId, f.roomSeq);
+          d.send(f.peerId, "room.ack", { roomId: f.roomId, upTo: f.roomSeq });
+        };
+        const taken = d.store.lastSeq(m.conversationId);
+        if (f.roomSeq <= taken) {
+          d.send(f.peerId, "room.ack", { roomId: f.roomId, upTo: taken });
+          return;
+        }
         const added = new Set(d.store.agents(m.conversationId));
-        if (f.wake.some((a) => !added.has(a))) return refuse3(f.peerId, "room.msg", "not_added");
+        if (f.wake.some((a) => !added.has(a))) {
+          ack();
+          return refuse3(f.peerId, "room.msg", "not_added");
+        }
         lastSeq.set(m.conversationId, Math.max(lastSeq.get(m.conversationId) ?? 0, f.roomSeq));
         const so = cleanPeerName(f.sender.org).toLowerCase();
         const listed = so === "" || so === m.hostOrg.toLowerCase() || d.store.orgs(m.conversationId).some((o) => cleanPeerName(o).toLowerCase() === so);
@@ -23812,6 +23977,7 @@ function createRoomGuest(d) {
           d.audit("room.sender_org", `pairing ${f.peerId}: room.msg sender org not listed for room ${f.roomId}; shown without an org`);
         }
         d.show({ conversationId: m.conversationId, peerId: f.peerId, roomSeq: f.roomSeq, sender: listed ? f.sender : { ...f.sender, org: "" }, text: f.text, roomId: f.roomId, ...f.files ? { files: f.files } : {}, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
+        ack();
         if (f.wake.length === 0 || !d.turn) return;
         if (!turnOk(f.peerId, f.wake.length)) {
           askSlow(f.peerId, f.roomId);
@@ -24725,6 +24891,7 @@ async function startServer(given) {
     return h.sharedWith.length || h.remoteMembers.length ? { ...c, ...t, ...inv, sharedWith: h.sharedWith, remoteMembers: h.remoteMembers, ...selfOrgView() } : { ...c, ...t, ...inv, ...ip.length ? selfOrgView() : {} };
   };
   let roomLink;
+  let roomOutbox;
   let externalApi;
   let uiPort = 0;
   let externalSync = Promise.resolve();
@@ -31301,9 +31468,12 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     uiPort,
     ...opts.peerTimers === false ? { timers: false } : {},
     ...wiring.relay ? { relay: { name: () => c1Tunnel_state === "ready" ? cloudStore.nameState().active : void 0, open: (name2, auth) => openPeerRelay(wiring.relay, name2, auth, nameDomain) } } : {},
+    onSession: (id2) => roomOutbox?.onSession(id2),
+    onSessionGone: (id2) => roomOutbox?.offline(id2),
     onCut: (id2) => {
       const cutRooms = netRooms.roomIdsOfPeer(id2);
       roomLink?.peerCut(id2);
+      roomOutbox?.drop(id2);
       roomFiles.peerCut(id2);
       for (const rid of cutRooms) roomChanged(rid);
       roomGuest.peerCut(id2);
@@ -31418,7 +31588,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       if (clash) roomLine(j.roomId, clashNotice(cleanPeerName(j.name).slice(0, 60), cleanPeerName(j.org).slice(0, 60)), ["room.name_clash", { name: cleanPeerName(j.name).slice(0, 60), org: cleanPeerName(j.org).slice(0, 60) }], true);
       netRooms.addInvite({ roomId: j.roomId, peerId: j.peerId, agentRef: ORG_REF, delivery: "all", createdAt: clock.now().toISOString(), expiresAt: new Date(clock.now().getTime() + 365 * 864e5).toISOString() });
       roomLink.sendRoster(j.peerId, { roomId: j.roomId, roster: roomRosterOf(j.roomId) });
-    }, slow: (s) => {
+    }, acked: (a) => roomOutbox?.acked(a), slow: (s) => {
       audit.record({ kind: "room.slow", detail: `pairing ${s.peerId}: asked the host to slow down` }, clock.now());
       roomLine(s.roomId, `${cleanPeerName(s.org).slice(0, 60)} asks to slow down.`, ["room.guest_slow", { org: cleanPeerName(s.org).slice(0, 60) }], true);
     }, left: (l) => {
@@ -31609,10 +31779,21 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       return { title: store.conversation(roomId)?.title ?? null, org: shown2 ? org : null, fingerprint: peerFingerprints.get(p.id) ?? null };
     }
   });
+  roomOutbox = createRoomOutbox({
+    store: netRooms,
+    now: () => clock.now(),
+    send: (peerId2, body) => roomLink.sendMsgBody(peerId2, body),
+    notDelivered: (r) => {
+      const org = cleanPeerName(peerStore.peer(r.peerId)?.name ?? "").slice(0, 60) || "Another Orcie";
+      audit.record({ kind: "room.not_delivered", detail: `pairing ${r.peerId}: ${r.count} room message(s) were not delivered` }, clock.now());
+      roomLine(r.roomId, `Messages were not delivered to ${org}.`, ["room.not_delivered", { org }], true);
+    }
+  });
   const appliedSweep = setInterval(() => {
     try {
       roomPending.sweepInvites();
       for (const p of peerStore.peers()) if (p.state === "active") roomPending.paired(p.name, p.id);
+      roomOutbox?.sweep();
     } catch {
     }
   }, opts.pendingSweepMs ?? 3e4);
@@ -31650,7 +31831,13 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       if (peerId2 === fromPeer) continue;
       const org = peerStore.peer(peerId2)?.name ?? "";
       const wake = fromPeer !== void 0 ? [] : guestWake(m.text, netRooms.members(m.conversationId).filter((x) => x.peerId === peerId2).map((x) => ({ id: x.agentRef, name: x.name })), localAgentsOf(m.conversationId).map((x) => x.name), cleanPeerName(org).slice(0, 60), m.senderRole === "agent" ? "agent" : "person");
-      roomLink.sendMsg(peerId2, { roomId: m.conversationId, roomSeq: m.seq, sender: { org: fromPeer !== void 0 && m.senderOrg ? m.senderOrg : selfOrgLabel(), displayName: ownerRoomDisplay(m), kind: m.senderRole === "agent" ? "agent" : "person" }, text: m.text, wake, ...m.parentSeq !== void 0 ? { parentSeq: m.parentSeq } : {}, ...files.length > 0 ? { files } : {} });
+      const body = msgBody({ roomId: m.conversationId, roomSeq: m.seq, sender: { org: fromPeer !== void 0 && m.senderOrg ? m.senderOrg : selfOrgLabel(), displayName: ownerRoomDisplay(m), kind: m.senderRole === "agent" ? "agent" : "person" }, text: m.text, wake, ...m.parentSeq !== void 0 ? { parentSeq: m.parentSeq } : {}, ...files.length > 0 ? { files } : {} });
+      queueMicrotask(() => {
+        try {
+          roomOutbox.msg(peerId2, { ...body, roomId: m.conversationId, roomSeq: m.seq });
+        } catch {
+        }
+      });
     }
   });
   try {
