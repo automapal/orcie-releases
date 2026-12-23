@@ -279,6 +279,8 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/providers/local/accounts", access: "owner" },
   // #558
   { method: "POST", pattern: "/api/providers/local/accounts/:accountId/check", access: "owner" },
+  { method: "PATCH", pattern: "/api/providers/local/accounts/:accountId", access: "owner" },
+  // #558 edit label/key
   { method: "PATCH", pattern: "/api/providers/:id/accounts/:accountId", access: "owner" },
   { method: "DELETE", pattern: "/api/providers/:id/accounts/:accountId", access: "owner" },
   { method: "DELETE", pattern: "/api/providers/:id", access: "owner" },
@@ -507,9 +509,9 @@ var HIRE_PLAN_SIZES = ["small", "standard", "large"];
 var ARG_HIDDEN = "***";
 var SECRET_WORD = "(?:key|token|secret|passwd|password|pwd|credentials?|auth)";
 var SECRET_FLAG = new RegExp(`^-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*$`, "i");
-var SECRET_FLAG_EQ = new RegExp(`^(-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*=).+$`, "i");
-var SECRET_ASSIGN = new RegExp(`^([A-Za-z_][A-Za-z0-9_]*${SECRET_WORD}[A-Za-z0-9_]*=).+$`, "i");
-var SECRET_HEADER = new RegExp(`^((?:-{1,2}[A-Za-z0-9_.-]+=)?[A-Za-z0-9_-]*(?:${SECRET_WORD}|cookie)[A-Za-z0-9_-]*\\s*:(?!//)\\s*)\\S.*$`, "i");
+var SECRET_FLAG_EQ = new RegExp(`^(-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*=)[\\s\\S]+$`, "i");
+var SECRET_ASSIGN = new RegExp(`^([A-Za-z_][A-Za-z0-9_]*${SECRET_WORD}[A-Za-z0-9_]*=)[\\s\\S]+$`, "i");
+var SECRET_HEADER = new RegExp(`^((?:-{1,2}[A-Za-z0-9_.-]+=)?[A-Za-z0-9_-]*(?:${SECRET_WORD}|cookie)[A-Za-z0-9_-]*\\s*:(?!//)\\s*)\\S[\\s\\S]*$`, "i");
 var URL_IN_ARG = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#\s]*@)?([^?#\s]*)(\?[^#\s]*)?(#\S*)?/g;
 var hideUrls = (a) => a.replace(URL_IN_ARG, (_m, scheme, user, rest, q, frag) => `${scheme}${user ? `${ARG_HIDDEN}@` : ""}${rest}${q ? `?${ARG_HIDDEN}` : ""}${frag ? `#${ARG_HIDDEN}` : ""}`);
 function hideArgSecrets(args) {
@@ -520,6 +522,32 @@ function hideArgSecrets(args) {
     if (eq) return `${eq[1]}${ARG_HIDDEN}`;
     return hideUrls(a);
   });
+}
+function argSecretValues(args) {
+  const out = [];
+  const add = (v) => {
+    out.push(v);
+    const m = /^[A-Za-z]+\s+(\S[\s\S]*)$/.exec(v);
+    if (m) out.push(m[1]);
+  };
+  args.forEach((a, i) => {
+    const prev = i > 0 ? args[i - 1] : "";
+    if (SECRET_FLAG.test(prev) && !a.startsWith("-")) return add(a);
+    const eq = SECRET_FLAG_EQ.exec(a) ?? SECRET_ASSIGN.exec(a) ?? SECRET_HEADER.exec(a);
+    if (eq) return add(a.slice(eq[1].length));
+    for (const m of a.matchAll(URL_IN_ARG)) {
+      if (m[2]) {
+        out.push(m[2].slice(0, -1));
+        for (const p of m[2].slice(0, -1).split(":")) out.push(p);
+      }
+      if (m[4]) {
+        out.push(m[4].slice(1));
+        for (const kv of m[4].slice(1).split("&")) out.push(kv, kv.slice(kv.indexOf("=") + 1));
+      }
+      if (m[5]) out.push(m[5].slice(1));
+    }
+  });
+  return [...new Set(out.filter((v) => v && v !== ARG_HIDDEN))].sort((x, y) => y.length - x.length);
 }
 
 // packages/contract/src/reminders.ts
@@ -1402,6 +1430,7 @@ var NOTICE_REASONS = [
   "room.guest_left",
   "room.guest_slow",
   "room.not_delivered",
+  "room.org_joined",
   "guest.cannot_answer",
   "guest.owner_cannot_answer"
 ];
@@ -11825,10 +11854,10 @@ function passwordRefusal(p) {
   return void 0;
 }
 var derive2 = (password, salt, logN, r, p, keyBytes) => new Promise((ok3, bad2) => scrypt2(password.normalize("NFKC"), salt, keyBytes, { N: 2 ** logN, r, p, maxmem: 256 * 1024 * 1024 }, (e, k) => e ? bad2(e) : ok3(k)));
-async function hashPassword(password) {
+async function hashPassword(password, logN = SCRYPT.logN) {
   const salt = randomBytes15(SCRYPT.saltBytes);
-  const key3 = await derive2(password, salt, SCRYPT.logN, SCRYPT.r, SCRYPT.p, SCRYPT.keyBytes);
-  return ["scrypt", SCRYPT.logN, SCRYPT.r, SCRYPT.p, salt.toString("base64"), key3.toString("base64")].join("$");
+  const key3 = await derive2(password, salt, logN, SCRYPT.r, SCRYPT.p, SCRYPT.keyBytes);
+  return ["scrypt", logN, SCRYPT.r, SCRYPT.p, salt.toString("base64"), key3.toString("base64")].join("$");
 }
 async function verifyPassword(password, stored) {
   const [alg, logN, r, p, salt, key3] = stored.split("$");
@@ -11840,8 +11869,12 @@ async function verifyPassword(password, stored) {
   const got = await derive2(password, Buffer.from(salt, "base64"), n, rr, pp, want.length);
   return timingSafeEqual4(got, want);
 }
-var dummy;
-var dummyHash = () => dummy ??= hashPassword(randomBytes15(24).toString("base64"));
+var dummies = /* @__PURE__ */ new Map();
+var dummyHash = (logN = SCRYPT.logN) => {
+  let d = dummies.get(logN);
+  if (!d) dummies.set(logN, d = hashPassword(randomBytes15(24).toString("base64"), logN));
+  return d;
+};
 
 // packages/server/src/adapters/sqlite-passwords.ts
 import { createRequire as createRequire8 } from "node:module";
@@ -12118,6 +12151,8 @@ var LAN_SECRET = /* @__PURE__ */ new Set([
   "GET /api/exports/:id/file",
   "POST /api/providers/local/accounts",
   // carries the endpoint's key
+  "PATCH /api/providers/local/accounts/:accountId",
+  // can carry a new key
   "POST /api/imports",
   "POST /api/imports/:id/preview",
   "GET /api/reset/:token",
@@ -12439,6 +12474,7 @@ function createLanManager(o) {
   let dropped2 = 0;
   let on = false;
   let timer;
+  let port = o.port;
   const key3 = (b) => `${b.address}/${b.prefix}`;
   const binds = () => [...servers.values()].map((s) => s.bind);
   const own = () => ownAddresses(o.ifaces());
@@ -12471,7 +12507,8 @@ function createLanManager(o) {
       skipped.push({ iface: bind.iface, address: bind.address, why: "bad_address" });
       ok3();
     });
-    server2.listen(o.port, o.listenOn ? o.listenOn(bind) : bind.address, () => {
+    server2.listen(port, o.listenOn ? o.listenOn(bind) : bind.address, () => {
+      if (port === 0) port = server2.address().port;
       servers.set(key3(bind), { bind, server: server2, tls: tls2 });
       ok3();
     });
@@ -12521,7 +12558,7 @@ function createLanManager(o) {
     },
     status: () => {
       const tls2 = [...servers.values()].some((s) => s.tls);
-      return { on, port: o.port, addresses: binds().map((b) => `${tls2 ? "https" : "http"}://${b.family === 6 ? `[${b.address}]` : b.address}:${o.port}`), names: o.names ?? [], skipped: skipped.map((s) => ({ iface: s.iface, why: s.why })), dropped: dropped2, ...tls2 && tlsName() ? { tls: { name: tlsName() } } : {} };
+      return { on, port, addresses: binds().map((b) => `${tls2 ? "https" : "http"}://${b.family === 6 ? `[${b.address}]` : b.address}:${port}`), names: o.names ?? [], skipped: skipped.map((s) => ({ iface: s.iface, why: s.why })), dropped: dropped2, ...tls2 && tlsName() ? { tls: { name: tlsName() } } : {} };
     },
     // The address the connection arrived at decides: a Host for another bound address is a different (rebinding) name.
     hostOk(req) {
@@ -12530,7 +12567,7 @@ function createLanManager(o) {
       if (!mine || hosts !== 1) return false;
       const tn = tlsName();
       const plainNames = (o.names ?? []).filter((n) => n.toLowerCase() !== tn);
-      return hostAllowed(req.headers.host, [mine.bind], o.port, mine.tls && tn ? [tn, ...plainNames] : plainNames);
+      return hostAllowed(req.headers.host, [mine.bind], port, mine.tls && tn ? [tn, ...plainNames] : plainNames);
     },
     refresh
   };
@@ -21436,7 +21473,10 @@ function createRoomLink(d) {
     const inv = { peerId: ctx.peerId, org: got.org, roomId: f.roomId, roomName: f.roomName, orgs: f.orgs };
     if (!d.pending?.invited) return refuse3(ctx, "room.invite", "not_offered");
     const verdict = d.pending.invited(ctx.peerId, inv);
-    if (verdict === "adopt") await d.guest.invited(inv);
+    if (verdict === "adopt") {
+      await d.guest.invited(inv);
+      if (d.isMirror(f.roomId, ctx.peerId)) send(ctx.peerId, "room.answer", { roomId: f.roomId, accept: true });
+    }
   });
   d.peers.register("room.apply", (ctx) => {
     const got = take(ctx, "room.apply");
@@ -21447,6 +21487,11 @@ function createRoomLink(d) {
   d.peers.register("room.answer", (ctx) => {
     const got = take(ctx, "room.answer");
     if (!got) return;
+    const roomId = got.frame.roomId;
+    if (d.accepted && !d.isMirror(roomId, ctx.peerId) && d.store.sharedWith(roomId, d.now()).includes(ctx.peerId)) {
+      if (got.frame.accept && !d.store.hasLeft(roomId, ctx.peerId, ORG_REF)) d.accepted({ peerId: ctx.peerId, org: got.org, roomId });
+      return;
+    }
     if (!d.pending) return refuse3(ctx, "room.answer", "not_expected");
     d.pending.answer(ctx.peerId, got.frame.roomId, got.frame.accept);
   });
@@ -26412,8 +26457,11 @@ function createRoomHost(d) {
     },
     accepted(conversationId, peerId) {
       const now = d.now();
-      if (!d.store.invite(conversationId, peerId, ORG_REF, now)) return;
+      const inv = d.store.invite(conversationId, peerId, ORG_REF, now);
+      if (!inv) return false;
+      const first = Date.parse(inv.expiresAt) <= now.getTime() + ROOM_LIMITS.inviteTtlMs;
       d.store.addInvite({ roomId: conversationId, peerId, agentRef: ORG_REF, delivery: "all", createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + ACCEPTED_MS).toISOString() });
+      return first;
     },
     view(conversationId) {
       const now = d.now();
@@ -26819,7 +26867,7 @@ async function startServer(given) {
       session = await openStdioMcp({ write: (d) => pipe.write(Buffer.from(d)), onData: (fn2) => pipe.onData(fn2), onEnd: (fn2) => pipe.onEnd(fn2), close: () => pipe.close() }, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS));
       return await fn(session);
     } catch (err2) {
-      throw new McpError(hideSecrets(err2 instanceof McpError ? err2.message : "the connector did not answer", e.secrets), err2 instanceof McpError ? err2.code : "no_answer");
+      throw new McpError(hideSecrets(err2 instanceof McpError ? err2.message : "the connector did not answer", [...e.secrets, ...argSecretValues(def.args)]), err2 instanceof McpError ? err2.code : "no_answer");
     } finally {
       session?.close();
     }
@@ -29801,7 +29849,7 @@ data: ${json3}
           if (why) return send(res, 400, { error: why, code: why });
           const lower = email.toLowerCase();
           if (people.byEmail(lower) || opts.ownerEmail?.trim().toLowerCase() === lower) return send(res, 409, { error: "email_taken", code: "email_taken" });
-          const hashed = await hashPassword(b["password"]);
+          const hashed = await hashPassword(b["password"], opts.passwordLogN);
           if (people.byEmail(lower)) return send(res, 409, { error: "email_taken", code: "email_taken" });
           let grants;
           let linkUse;
@@ -29865,7 +29913,7 @@ data: ${json3}
           if (passwords.lockedUntil(email, clock.now()) !== void 0 || passwords.locked(email, addr2, clock.now())) return send(res, 429, { error: "rate_limited", code: "rate_limited" });
           const person = passwords.ownerLogin() === email ? people.get(OWNER_ID) : people.byEmail(email);
           const stored = person && (person.id !== OWNER_ID || passwords.ownerLogin() === email) ? passwords.hashOf(person.id) : void 0;
-          const matches2 = await verifyPassword(b["password"], stored ?? await dummyHash());
+          const matches2 = await verifyPassword(b["password"], stored ?? await dummyHash(opts.passwordLogN));
           if (!person || !stored || !matches2) {
             passwords.fail(email, addr2, clock.now());
             if (passwords.escalate(email, clock.now()) !== void 0) audit.record({ kind: "password.locked", detail: "" }, clock.now());
@@ -29919,7 +29967,7 @@ data: ${json3}
           if (taken && taken.id !== OWNER_ID) return send(res, 409, { error: "email_taken", code: "email_taken" });
           const refusal5 = passwordRefusal(b["password"]);
           if (refusal5) return send(res, 400, { error: refusal5, code: refusal5 });
-          passwords.set(OWNER_ID, await hashPassword(b["password"]), clock.now());
+          passwords.set(OWNER_ID, await hashPassword(b["password"], opts.passwordLogN), clock.now());
           passwords.setOwnerLogin(email);
           audit.record({ kind: "owner.password_set", detail: "" }, clock.now());
           return send(res, 204);
@@ -29959,7 +30007,7 @@ data: ${json3}
           }
           const refusal5 = passwordRefusal(b["next"]);
           if (refusal5) return send(res, 400, { error: refusal5, code: refusal5 });
-          passwords.set(me.id, await hashPassword(b["next"]), clock.now());
+          passwords.set(me.id, await hashPassword(b["next"], opts.passwordLogN), clock.now());
           passwords.clearFailures(key4);
           cutStreams(sessions.deletePersonExcept(me.id, session.key));
           audit.record({ kind: "password.changed", detail: me.id }, clock.now());
@@ -29990,7 +30038,7 @@ data: ${json3}
           if (!RESET_TOKEN_SHAPE.test(t) || !passwords.resetUsable(t, clock.now())) return send(res, 404, { error: "link_unknown", code: "link_unknown" });
           const why = passwordRefusal(b["password"]);
           if (why) return send(res, 400, { error: why, code: why });
-          const hashed = await hashPassword(b["password"]);
+          const hashed = await hashPassword(b["password"], opts.passwordLogN);
           const who = passwords.useReset(t, clock.now());
           if (!who) return send(res, 404, { error: "link_unknown", code: "link_unknown" });
           passwords.set(who, hashed, clock.now());
@@ -31626,6 +31674,46 @@ data: ${json3}
           store.setLocalEndpoint(aid, { ...e, models: probe.models, toolsOk: probe.toolsOk, lastCheck: clock.now().toISOString() });
           audit.record({ kind: "provider.local_checked", detail: `local ${aid} ${acct.label}` }, clock.now());
           return send(res, 200, { account: localView(acct) });
+        }
+        // #558: edit an endpoint's label and/or key; the address stays fixed. A new key (or "" to drop it) is probed before anything is stored.
+        case "PATCH /api/providers/local/accounts/:accountId": {
+          const aid = hit.params["accountId"] ?? "";
+          const body = await readJson(req);
+          const v = body.ok ? body.value : null;
+          const ks = v && typeof v === "object" && !Array.isArray(v) ? Object.keys(v).sort().join() : "";
+          if (!body.ok || !v || !["label", "key", "key,label"].includes(ks) || v["label"] !== void 0 && typeof v["label"] !== "string" || v["key"] !== void 0 && (typeof v["key"] !== "string" || v["key"].length > 500))
+            return send(res, 400, { error: 'send {"label"?, "key"?} (key "" removes it)', code: "bad_request" });
+          const acct = store.providerAccount("local", aid), e = acct ? store.localEndpoint(aid) : void 0;
+          if (!acct || !e) return send(res, 404, { error: "account_unknown", code: "account_unknown" });
+          let label3;
+          if (typeof v["label"] === "string") {
+            label3 = normalizeAccountLabel(v["label"]);
+            if (!label3) return send(res, 400, { error: `the label is 1 to ${PROVIDER_ACCOUNT_LABEL_MAX} characters`, code: "bad_label" });
+            if (store.providerAccounts("local").some((x) => x.id !== aid && x.label.toLowerCase() === label3.toLowerCase())) return send(res, 409, { error: "you already have an account with that label", code: "label_taken" });
+          }
+          let next = e;
+          const keyChange = typeof v["key"] === "string";
+          const key4 = keyChange && v["key"] !== "" ? v["key"] : void 0;
+          if (keyChange) {
+            const probe = await probeLocal(localFetch, e.baseUrl, key4);
+            if (!probe.ok) {
+              const r = localRefusal(probe.code);
+              return send(res, r.status, r.body);
+            }
+            next = { ...e, hasKey: key4 !== void 0, models: probe.models, toolsOk: probe.toolsOk, lastCheck: clock.now().toISOString() };
+          }
+          let out = acct;
+          if (label3 !== void 0 && label3 !== acct.label) {
+            const r = store.renameProviderAccount("local", aid, label3);
+            if (!r.ok) return r.code === "account_unknown" ? send(res, 404, { error: "account_unknown", code: "account_unknown" }) : send(res, 409, { error: "you already have an account with that label", code: "label_taken" });
+            out = r.account;
+          }
+          if (keyChange) {
+            credentials.put("provider", accountCredentialName("local", aid), key4 ?? NO_LOCAL_KEY);
+            store.setLocalEndpoint(aid, next);
+          }
+          audit.record({ kind: "provider.local_edited", detail: `local ${aid} ${out.label}${keyChange ? " key" : ""}` }, clock.now());
+          return send(res, 200, { account: localView(out) });
         }
         // #474: a provider's accounts. Add is the sign-in or key flow with {label} (it never replaces one); rename and sign out are here.
         case "GET /api/providers/:id/accounts": {
@@ -33963,7 +34051,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     });
     await m.start();
     lanManager = m;
-    lanPort = port;
+    lanPort = m.status().port;
     if (tlsCfg) {
       lanTlsTimer = setInterval(() => {
         void m.reloadTls();
@@ -34494,11 +34582,11 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
     files: roomFiles,
     host: { joined: (j) => {
       audit.record({ kind: "room.agent_joined", detail: `pairing ${j.peerId}: an agent joined a shared room` }, clock.now());
+      orgJoined(j.peerId, j.org, j.roomId);
       roomLine(j.roomId, `${j.name} (${j.org}) joined the room.`, ["room.guest_joined", { name: j.name, org: j.org }], true);
       const k = nameKey2(j.name);
       const clash = localAgentsOf(j.roomId).some((x) => nameKey2(x.name) === k) || netRooms.members(j.roomId).some((x) => !(x.peerId === j.peerId && x.agentRef === j.agentRef) && nameKey2(x.name) === k);
       if (clash) roomLine(j.roomId, clashNotice(cleanPeerName(j.name).slice(0, 60), cleanPeerName(j.org).slice(0, 60)), ["room.name_clash", { name: cleanPeerName(j.name).slice(0, 60), org: cleanPeerName(j.org).slice(0, 60) }], true);
-      netRooms.addInvite({ roomId: j.roomId, peerId: j.peerId, agentRef: ORG_REF, delivery: "all", createdAt: clock.now().toISOString(), expiresAt: new Date(clock.now().getTime() + 365 * 864e5).toISOString() });
       roomLink.sendRoster(j.peerId, { roomId: j.roomId, roster: roomRosterOf(j.roomId) });
     }, acked: (a) => roomOutbox?.acked(a), slow: (s) => {
       audit.record({ kind: "room.slow", detail: `pairing ${s.peerId}: asked the host to slow down` }, clock.now());
@@ -34561,8 +34649,21 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       router.onMessage(r.roomId, { senderId: "remote", senderRole: "member", text: r.text, ...res.thread ? { parentSeq: res.thread.parentSeq } : {}, addressable: c ? [...c.memberIds] : [], ...qualifiedOnly.size > 0 ? { qualifiedOnly } : {} });
       return true;
     } },
+    accepted: (a) => {
+      if (orgJoined(a.peerId, a.org, a.roomId)) {
+        roomChanged(a.roomId);
+        roomLink.sendRoster(a.peerId, { roomId: a.roomId, roster: roomRosterOf(a.roomId) });
+      }
+    },
     guest: { invited: (r) => guestTap.invited(r), msg: (r) => guestTap.msg(r), ended: (r) => guestTap.ended(r), orgs: (r) => guestTap.orgs(r), roster: (r) => guestTap.roster(r), postResult: (r) => guestTap.postResult(r), activity: (r) => guestTap.activity(r) }
   });
+  function orgJoined(peerId2, org, roomId) {
+    if (!roomHost.accepted(roomId, peerId2)) return false;
+    const label3 = cleanPeerName(org).slice(0, 60);
+    audit.record({ kind: "room.org_joined", detail: `pairing ${peerId2}: accepted shared room ${roomId}` }, clock.now());
+    roomLine(roomId, `${label3} joined the room.`, ["room.org_joined", { org: label3 }], true);
+    return true;
+  }
   let appendingFromPeer;
   const ownActivity = createOwnActivity({
     targets: (conversationId, agentId) => {
@@ -34657,7 +34758,9 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
     adoptBlock: (peerId2, roomId) => roomGuest.blocked(peerId2, roomId),
     adopt: (peerId2, inv) => {
       const { roster, ...rest } = inv;
-      void Promise.resolve(guestTap.invited({ peerId: peerId2, ...rest })).then(() => roster ? guestTap.roster({ peerId: peerId2, org: inv.org, roomId: inv.roomId, roster }) : void 0).catch(() => audit.record({ kind: "room.refused", detail: `pairing ${peerId2}: adopting invite ${inv.roomId} failed` }, clock.now()));
+      void Promise.resolve(guestTap.invited({ peerId: peerId2, ...rest })).then(() => {
+        if (guestTap.isMirror(inv.roomId, peerId2)) roomLink.sendAnswer(peerId2, inv.roomId, true);
+      }).then(() => roster ? guestTap.roster({ peerId: peerId2, org: inv.org, roomId: inv.roomId, roster }) : void 0).catch(() => audit.record({ kind: "room.refused", detail: `pairing ${peerId2}: adopting invite ${inv.roomId} failed` }, clock.now()));
     },
     share: (roomId, peerId2) => {
       const r = roomHost.share(roomId, peerId2);
