@@ -24735,6 +24735,7 @@ ${a.text}`;
 var { DatabaseSync: DatabaseSync30 } = createRequire27(import.meta.url)("node:sqlite");
 var PASSWORD_SAVED_ANSWER = "login saved in Passwords";
 var HOUR = 36e5;
+var PLATFORM = "platform";
 function openSqliteRequests(dataDir2, workspaceId2) {
   mkdirSync44(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync30(join50(dataDir2, "orcie.db"));
@@ -24750,6 +24751,8 @@ function openSqliteRequests(dataDir2, workspaceId2) {
     CREATE INDEX IF NOT EXISTS requests_agent ON requests (workspace_id, agent_id, created_at);
   `);
   if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "site")) db.exec("ALTER TABLE requests ADD COLUMN site TEXT");
+  if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "detail")) db.exec("ALTER TABLE requests ADD COLUMN detail TEXT");
+  if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "download")) db.exec("ALTER TABLE requests ADD COLUMN download TEXT");
   const q = (sql) => db.prepare(sql);
   const view = (r) => {
     const answer = r.answer ? JSON.parse(r.answer) : void 0;
@@ -24765,6 +24768,8 @@ function openSqliteRequests(dataDir2, workspaceId2) {
       ...r.kind === "approval" ? { options: [...APPROVAL_OPTIONS] } : r.options !== null ? { options: JSON.parse(r.options) } : {},
       ...r.action !== null ? { action: r.action } : {},
       ...r.kind === "password" && r.site ? { site: r.site } : {},
+      ...r.agent_id === PLATFORM && r.detail ? { detail: JSON.parse(r.detail) } : {},
+      ...r.kind === "approval" && r.download ? { download: JSON.parse(r.download) } : {},
       ...r.tainted ? { tainted: true } : {},
       createdAt: r.created_at,
       ...r.expires_at !== null ? { expiresAt: r.expires_at } : {},
@@ -24792,7 +24797,7 @@ function openSqliteRequests(dataDir2, workspaceId2) {
     ask(agentId, conversationId, a, tainted, now) {
       return tx(() => {
         const t = iso(now);
-        if (a.kind === "fyi") {
+        if (a.kind === "fyi" && agentId !== PLATFORM) {
           const last = q("SELECT MAX(created_at) AS t FROM requests WHERE workspace_id=? AND agent_id=? AND kind='fyi'").get(workspaceId2, agentId);
           if (last.t !== null && Date.parse(last.t) > now.getTime() - 6e4 / FYI_LIMITS.perMinute) return { refused: "rate", error: "a status update at most once a minute" };
         } else {
@@ -24813,8 +24818,8 @@ function openSqliteRequests(dataDir2, workspaceId2) {
           if (hour >= REQUEST_LIMITS.asksPerHour) return { refused: "rate", error: `at most ${REQUEST_LIMITS.asksPerHour} requests an hour` };
         }
         const id2 = q("SELECT COALESCE(MAX(id),0)+1 AS n FROM requests WHERE workspace_id=?").get(workspaceId2).n;
-        q(`INSERT INTO requests (workspace_id, id, agent_id, conversation_id, kind, state, urgency, title, body, options, action, action_hash, tainted, created_at, expires_at, site)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        q(`INSERT INTO requests (workspace_id, id, agent_id, conversation_id, kind, state, urgency, title, body, options, action, action_hash, tainted, created_at, expires_at, site, detail, download)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
           workspaceId2,
           id2,
           agentId,
@@ -24830,7 +24835,9 @@ function openSqliteRequests(dataDir2, workspaceId2) {
           tainted ? 1 : 0,
           t,
           a.kind === "approval" ? iso(new Date(now.getTime() + APPROVAL_TTL_MS)) : null,
-          a.kind === "password" ? a.site ?? null : null
+          a.kind === "password" ? a.site ?? null : null,
+          agentId === PLATFORM && a.detail ? JSON.stringify(a.detail) : null,
+          a.kind === "approval" && a.download ? JSON.stringify(a.download) : null
         );
         if (a.kind === "fyi") {
           q(`DELETE FROM requests WHERE workspace_id=? AND agent_id=? AND kind='fyi' AND id NOT IN
@@ -26964,7 +26971,14 @@ async function startServer(given) {
       const size = f.size > 0 ? humanSize(f.size) : "size unknown";
       const title = `Allow ${name2} (${size}) from ${host2}?`.slice(0, REQUEST_LIMITS.titleMax);
       const body = `${agent.name}'s browser downloaded a file over the ${downloads.maxMb()} MB per-file cap. Approve to let this one file from ${f.url.slice(0, 1500)} through, up to ${downloadLimitMb()} MB (the browser disk); it still counts against the agent's storage quota. The file name and address come from the web page.`;
-      const r = requests.ask(agentId, agent.dmId, { kind: "approval", title, body, urgency: "normal", action }, true, clock.now());
+      const r = requests.ask(agentId, agent.dmId, {
+        kind: "approval",
+        title,
+        body,
+        urgency: "normal",
+        action,
+        download: { name: name2, ...f.size > 0 ? { bytes: f.size } : {}, host: host2, capMb: downloads.maxMb(), limitMb: downloadLimitMb() }
+      }, true, clock.now());
       if (!("request" in r) || !r.request) return false;
       if (!r.existing) downloads.addAsk(r.request.id, agentId, { url: f.url, name: clean3, size: f.size });
       else if (!downloads.ask(r.request.id)) return false;
@@ -32284,6 +32298,8 @@ data: ${json3}
               audit.record({ kind: "peer.unshare", agentId: agent.id, detail: `${agent.name} no longer shared with pairing ${peer.id}` }, clock.now());
               sharedAgentLink?.changed(peer.id);
               for (const cid of peerDms?.drop(peer.id, agent.id) ?? []) cancelPeerTurn(agent.id, cid, `pairing ${peer.id} unshared`);
+              const pdm = store.peerDmsOfAgent(agent.id).find((c) => c.peerId === peer.id);
+              if (pdm) delivery.advance(agent.id, pdm.conversationId, store.conversation(pdm.conversationId)?.lastSeq ?? 0);
             }
             return send(res, 204);
           }
