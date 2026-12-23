@@ -13494,7 +13494,7 @@ function createHostProvider(d) {
           if (input.restricted === true) throw new Error(RESTRICTED_UNSUPPORTED);
           const st = await d.sessions.start(input.agentId);
           if (st !== "running") throw new Error("this agent's session on the Mac isn't running; restart it from the agent's menu");
-          const end = d.turns?.begin(input.agentId, input.decide, input.onToolCall, input.connectorTools);
+          const end = d.turns?.begin(input.agentId, input.decide, input.onToolCall, input.connectorTools, input.skills);
           if (d.turns && !end) throw new Error(HOST_BUSY);
           const onAbort = () => {
             void d.turn.bridge.interrupt(input.agentId);
@@ -13661,14 +13661,21 @@ var HOST_TOOLS = [
   "mcp__orcie__use_approval",
   "mcp__orcie__report_status"
 ];
+var HOST_SKILL_TOOL = "Skill";
+var HOST_SKILLS_PLUGIN = "orcie-skills";
+function hostSkillAllowed(input, skills) {
+  const s = typeof input === "object" && input !== null && !Array.isArray(input) ? input["skill"] : void 0;
+  if (typeof s !== "string" || !s.startsWith(`${HOST_SKILLS_PLUGIN}:`)) return false;
+  return skills.includes(s.slice(HOST_SKILLS_PLUGIN.length + 1));
+}
 var hostConnectorNames = (c) => new Set((c ?? []).flatMap((s) => s.tools.map((t) => `mcp__${s.server}__${t.name}`)));
 var hostConnectorServer = (s) => connectorName(`mcp__${s}__x`)?.server === s;
 function createHostTurns() {
   const running = /* @__PURE__ */ new Map();
   return {
-    begin(agentId, decide, call, connectors) {
+    begin(agentId, decide, call, connectors, skills) {
       if (running.has(agentId)) return void 0;
-      const entry = { decide, call, connectors: hostConnectorNames(connectors) };
+      const entry = { decide, call, connectors: hostConnectorNames(connectors), skills: [...skills ?? []] };
       running.set(agentId, entry);
       return () => {
         if (running.get(agentId) === entry) running.delete(agentId);
@@ -13801,7 +13808,9 @@ function hostHookDecide(d, key3, body) {
   const turn = d.turns.current(agentId);
   if (!turn) return refuse3("tools run only inside an Orcie turn");
   const isConnector = connectorName(tool) !== void 0 && turn.connectors.has(tool);
-  if (!HOST_TOOLS.includes(tool) && !isConnector) return refuse3(`${label3} is not available to agents on this Mac`);
+  if (tool === HOST_SKILL_TOOL) {
+    if (!hostSkillAllowed(b["input"], turn.skills)) return refuse3("that skill is not one of this agent's skills");
+  } else if (!HOST_TOOLS.includes(tool) && !isConnector) return refuse3(`${label3} is not available to agents on this Mac`);
   const inp = typeof b["input"] === "object" && b["input"] !== null && !Array.isArray(b["input"]) ? b["input"] : {};
   if (HOST_FILE_TOOLS.includes(tool) || HOST_SEARCH_TOOLS.includes(tool)) {
     const where = d.files(agentId);
@@ -14494,9 +14503,9 @@ import { join as join26 } from "node:path";
 
 // packages/server/src/adapters/host-tmux.ts
 import { execFile as execFile4 } from "node:child_process";
-import { chmodSync as chmodSync5, existsSync as existsSync10, mkdirSync as mkdirSync22, readdirSync as readdirSync7, readFileSync as readFileSync8, rmSync as rmSync8, statSync as statSync7, writeFileSync as writeFileSync7 } from "node:fs";
+import { chmodSync as chmodSync5, existsSync as existsSync10, lstatSync as lstatSync8, mkdirSync as mkdirSync22, readdirSync as readdirSync7, readFileSync as readFileSync8, renameSync as renameSync4, rmSync as rmSync8, statSync as statSync7, writeFileSync as writeFileSync7 } from "node:fs";
 import { randomBytes as randomBytes22 } from "node:crypto";
-import { join as join25 } from "node:path";
+import { basename, join as join25 } from "node:path";
 var TMUX_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "SHELL"];
 function bareEnv(from) {
   const out = {};
@@ -14576,13 +14585,57 @@ function readTranscript(configDir, onlyFolder) {
   }
   return best ? { path: best.path, text: readFileSync8(best.path, "utf8") } : { path: "", text: "" };
 }
+var SNAPSHOT_HASH = /^[0-9a-f]{64}$/;
+function removeTree(p) {
+  let st;
+  try {
+    st = lstatSync8(p);
+  } catch {
+    return;
+  }
+  if (st.isDirectory()) {
+    chmodSync5(p, 448);
+    for (const n of readdirSync7(p)) removeTree(join25(p, n));
+  }
+  rmSync8(p, { recursive: true, force: true });
+}
+function copyReadOnly(from, to) {
+  mkdirSync22(to, { mode: 448 });
+  for (const n of readdirSync7(from)) {
+    const src = join25(from, n), dst = join25(to, n), st = lstatSync8(src);
+    if (st.isDirectory()) copyReadOnly(src, dst);
+    else if (st.isFile()) writeFileSync7(dst, readFileSync8(src), { mode: 256, flag: "wx" });
+    else throw new Error("a skills snapshot holds only files and folders");
+  }
+  chmodSync5(to, 320);
+}
+function writeHostSkills(dir, snap) {
+  const root = join25(dir, "skills");
+  if (!snap) {
+    removeTree(root);
+    return void 0;
+  }
+  if (!SNAPSHOT_HASH.test(snap.hash)) throw new Error("invalid skills snapshot");
+  mkdirSync22(root, { recursive: true, mode: 448 });
+  const target = join25(root, snap.hash);
+  const tmp = join25(root, `.tmp-${randomBytes22(6).toString("hex")}`);
+  try {
+    copyReadOnly(snap.dir, tmp);
+  } catch (e) {
+    removeTree(tmp);
+    throw e;
+  }
+  for (const n of readdirSync7(root)) if (n !== basename(tmp)) removeTree(join25(root, n));
+  renameSync4(tmp, target);
+  return target;
+}
 function hostLaunch(o) {
   return {
     // QA on 7fd9f653: only the agent's own config (`user` is its CLAUDE_CONFIG_DIR) and the --settings file are read, never the
     // folder's .claude/settings*.json (their hooks would run on the Mac without the PreToolUse gate), and no .mcp.json from it.
     // Commander's walk on 9f1176ed: Claude Code 2.1.346 starts in auto mode, whose afk beta the tunnel refuses (auto mode runs its
     // own classifier calls). dontAsk: no prompts, and anything not allowed is denied.
-    command: [o.claude, "--settings", o.settingsPath, "--setting-sources", "user", "--strict-mcp-config", ...o.mcpConfigPath ? ["--mcp-config", o.mcpConfigPath] : [], "--permission-mode", "dontAsk", ...o.model ? ["--model", o.model] : []],
+    command: [o.claude, "--settings", o.settingsPath, "--setting-sources", "user", "--strict-mcp-config", ...o.mcpConfigPath ? ["--mcp-config", o.mcpConfigPath] : [], ...o.pluginDir ? ["--plugin-dir", o.pluginDir] : [], "--permission-mode", "dontAsk", ...o.model ? ["--model", o.model] : []],
     env: {
       CLAUDE_CONFIG_DIR: join25(o.dir, "config"),
       ANTHROPIC_BASE_URL: o.baseUrl,
@@ -14650,7 +14703,8 @@ function createHostWiring(d) {
       issued.add(agentId);
       seedClaudeConfig(join26(dir, "config"), a.folder, key3);
       const mcpConfigPath = d.mcpUrl ? writeHostMcpConfig(dir, { url: d.mcpUrl(), sessionKey: key3, connectors: (d.connectors?.(agentId) ?? []).map((c) => c.server).filter(hostConnectorServer) }) : void 0;
-      const l = hostLaunch({ claude: d.cfg.claude, dir, settingsPath: settings(agentId), baseUrl: d.baseUrl(), sessionKey: key3, model: a.model, hookUrl: d.hookUrl(), ...mcpConfigPath ? { mcpConfigPath } : {} });
+      const pluginDir = writeHostSkills(dir, d.skills?.(agentId));
+      const l = hostLaunch({ claude: d.cfg.claude, dir, settingsPath: settings(agentId), baseUrl: d.baseUrl(), sessionKey: key3, model: a.model, hookUrl: d.hookUrl(), ...mcpConfigPath ? { mcpConfigPath } : {}, ...pluginDir ? { pluginDir } : {} });
       return { folder: a.folder, command: l.command, env: l.env };
     },
     audit: (kind, agentId) => d.audit(kind, agentId),
@@ -15299,6 +15353,7 @@ function openSqlitePeers(dataDir2, workspaceId2) {
       address TEXT NOT NULL, state TEXT NOT NULL, confirmed_me INTEGER NOT NULL DEFAULT 0, confirmed_peer INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL, last_seen TEXT, PRIMARY KEY (workspace_id, id));
   `);
+  if (!db.prepare("PRAGMA table_info(peers)").all().some((c) => c.name === "cut_notice")) db.exec("ALTER TABLE peers ADD COLUMN cut_notice INTEGER NOT NULL DEFAULT 0");
   const q = (sql) => db.prepare(sql);
   const view = (r) => ({
     id: r.id,
@@ -15310,7 +15365,8 @@ function openSqlitePeers(dataDir2, workspaceId2) {
     confirmedByMe: r.confirmed_me === 1,
     confirmedByPeer: r.confirmed_peer === 1,
     createdAt: r.created_at,
-    ...r.last_seen ? { lastSeenAt: r.last_seen } : {}
+    ...r.last_seen ? { lastSeenAt: r.last_seen } : {},
+    ...r.cut_notice === 1 ? { cutNotice: true } : {}
   });
   const KEEP = 60 * 6e4;
   const purge = (now) => {
@@ -15378,7 +15434,7 @@ function openSqlitePeers(dataDir2, workspaceId2) {
       const cur = this.peer(id2);
       if (!cur) return;
       const n = { ...cur, ...c };
-      q("UPDATE peers SET state=?, confirmed_me=?, confirmed_peer=?, name=?, last_seen=?, address=? WHERE workspace_id=? AND id=?").run(n.state, n.confirmedByMe ? 1 : 0, n.confirmedByPeer ? 1 : 0, n.name, n.lastSeenAt ?? null, n.address, workspaceId2, id2);
+      q("UPDATE peers SET state=?, confirmed_me=?, confirmed_peer=?, name=?, last_seen=?, address=?, cut_notice=? WHERE workspace_id=? AND id=?").run(n.state, n.confirmedByMe ? 1 : 0, n.confirmedByPeer ? 1 : 0, n.name, n.lastSeenAt ?? null, n.address, n.cutNotice ? 1 : 0, workspaceId2, id2);
     },
     close: () => db.close()
   };
@@ -18125,6 +18181,30 @@ orcie-auth: session\r
     if (c.socket.destroyed) return;
     establish(c, cur, f);
   }
+  const telling = /* @__PURE__ */ new Set();
+  async function tellCut(id2) {
+    const p = d.store.peer(id2);
+    if (!p || p.state !== "cut" || !p.cutNotice || !p.address || telling.has(id2) || stopped) return;
+    telling.add(id2);
+    try {
+      const relayed = parseRelayAddress(p.address) !== void 0;
+      const c = await dial(p.address, p.key, relayed ? keyAuth(p.instanceId) : void 0);
+      if (!c) return;
+      const first = firstFrame(c, 1500, true);
+      send(c, { t: "hello", instanceId: d.identity.instanceId });
+      const f = await first;
+      if (c.socket.destroyed && !f) return;
+      if (f?.t !== "refused") send(c, { t: "cut" });
+      c.socket.end();
+      setTimeout(() => c.socket.destroy(), 500).unref();
+      if (!stopped) {
+        d.store.update(id2, { cutNotice: false });
+        audit("peer.cut", `the other instance was told that pairing ${id2} was cut`);
+      }
+    } finally {
+      telling.delete(id2);
+    }
+  }
   const timers = [];
   if (d.timers !== false) {
     const t1 = setInterval(() => {
@@ -18259,9 +18339,10 @@ orcie-auth: session\r
           c.socket.end();
           setTimeout(() => c.socket.destroy(), 500).unref();
           sessions.delete(id2);
-        }
+        } else if (p.address) d.store.update(id2, { cutNotice: true });
         audit("peer.cut", `the owner cut pairing ${id2}`);
         await syncListener();
+        if (!c && p.address) void tellCut(id2);
       }
       return true;
     },
@@ -18284,7 +18365,11 @@ orcie-auth: session\r
     connected: (id2) => sessions.has(id2),
     relayUpgrade,
     async reconnectNow() {
-      await Promise.all(d.store.peers().filter((p) => p.state !== "cut" && p.address && !sessions.has(p.id)).map((p) => reconnect(p)));
+      const all = d.store.peers();
+      await Promise.all([
+        ...all.filter((p) => p.state !== "cut" && p.address && !sessions.has(p.id)).map((p) => reconnect(p)),
+        ...all.filter((p) => p.state === "cut" && p.cutNotice).map((p) => tellCut(p.id))
+      ]);
     },
     openGateForTest() {
       gateOpenForTest = true;
@@ -19637,7 +19722,7 @@ function createCertOrderer(o) {
 
 // packages/server/src/adapters/lan-tls-order.ts
 import { X509Certificate as X509Certificate5, createPrivateKey as createPrivateKey6, createPublicKey as createPublicKey9, generateKeyPairSync as generateKeyPairSync4 } from "node:crypto";
-import { chmodSync as chmodSync10, mkdirSync as mkdirSync31, readFileSync as readFileSync14, renameSync as renameSync4, rmSync as rmSync12, writeFileSync as writeFileSync13 } from "node:fs";
+import { chmodSync as chmodSync10, mkdirSync as mkdirSync31, readFileSync as readFileSync14, renameSync as renameSync5, rmSync as rmSync12, writeFileSync as writeFileSync13 } from "node:fs";
 import { join as join36 } from "node:path";
 var LAN_KEY_FILE = "key.pem";
 var LAN_CHAIN_FILE = "chain.pem";
@@ -19668,7 +19753,7 @@ function createLanTlsOrderer(o) {
       const t = `${orderPath}.${process.pid}.tmp`;
       writeFileSync13(t, JSON.stringify(v), { mode: 384 });
       chmodSync10(t, 384);
-      renameSync4(t, orderPath);
+      renameSync5(t, orderPath);
     } catch {
     }
   };
@@ -19699,8 +19784,8 @@ function createLanTlsOrderer(o) {
     chmodSync10(kt, 384);
     writeFileSync13(ct, chainPem, { mode: 384 });
     chmodSync10(ct, 384);
-    renameSync4(kt, keyPath);
-    renameSync4(ct, chainPath);
+    renameSync5(kt, keyPath);
+    renameSync5(ct, chainPath);
     return last = { state: "active", name: fqdn(n), notAfter: new Date(x.validTo).toISOString() };
   };
   async function ensure() {
@@ -23364,7 +23449,7 @@ function openSqliteMcpConnectors(dataDir2) {
 
 // packages/server/src/domain/mcp-connectors.ts
 import { createHash as createHash25 } from "node:crypto";
-import { readFileSync as readFileSync15, lstatSync as lstatSync8 } from "node:fs";
+import { readFileSync as readFileSync15, lstatSync as lstatSync9 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { isAbsolute as isAbsolute4, join as join46 } from "node:path";
 var MCP_LIMITS = { configBytes: 4 * 1024 * 1024, answerBytes: 4 * 1024 * 1024, tools: 500, pages: 10, schemaBytes: 32 * 1024, descriptionMax: 1024, outputChars: 1e5, headers: 8 };
@@ -23421,7 +23506,7 @@ function claudeJsonPath(env2 = process.env) {
 var obj3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
 function readJsonFile(path) {
   try {
-    const st = lstatSync8(path);
+    const st = lstatSync9(path);
     if (!st.isFile() || st.size > MCP_LIMITS.configBytes) return void 0;
     return obj3(JSON.parse(readFileSync15(path, "utf8")));
   } catch {
@@ -23799,19 +23884,19 @@ function createConnectorSidecars(d) {
 
 // packages/server/src/domain/skills.ts
 import { createHash as createHash27, randomBytes as randomBytes31 } from "node:crypto";
-import { chmodSync as chmodSync12, closeSync as closeSync4, constants as fsc, existsSync as existsSync16, fstatSync as fstatSync2, lstatSync as lstatSync9, mkdirSync as mkdirSync41, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync16, readSync, renameSync as renameSync5, rmSync as rmSync13, writeFileSync as writeFileSync14 } from "node:fs";
+import { chmodSync as chmodSync12, closeSync as closeSync4, constants as fsc, existsSync as existsSync16, fstatSync as fstatSync2, lstatSync as lstatSync10, mkdirSync as mkdirSync41, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync16, readSync, renameSync as renameSync6, rmSync as rmSync13, writeFileSync as writeFileSync14 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { isAbsolute as isAbsolute5, join as join47, relative as relative4, resolve as resolve3, sep as sep4 } from "node:path";
 var SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 var SKILL_LIMITS = { filesPerSkill: 200, bytesPerSkill: 5 * 1024 * 1024, skillsPerAgent: 50, descriptionMax: 300 };
-var SNAPSHOT_HASH = /^[0-9a-f]{64}$/;
+var SNAPSHOT_HASH2 = /^[0-9a-f]{64}$/;
 function claudeConfigDir(env2 = process.env) {
   const d = env2.CLAUDE_CONFIG_DIR;
   return d && isAbsolute5(d) ? d : join47(homedir4(), ".claude");
 }
 var lstatOrUndefined = (p) => {
   try {
-    return lstatSync9(p);
+    return lstatSync10(p);
   } catch {
     return void 0;
   }
@@ -24018,7 +24103,7 @@ function buildSnapshot(dataDir2, agentId, picked) {
       writeFileSync14(dest, c.data, { mode: 420, flag: "wx" });
       chmodSync12(dest, 420);
     }
-    renameSync5(tmp, dir);
+    renameSync6(tmp, dir);
   } catch (e) {
     rmSync13(tmp, { recursive: true, force: true });
     if (existsSync16(join47(dir, ".claude-plugin", "plugin.json"))) return result;
@@ -24034,7 +24119,7 @@ function snapshotFiles(dir) {
   while (stack.length) {
     const d = stack.pop();
     for (const e of readdirSync8(d)) {
-      const abs = join47(d, e), st = lstatSync9(abs);
+      const abs = join47(d, e), st = lstatSync10(abs);
       if (st.isDirectory()) stack.push(abs);
       else if (st.isFile()) {
         const data = readRegular(abs, Infinity);
@@ -24073,7 +24158,7 @@ function pruneSnapshots(dataDir2, agentId, keep) {
   let n = 0;
   for (const e of readdirSync8(root)) {
     if (e === keep) continue;
-    if (!SNAPSHOT_HASH.test(e) && !e.startsWith(".tmp-")) continue;
+    if (!SNAPSHOT_HASH2.test(e) && !e.startsWith(".tmp-")) continue;
     rmSync13(join47(root, e), { recursive: true, force: true });
     n++;
   }
@@ -26526,6 +26611,10 @@ async function startServer(given) {
     hookUrl: () => hostTunnelBase.replace(new RegExp(`${HOST_TUNNEL_PREFIX}$`), HOST_HOOK_PATH),
     mcpUrl: () => hostTunnelBase.replace(new RegExp(`${HOST_TUNNEL_PREFIX}$`), HOST_MCP_PATH),
     connectors: (id2) => mcpOffered(id2),
+    skills: (id2) => {
+      const r = skillStore.get(id2);
+      return r ? { dir: snapshotDir(opts.dataDir, id2, r.hash), hash: r.hash } : void 0;
+    },
     linked: (id2) => control.hostLink?.(id2),
     audit: (kind, agentId, detail) => audit.record({ kind, agentId, detail: detail ?? "" }, clock.now())
   }) : void 0;
@@ -31821,10 +31910,18 @@ data: ${json3}
           if (folders.some((f) => !skillFolderOk(f))) return send(res, 400, { error: "a folder must be an absolute path", code: "bad_folder" });
           const a = store.agent(id2 ?? "");
           if (!a) return send(res, 404, { error: "not_found", code: "not_found" });
-          if (!hasContainer(a)) return send(res, 409, NO_CONTAINER(a));
+          const host2 = a.providerId === HOST_PROVIDER;
+          if (!hasContainer(a) && !host2) return send(res, 409, NO_CONTAINER(a));
+          if (host2 && control.hostLink?.(a.id)) return send(res, 409, { error: "this agent is linked to a tmux session you started, which uses your own skills", code: "host_linked" });
           const names2 = b["names"];
           const before = skillStore.get(a.id);
           const restart = (after) => {
+            if (host2) {
+              router.stop(a.id);
+              const p2 = (hostSessions?.stop(a.id) ?? Promise.resolve()).catch(() => void 0).then(after).finally(() => pending.delete(p2));
+              pending.add(p2);
+              return;
+            }
             if (!opts.containers) {
               after();
               return;
@@ -34975,7 +35072,7 @@ function parseCloudProfile(env2) {
 }
 
 // packages/server/src/cli/update.ts
-import { basename, dirname as dirname6, join as join59 } from "node:path";
+import { basename as basename2, dirname as dirname6, join as join59 } from "node:path";
 var NPM_NAME = "@automapal/orcie";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
