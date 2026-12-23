@@ -1075,7 +1075,8 @@ var T = {
     offline: "This Orcie isn't connected right now. It may be switched off or offline.",
     seen: (d) => `Last seen ${d}.`,
     owner: "If it's yours, to connect it:",
-    step1: "On your own network, open Orcie, go to Settings, and turn on cloud access.",
+    // #665: the real switch, word for word: Settings > Automapal cloud, the button apps/web/src/i18n/*.json call settings.cloud.access.expose.
+    step1: "On your own network, open Orcie, go to Settings > Automapal cloud, and click \u201CExpose it to the cloud\u201D.",
     step2: (cmd2) => `Not linked yet? On the machine Orcie runs on, run ${cmd2} and open the cloud link it prints.`
   },
   "zh-CN": {
@@ -1085,7 +1086,7 @@ var T = {
     offline: "\u8FD9\u4E2A Orcie \u73B0\u5728\u672A\u8FDE\u63A5\uFF0C\u53EF\u80FD\u5DF2\u5173\u673A\u6216\u79BB\u7EBF\u3002",
     seen: (d) => `\u6700\u8FD1\u4E00\u6B21\u5728\u7EBF\uFF1A${d}\u3002`,
     owner: "\u5982\u679C\u8FD9\u662F\u4F60\u7684 Orcie\uFF0C\u6309\u4EE5\u4E0B\u6B65\u9AA4\u8FDE\u63A5\uFF1A",
-    step1: "\u5728\u4F60\u81EA\u5DF1\u7684\u7F51\u7EDC\u4E2D\u6253\u5F00 Orcie\uFF0C\u8FDB\u5165\u201C\u8BBE\u7F6E\u201D\uFF0C\u5F00\u542F\u4E91\u7AEF\u8BBF\u95EE\u3002",
+    step1: "\u5728\u4F60\u81EA\u5DF1\u7684\u7F51\u7EDC\u4E2D\u6253\u5F00 Orcie\uFF0C\u8FDB\u5165\u201C\u8BBE\u7F6E\u201D>\u201CAutomapal \u4E91\u201D\uFF0C\u70B9\u51FB\u201C\u5411\u4E91\u7AEF\u516C\u5F00\u201D\u3002",
     step2: (cmd2) => `\u8FD8\u6CA1\u6709\u5173\u8054\uFF1F\u5728\u8FD0\u884C Orcie \u7684\u673A\u5668\u4E0A\u8FD0\u884C ${cmd2}\uFF0C\u7136\u540E\u6253\u5F00\u5B83\u663E\u793A\u7684\u4E91\u7AEF\u94FE\u63A5\u3002`
   }
 };
@@ -1508,7 +1509,7 @@ function runContainerTurn(t, input) {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         signal: abort.signal,
-        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}, ...t.agentRuntime !== void 0 ? { runtime: t.agentRuntime } : {} })
+        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}, ...input.skills && input.skills.length > 0 && input.restricted !== true ? { skills: [...input.skills] } : {}, ...input.connectorTools && input.connectorTools.length > 0 && input.restricted !== true && t.providerId === CLAUDE_PROVIDER_ID ? { connectorTools: input.connectorTools } : {}, ...t.agentRuntime !== void 0 ? { runtime: t.agentRuntime } : {} })
       }).catch((e) => {
         throw abort.signal.aborted ? e : new ProviderTurnError("the agent container did not answer", "container_down", { cause: "no_connect", port: info.hostPort ?? 0 });
       });
@@ -1641,7 +1642,7 @@ function runContainerTurn(t, input) {
         else if (l.type === "model_cancel" && typeof l["id"] === "string") modelCalls.get(l["id"])?.abort();
         else if (l.type === "decide" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["tool"] === "string" && l["tool"].length <= 200) answerDecision(l["id"], l["tool"], l["input"]);
         else if (l.type === "credential" && typeof l["id"] === "string" && /^[a-f0-9]{24}$/.test(l["id"]) && typeof l["host"] === "string" && l["host"].length <= 253) answerCredential(l["id"], l["host"]);
-        else if (l.type === "toolcall" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["name"] === "string" && l["name"].length <= 40) runCall(l["id"], l["name"], l["args"]);
+        else if (l.type === "toolcall" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["name"] === "string" && l["name"].length <= 64) runCall(l["id"], l["name"], l["args"]);
         else if (l.type === "error") {
           const msg = typeof l["message"] === "string" ? l["message"] : "turn failed";
           throw l["code"] === "model_not_found" || l["code"] === "stopped_vault" ? new ProviderTurnError(msg, l["code"]) : lastUpstream === 429 ? new ProviderTurnError(msg, "provider_limit") : new Error(msg);
@@ -1724,7 +1725,7 @@ import { Writable } from "node:stream";
 // packages/server/src/adapters/docker-runtime.ts
 import { realpathSync } from "node:fs";
 import { execFile, spawn as nodeSpawn } from "node:child_process";
-import { createHash as createHash3, createHmac, randomBytes as randomBytes3 } from "node:crypto";
+import { createHash as createHash3, createHmac, randomBytes as randomBytes4 } from "node:crypto";
 import { chmodSync as chmodSync2, existsSync as existsSync2, statSync as statSync3, mkdirSync as mkdirSync2, mkdtempSync, readFileSync, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join2 } from "node:path";
@@ -1736,6 +1737,31 @@ var SUDO_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"];
 // packages/server/src/adapters/agent-disks.ts
 import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, rmSync, statSync as statSync2, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+// packages/server/src/adapters/docker-probe.ts
+import { randomBytes as randomBytes3 } from "node:crypto";
+var PROBE_LABEL_KEY = "orcie.probe";
+var PROBE_LABEL = `${PROBE_LABEL_KEY}=1`;
+function probeName() {
+  return `orcie-probe-${randomBytes3(6).toString("hex")}`;
+}
+function probeArgs(name2, rest2) {
+  return ["run", "--rm", "--name", name2, "--label", PROBE_LABEL, ...rest2];
+}
+async function runProbe(run2, rest2, rm = run2) {
+  const name2 = probeName();
+  let r;
+  try {
+    r = await run2(probeArgs(name2, rest2));
+  } catch (e) {
+    await rm(["rm", "-f", name2]).catch(() => void 0);
+    throw e;
+  }
+  if (r.code !== 0) await rm(["rm", "-f", name2]).catch(() => void 0);
+  return r;
+}
+
+// packages/server/src/adapters/agent-disks.ts
 var DISK_MAX_GB = 2e3;
 var DIR = /^\/[^:,\0\r\n]*$/;
 var USER = /^\d{1,10}:\d{1,10}$/;
@@ -1757,9 +1783,16 @@ function createDisks(opts) {
   const fileName = (agentId, kind2) => `${id(agentId)}-${kind2}.disk`;
   const file = (agentId, kind2, dir) => join(dirOk(dir), fileName(agentId, kind2));
   const volume = (agentId, kind2) => `${opts.containerName(id(agentId))}-${kind2}-disk`;
+  const fail = (r, what) => new Error(`${what} failed (${r.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""})`);
   const must = async (argv, what) => {
     const r = await exec(argv, void 0, 6e5);
-    if (r.code !== 0) throw new Error(`${what} failed (${r.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""})`);
+    if (r.code !== 0) throw fail(r, what);
+    return r;
+  };
+  const oneShot = (rest2, timeoutMs = 6e5) => runProbe((a) => exec(a, void 0, timeoutMs), rest2);
+  const mustShot = async (rest2, what) => {
+    const r = await oneShot(rest2);
+    if (r.code !== 0) throw fail(r, what);
     return r;
   };
   const imageId = async (image) => {
@@ -1768,9 +1801,7 @@ function createDisks(opts) {
     if (r.code !== 0 || !IMAGE_ID.test(v)) throw new Error("the disk helper's image is not built here");
     return v;
   };
-  const helper = (img, dir, argv) => exec([
-    "run",
-    "--rm",
+  const helper = (img, dir, argv) => oneShot([
     "--privileged",
     "--user",
     "0:0",
@@ -1787,10 +1818,8 @@ function createDisks(opts) {
     "--",
     img,
     ...argv.slice(1)
-  ], void 0, 6e5);
+  ]);
   const plain = (img, user, mounts, argv) => [
-    "run",
-    "--rm",
     "--network",
     "none",
     "--cap-drop",
@@ -1839,7 +1868,7 @@ function createDisks(opts) {
           closeSync(fd);
         }
         const [uid, gid] = s.user.split(":");
-        const r = await exec(plain(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["mkfs.ext4", "-q", "-m", "0", "-E", `root_owner=${uid}:${gid}`, "-L", `orcie-${s.kind}`, "-F", `/disks/${name2}`]), void 0, 6e5);
+        const r = await oneShot(plain(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["mkfs.ext4", "-q", "-m", "0", "-E", `root_owner=${uid}:${gid}`, "-L", `orcie-${s.kind}`, "-F", `/disks/${name2}`]), 6e5);
         if (r.code !== 0) {
           rmSync(path, { force: true });
           throw new Error("formatting the disk failed");
@@ -1855,7 +1884,7 @@ function createDisks(opts) {
         opts.onEvent?.({ kind: "disk.attach", agentId: s.agentId });
       }
       if (!fresh && statSync2(path).size < bytes) {
-        const t = await exec(plain(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), void 0, 12e4);
+        const t = await oneShot(plain(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), 12e4);
         if (t.code !== 0) throw new Error("growing the agent's disk failed: the file could not be resized");
         const c = await helper(img, s.dir, ["losetup", "-c", dev]);
         const using = await exec(["ps", "--quiet", "--filter", `volume=${volume(s.agentId, s.kind)}`, "--filter", "status=running"]);
@@ -1880,8 +1909,8 @@ function createDisks(opts) {
       if (existsSync(pending) && s.migrateFrom && existsSync(s.migrateFrom)) {
         dirOk(s.migrateFrom);
         const mounts = [`type=bind,src=${s.migrateFrom},dst=/from,readonly`, `type=volume,src=${vol},dst=/to`];
-        await must(plain(img, s.user, mounts, ["cp", "-a", "--no-dereference", "/from/.", "/to/"]), "copying the agent's files onto its disk");
-        const manifest = async (d) => (await must(plain(
+        await mustShot(plain(img, s.user, mounts, ["cp", "-a", "--no-dereference", "/from/.", "/to/"]), "copying the agent's files onto its disk");
+        const manifest = async (d) => (await mustShot(plain(
           img,
           s.user,
           mounts,
@@ -1923,7 +1952,7 @@ function createDisks(opts) {
       }
       const d = await helper(img, s.dir, ["losetup", "-d", dev]);
       if (d.code !== 0) throw new Error("detaching the agent's disk failed");
-      const t = await exec(plain(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), void 0, 12e4);
+      const t = await oneShot(plain(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), 12e4);
       if (t.code !== 0) throw new Error("shrinking the agent's disk failed: the file could not be resized");
       opts.onEvent?.({ kind: "disk.resize", agentId: s.agentId });
     },
@@ -1942,7 +1971,7 @@ function createDisks(opts) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.tar\.gz$/.test(outName)) throw new Error("invalid archive name");
       dirOk(outDir);
       const img = await imageId(image);
-      await must(plain(
+      await mustShot(plain(
         img,
         user,
         [`type=volume,src=${volume(agentId, kind2)},dst=/from,readonly`, `type=bind,src=${outDir},dst=/out`],
@@ -1971,6 +2000,9 @@ var ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 var WORKSPACE_LABEL = "com.automapal.orcie.workspace";
 var containerName = (workspaceId2, agentId) => `automapal-orcie-${workspaceId2}-${agentId}`.toLowerCase();
 var BROWSER_LABEL = "com.automapal.orcie.browser";
+var SKILLS_LABEL = "com.automapal.orcie.skills";
+var SKILLS_MOUNT = "/opt/orcie-skills";
+var SKILLS_HASH = /^[0-9a-f]{64}$/;
 function agentSecurityFlags(sudo) {
   if (!sudo) return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only"];
   return ["--cap-drop", "ALL", ...SUDO_CAPS.flatMap((c) => ["--cap-add", c])];
@@ -2041,6 +2073,8 @@ function sudoUserScript(uid, gid) {
 }
 var HOST_BLOCK_CHAIN = "ORCIE-HOSTBLOCK";
 var HOST_BLOCK_LABEL = "com.automapal.orcie.hostblock";
+var HOST_BLOCK_HELPER_LABEL = "com.automapal.orcie.hostblock-helper";
+var hostBlockHelperName = (workspaceId2, agentId) => `${containerName(workspaceId2, agentId)}.hostblock`;
 var HOST_BLOCK_DIR = "/run/orcie-hostblock";
 var HostBlockError = class extends Error {
   code = "host_block_failed";
@@ -2147,7 +2181,7 @@ function createDockerRuntime(opts) {
   const platform2 = opts.platform ?? hostPlatform;
   const appArmor = opts.browserAppArmor ?? true;
   if (!isValidId(opts.workspaceId)) throw new Error("invalid workspace id");
-  const envKey = opts.envKey ?? randomBytes3(32);
+  const envKey = opts.envKey ?? randomBytes4(32);
   if (envKey.length < 32) throw new Error("env label key too short");
   const exec = opts.exec ?? cliExec();
   const nameOf = (agentId) => {
@@ -2271,10 +2305,22 @@ function createDockerRuntime(opts) {
     if (r.code === 0) {
       if (r.stdout.trim() !== opts.workspaceId) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
       if (!fresh) return vol;
+      await clearHostBlockHelpers(agentId, vol);
       await must(["volume", "rm", vol]);
     }
     await must(["volume", "create", "--label", label, vol]);
     return vol;
+  }
+  async function clearHostBlockHelpers(agentId, vol) {
+    const r = await exec(["ps", "--all", "--filter", `label=${label}`, "--format", "{{.ID}}"]);
+    if (r.code !== 0) return;
+    for (const id of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
+      const i = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}|{{index .Config.Labels "${HOST_BLOCK_HELPER_LABEL}"}}|{{range .Mounts}}{{.Name}}={{.Destination}}	{{end}}`, id]);
+      if (i.code !== 0) continue;
+      const [ws, helper, mounts = ""] = i.stdout.trim().split("|");
+      if (ws !== opts.workspaceId) continue;
+      if (helper === agentId || mounts.split("	").includes(`${vol}=/out`)) await exec(["rm", "--force", id]);
+    }
   }
   const roVolumes = /* @__PURE__ */ new Map();
   async function ensureRoVolumes(image) {
@@ -2294,9 +2340,7 @@ function createDockerRuntime(opts) {
           await must(["volume", "create", "--label", label, v]);
         }
         const script = vols.map(([, d], i) => `if [ -d ${d} ]; then if [ ! -e /ro/${i}/.orcie-ro ]; then cp -a ${d}/. /ro/${i}/ && touch /ro/${i}/.orcie-ro; fi; echo ${i}; fi`).join("; ");
-        const run2 = await must([
-          "run",
-          "--rm",
+        const run2 = await runProbe(exec, [
           "--network",
           "none",
           "--user",
@@ -2317,6 +2361,7 @@ function createDockerRuntime(opts) {
           "-c",
           script
         ]);
+        if (run2.code !== 0) throw new Error(`container runtime failed: run (${run2.stderr.trim().split("\n")[0] ?? ""})`);
         const present = new Set(run2.stdout.split("\n").map((x) => x.trim()).filter((x) => /^\d+$/.test(x)).map(Number));
         return vols.filter((_, i) => present.has(i));
       })();
@@ -2343,11 +2388,16 @@ function createDockerRuntime(opts) {
     const stamp = await runStampOf(id);
     if (!stamp) throw new HostBlockError();
     const vol = await ensureHostBlockVolume(agentId);
+    await clearHostBlockHelpers(agentId, vol);
     const r = await exec([
       "run",
       "--rm",
+      "--name",
+      hostBlockHelperName(opts.workspaceId, agentId),
       "--label",
       label,
+      "--label",
+      `${HOST_BLOCK_HELPER_LABEL}=${agentId}`,
       "--network",
       `container:${id}`,
       "--user",
@@ -2377,6 +2427,7 @@ function createDockerRuntime(opts) {
       "-e",
       HOST_BLOCK_SCRIPT
     ], void 0, 6e4);
+    if (r.code !== 0) await clearHostBlockHelpers(agentId, vol);
     if (r.code === HOST_REACHABLE_EXIT) {
       console.error(`host block: an agent can still reach the host: ${r.stderr.trim().slice(0, 300)}`);
       throw new HostReachableError();
@@ -2733,6 +2784,7 @@ function createDockerRuntime(opts) {
         for (const v of Object.values(spec.env)) if (/[\r\n\0]/.test(v)) throw new Error("invalid environment value");
         if (!IMAGE_REF.test(spec.image)) throw new Error("invalid image reference");
         if (!hostPathOk(spec.storageDir, platform2)) throw new Error("invalid storage folder");
+        if (spec.skills && (!SKILLS_HASH.test(spec.skills.hash) || !hostPathOk(spec.skills.dir, platform2))) throw new Error("invalid skills snapshot");
         const user = spec.user ?? "1000:1000";
         if (!USER_SPEC.test(user)) throw new Error("invalid user");
         if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
@@ -2757,13 +2809,15 @@ function createDockerRuntime(opts) {
         const restartNo = block || platform2.os === "darwin";
         const blockWant = block ? "1" : restartNo ? "2" : "0";
         const sameBlock = l.kind === "ours" && (l.j.Config?.Labels?.[HOST_BLOCK_LABEL] ?? "0") === blockWant;
-        if (current.state === "running" && current.imageId === wantId && hadBrowser === withBrowser && sameEnv && sameDisk && sameSudo && sameBlock) {
+        const skillsWant = spec.skills?.hash ?? "none";
+        const sameSkills = l.kind === "ours" && (l.j.Config?.Labels?.[SKILLS_LABEL] ?? "none") === skillsWant;
+        if (current.state === "running" && current.imageId === wantId && hadBrowser === withBrowser && sameEnv && sameDisk && sameSudo && sameBlock && sameSkills) {
           if (block) await hostBlockNow(spec.agentId);
           return browserOff ? { ...current, browserOff } : current;
         }
         if (current.state !== "missing") await must(["rm", "--force", name2]);
         const dataMount = spec.disk ? `type=volume,src=${await disks.ensure({ agentId: spec.agentId, kind: "data", dir: spec.disk.dir, gb: spec.disk.gb, user, image: spec.image, migrateFrom: spec.storageDir })},dst=/data` : `type=bind,src=${spec.storageDir},dst=/data`;
-        const runId = randomBytes3(16).toString("hex");
+        const runId = randomBytes4(16).toString("hex");
         const dir = mkdtempSync(join2(tmpdir(), "orcie-env-"));
         const envFile = join2(dir, "env");
         try {
@@ -2813,6 +2867,11 @@ function createDockerRuntime(opts) {
             // D121: the host block's marker, read-only here; the service waits for it (ORCIE_HOST_BLOCK=1).
             "--label",
             `${HOST_BLOCK_LABEL}=${blockWant}`,
+            // #642: the owner's picked skills, a snapshot only Orcie writes; read-only, and root in a sudo container can't remount it
+            // (no SYS_ADMIN, D152).
+            "--label",
+            `${SKILLS_LABEL}=${skillsWant}`,
+            ...spec.skills ? ["--mount", `type=bind,src=${spec.skills.dir},dst=${SKILLS_MOUNT},readonly`] : [],
             ...block ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [],
             // D152: a sudo container's Orcie files are read-only (root can't remount: no SYS_ADMIN), and git reads its system config from there.
             ...spec.sudo === true ? [...(await ensureRoVolumes(spec.image)).flatMap(([v, d]) => ["--mount", `type=volume,src=${v},dst=${d},readonly`]), "--env", `GIT_CONFIG_SYSTEM=${SUDO_GITCONFIG}`] : [],
@@ -4957,6 +5016,18 @@ import { createPrivateKey as createPrivateKey3 } from "node:crypto";
 
 // packages/server/src/adapters/sqlite-cloud.ts
 import { createRequire } from "node:module";
+
+// packages/server/src/adapters/sqlite-setup.ts
+function beginSetup(db) {
+  db.exec("PRAGMA synchronous = NORMAL");
+  const level = runLevel();
+  return () => db.exec(`PRAGMA synchronous = ${level}`);
+}
+function runLevel(env = process.env) {
+  return env["ORCIE_TEST_SQLITE_SYNC"] === "OFF" && env["VITEST"] === "true" ? "OFF" : "FULL";
+}
+
+// packages/server/src/adapters/sqlite-cloud.ts
 import { existsSync as existsSync8, mkdirSync as mkdirSync7 } from "node:fs";
 import { join as join8 } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -4964,6 +5035,7 @@ var { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
 function openSqliteCloud(dataDir2) {
   mkdirSync7(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync(join8(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -5044,6 +5116,7 @@ function openSqliteCloud(dataDir2) {
     if (get("cloud_access") === void 0 && store.nameState().active) put("cloud_access", "1");
     put("cloud_access_migrated", "1");
   }
+  setupDone();
   return store;
 }
 function readCloudName(dataDir2) {
@@ -5121,7 +5194,7 @@ import { join as join12 } from "node:path";
 import { existsSync as existsSync10, mkdirSync as mkdirSync9, readFileSync as readFileSync7, writeFileSync as writeFileSync8 } from "node:fs";
 import { homedir as homedir2, platform } from "node:os";
 import { dirname as dirname2, join as join10, relative as relative2, resolve as resolve2, isAbsolute as isAbsolute2, win32 as win323 } from "node:path";
-import { createHash as createHash7, createHmac as createHmac2, randomBytes as randomBytes4 } from "node:crypto";
+import { createHash as createHash7, createHmac as createHmac2, randomBytes as randomBytes5 } from "node:crypto";
 function defaultKeyPath(env = process.env, os = platform()) {
   const local = env["LOCALAPPDATA"];
   if (os === "win32" && !env["XDG_CONFIG_HOME"] && local && win323.isAbsolute(local)) return win323.join(local, "Orcie", "config", "server.key");
@@ -5156,7 +5229,7 @@ function openServerKey(opts) {
       if (!create) return void 0;
       mkdirSync9(dirname2(path), { recursive: true, mode: 448 });
       makePrivate(dirname2(path), void 0, { dir: true });
-      const k = randomBytes4(32);
+      const k = randomBytes5(32);
       writeFileSync8(path, k.toString("base64") + "\n", { mode: 384, flag: "wx" });
       makePrivate(path);
       return cached = k;
@@ -5184,7 +5257,7 @@ function readInstanceCert(dir = defaultTlsDir()) {
 }
 
 // packages/server/src/adapters/cloud-client.ts
-import { createPublicKey as createPublicKey4, randomBytes as randomBytes5, sign as sign2 } from "node:crypto";
+import { createPublicKey as createPublicKey4, randomBytes as randomBytes6, sign as sign2 } from "node:crypto";
 
 // packages/server/src/domain/cloud-signin.ts
 import { createPublicKey as createPublicKey3, verify } from "node:crypto";
@@ -5532,7 +5605,7 @@ ${iat}`), o.instanceKey).toString("base64url");
     async claimName(name2) {
       const instanceId = api.instanceId();
       if (!instanceId) return { ok: false, code: "not_registered" };
-      const r = await signedPost("/api/v1/names", { instance_id: instanceId, name: name2, nonce: randomBytes5(18).toString("base64url"), iat: o.nowS() });
+      const r = await signedPost("/api/v1/names", { instance_id: instanceId, name: name2, nonce: randomBytes6(18).toString("base64url"), iat: o.nowS() });
       if (r.status === 0 || r.status >= 500) return { ok: false, code: "cloud_unreachable" };
       const err = r.json?.["error"];
       if (r.status === 409) return { ok: false, code: err === "name_held" ? "name_held" : "name_taken" };
@@ -5550,7 +5623,7 @@ ${iat}`), o.instanceKey).toString("base64url");
     async reportLanAddresses(name2, addresses) {
       const instanceId = api.instanceId();
       if (!instanceId) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost("/api/v1/names/lan-address", { instance_id: instanceId, name: name2, addresses: [...addresses], nonce: randomBytes5(18).toString("base64url"), iat: o.nowS() }, SIGN_LAN_ADDRESS);
+      const r = await signedPost("/api/v1/names/lan-address", { instance_id: instanceId, name: name2, addresses: [...addresses], nonce: randomBytes6(18).toString("base64url"), iat: o.nowS() }, SIGN_LAN_ADDRESS);
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       if (r.status === 200) return { kind: "ok" };
       if (r.status === 429) {
@@ -5562,7 +5635,7 @@ ${iat}`), o.instanceKey).toString("base64url");
     async orderCert(name2, csrPem, opts) {
       const instanceId = api.instanceId();
       if (!instanceId) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, ...opts?.lan ? { lan: true } : {}, nonce: randomBytes5(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
+      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, ...opts?.lan ? { lan: true } : {}, nonce: randomBytes6(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       const id = r.json?.["order_id"];
       const readyBy = Number(r.json?.["ready_by"]);
@@ -5604,7 +5677,7 @@ ${iat}`), o.instanceKey).toString("base64url")
     },
     async deregister(instanceId, opts) {
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(instanceId)) return { result: "unknown" };
-      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes5(18).toString("base64url"), iat: o.nowS(), ...opts?.freeName ? { free_name: true } : {} }, SIGN_DELETE);
+      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes6(18).toString("base64url"), iat: o.nowS(), ...opts?.freeName ? { free_name: true } : {} }, SIGN_DELETE);
       if (r.status === 200 && r.json?.["deleted"] === true) return { result: "deleted" };
       const err = r.json?.["error"];
       if (r.status === 404 && err === "unknown_instance") return { result: "unknown" };
@@ -5615,7 +5688,7 @@ ${iat}`), o.instanceKey).toString("base64url")
     async completeName(requestId) {
       const instanceId = api.instanceId();
       if (!instanceId || !REQUEST_ID.test(requestId)) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost(`/api/v1/names/${requestId}/complete`, { instance_id: instanceId, request_id: requestId, nonce: randomBytes5(18).toString("base64url"), iat: o.nowS() });
+      const r = await signedPost(`/api/v1/names/${requestId}/complete`, { instance_id: instanceId, request_id: requestId, nonce: randomBytes6(18).toString("base64url"), iat: o.nowS() });
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       if (r.status === 202) return { kind: "waiting" };
       const name2 = r.json?.["name"];
@@ -5699,7 +5772,7 @@ import { join as join14, relative as relative3, sep } from "node:path";
 import { createRequire as createRequire2 } from "node:module";
 import { chmodSync as chmodSync6, existsSync as existsSync12, mkdirSync as mkdirSync10 } from "node:fs";
 import { join as join13 } from "node:path";
-import { createCipheriv, createDecipheriv, randomBytes as randomBytes6 } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes as randomBytes7 } from "node:crypto";
 var { DatabaseSync: DatabaseSync2 } = createRequire2(import.meta.url)("node:sqlite");
 var VaultRefused = class extends Error {
   constructor(code) {
@@ -5724,7 +5797,7 @@ var URL_RE = /^https:\/\/[^\s/@?#]{1,253}(\/.*)?$/;
 var SEAL_VERSION = "v1";
 var aad = (vaultId, entryId) => Buffer.from(`orcie/vault/${SEAL_VERSION}\0${vaultId}\0${entryId}`, "utf8");
 function sealSecret(key, vaultId, entryId, secret) {
-  const iv = randomBytes6(12);
+  const iv = randomBytes7(12);
   const c = createCipheriv("aes-256-gcm", key, iv);
   c.setAAD(aad(vaultId, entryId));
   const body = Buffer.concat([c.update(secret, "utf8"), c.final()]);
@@ -5744,7 +5817,7 @@ function openSecret(key, vaultId, entryId, sealed) {
     throw new VaultUnavailable(VAULT_ENTRY_UNREADABLE);
   }
 }
-var newEntryId = () => "v_" + randomBytes6(12).toString("base64url");
+var newEntryId = () => "v_" + randomBytes7(12).toString("base64url");
 var serviceKey = (service) => service.toLowerCase();
 function plusTagBase(requested) {
   const m = /^([^@+\s]+)\+([^@+\s]+)@([^@\s]+)$/.exec(requested);
@@ -5776,8 +5849,10 @@ function openSqliteVault(opts) {
   const path = vaultDbPath(dataDir2);
   const oldUmask = process.umask(63);
   let db;
+  let setupDone;
   try {
     db = new DatabaseSync2(path);
+    setupDone = beginSetup(db);
     db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA busy_timeout = 5000;
@@ -5826,7 +5901,7 @@ function openSqliteVault(opts) {
       db.close();
       throw new VaultUnavailable(VAULT_ID_MISSING);
     }
-    vaultId = randomBytes6(16).toString("hex");
+    vaultId = randomBytes7(16).toString("hex");
     q("INSERT INTO vault_meta (k, v) VALUES ('vault_id', ?)").run(vaultId);
   }
   let sealKey;
@@ -5880,6 +5955,7 @@ function openSqliteVault(opts) {
     return r;
   };
   const text = (v, max = 512) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\0\r\n]/.test(v);
+  setupDone();
   return {
     list() {
       return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? ORDER BY service_lc`).all(workspaceId2).map(view);
@@ -6364,10 +6440,10 @@ async function doctor(d) {
           else add({ name: name2, level: required ? "fail" : "warn", detail: b ? `${image} is from ${b}` : `${image} is missing`, fix: "Run `orcie up` or `orcie setup`; both rebuild images from another build." });
         }
         if (browserBuilt && desktop) {
-          const probe2 = await d.run("docker", ["run", "--rm", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--network", "none", "--entrypoint", "cat", img.browser, "/proc/self/status"]).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+          const probe2 = await runProbe((argv) => d.run("docker", argv), ["--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--network", "none", "--entrypoint", "cat", img.browser, "/proc/self/status"]).catch(() => ({ code: 1, stdout: "", stderr: "" }));
           add(probe2.code === 0 && sidecarStatusOk(probe2.stdout) ? { name: "Browser sandbox", level: "ok", detail: os === "win32" ? WINDOWS_ISOLATION_NOTE : DOCKER_DESKTOP_ISOLATION_NOTE } : { name: "Browser sandbox", level: "warn", detail: "Docker didn't confine a test container (seccomp, no-new-privileges, no capabilities), so the agent's browser stays off", fix: os === "win32" ? "Update Docker Desktop and check it uses the WSL 2 engine; then run `orcie doctor` again." : "Update Docker Desktop, then run `orcie doctor` again." });
         } else if (browserBuilt) {
-          const probe2 = await d.run("docker", ["run", "--rm", "--security-opt", "apparmor=orcie-browser", "--entrypoint", "cat", img.browser, "/proc/self/attr/current"]).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+          const probe2 = await runProbe((argv) => d.run("docker", argv), ["--security-opt", "apparmor=orcie-browser", "--entrypoint", "cat", img.browser, "/proc/self/attr/current"]).catch(() => ({ code: 1, stdout: "", stderr: "" }));
           const attr = probe2.stdout.trim();
           add(probe2.code === 0 && attr === "orcie-browser (enforce)" ? { name: "Browser sandbox", level: "ok", detail: "orcie-browser AppArmor profile in enforce" } : { name: "Browser sandbox", level: "warn", detail: probe2.code === 0 ? `runs as ${attr || "unknown"}, not orcie-browser (enforce)` : "the orcie-browser AppArmor profile is not loaded on the Docker host", fix: await browserFix(d) });
         }

@@ -169,6 +169,12 @@ var M1_ROUTES = [
   { method: "PUT", pattern: "/api/system/vm", access: "owner" },
   { method: "GET", pattern: "/api/cloud", access: "owner" },
   { method: "POST", pattern: "/api/cloud/register", access: "owner" },
+  /** #2787 [automapal-orcie-be-2]: Connect from the home network, device-code style (the code and the cloud's /link address only; the
+   *  owner approves on the cloud page over HTTPS; the confirm on plain http needs a fresh two-step code). First owner, this session's flow. */
+  { method: "POST", pattern: "/api/cloud/lan-link/start", access: "owner" },
+  { method: "GET", pattern: "/api/cloud/lan-link", access: "owner" },
+  { method: "POST", pattern: "/api/cloud/lan-link/confirm", access: "owner" },
+  { method: "POST", pattern: "/api/cloud/lan-link/cancel", access: "owner" },
   /** D94: is this name free at the cloud? The Connect screen asks as the owner types (30 a minute per session). Owner. */
   { method: "GET", pattern: "/api/connect/name", access: "owner" },
   /** D121: is a newer Orcie out? From the daily registry check; the version and the command that updates. Owner. */
@@ -395,6 +401,14 @@ var M1_ROUTES = [
   // #393
   { method: "PUT", pattern: "/api/agents/:id/limits", access: "owner" },
   { method: "PUT", pattern: "/api/agents/:id/sudo", access: "owner" },
+  { method: "GET", pattern: "/api/local/skills", access: "owner" },
+  { method: "PUT", pattern: "/api/agents/:id/skills", access: "owner" },
+  { method: "GET", pattern: "/api/local/mcp", access: "owner" },
+  // #642 slice 2
+  { method: "PUT", pattern: "/api/agents/:id/mcp-connectors", access: "owner" },
+  { method: "POST", pattern: "/api/mcp-connectors/:name/refresh", access: "owner" },
+  { method: "DELETE", pattern: "/api/local/mcp/:server", access: "owner" },
+  // #642: forget a connector; 204, removes every agent's ticks
   { method: "DELETE", pattern: "/api/agents/:id/report", access: "owner" },
   // D124: clear the agent's report; 204, audited
   { method: "POST", pattern: "/api/agents/:id/pause", access: "owner" },
@@ -1320,6 +1334,15 @@ var NOTICE_REASONS = [
   "turn.stopped_vault",
   "turn.restart_gave_up",
   "turn.model_reset",
+  "turn.connector_rate_limited",
+  "turn.connector_login_expired",
+  "turn.connector_bad_reply",
+  "turn.connector_timeout",
+  "turn.connector_egress_refused",
+  "turn.connector_unreachable",
+  "turn.connector_service_error",
+  "turn.connector_service_error_status",
+  "turn.connector_redirect",
   // Limits and wakes
   "limit.daily_reached",
   "wake.cap_in_a_row",
@@ -1434,7 +1457,8 @@ var T = {
     offline: "This Orcie isn't connected right now. It may be switched off or offline.",
     seen: (d) => `Last seen ${d}.`,
     owner: "If it's yours, to connect it:",
-    step1: "On your own network, open Orcie, go to Settings, and turn on cloud access.",
+    // #665: the real switch, word for word: Settings > Automapal cloud, the button apps/web/src/i18n/*.json call settings.cloud.access.expose.
+    step1: "On your own network, open Orcie, go to Settings > Automapal cloud, and click \u201CExpose it to the cloud\u201D.",
     step2: (cmd) => `Not linked yet? On the machine Orcie runs on, run ${cmd} and open the cloud link it prints.`
   },
   "zh-CN": {
@@ -1444,7 +1468,7 @@ var T = {
     offline: "\u8FD9\u4E2A Orcie \u73B0\u5728\u672A\u8FDE\u63A5\uFF0C\u53EF\u80FD\u5DF2\u5173\u673A\u6216\u79BB\u7EBF\u3002",
     seen: (d) => `\u6700\u8FD1\u4E00\u6B21\u5728\u7EBF\uFF1A${d}\u3002`,
     owner: "\u5982\u679C\u8FD9\u662F\u4F60\u7684 Orcie\uFF0C\u6309\u4EE5\u4E0B\u6B65\u9AA4\u8FDE\u63A5\uFF1A",
-    step1: "\u5728\u4F60\u81EA\u5DF1\u7684\u7F51\u7EDC\u4E2D\u6253\u5F00 Orcie\uFF0C\u8FDB\u5165\u201C\u8BBE\u7F6E\u201D\uFF0C\u5F00\u542F\u4E91\u7AEF\u8BBF\u95EE\u3002",
+    step1: "\u5728\u4F60\u81EA\u5DF1\u7684\u7F51\u7EDC\u4E2D\u6253\u5F00 Orcie\uFF0C\u8FDB\u5165\u201C\u8BBE\u7F6E\u201D>\u201CAutomapal \u4E91\u201D\uFF0C\u70B9\u51FB\u201C\u5411\u4E91\u7AEF\u516C\u5F00\u201D\u3002",
     step2: (cmd) => `\u8FD8\u6CA1\u6709\u5173\u8054\uFF1F\u5728\u8FD0\u884C Orcie \u7684\u673A\u5668\u4E0A\u8FD0\u884C ${cmd}\uFF0C\u7136\u540E\u6253\u5F00\u5B83\u663E\u793A\u7684\u4E91\u7AEF\u94FE\u63A5\u3002`
   }
 };
@@ -2103,9 +2127,9 @@ function hostPathOk(path, p = hostPlatform) {
 function findOnPath(name2, l, extra = []) {
   if (l.os === "win32") {
     const exts = (l.pathext ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
-    const names = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
+    const names2 = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
     const dirs2 = [...l.path.split(";").filter((d) => d !== "" && win32.isAbsolute(d) && /^([A-Za-z]:\\|\\\\)/.test(d)), ...extra];
-    for (const d of dirs2) for (const n of names) {
+    for (const d of dirs2) for (const n of names2) {
       const p = win32.join(d, n);
       if (l.exists(p)) return p;
     }
@@ -2134,6 +2158,18 @@ function tarCommand(os = hostPlatform.os, env2 = hostPlatform.env) {
 
 // packages/server/src/adapters/sqlite-audit.ts
 import { createRequire } from "node:module";
+
+// packages/server/src/adapters/sqlite-setup.ts
+function beginSetup(db) {
+  db.exec("PRAGMA synchronous = NORMAL");
+  const level = runLevel();
+  return () => db.exec(`PRAGMA synchronous = ${level}`);
+}
+function runLevel(env2 = process.env) {
+  return env2["ORCIE_TEST_SQLITE_SYNC"] === "OFF" && env2["VITEST"] === "true" ? "OFF" : "FULL";
+}
+
+// packages/server/src/adapters/sqlite-audit.ts
 import { mkdirSync as mkdirSync2 } from "node:fs";
 import { join } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -2142,11 +2178,13 @@ var auditActor = new AsyncLocalStorage();
 function openSqliteAudit(dataDir2, workspaceId2) {
   mkdirSync2(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync(join(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL, agent_id TEXT, conversation_id TEXT, detail TEXT NOT NULL);
   `);
+  setupDone();
   return {
     record(e, at2) {
       db.prepare("INSERT INTO audit (workspace_id, at, kind, agent_id, conversation_id, detail) VALUES (?,?,?,?,?,?)").run(workspaceId2, at2.toISOString(), e.kind.slice(0, 80), e.agentId ?? null, e.conversationId ?? null, (auditActor.getStore() ? `${e.detail.slice(0, 260)} (by ${auditActor.getStore().id})` : e.detail).slice(0, 300));
@@ -2178,8 +2216,8 @@ function openSqliteAudit(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/main.ts
-import { accessSync, constants as fsConstants, existsSync as existsSync19, mkdirSync as mkdirSync49, readFileSync as readFileSync18 } from "node:fs";
-import { dirname as dirname8, join as join57, resolve as resolve4 } from "node:path";
+import { accessSync, constants as fsConstants, existsSync as existsSync20, mkdirSync as mkdirSync52, readFileSync as readFileSync20 } from "node:fs";
+import { dirname as dirname8, join as join61, resolve as resolve5 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/server/src/domain/memory-block.ts
@@ -2334,8 +2372,8 @@ var classifyAsk = (text4) => /[?？]/.test(text4) ? "question" : "task";
 function nameOnly(text4, otherNames) {
   const t = text4.trim();
   if (!t || /[?？]/.test(t)) return false;
-  const names = otherNames.map((n) => n.trim()).filter(Boolean);
-  const stripped = names.reduce((acc, n) => acc.replace(new RegExp(`@?${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b[:,]?`, "gi"), ""), t).replace(/[\s.,!:;-]+/g, " ").trim();
+  const names2 = otherNames.map((n) => n.trim()).filter(Boolean);
+  const stripped = names2.reduce((acc, n) => acc.replace(new RegExp(`@?${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b[:,]?`, "gi"), ""), t).replace(/[\s.,!:;-]+/g, " ").trim();
   const words = stripped.toLowerCase().split(" ").filter(Boolean);
   return words.length === 0 || words.length <= 5 && words.every((w) => ACK_PHRASES.some((a) => a.split(" ").includes(w)));
 }
@@ -2481,11 +2519,24 @@ var SHOWN_ARG = {
 };
 var PLATFORM_PREFIX = "mcp__orcie__";
 var SAFE_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+var RESERVED_CONNECTORS = /* @__PURE__ */ new Set(["orcie", "browser"]);
+var CONNECTOR_SERVER = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+var CONNECTOR_TOOL = /^[A-Za-z0-9_-]{1,64}$/;
+var TOOL_NAME_MAX = 64;
+var CONNECTOR_NAME = /^mcp__([a-z0-9][a-z0-9_-]{0,31})__([A-Za-z0-9_-]{1,64})$/;
+function connectorName(name2) {
+  if (name2.length > TOOL_NAME_MAX) return void 0;
+  const m = CONNECTOR_NAME.exec(name2);
+  if (!m || RESERVED_CONNECTORS.has(m[1]) || m[1].endsWith("_") || m[1].includes("__")) return void 0;
+  return { server: m[1], tool: m[2] };
+}
 function toolLabel(name2) {
+  const c = connectorName(name2);
+  if (c) return `${c.server}.${c.tool}`;
   const n = name2.startsWith(PLATFORM_PREFIX) ? name2.slice(PLATFORM_PREFIX.length) : name2;
   return SAFE_NAME.test(n) ? n : "tool";
 }
-var isPlatformToolEvent = (name2) => name2.startsWith(PLATFORM_PREFIX);
+var isPlatformToolEvent = (name2) => name2.startsWith(PLATFORM_PREFIX) || connectorName(name2) !== void 0;
 var clean = (s) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
 function cut(s, max) {
   const chars = [...s];
@@ -2926,6 +2977,16 @@ function accountCredentials(base, accountId) {
 }
 
 // packages/server/src/ports.ts
+var ConnectorError = class extends Error {
+  constructor(code, status) {
+    super(`connector ${code}${status ? ` (${status})` : ""}`);
+    this.code = code;
+    this.status = status;
+  }
+  code;
+  status;
+};
+var CONNECTOR_RATE = { calls: 20, perMs: 6e4 };
 var ProviderTurnError = class extends Error {
   constructor(message, code, reason) {
     super(message);
@@ -2967,7 +3028,7 @@ function claudeProviderKeys(credentials) {
 var TOKEN_PATTERN = /sk-ant-[A-Za-z0-9_-]{20,}/;
 var redactTokens = (text4) => text4.replace(new RegExp(TOKEN_PATTERN.source, "g"), "sk-ant-\u2026(hidden)");
 var extractToken = (output) => TOKEN_PATTERN.exec(output)?.[0];
-var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve5, reject) => {
+var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve6, reject) => {
   const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
   let out = "";
   let pending = "";
@@ -2998,7 +3059,7 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
   child.on("close", (code) => {
     if (pending) echo(pending);
     pending = "";
-    return code === 0 ? resolve5(out) : reject(new Error(`claude sign-in exited with code ${code}`));
+    return code === 0 ? resolve6(out) : reject(new Error(`claude sign-in exited with code ${code}`));
   });
 });
 function createClaudeProvider(opts) {
@@ -3087,7 +3148,7 @@ function runContainerTurn(t, input) {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         signal: abort.signal,
-        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}, ...t.agentRuntime !== void 0 ? { runtime: t.agentRuntime } : {} })
+        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}, ...input.skills && input.skills.length > 0 && input.restricted !== true ? { skills: [...input.skills] } : {}, ...input.connectorTools && input.connectorTools.length > 0 && input.restricted !== true && t.providerId === CLAUDE_PROVIDER_ID ? { connectorTools: input.connectorTools } : {}, ...t.agentRuntime !== void 0 ? { runtime: t.agentRuntime } : {} })
       }).catch((e) => {
         throw abort.signal.aborted ? e : new ProviderTurnError("the agent container did not answer", "container_down", { cause: "no_connect", port: info.hostPort ?? 0 });
       });
@@ -3220,7 +3281,7 @@ function runContainerTurn(t, input) {
         else if (l.type === "model_cancel" && typeof l["id"] === "string") modelCalls.get(l["id"])?.abort();
         else if (l.type === "decide" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["tool"] === "string" && l["tool"].length <= 200) answerDecision(l["id"], l["tool"], l["input"]);
         else if (l.type === "credential" && typeof l["id"] === "string" && /^[a-f0-9]{24}$/.test(l["id"]) && typeof l["host"] === "string" && l["host"].length <= 253) answerCredential(l["id"], l["host"]);
-        else if (l.type === "toolcall" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["name"] === "string" && l["name"].length <= 40) runCall(l["id"], l["name"], l["args"]);
+        else if (l.type === "toolcall" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["name"] === "string" && l["name"].length <= 64) runCall(l["id"], l["name"], l["args"]);
         else if (l.type === "error") {
           const msg = typeof l["message"] === "string" ? l["message"] : "turn failed";
           throw l["code"] === "model_not_found" || l["code"] === "stopped_vault" ? new ProviderTurnError(msg, l["code"]) : lastUpstream === 429 ? new ProviderTurnError(msg, "provider_limit") : new Error(msg);
@@ -3339,7 +3400,7 @@ function isReservedIp(ip) {
   const e = embedded(g);
   return e ? isReservedIp(e) : false;
 }
-async function checkLocalAddress(baseUrl, resolve5) {
+async function checkLocalAddress(baseUrl, resolve6) {
   let u;
   try {
     u = new URL(baseUrl);
@@ -3354,7 +3415,7 @@ async function checkLocalAddress(baseUrl, resolve5) {
   if (isIP2(host)) ips = [host];
   else {
     try {
-      ips = await resolve5(host);
+      ips = await resolve6(host);
     } catch {
       return BAD;
     }
@@ -3367,10 +3428,10 @@ async function checkLocalAddress(baseUrl, resolve5) {
 }
 
 // packages/server/src/adapters/local-fetch.ts
-function createLocalFetch(resolve5) {
+function createLocalFetch(resolve6) {
   return async (url, init = {}) => {
     const u = new URL(url);
-    const a = await checkLocalAddress(`${u.protocol}//${u.host}`, resolve5);
+    const a = await checkLocalAddress(`${u.protocol}//${u.host}`, resolve6);
     if (!a.ok) throw new Error("local_bad_url");
     return pinnedRequest(a, u, init);
   };
@@ -4230,13 +4291,13 @@ var b64url2 = (b) => b.toString("base64url");
 async function postJson(f, url, token, body) {
   const r = await f(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(2e4), headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
   const text4 = await r.text().catch(() => "");
-  let json2;
+  let json3;
   try {
-    json2 = JSON.parse(text4);
+    json3 = JSON.parse(text4);
   } catch {
-    json2 = void 0;
+    json3 = void 0;
   }
-  return { status: r.status, json: json2 };
+  return { status: r.status, json: json3 };
 }
 async function resolveProject(f, accessToken, base = CODE_ASSIST) {
   const load = await postJson(f, `${base}/v1internal:loadCodeAssist`, accessToken, { metadata: CLIENT_METADATA });
@@ -4677,6 +4738,7 @@ function createAgentContainers(opts) {
   let limitsFor = () => void 0;
   let browserFor = () => false;
   let sudoFor = () => false;
+  let skillsFor = () => void 0;
   let relaxedOn = () => false;
   const tamperedIds = /* @__PURE__ */ new Set();
   const providerBrowser = (providerId) => BROWSER_PROVIDERS.includes(providerId) || relaxedOn() && RELAXED_BROWSER_PROVIDERS.includes(providerId);
@@ -4697,6 +4759,9 @@ function createAgentContainers(opts) {
     },
     useSudo(fn) {
       sudoFor = fn;
+    },
+    useSkills(fn) {
+      skillsFor = fn;
     },
     tampered: (agentId) => tamperedIds.has(agentId),
     useRelaxed(fn) {
@@ -4892,6 +4957,7 @@ function createAgentContainers(opts) {
           browser = void 0;
         }
       }
+      const skills = image2 === opts.image ? skillsFor(agentId) : void 0;
       const info = await opts.runtime.ensure({
         ...browser ? { browser } : {},
         agentId,
@@ -4902,7 +4968,9 @@ function createAgentContainers(opts) {
         servicePort: 7e3,
         ...opts.user ? { user: opts.user } : {},
         ...diskOf(dataGbOf(agentId)),
-        ...sudoFor(agentId) ? { sudo: true } : {}
+        ...sudoFor(agentId) ? { sudo: true } : {},
+        // #642 slice 1: skills load through Claude Code's --plugin-dir, so only agents on the Claude Code image get the snapshot.
+        ...skills ? { skills } : {}
       });
       if (sudoFor(agentId)) {
         let clean3 = false;
@@ -5023,14 +5091,14 @@ function ownAddresses(ifaces) {
   for (const list2 of Object.values(ifaces)) for (const x of list2 ?? []) s.add(unwrap(x.address));
   return s;
 }
-function hostAllowed(host, binds, port, names = []) {
+function hostAllowed(host, binds, port, names2 = []) {
   if (typeof host !== "string") return false;
   const m = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]{1,253})(?::(\d{1,5}))?$/.exec(host);
   if (!m) return false;
   if (Number(m[2] ?? 80) !== port) return false;
   const h = m[1].replace(/^\[|\]$/g, "").toLowerCase();
   if (binds.some((b) => b.address.toLowerCase() === h)) return true;
-  return names.some((n) => n.toLowerCase() === h);
+  return names2.some((n) => n.toLowerCase() === h);
 }
 function diffBinds(prev, next) {
   const key3 = (b) => `${b.address}/${b.prefix}`;
@@ -5108,10 +5176,10 @@ function findTailscale(env2 = process.env, platform2 = process.platform, exists 
   return void 0;
 }
 function runTailscale(bin, args, timeoutMs = 5e3) {
-  return new Promise((resolve5) => {
+  return new Promise((resolve6) => {
     execFile(bin, [...args], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, encoding: "utf8" }, (err2, stdout, stderr) => {
-      if (err2) resolve5({ ok: false, code: err2.code, stderr: String(stderr ?? "") });
-      else resolve5({ ok: true, stdout: String(stdout) });
+      if (err2) resolve6({ ok: false, code: err2.code, stderr: String(stderr ?? "") });
+      else resolve6({ ok: true, stdout: String(stdout) });
     });
   });
 }
@@ -5301,8 +5369,8 @@ var PROVIDERS2 = {
   openai: { file: "packages/agent/Dockerfile.codex", key: "codex" },
   gemini: { file: "packages/agent/Dockerfile.gemini", key: "gemini" }
 };
-var docker = (args, cwd, timeoutMs) => new Promise((resolve5) => {
-  execFile2("docker", args, { cwd, timeout: timeoutMs, maxBuffer: 1 << 20 }, (e) => resolve5(!e ? "ok" : e.killed ? "killed" : "failed"));
+var docker = (args, cwd, timeoutMs) => new Promise((resolve6) => {
+  execFile2("docker", args, { cwd, timeout: timeoutMs, maxBuffer: 1 << 20 }, (e) => resolve6(!e ? "ok" : e.killed ? "killed" : "failed"));
 });
 function createImageBuilder(o) {
   return async (id2, report) => {
@@ -5333,7 +5401,7 @@ function createImageBuilder(o) {
 // packages/server/src/adapters/docker-runtime.ts
 import { realpathSync } from "node:fs";
 import { execFile as execFile3, spawn as nodeSpawn } from "node:child_process";
-import { createHash as createHash4, createHmac, randomBytes as randomBytes4 } from "node:crypto";
+import { createHash as createHash4, createHmac, randomBytes as randomBytes5 } from "node:crypto";
 import { chmodSync as chmodSync3, existsSync as existsSync4, statSync as statSync3, mkdirSync as mkdirSync6, mkdtempSync, readFileSync as readFileSync4, rmSync as rmSync3, writeFileSync as writeFileSync5 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join7 } from "node:path";
@@ -5345,6 +5413,43 @@ var SUDO_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"];
 // packages/server/src/adapters/agent-disks.ts
 import { closeSync, existsSync as existsSync3, ftruncateSync, mkdirSync as mkdirSync5, openSync, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join6 } from "node:path";
+
+// packages/server/src/adapters/docker-probe.ts
+import { randomBytes as randomBytes4 } from "node:crypto";
+var PROBE_LABEL_KEY = "orcie.probe";
+var PROBE_LABEL = `${PROBE_LABEL_KEY}=1`;
+function probeName() {
+  return `orcie-probe-${randomBytes4(6).toString("hex")}`;
+}
+function probeArgs(name2, rest) {
+  return ["run", "--rm", "--name", name2, "--label", PROBE_LABEL, ...rest];
+}
+async function runProbe(run, rest, rm = run) {
+  const name2 = probeName();
+  let r;
+  try {
+    r = await run(probeArgs(name2, rest));
+  } catch (e) {
+    await rm(["rm", "-f", name2]).catch(() => void 0);
+    throw e;
+  }
+  if (r.code !== 0) await rm(["rm", "-f", name2]).catch(() => void 0);
+  return r;
+}
+async function sweepProbes(run) {
+  try {
+    const ls = await run(["ps", "-a", "--quiet", "--filter", `label=${PROBE_LABEL}`, "--filter", "status=created"]);
+    if (ls.code !== 0) return 0;
+    const ids = ls.stdout.split("\n").map((s) => s.trim()).filter((s) => /^[a-f0-9]{6,64}$/.test(s));
+    if (!ids.length) return 0;
+    const rm = await run(["rm", "-f", ...ids]);
+    return rm.code === 0 ? ids.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+// packages/server/src/adapters/agent-disks.ts
 var DISK_MAX_GB = 2e3;
 var DIR = /^\/[^:,\0\r\n]*$/;
 var USER = /^\d{1,10}:\d{1,10}$/;
@@ -5366,9 +5471,16 @@ function createDisks(opts) {
   const fileName = (agentId, kind) => `${id2(agentId)}-${kind}.disk`;
   const file = (agentId, kind, dir) => join6(dirOk(dir), fileName(agentId, kind));
   const volume = (agentId, kind) => `${opts.containerName(id2(agentId))}-${kind}-disk`;
+  const fail2 = (r, what) => new Error(`${what} failed (${r.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""})`);
   const must = async (argv, what) => {
     const r = await exec(argv, void 0, 6e5);
-    if (r.code !== 0) throw new Error(`${what} failed (${r.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""})`);
+    if (r.code !== 0) throw fail2(r, what);
+    return r;
+  };
+  const oneShot = (rest, timeoutMs = 6e5) => runProbe((a) => exec(a, void 0, timeoutMs), rest);
+  const mustShot = async (rest, what) => {
+    const r = await oneShot(rest);
+    if (r.code !== 0) throw fail2(r, what);
     return r;
   };
   const imageId = async (image2) => {
@@ -5377,9 +5489,7 @@ function createDisks(opts) {
     if (r.code !== 0 || !IMAGE_ID.test(v)) throw new Error("the disk helper's image is not built here");
     return v;
   };
-  const helper = (img, dir, argv) => exec([
-    "run",
-    "--rm",
+  const helper = (img, dir, argv) => oneShot([
     "--privileged",
     "--user",
     "0:0",
@@ -5396,10 +5506,8 @@ function createDisks(opts) {
     "--",
     img,
     ...argv.slice(1)
-  ], void 0, 6e5);
+  ]);
   const plain2 = (img, user, mounts, argv) => [
-    "run",
-    "--rm",
     "--network",
     "none",
     "--cap-drop",
@@ -5448,7 +5556,7 @@ function createDisks(opts) {
           closeSync(fd);
         }
         const [uid, gid] = s.user.split(":");
-        const r = await exec(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["mkfs.ext4", "-q", "-m", "0", "-E", `root_owner=${uid}:${gid}`, "-L", `orcie-${s.kind}`, "-F", `/disks/${name2}`]), void 0, 6e5);
+        const r = await oneShot(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["mkfs.ext4", "-q", "-m", "0", "-E", `root_owner=${uid}:${gid}`, "-L", `orcie-${s.kind}`, "-F", `/disks/${name2}`]), 6e5);
         if (r.code !== 0) {
           rmSync2(path, { force: true });
           throw new Error("formatting the disk failed");
@@ -5464,7 +5572,7 @@ function createDisks(opts) {
         opts.onEvent?.({ kind: "disk.attach", agentId: s.agentId });
       }
       if (!fresh && statSync2(path).size < bytes) {
-        const t = await exec(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), void 0, 12e4);
+        const t = await oneShot(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), 12e4);
         if (t.code !== 0) throw new Error("growing the agent's disk failed: the file could not be resized");
         const c = await helper(img, s.dir, ["losetup", "-c", dev]);
         const using = await exec(["ps", "--quiet", "--filter", `volume=${volume(s.agentId, s.kind)}`, "--filter", "status=running"]);
@@ -5489,8 +5597,8 @@ function createDisks(opts) {
       if (existsSync3(pending) && s.migrateFrom && existsSync3(s.migrateFrom)) {
         dirOk(s.migrateFrom);
         const mounts = [`type=bind,src=${s.migrateFrom},dst=/from,readonly`, `type=volume,src=${vol},dst=/to`];
-        await must(plain2(img, s.user, mounts, ["cp", "-a", "--no-dereference", "/from/.", "/to/"]), "copying the agent's files onto its disk");
-        const manifest = async (d) => (await must(plain2(
+        await mustShot(plain2(img, s.user, mounts, ["cp", "-a", "--no-dereference", "/from/.", "/to/"]), "copying the agent's files onto its disk");
+        const manifest = async (d) => (await mustShot(plain2(
           img,
           s.user,
           mounts,
@@ -5532,7 +5640,7 @@ function createDisks(opts) {
       }
       const d = await helper(img, s.dir, ["losetup", "-d", dev]);
       if (d.code !== 0) throw new Error("detaching the agent's disk failed");
-      const t = await exec(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), void 0, 12e4);
+      const t = await oneShot(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), 12e4);
       if (t.code !== 0) throw new Error("shrinking the agent's disk failed: the file could not be resized");
       opts.onEvent?.({ kind: "disk.resize", agentId: s.agentId });
     },
@@ -5551,7 +5659,7 @@ function createDisks(opts) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.tar\.gz$/.test(outName)) throw new Error("invalid archive name");
       dirOk(outDir);
       const img = await imageId(image2);
-      await must(plain2(
+      await mustShot(plain2(
         img,
         user,
         [`type=volume,src=${volume(agentId, kind)},dst=/from,readonly`, `type=bind,src=${outDir},dst=/out`],
@@ -5564,10 +5672,10 @@ function createDisks(opts) {
 // packages/server/src/adapters/docker-runtime.ts
 var LOG_LIMIT = ["--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"];
 var cliSpawn = (argv) => nodeSpawn("docker", [...argv], { stdio: ["pipe", "pipe", "ignore"] });
-var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resolve5) => {
+var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resolve6) => {
   const child = execFile3(bin, [...argv], { maxBuffer: 32 * 1024 * 1024, ...timeoutMs ? { timeout: timeoutMs } : {} }, (err2, stdout, stderr) => {
     const code = err2 ? typeof err2.code === "number" ? err2.code : 1 : 0;
-    resolve5({ code, stdout: String(stdout), stderr: String(stderr) });
+    resolve6({ code, stdout: String(stdout), stderr: String(stderr) });
   });
   if (input !== void 0) child.stdin?.end(input);
   else child.stdin?.end();
@@ -5580,6 +5688,9 @@ var ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 var WORKSPACE_LABEL = "com.automapal.orcie.workspace";
 var containerName = (workspaceId2, agentId) => `automapal-orcie-${workspaceId2}-${agentId}`.toLowerCase();
 var BROWSER_LABEL = "com.automapal.orcie.browser";
+var SKILLS_LABEL = "com.automapal.orcie.skills";
+var SKILLS_MOUNT = "/opt/orcie-skills";
+var SKILLS_HASH = /^[0-9a-f]{64}$/;
 function agentSecurityFlags(sudo) {
   if (!sudo) return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only"];
   return ["--cap-drop", "ALL", ...SUDO_CAPS.flatMap((c) => ["--cap-add", c])];
@@ -5594,7 +5705,7 @@ function loadEnvLabelKey(dataDir2) {
     if (k2.length === 32) return k2;
   } catch {
   }
-  const k = randomBytes4(32);
+  const k = randomBytes5(32);
   writeFileSync5(file, k, { mode: 384 });
   chmodSync3(file, 384);
   return k;
@@ -5663,6 +5774,8 @@ function sudoUserScript(uid, gid) {
 }
 var HOST_BLOCK_CHAIN = "ORCIE-HOSTBLOCK";
 var HOST_BLOCK_LABEL = "com.automapal.orcie.hostblock";
+var HOST_BLOCK_HELPER_LABEL = "com.automapal.orcie.hostblock-helper";
+var hostBlockHelperName = (workspaceId2, agentId) => `${containerName(workspaceId2, agentId)}.hostblock`;
 var HOST_BLOCK_DIR = "/run/orcie-hostblock";
 var HostBlockError = class extends Error {
   code = "host_block_failed";
@@ -5776,7 +5889,7 @@ function createDockerRuntime(opts) {
   const platform2 = opts.platform ?? hostPlatform;
   const appArmor = opts.browserAppArmor ?? true;
   if (!isValidId(opts.workspaceId)) throw new Error("invalid workspace id");
-  const envKey = opts.envKey ?? randomBytes4(32);
+  const envKey = opts.envKey ?? randomBytes5(32);
   if (envKey.length < 32) throw new Error("env label key too short");
   const exec = opts.exec ?? cliExec();
   const nameOf = (agentId) => {
@@ -5900,10 +6013,22 @@ function createDockerRuntime(opts) {
     if (r.code === 0) {
       if (r.stdout.trim() !== opts.workspaceId) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
       if (!fresh) return vol;
+      await clearHostBlockHelpers(agentId, vol);
       await must(["volume", "rm", vol]);
     }
     await must(["volume", "create", "--label", label3, vol]);
     return vol;
+  }
+  async function clearHostBlockHelpers(agentId, vol) {
+    const r = await exec(["ps", "--all", "--filter", `label=${label3}`, "--format", "{{.ID}}"]);
+    if (r.code !== 0) return;
+    for (const id2 of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
+      const i = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}|{{index .Config.Labels "${HOST_BLOCK_HELPER_LABEL}"}}|{{range .Mounts}}{{.Name}}={{.Destination}}	{{end}}`, id2]);
+      if (i.code !== 0) continue;
+      const [ws, helper, mounts = ""] = i.stdout.trim().split("|");
+      if (ws !== opts.workspaceId) continue;
+      if (helper === agentId || mounts.split("	").includes(`${vol}=/out`)) await exec(["rm", "--force", id2]);
+    }
   }
   const roVolumes = /* @__PURE__ */ new Map();
   async function ensureRoVolumes(image2) {
@@ -5923,9 +6048,7 @@ function createDockerRuntime(opts) {
           await must(["volume", "create", "--label", label3, v]);
         }
         const script2 = vols.map(([, d], i) => `if [ -d ${d} ]; then if [ ! -e /ro/${i}/.orcie-ro ]; then cp -a ${d}/. /ro/${i}/ && touch /ro/${i}/.orcie-ro; fi; echo ${i}; fi`).join("; ");
-        const run = await must([
-          "run",
-          "--rm",
+        const run = await runProbe(exec, [
           "--network",
           "none",
           "--user",
@@ -5946,6 +6069,7 @@ function createDockerRuntime(opts) {
           "-c",
           script2
         ]);
+        if (run.code !== 0) throw new Error(`container runtime failed: run (${run.stderr.trim().split("\n")[0] ?? ""})`);
         const present = new Set(run.stdout.split("\n").map((x) => x.trim()).filter((x) => /^\d+$/.test(x)).map(Number));
         return vols.filter((_, i) => present.has(i));
       })();
@@ -5972,11 +6096,16 @@ function createDockerRuntime(opts) {
     const stamp = await runStampOf(id2);
     if (!stamp) throw new HostBlockError();
     const vol = await ensureHostBlockVolume(agentId);
+    await clearHostBlockHelpers(agentId, vol);
     const r = await exec([
       "run",
       "--rm",
+      "--name",
+      hostBlockHelperName(opts.workspaceId, agentId),
       "--label",
       label3,
+      "--label",
+      `${HOST_BLOCK_HELPER_LABEL}=${agentId}`,
       "--network",
       `container:${id2}`,
       "--user",
@@ -6006,6 +6135,7 @@ function createDockerRuntime(opts) {
       "-e",
       HOST_BLOCK_SCRIPT
     ], void 0, 6e4);
+    if (r.code !== 0) await clearHostBlockHelpers(agentId, vol);
     if (r.code === HOST_REACHABLE_EXIT) {
       console.error(`host block: an agent can still reach the host: ${r.stderr.trim().slice(0, 300)}`);
       throw new HostReachableError();
@@ -6362,6 +6492,7 @@ function createDockerRuntime(opts) {
         for (const v of Object.values(spec.env)) if (/[\r\n\0]/.test(v)) throw new Error("invalid environment value");
         if (!IMAGE_REF.test(spec.image)) throw new Error("invalid image reference");
         if (!hostPathOk(spec.storageDir, platform2)) throw new Error("invalid storage folder");
+        if (spec.skills && (!SKILLS_HASH.test(spec.skills.hash) || !hostPathOk(spec.skills.dir, platform2))) throw new Error("invalid skills snapshot");
         const user = spec.user ?? "1000:1000";
         if (!USER_SPEC.test(user)) throw new Error("invalid user");
         if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
@@ -6386,13 +6517,15 @@ function createDockerRuntime(opts) {
         const restartNo = block || platform2.os === "darwin";
         const blockWant = block ? "1" : restartNo ? "2" : "0";
         const sameBlock = l.kind === "ours" && (l.j.Config?.Labels?.[HOST_BLOCK_LABEL] ?? "0") === blockWant;
-        if (current.state === "running" && current.imageId === wantId && hadBrowser === withBrowser && sameEnv && sameDisk && sameSudo && sameBlock) {
+        const skillsWant = spec.skills?.hash ?? "none";
+        const sameSkills = l.kind === "ours" && (l.j.Config?.Labels?.[SKILLS_LABEL] ?? "none") === skillsWant;
+        if (current.state === "running" && current.imageId === wantId && hadBrowser === withBrowser && sameEnv && sameDisk && sameSudo && sameBlock && sameSkills) {
           if (block) await hostBlockNow(spec.agentId);
           return browserOff ? { ...current, browserOff } : current;
         }
         if (current.state !== "missing") await must(["rm", "--force", name2]);
         const dataMount = spec.disk ? `type=volume,src=${await disks.ensure({ agentId: spec.agentId, kind: "data", dir: spec.disk.dir, gb: spec.disk.gb, user, image: spec.image, migrateFrom: spec.storageDir })},dst=/data` : `type=bind,src=${spec.storageDir},dst=/data`;
-        const runId = randomBytes4(16).toString("hex");
+        const runId = randomBytes5(16).toString("hex");
         const dir = mkdtempSync(join7(tmpdir(), "orcie-env-"));
         const envFile = join7(dir, "env");
         try {
@@ -6442,6 +6575,11 @@ function createDockerRuntime(opts) {
             // D121: the host block's marker, read-only here; the service waits for it (ORCIE_HOST_BLOCK=1).
             "--label",
             `${HOST_BLOCK_LABEL}=${blockWant}`,
+            // #642: the owner's picked skills, a snapshot only Orcie writes; read-only, and root in a sudo container can't remount it
+            // (no SYS_ADMIN, D152).
+            "--label",
+            `${SKILLS_LABEL}=${skillsWant}`,
+            ...spec.skills ? ["--mount", `type=bind,src=${spec.skills.dir},dst=${SKILLS_MOUNT},readonly`] : [],
             ...block ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [],
             // D152: a sudo container's Orcie files are read-only (root can't remount: no SYS_ADMIN), and git reads its system config from there.
             ...spec.sudo === true ? [...(await ensureRoVolumes(spec.image)).flatMap(([v, d]) => ["--mount", `type=volume,src=${v},dst=${d},readonly`]), "--env", `GIT_CONFIG_SYSTEM=${SUDO_GITCONFIG}`] : [],
@@ -6717,7 +6855,7 @@ function createVmHostBlock(io, o = {}) {
 }
 
 // packages/server/src/main.ts
-import { homedir as homedir5, cpus as cpus2, totalmem as totalmem2, networkInterfaces as networkInterfaces2 } from "node:os";
+import { homedir as homedir7, cpus as cpus2, totalmem as totalmem2, networkInterfaces as networkInterfaces2 } from "node:os";
 
 // packages/server/src/domain/provider-models.ts
 function checkModelFor(providerId, model, lists = PROVIDERS) {
@@ -7112,11 +7250,11 @@ var ROOM_LIST_MAX = 40;
 var ROOM_AGENTS_MAX = 20;
 function roomLines(rooms) {
   return rooms.slice(0, ROOM_LIST_MAX).map((r) => {
-    const names = r.agents.slice(0, ROOM_AGENTS_MAX).map((n) => neutralize(flatten(n)).slice(0, 60));
+    const names2 = r.agents.slice(0, ROOM_AGENTS_MAX).map((n) => neutralize(flatten(n)).slice(0, 60));
     const more = r.agents.length > ROOM_AGENTS_MAX ? ` and ${r.agents.length - ROOM_AGENTS_MAX} more` : "";
     const purpose = r.purpose ? ` | purpose: ${[...neutralize(flatten(r.purpose))].slice(0, ROOM_PURPOSE_MAX).join("")}` : "";
     const from = r.sharedFrom !== void 0 ? ` | shared from ${neutralize(flatten(r.sharedFrom)).slice(0, 60)}, read-only` : "";
-    return `- #${neutralize(flatten(r.title)).slice(0, 80)} (id ${r.id}): agents ${names.join(", ")}${more}${purpose}${from}`;
+    return `- #${neutralize(flatten(r.title)).slice(0, 80)} (id ${r.id}): agents ${names2.join(", ")}${more}${purpose}${from}`;
   });
 }
 function roomByName(memory, ctx, raw) {
@@ -7333,6 +7471,7 @@ ${msgs.map((m) => `#${m.seq} ${line(m)}`).join("\n")}` : "no messages";
 var TOOL_LIMITS = { timeoutMs: 1e4, maxArgBytes: 64 * 1024 };
 var BROWSER_HELP_WAIT_S = 100;
 var TOOL_TIMEOUTS = { request_browser_help: (BROWSER_HELP_WAIT_S + 10) * 1e3, fetch_file: 6e4, share_file: 6e4 };
+var CONNECTOR_TIMEOUT_MS = 6e4;
 var APPROVAL_TAINTED = "not available while handling untrusted input: an approval can't be used in a turn that handled untrusted content, and one requested from such a turn stays tainted; ask the owner again from a clean turn";
 function createToolGate(deps) {
   const L = { ...TOOL_LIMITS, ...deps.limits };
@@ -7340,7 +7479,7 @@ function createToolGate(deps) {
     begin(ctx) {
       let ended = false;
       const refuse3 = (name2, reason) => {
-        deps.audit.record({ kind: "tool.refused", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `${name2.slice(0, 40)}: ${reason}` }, deps.clock.now());
+        deps.audit.record({ kind: "tool.refused", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `${name2.slice(0, 64)}: ${reason}` }, deps.clock.now());
         throw new Error(reason);
       };
       return {
@@ -7350,6 +7489,8 @@ function createToolGate(deps) {
         wrap: (inner) => async (name2, args, io) => {
           if (ended) return refuse3(name2, "the turn has ended");
           if (GATED.has(name2) && !(ctx.memberDm === true && MEMBER_DM_TOOLS.has(name2)) && ctx.relaxed !== true && (ctx.tainted || deps.agentTainted?.(ctx.agentId) === true)) return refuse3(name2, name2 === "use_approval" ? APPROVAL_TAINTED : "not available while handling untrusted input");
+          const conn = connectorName(name2) !== void 0;
+          if (conn && (ctx.tainted || deps.agentTainted?.(ctx.agentId) === true)) return refuse3(name2, "not available while handling untrusted input");
           let size = 0;
           try {
             size = Buffer.byteLength(JSON.stringify(args ?? null));
@@ -7362,7 +7503,7 @@ function createToolGate(deps) {
             return await Promise.race([
               inner(name2, args, io),
               new Promise((_, reject) => {
-                timer = setTimeout(() => reject(new Error("tool timed out")), TOOL_TIMEOUTS[name2] ?? L.timeoutMs);
+                timer = setTimeout(() => reject(new Error("tool timed out")), TOOL_TIMEOUTS[name2] ?? (conn ? CONNECTOR_TIMEOUT_MS : L.timeoutMs));
               })
             ]);
           } finally {
@@ -7514,13 +7655,13 @@ function openPeerRelay(relay, name2, auth, nameDomain = NAME_DOMAIN) {
   }
   const host = `${name2}.${nameDomain}`;
   const tlsOuter = base.protocol === "https:";
-  return new Promise((resolve5) => {
+  return new Promise((resolve6) => {
     let done = false;
     const finish = (v) => {
       if (!done) {
         done = true;
         clearTimeout(timer);
-        resolve5(v);
+        resolve6(v);
       } else v?.destroy();
     };
     const headers = { host, connection: "Upgrade", upgrade: PEER_RELAY_UPGRADE, [PEER_RELAY_AUTH_HEADER]: auth };
@@ -7600,9 +7741,9 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash26, createPrivateKey as createPrivateKey7, randomBytes as randomBytes32, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey14, randomUUID as randomUUID6 } from "node:crypto";
-import { chmodSync as chmodSync12, createReadStream as createReadStream4, existsSync as existsSync16, mkdirSync as mkdirSync47, readFileSync as readFileSync15, realpathSync as realpathSync5, rmSync as rmSync13, statSync as statSync8, statfsSync as statfsSync2, writeFileSync as writeFileSync14 } from "node:fs";
-import { extname, join as join52, resolve as resolve3, sep as sep4 } from "node:path";
+import { createHash as createHash27, createPrivateKey as createPrivateKey7, randomBytes as randomBytes34, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey14, randomUUID as randomUUID6 } from "node:crypto";
+import { chmodSync as chmodSync13, createReadStream as createReadStream4, existsSync as existsSync17, mkdirSync as mkdirSync50, readFileSync as readFileSync17, realpathSync as realpathSync5, rmSync as rmSync14, statSync as statSync8, statfsSync as statfsSync2, writeFileSync as writeFileSync15 } from "node:fs";
+import { extname, isAbsolute as isAbsolute6, join as join56, resolve as resolve4, sep as sep5 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
 
 // packages/server/src/adapters/bundle-export.ts
@@ -7617,7 +7758,7 @@ import { chmodSync as chmodSync4, closeSync as closeSync2, constants, lstatSync 
 import { join as join8 } from "node:path";
 
 // packages/server/src/domain/bundle-format.ts
-import { createCipheriv, createDecipheriv, createHash as createHash5, hkdfSync, randomBytes as randomBytes5, scrypt as scryptCb } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash as createHash5, hkdfSync, randomBytes as randomBytes6, scrypt as scryptCb } from "node:crypto";
 var BundleError = class extends Error {
   constructor(code) {
     super(code);
@@ -7641,7 +7782,7 @@ function kdfOk(k) {
   const n = o["N"], r = o["r"], p = o["p"], salt = o["salt"];
   return o["name"] === "scrypt" && Object.keys(o).length === 5 && typeof n === "number" && Number.isInteger(n) && n >= KDF_LIMITS.minN && n <= KDF_LIMITS.maxN && (n & n - 1) === 0 && r === KDF_LIMITS.r && typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= KDF_LIMITS.maxP && typeof salt === "string" && /^[A-Za-z0-9_-]{22}$/.test(salt) && Buffer.from(salt, "base64url").length === KDF.saltBytes;
 }
-var scrypt = (pass, salt, k) => new Promise((resolve5, reject) => scryptCb(pass.normalize("NFC"), salt, 32, { N: k.N, r: k.r, p: k.p, maxmem: KDF_LIMITS.maxmemBytes }, (e, key3) => e ? reject(e) : resolve5(key3)));
+var scrypt = (pass, salt, k) => new Promise((resolve6, reject) => scryptCb(pass.normalize("NFC"), salt, 32, { N: k.N, r: k.r, p: k.p, maxmem: KDF_LIMITS.maxmemBytes }, (e, key3) => e ? reject(e) : resolve6(key3)));
 async function deriveKeys(passphrase, kdf) {
   if (!kdfOk(kdf)) throw new BundleError("kdf_out_of_bounds");
   const salt = Buffer.from(kdf.salt, "base64url");
@@ -7660,7 +7801,7 @@ function headerOk(h) {
   return o["magic"] === "orcie-bundle" && typeof o["createdAt"] === "string" && o["createdAt"].length <= 40 && (o["scope"] === "agents" || o["scope"] === "team" || o["scope"] === "workspace") && !!inc && typeof inc === "object" && Object.keys(inc).length === 2 && typeof inc["browser"] === "boolean" && typeof inc["vault"] === "boolean";
 }
 function newHeader(meta) {
-  return { magic: "orcie-bundle", version: BUNDLE_VERSION, kdf: { name: "scrypt", N: KDF.N, r: KDF.r, p: KDF.p, salt: randomBytes5(KDF.saltBytes).toString("base64url") }, ...meta };
+  return { magic: "orcie-bundle", version: BUNDLE_VERSION, kdf: { name: "scrypt", N: KDF.N, r: KDF.r, p: KDF.p, salt: randomBytes6(KDF.saltBytes).toString("base64url") }, ...meta };
 }
 var headerBytes = (h) => Buffer.concat([MAGIC, Buffer.from(`${JSON.stringify(h)}
 `, "utf8")]);
@@ -7799,8 +7940,8 @@ function memberPathOk(p) {
   if (typeof p !== "string" || p.length === 0 || Buffer.byteLength(p, "utf8") > 4096) return false;
   return p.split("/").every(segmentOk);
 }
-var frame = (kind, json2) => {
-  const body = Buffer.from(JSON.stringify(json2), "utf8");
+var frame = (kind, json3) => {
+  const body = Buffer.from(JSON.stringify(json3), "utf8");
   const pre = Buffer.alloc(5);
   pre.write(kind, 0, "ascii");
   pre.writeUInt32BE(body.length, 1);
@@ -8128,7 +8269,7 @@ async function exportAgents(i) {
       bytes += b.length;
       if (!w.write(b)) await new Promise((r) => w.once("drain", () => r()));
     });
-    await new Promise((resolve5, reject) => w.end((e) => e ? reject(e) : resolve5()));
+    await new Promise((resolve6, reject) => w.end((e) => e ? reject(e) : resolve6()));
     renameSync2(part3, i.out);
   } catch (e) {
     await new Promise((r) => {
@@ -8143,7 +8284,7 @@ async function exportAgents(i) {
 }
 
 // packages/server/src/adapters/bundle-imports.ts
-import { createHash as createHash9, randomBytes as randomBytes6 } from "node:crypto";
+import { createHash as createHash9, randomBytes as randomBytes7 } from "node:crypto";
 import { createReadStream as createReadStream2, createWriteStream as createWriteStream2, lstatSync as lstatSync5, mkdirSync as mkdirSync9, readdirSync as readdirSync4, rmSync as rmSync6, statfsSync } from "node:fs";
 import { join as join11 } from "node:path";
 
@@ -8537,7 +8678,7 @@ function planImport(dataDir2, workspaceId2, unpacked, h) {
       promises: has("promises") ? ids("promises") : /* @__PURE__ */ new Set(),
       tasks: has("tasks") ? ids("tasks") : /* @__PURE__ */ new Set()
     };
-    const names = new Set(db.prepare("SELECT name FROM agents WHERE workspace_id = ? AND retired = 0").all(workspaceId2).map((r) => agentNameKey(r.name)));
+    const names2 = new Set(db.prepare("SELECT name FROM agents WHERE workspace_id = ? AND retired = 0").all(workspaceId2).map((r) => agentNameKey(r.name)));
     let nextRequest = has("requests") ? Number(db.prepare("SELECT COALESCE(MAX(id), 0) AS n FROM requests WHERE workspace_id = ?").get(workspaceId2).n) + 1 : 1;
     const agentMap = /* @__PURE__ */ new Map(), convMap = /* @__PURE__ */ new Map(), fileMap = /* @__PURE__ */ new Map();
     const agentRows = src.agents;
@@ -8583,15 +8724,15 @@ function planImport(dataDir2, workspaceId2, unpacked, h) {
       const dmSrc = str(a, "dm_id");
       convMap.set(dmSrc, taken.conversations.has(dmSrc) ? freeId(`dm-${id2}`, taken.conversations) : (taken.conversations.add(dmSrc), dmSrc));
       let newName = name2;
-      if (names.has(agentNameKey(newName))) {
+      if (names2.has(agentNameKey(newName))) {
         warnings.add("names_changed");
         const base = name2.slice(0, 28).trimEnd();
         for (let n = 1; ; n++) {
           newName = n === 1 ? `${base} imported` : `${base} imported ${n}`;
-          if (!names.has(agentNameKey(newName))) break;
+          if (!names2.has(agentNameKey(newName))) break;
         }
       }
-      names.add(agentNameKey(newName));
+      names2.add(agentNameKey(newName));
       if (!h.providerSignedIn(str(a, "provider_id"))) warnings.add("provider_not_signed_in");
       outAgents.push({
         ...a,
@@ -8897,16 +9038,16 @@ function createImports(o) {
     /** The request body, streamed to disk, at most BUNDLE_MAX_BYTES (or `max`, for tests). */
     async receive(req, max = BUNDLE_MAX_BYTES) {
       sweep();
-      const id2 = randomBytes6(16).toString("base64url"), dir = join11(root, id2);
+      const id2 = randomBytes7(16).toString("base64url"), dir = join11(root, id2);
       mkdirSync9(dir, { mode: 448 });
       const w = createWriteStream2(join11(dir, "bundle"), { flags: "wx", mode: 384 });
       let n = 0;
-      const ok3 = await new Promise((resolve5) => {
+      const ok3 = await new Promise((resolve6) => {
         req.on("data", (c) => {
           n += c.length;
           if (n > max) {
             req.removeAllListeners("data");
-            resolve5("too_large");
+            resolve6("too_large");
             return;
           }
           if (!w.write(c)) {
@@ -8914,9 +9055,9 @@ function createImports(o) {
             w.once("drain", () => req.resume());
           }
         });
-        req.on("end", () => resolve5(true));
-        req.on("error", () => resolve5(false));
-        req.on("aborted", () => resolve5(false));
+        req.on("end", () => resolve6(true));
+        req.on("error", () => resolve6(false));
+        req.on("aborted", () => resolve6(false));
       });
       await new Promise((r) => w.end(() => r()));
       if (ok3 !== true) {
@@ -9050,7 +9191,7 @@ function parseExportRequest(v) {
 // packages/server/src/domain/doctor.ts
 var GB = 1024 ** 3;
 var MB2 = 1024 ** 2;
-var list = (names) => names.join(", ");
+var list = (names2) => names2.join(", ");
 function doctorChecks(f) {
   const out = [];
   if (f.containers) {
@@ -9407,7 +9548,7 @@ function isLocalRequest(req) {
 }
 
 // packages/server/src/adapters/sqlite-store.ts
-import { createHash as createHash10, randomBytes as randomBytes7 } from "node:crypto";
+import { createHash as createHash10, randomBytes as randomBytes8 } from "node:crypto";
 import { createRequire as createRequire2 } from "node:module";
 import { mkdirSync as mkdirSync10 } from "node:fs";
 import { join as join12 } from "node:path";
@@ -9461,6 +9602,7 @@ function snippetOf(text4, words) {
 function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   mkdirSync10(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync4(join12(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS conversations (
@@ -9644,15 +9786,15 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     };
   };
   const emit = (event) => {
-    const json2 = JSON.stringify(event);
-    const r = q("INSERT INTO events (workspace_id, json) VALUES (?, ?)").run(workspaceId2, json2);
-    return { id: Number(r.lastInsertRowid), json: json2 };
+    const json3 = JSON.stringify(event);
+    const r = q("INSERT INTO events (workspace_id, json) VALUES (?, ?)").run(workspaceId2, json3);
+    return { id: Number(r.lastInsertRowid), json: json3 };
   };
   const publish = (event) => {
     const id0 = emit({ ...event, id: 0 });
-    const json2 = JSON.stringify({ ...event, id: id0.id });
-    q("UPDATE events SET json=? WHERE id=?").run(json2, id0.id);
-    for (const l of listeners) l(id0.id, json2);
+    const json3 = JSON.stringify({ ...event, id: id0.id });
+    q("UPDATE events SET json=? WHERE id=?").run(json3, id0.id);
+    for (const l of listeners) l(id0.id, json3);
   };
   const PROFILE_BY_FIELDS = ["role", "description", "skills", "startingMemory", "instructions", "team"];
   const profileByOf = (raw) => {
@@ -9702,6 +9844,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       if (!taken) return id2;
     }
   };
+  setupDone();
   return {
     agents() {
       return q("SELECT * FROM agents WHERE workspace_id=? AND retired=0 ORDER BY id").all(workspaceId2).map(agentRow);
@@ -9808,7 +9951,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       if (labelTaken(providerId, label3)) return { ok: false, code: "label_taken" };
       let id2 = "";
       do {
-        id2 = `a${randomBytes7(5).toString("hex")}`;
+        id2 = `a${randomBytes8(5).toString("hex")}`;
       } while (this.providerAccount(providerId, id2));
       q("INSERT INTO provider_accounts (workspace_id, provider_id, id, label, kind, added_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, providerId, id2, label3, kind, clock.now().toISOString());
       return { ok: true, account: this.providerAccount(providerId, id2) };
@@ -10267,8 +10410,8 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     publishEvent(event) {
       const id2 = Number(q("INSERT INTO events (workspace_id, json) VALUES (?, '{}')").run(workspaceId2).lastInsertRowid);
       q("DELETE FROM events WHERE id=?").run(id2);
-      const json2 = JSON.stringify({ ...event, id: id2 });
-      for (const l of listeners) l(id2, json2);
+      const json3 = JSON.stringify({ ...event, id: id2 });
+      for (const l of listeners) l(id2, json3);
     },
     onEvent(l) {
       listeners.add(l);
@@ -10465,6 +10608,7 @@ var { DatabaseSync: DatabaseSync5 } = createRequire3(import.meta.url)("node:sqli
 function openSqliteSessions(dataDir2, workspaceId2) {
   mkdirSync11(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync5(join13(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -10520,6 +10664,7 @@ function openSqliteSessions(dataDir2, workspaceId2) {
       return ["label:"];
     }
   };
+  setupDone();
   return {
     get(agentId, conversationId, providerId) {
       const r = db.prepare("SELECT provider_id, session_ref, taint_fresh, profile_hash, taint_orgs, last_seq FROM sessions WHERE workspace_id=? AND agent_id=? AND conversation_id=? AND provider_id=?").get(workspaceId2, agentId, conversationId, providerId);
@@ -10556,6 +10701,7 @@ import { DatabaseSync as DatabaseSync6 } from "node:sqlite";
 function openSqliteTurns(dataDir2, workspaceId2) {
   mkdirSync12(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync6(join14(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -10576,6 +10722,7 @@ function openSqliteTurns(dataDir2, workspaceId2) {
     }
   };
   const cols = { upto: "upto", attempt: "attempt", tainted: "tainted", chargedTokens: "charged_tokens", chargedActions: "charged_actions" };
+  setupDone();
   return {
     begin(r) {
       db.prepare(`INSERT INTO turns_in_flight (workspace_id, turn_key, agent_id, conversation_id, upto, attempt, tainted, started_at, charged_tokens, charged_actions, taint_orgs)
@@ -10622,11 +10769,12 @@ function openSqliteTurns(dataDir2, workspaceId2) {
 import { createRequire as createRequire4 } from "node:module";
 import { mkdirSync as mkdirSync13 } from "node:fs";
 import { join as join15 } from "node:path";
-import { randomBytes as randomBytes8 } from "node:crypto";
+import { randomBytes as randomBytes9 } from "node:crypto";
 var { DatabaseSync: DatabaseSync7 } = createRequire4(import.meta.url)("node:sqlite");
 function openSqliteWebSessions(dataDir2, workspaceId2) {
   mkdirSync13(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync7(join15(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -10639,7 +10787,7 @@ function openSqliteWebSessions(dataDir2, workspaceId2) {
   if (!cols.includes("person_id")) db.exec("ALTER TABLE web_sessions ADD COLUMN person_id TEXT NOT NULL DEFAULT 'owner'");
   if (!cols.includes("public_id")) {
     db.exec("ALTER TABLE web_sessions ADD COLUMN public_id TEXT NOT NULL DEFAULT ''");
-    for (const r of db.prepare("SELECT rowid AS id FROM web_sessions").all()) db.prepare("UPDATE web_sessions SET public_id=? WHERE rowid=?").run(randomBytes8(16).toString("base64url"), r.id);
+    for (const r of db.prepare("SELECT rowid AS id FROM web_sessions").all()) db.prepare("UPDATE web_sessions SET public_id=? WHERE rowid=?").run(randomBytes9(16).toString("base64url"), r.id);
   }
   if (!cols.includes("host")) db.exec("ALTER TABLE web_sessions ADD COLUMN host TEXT NOT NULL DEFAULT ''");
   if (!cols.includes("device")) db.exec("ALTER TABLE web_sessions ADD COLUMN device TEXT NOT NULL DEFAULT ''");
@@ -10647,6 +10795,7 @@ function openSqliteWebSessions(dataDir2, workspaceId2) {
   db.exec("CREATE TABLE IF NOT EXISTS web_person_devices (workspace_id TEXT NOT NULL, person_id TEXT NOT NULL, id_hash TEXT NOT NULL, first_seen INTEGER NOT NULL, PRIMARY KEY (workspace_id, person_id, id_hash))");
   const row = (r) => ({ keyHash: r.key_hash, csrf: r.csrf, created: Number(r.created), last: Number(r.last), passed: Number(r.passed) === 1, personId: r.person_id, publicId: r.public_id, host: String(r.host ?? ""), device: String(r.device ?? ""), deviceNew: Number(r.device_new) === 1 });
   const q = (sql) => db.prepare(sql);
+  setupDone();
   return {
     get(keyHash) {
       const r = q("SELECT * FROM web_sessions WHERE workspace_id=? AND key_hash=?").get(workspaceId2, keyHash);
@@ -10732,6 +10881,7 @@ var { DatabaseSync: DatabaseSync8 } = createRequire5(import.meta.url)("node:sqli
 function openSqliteTwoFactor(dataDir2, workspaceId2) {
   mkdirSync14(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync8(join16(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -10758,6 +10908,7 @@ function openSqliteTwoFactor(dataDir2, workspaceId2) {
       throw e;
     }
   };
+  setupDone();
   return {
     get() {
       const r = q("SELECT secret_enc, pending_enc, key_fp, enrolled, last_step FROM twofa WHERE workspace_id=?").get(workspaceId2);
@@ -10826,7 +10977,7 @@ function dropMemberTwoFactor(dataDir2, workspaceId2) {
 import { existsSync as existsSync8, mkdirSync as mkdirSync15, readFileSync as readFileSync6, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname as dirname2, join as join17, relative, resolve, isAbsolute, win32 as win322 } from "node:path";
-import { createHash as createHash11, createHmac as createHmac2, randomBytes as randomBytes9 } from "node:crypto";
+import { createHash as createHash11, createHmac as createHmac2, randomBytes as randomBytes10 } from "node:crypto";
 function defaultKeyPath(env2 = process.env, os = platform()) {
   const local = env2["LOCALAPPDATA"];
   if (os === "win32" && !env2["XDG_CONFIG_HOME"] && local && win322.isAbsolute(local)) return win322.join(local, "Orcie", "config", "server.key");
@@ -10861,7 +11012,7 @@ function openServerKey(opts) {
       if (!create) return void 0;
       mkdirSync15(dirname2(path), { recursive: true, mode: 448 });
       makePrivate(dirname2(path), void 0, { dir: true });
-      const k = randomBytes9(32);
+      const k = randomBytes10(32);
       writeFileSync6(path, k.toString("base64") + "\n", { mode: 384, flag: "wx" });
       makePrivate(path);
       return cached = k;
@@ -10872,10 +11023,10 @@ var derive = (key3, purpose) => createHmac2("sha256", key3).update(`orcie/${purp
 var keyFingerprint = (key3) => createHash11("sha256").update(derive(key3, "fingerprint")).digest("hex").slice(0, 32);
 
 // packages/server/src/domain/twofa.ts
-import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHmac as createHmac4, randomBytes as randomBytes11, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
+import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHmac as createHmac4, randomBytes as randomBytes12, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 
 // packages/server/src/domain/totp.ts
-import { createHmac as createHmac3, randomBytes as randomBytes10, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHmac as createHmac3, randomBytes as randomBytes11, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 var B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 var TOTP_STEP_MS = 3e4;
 function base32Encode(buf) {
@@ -10906,7 +11057,7 @@ function base32Decode(s) {
   }
   return Buffer.from(out);
 }
-var newTotpSecret = () => base32Encode(randomBytes10(20));
+var newTotpSecret = () => base32Encode(randomBytes11(20));
 var stepAt = (ms) => Math.floor(ms / TOTP_STEP_MS);
 function codeAt(secret, step) {
   const msg = Buffer.alloc(8);
@@ -10936,7 +11087,7 @@ var LIMITS = { account: 5, session: 5, client: 10 };
 var RECOVERY_COUNT = 10;
 var RECOVERY_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 function seal(key3, text4) {
-  const iv = randomBytes11(12);
+  const iv = randomBytes12(12);
   const c = createCipheriv2("aes-256-gcm", derive(key3, "totp-secret"), iv);
   const body = Buffer.concat([c.update(text4, "utf8"), c.final()]);
   return [iv, c.getAuthTag(), body].map((b) => b.toString("base64")).join(".");
@@ -10953,7 +11104,7 @@ function open(key3, sealed) {
 }
 var recoveryHash = (key3, code) => createHmac4("sha256", derive(key3, "recovery-codes")).update(code.toLowerCase().replace(/-/g, "")).digest("hex");
 function newRecoveryCode() {
-  const b = randomBytes11(12);
+  const b = randomBytes12(12);
   const s = [...b].map((x) => RECOVERY_ALPHABET[x % RECOVERY_ALPHABET.length]).join("");
   return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8, 12)}`;
 }
@@ -11054,13 +11205,14 @@ function createTwoFactor(d) {
 import { createRequire as createRequire6 } from "node:module";
 import { mkdirSync as mkdirSync16 } from "node:fs";
 import { join as join18 } from "node:path";
-import { randomBytes as randomBytes12 } from "node:crypto";
+import { randomBytes as randomBytes13 } from "node:crypto";
 var { DatabaseSync: DatabaseSync9 } = createRequire6(import.meta.url)("node:sqlite");
 var LOCALES = ["en", "zh-CN"];
 var OWNER_ID = "owner";
 function openSqlitePeople(dataDir2, workspaceId2, now) {
   mkdirSync16(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync9(join18(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -11102,6 +11254,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
   const q = (sql) => db.prepare(sql);
   q("INSERT OR IGNORE INTO people (workspace_id, id, display_name, email, state, role, created_at) VALUES (?, ?, 'Owner', '', 'approved', 'owner', ?)").run(workspaceId2, OWNER_ID, now.toISOString());
   const row = (r) => ({ id: r.id, displayName: r.display_name, email: r.email, state: r.state, role: r.role, googleSub: r.google_sub ?? null, createdAt: r.created_at, lastSeenAt: r.last_seen_at ?? null, canSend: r.can_send === 1, approvedAt: r.approved_at ?? null, ...r.locale === "en" || r.locale === "zh-CN" ? { locale: r.locale } : {} });
+  setupDone();
   return {
     get(id2) {
       const r = q("SELECT * FROM people WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
@@ -11121,7 +11274,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
       return q("SELECT * FROM people WHERE workspace_id=? ORDER BY role='owner' DESC, created_at, id").all(workspaceId2).map(row);
     },
     create(p, at2) {
-      const id2 = `p_${randomBytes12(9).toString("base64url")}`;
+      const id2 = `p_${randomBytes13(9).toString("base64url")}`;
       q("INSERT INTO people (workspace_id, id, display_name, email, state, role, google_sub, created_at) VALUES (?,?,?,?, 'pending', 'member', ?, ?)").run(workspaceId2, id2, p.displayName, p.email, p.googleSub, at2.toISOString());
       return this.get(id2);
     },
@@ -11322,7 +11475,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
 import { createRequire as createRequire7 } from "node:module";
 import { mkdirSync as mkdirSync17 } from "node:fs";
 import { join as join19 } from "node:path";
-import { createHash as createHash12, randomBytes as randomBytes13, randomUUID } from "node:crypto";
+import { createHash as createHash12, randomBytes as randomBytes14, randomUUID } from "node:crypto";
 var { DatabaseSync: DatabaseSync10 } = createRequire7(import.meta.url)("node:sqlite");
 var INVITE_TTL_MS = 14 * 24 * 60 * 6e4;
 var hashInviteToken = (t) => createHash12("sha256").update(t).digest("hex");
@@ -11330,6 +11483,7 @@ var normalizeEmail = (e) => e.trim().toLowerCase();
 function openSqliteInvites(dataDir2, workspaceId2) {
   mkdirSync17(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync10(join19(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -11344,6 +11498,7 @@ function openSqliteInvites(dataDir2, workspaceId2) {
   const q = (sql) => db.prepare(sql);
   const status = (r, now) => r.used_at ? "used" : Date.parse(r.expires_at) <= now.getTime() ? "expired" : "open";
   const view = (r, now) => ({ id: r.id, email: r.email, status: status(r, now), createdAt: r.created_at, expiresAt: r.expires_at, grants: JSON.parse(r.grants) });
+  setupDone();
   return {
     create(email, grants, now) {
       const e = normalizeEmail(email);
@@ -11351,7 +11506,7 @@ function openSqliteInvites(dataDir2, workspaceId2) {
       if (open2) return void 0;
       const id2 = randomUUID();
       const createdAt = now.toISOString(), expiresAt = new Date(now.getTime() + INVITE_TTL_MS).toISOString();
-      const token = randomBytes13(32).toString("base64url");
+      const token = randomBytes14(32).toString("base64url");
       q("INSERT INTO invites (workspace_id, id, email, grants, created_at, expires_at, token_hash) VALUES (?,?,?,?,?,?,?)").run(workspaceId2, id2, e, JSON.stringify(grants), createdAt, expiresAt, hashInviteToken(token));
       return { id: id2, email: e, status: "open", createdAt, expiresAt, grants, token };
     },
@@ -11380,7 +11535,7 @@ function openSqliteInvites(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/password-hash.ts
-import { randomBytes as randomBytes14, scrypt as scrypt2, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
+import { randomBytes as randomBytes15, scrypt as scrypt2, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
 var SCRYPT = { logN: 17, r: 8, p: 1, saltBytes: 16, keyBytes: 32 };
 var PASSWORD_MIN = 12;
 var PASSWORD_MAX = 256;
@@ -11430,7 +11585,7 @@ function passwordRefusal(p) {
 }
 var derive2 = (password, salt, logN, r, p, keyBytes) => new Promise((ok3, bad2) => scrypt2(password.normalize("NFKC"), salt, keyBytes, { N: 2 ** logN, r, p, maxmem: 256 * 1024 * 1024 }, (e, k) => e ? bad2(e) : ok3(k)));
 async function hashPassword(password) {
-  const salt = randomBytes14(SCRYPT.saltBytes);
+  const salt = randomBytes15(SCRYPT.saltBytes);
   const key3 = await derive2(password, salt, SCRYPT.logN, SCRYPT.r, SCRYPT.p, SCRYPT.keyBytes);
   return ["scrypt", SCRYPT.logN, SCRYPT.r, SCRYPT.p, salt.toString("base64"), key3.toString("base64")].join("$");
 }
@@ -11445,13 +11600,13 @@ async function verifyPassword(password, stored) {
   return timingSafeEqual4(got, want);
 }
 var dummy;
-var dummyHash = () => dummy ??= hashPassword(randomBytes14(24).toString("base64"));
+var dummyHash = () => dummy ??= hashPassword(randomBytes15(24).toString("base64"));
 
 // packages/server/src/adapters/sqlite-passwords.ts
 import { createRequire as createRequire8 } from "node:module";
 import { mkdirSync as mkdirSync18 } from "node:fs";
 import { join as join20 } from "node:path";
-import { createHash as createHash13, randomBytes as randomBytes15, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash13, randomBytes as randomBytes16, randomUUID as randomUUID2 } from "node:crypto";
 var { DatabaseSync: DatabaseSync11 } = createRequire8(import.meta.url)("node:sqlite");
 var RESET_TTL_MS = 24 * 36e5;
 var EMAIL_FAILS = { max: 5, windowMs: 15 * 6e4 };
@@ -11465,6 +11620,7 @@ var RESET_TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 function openSqlitePasswords(dataDir2, workspaceId2) {
   mkdirSync18(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync11(join20(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -11480,6 +11636,7 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
   `);
   const q = (sql) => db.prepare(sql);
   const count2 = (scope, key3, since) => Number(q("SELECT COUNT(*) AS n FROM password_failures WHERE workspace_id=? AND scope=? AND key=? AND at_ms>?").get(workspaceId2, scope, key3, since).n);
+  setupDone();
   return {
     hashOf: (id2) => q("SELECT hash FROM member_passwords WHERE workspace_id=? AND person_id=?").get(workspaceId2, id2)?.hash,
     set(id2, hash2, at2) {
@@ -11487,7 +11644,7 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
     },
     has: (id2) => !!q("SELECT 1 AS x FROM member_passwords WHERE workspace_id=? AND person_id=?").get(workspaceId2, id2),
     createReset(personId, at2) {
-      const token = randomBytes15(32).toString("base64url");
+      const token = randomBytes16(32).toString("base64url");
       q("UPDATE password_resets SET used_at=? WHERE workspace_id=? AND person_id=? AND used_at IS NULL").run(at2.toISOString(), workspaceId2, personId);
       q("INSERT INTO password_resets (workspace_id, id, person_id, token_hash, created_at, expires_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, randomUUID2(), personId, hashToken(token), at2.toISOString(), new Date(at2.getTime() + RESET_TTL_MS).toISOString());
       return token;
@@ -11544,7 +11701,7 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
 import { createRequire as createRequire9 } from "node:module";
 import { mkdirSync as mkdirSync19 } from "node:fs";
 import { join as join21 } from "node:path";
-import { createHash as createHash14, randomBytes as randomBytes16, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash14, randomBytes as randomBytes17, randomUUID as randomUUID3 } from "node:crypto";
 var { DatabaseSync: DatabaseSync12 } = createRequire9(import.meta.url)("node:sqlite");
 var LINK_USES_MAX = 25;
 var LINK_DAYS_MAX = 30;
@@ -11555,6 +11712,7 @@ var TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 function openSqliteInviteLinks(dataDir2, workspaceId2) {
   mkdirSync19(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync12(join21(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -11567,9 +11725,10 @@ function openSqliteInviteLinks(dataDir2, workspaceId2) {
   const q = (sql) => db.prepare(sql);
   const state = (r, now) => r.revoked_at ? "revoked" : r.used >= r.uses ? "used_up" : Date.parse(r.expires_at) <= now.getTime() ? "expired" : "active";
   const view = (r, now) => ({ id: r.id, uses: r.uses, used: r.used, createdAt: r.created_at, expiresAt: r.expires_at, letInWithoutAsking: r.let_in === 1, state: state(r, now), grants: JSON.parse(r.grants) });
+  setupDone();
   return {
     create(o, now) {
-      const id2 = randomUUID3(), token = randomBytes16(32).toString("base64url");
+      const id2 = randomUUID3(), token = randomBytes17(32).toString("base64url");
       const createdAt = now.toISOString(), expiresAt = new Date(now.getTime() + o.days * 864e5).toISOString();
       q("INSERT INTO invite_links (workspace_id, id, token_hash, uses, let_in, grants, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)").run(workspaceId2, id2, hashToken2(token), o.uses, o.letInWithoutAsking ? 1 : 0, JSON.stringify(o.grants), createdAt, expiresAt);
       return { row: { id: id2, uses: o.uses, used: 0, createdAt, expiresAt, letInWithoutAsking: o.letInWithoutAsking, state: "active", grants: o.grants }, token };
@@ -11596,7 +11755,21 @@ function openSqliteInviteLinks(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/google-idp.ts
-import { createHash as createHash15, createPublicKey as createPublicKey2, generateKeyPairSync, randomBytes as randomBytes17, sign as sign2, verify as verify2 } from "node:crypto";
+import { createHash as createHash15, createPublicKey as createPublicKey2, randomBytes as randomBytes18, sign as sign2, verify as verify2 } from "node:crypto";
+
+// packages/server/src/adapters/test-rsa.ts
+import { generateKeyPairSync } from "node:crypto";
+var made = /* @__PURE__ */ new Map();
+function testRsaKey(role2) {
+  let k = made.get(role2);
+  if (!k) {
+    k = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    made.set(role2, k);
+  }
+  return k;
+}
+
+// packages/server/src/adapters/google-idp.ts
 var b64u2 = (b) => b.toString("base64url");
 var pkceChallenge = (verifier) => b64u2(createHash15("sha256").update(verifier).digest());
 async function verifyIdToken(idp, token, p) {
@@ -11667,8 +11840,8 @@ function createGoogleIdp(doFetch = fetch) {
   };
 }
 function createFakeIdp(clock) {
-  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const kid = b64u2(randomBytes17(8));
+  const { privateKey, publicKey } = testRsaKey("fake-idp");
+  const kid = b64u2(randomBytes18(8));
   const codes = /* @__PURE__ */ new Map();
   const issuer = "https://issuer.test.invalid";
   const idp = {
@@ -11678,7 +11851,7 @@ function createFakeIdp(clock) {
       return `/api/test/google/authorize?${new URLSearchParams({ state: p.state })}`;
     },
     issue(p) {
-      const code = b64u2(randomBytes17(24));
+      const code = b64u2(randomBytes18(24));
       codes.set(code, { clientId: p.clientId, redirectUri: p.redirectUri, challenge: p.challenge, nonce: p.nonce, claims: { sub: p.sub, email: p.email, verified: p.verified, name: p.name ?? p.email.split("@")[0] }, exp: clock.now().getTime() + 12e4 });
       return code;
     },
@@ -11821,6 +11994,12 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "PUT /api/agents/:id/limits",
   "PUT /api/agents/:id/resources",
   "PUT /api/agents/:id/sudo",
+  "GET /api/local/skills",
+  "PUT /api/agents/:id/skills",
+  "GET /api/local/mcp",
+  "PUT /api/agents/:id/mcp-connectors",
+  "POST /api/mcp-connectors/:name/refresh",
+  "DELETE /api/local/mcp/:server",
   "PUT /api/conversations/:id/relaxed",
   "PUT /api/invites/:id",
   "PUT /api/people/:id/access",
@@ -11858,6 +12037,12 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/join/:token",
   "GET /api/system/vm",
   "GET /api/cloud",
+  // #2787 (automapal-orcie-be-2): the home network's Connect. No secret in either direction (the code and /link address only); the confirm
+  // on plain http asks a fresh two-step code, so a sniffed cookie can't bind someone else's account.
+  "POST /api/cloud/lan-link/start",
+  "GET /api/cloud/lan-link",
+  "POST /api/cloud/lan-link/confirm",
+  "POST /api/cloud/lan-link/cancel",
   "GET /api/connect/name",
   "GET /api/update",
   "GET /api/notices",
@@ -12143,6 +12328,7 @@ var { DatabaseSync: DatabaseSync13 } = createRequire10(import.meta.url)("node:sq
 function openSqliteNotices(dataDir2, workspaceId2) {
   mkdirSync20(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync13(join22(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -12154,6 +12340,7 @@ function openSqliteNotices(dataDir2, workspaceId2) {
     if (r.type === "browser.download") return { id: Number(r.id), type: "browser.download", agentId: String(p["agentId"] ?? ""), file: String(p["file"] ?? ""), createdAt: r.created };
     return { id: Number(r.id), type: "access.unusual_device", action: p["action"], ...typeof p["room"] === "string" ? { room: p["room"] } : {}, ...typeof p["roomId"] === "string" ? { roomId: p["roomId"] } : {}, ...typeof p["person"] === "string" ? { person: p["person"] } : {}, ...typeof p["name"] === "string" ? { name: p["name"] } : {}, device: String(p["device"] ?? ""), ...typeof p["deviceId"] === "string" ? { deviceId: p["deviceId"] } : {}, createdAt: r.created };
   };
+  setupDone();
   return {
     add(n, at2) {
       const payload = n.type === "browser.download" ? JSON.stringify({ agentId: n.agentId, file: n.file }) : JSON.stringify({ action: n.action, ...n.room !== void 0 ? { room: n.room } : {}, ...n.roomId !== void 0 ? { roomId: n.roomId } : {}, ...n.person !== void 0 ? { person: n.person } : {}, device: n.device, ...n.deviceId !== void 0 ? { deviceId: n.deviceId } : {} });
@@ -12367,7 +12554,7 @@ function revealsEmail(name2, ownEmails) {
 }
 
 // packages/server/src/domain/file-tools.ts
-import { randomBytes as randomBytes18 } from "node:crypto";
+import { randomBytes as randomBytes19 } from "node:crypto";
 
 // packages/server/src/domain/files.ts
 var isFileId = (s) => typeof s === "string" && FILE_ID_PATTERN.test(s);
@@ -12557,7 +12744,7 @@ function createFileTools(d) {
       if (agentTotal + size > FILE_LIMITS.agentTotalBytes) return refuse3("agentTotalBytes", "the space for files agents share is full");
       return refuse3("instanceBytes", "the file store is full");
     }
-    const fid = `f_${randomBytes18(16).toString("base64url")}`;
+    const fid = `f_${randomBytes19(16).toString("base64url")}`;
     try {
       d.disk.commit(got.tmp, fid);
     } catch {
@@ -12643,7 +12830,7 @@ function createHirePlans(publish) {
 
 // packages/server/src/adapters/file-disk.ts
 import { createReadStream as createReadStream3, createWriteStream as createWriteStream3, mkdirSync as mkdirSync21, readdirSync as readdirSync5, rmSync as rmSync7, statSync as statSync5 } from "node:fs";
-import { randomBytes as randomBytes19 } from "node:crypto";
+import { randomBytes as randomBytes20 } from "node:crypto";
 import { join as join23 } from "node:path";
 var HEAD_BYTES = 4096;
 var TEMP = /^\.up-[0-9a-f]{16}$/;
@@ -12655,7 +12842,7 @@ function openFileDisk(dataDir2) {
   return {
     receive(body, { maxBytes, take }) {
       return new Promise((done) => {
-        const tmp = join23(dir, `.up-${randomBytes19(8).toString("hex")}`);
+        const tmp = join23(dir, `.up-${randomBytes20(8).toString("hex")}`);
         const out = createWriteStream3(tmp, { flags: "wx", mode: 384 });
         const head = [];
         let headLen = 0;
@@ -12743,7 +12930,7 @@ function openFileDisk(dataDir2) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { cpus, homedir as homedir3, totalmem } from "node:os";
+import { cpus, homedir as homedir5, totalmem } from "node:os";
 
 // packages/server/src/domain/host-agents.ts
 import { isAbsolute as isAbsolute2, relative as relative2, sep as sep2 } from "node:path";
@@ -13165,7 +13352,7 @@ function createHostProvider(d) {
 }
 
 // packages/server/src/adapters/host-tunnel.ts
-import { createHash as createHash16, randomBytes as randomBytes20 } from "node:crypto";
+import { createHash as createHash16, randomBytes as randomBytes21 } from "node:crypto";
 var HOST_KEY_PREFIX = "orcie-host-";
 var digest = (k) => createHash16("sha256").update(k).digest("hex");
 function createHostKeys() {
@@ -13174,7 +13361,7 @@ function createHostKeys() {
     issue(agentId) {
       const old = byAgent.get(agentId);
       if (old) byHash.delete(old);
-      const key3 = `${HOST_KEY_PREFIX}${randomBytes20(32).toString("hex")}`;
+      const key3 = `${HOST_KEY_PREFIX}${randomBytes21(32).toString("hex")}`;
       const h = digest(key3);
       byHash.set(h, agentId);
       byAgent.set(agentId, h);
@@ -13373,13 +13560,13 @@ function hostSearchRefusal(input, tool, o, max = HOST_SEARCH_MAX) {
   const todo = [start];
   while (todo.length) {
     const at2 = todo.pop();
-    let names;
+    let names2;
     try {
-      names = readdirSync6(at2);
+      names2 = readdirSync6(at2);
     } catch {
       continue;
     }
-    for (const n of names) {
+    for (const n of names2) {
       if (++seen > max) return `the search folder has more than ${max} entries; search a smaller folder`;
       const p = join24(at2, n);
       let st;
@@ -14095,7 +14282,7 @@ import { join as join26 } from "node:path";
 // packages/server/src/adapters/host-tmux.ts
 import { execFile as execFile4 } from "node:child_process";
 import { chmodSync as chmodSync5, existsSync as existsSync10, mkdirSync as mkdirSync22, readdirSync as readdirSync7, readFileSync as readFileSync8, rmSync as rmSync8, statSync as statSync7, writeFileSync as writeFileSync7 } from "node:fs";
-import { randomBytes as randomBytes21 } from "node:crypto";
+import { randomBytes as randomBytes22 } from "node:crypto";
 import { join as join25 } from "node:path";
 var TMUX_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "SHELL"];
 function bareEnv(from) {
@@ -14131,7 +14318,7 @@ function hostAgentDir(dataDir2, agentId) {
 function privateTempFiles(dir) {
   return {
     write(text4) {
-      const p = join25(dir, `in-${randomBytes21(12).toString("hex")}`);
+      const p = join25(dir, `in-${randomBytes22(12).toString("hex")}`);
       writeFileSync7(p, text4, { mode: 384, flag: "wx" });
       return p;
     },
@@ -14310,13 +14497,13 @@ async function probeLocal(f, baseUrl, key3, timeoutMs = 6e4) {
     try {
       const r = await f(`${baseUrl}${path}`, { method: body === void 0 ? "GET" : "POST", headers: localHeaders(key3), ...body === void 0 ? {} : { body: JSON.stringify(body) }, signal });
       const t = await r.text().catch(() => "");
-      let json2;
+      let json3;
       try {
-        json2 = JSON.parse(t);
+        json3 = JSON.parse(t);
       } catch {
-        json2 = void 0;
+        json3 = void 0;
       }
-      return { status: r.status, json: json2 };
+      return { status: r.status, json: json3 };
     } catch (e) {
       return e instanceof Error && e.message === "local_bad_url" ? "bad_url" : "down";
     }
@@ -14365,7 +14552,7 @@ import { Readable as Readable2 } from "node:stream";
 
 // packages/server/src/adapters/sqlite-external.ts
 import { createRequire as createRequire11 } from "node:module";
-import { createHash as createHash17, randomBytes as randomBytes22 } from "node:crypto";
+import { createHash as createHash17, randomBytes as randomBytes23 } from "node:crypto";
 import { mkdirSync as mkdirSync24 } from "node:fs";
 import { join as join27 } from "node:path";
 var { DatabaseSync: DatabaseSync14 } = createRequire11(import.meta.url)("node:sqlite");
@@ -14375,6 +14562,7 @@ var hash = (t) => createHash17("sha256").update(t, "utf8").digest("hex");
 function openSqliteExternal(dataDir2, workspaceId2) {
   mkdirSync24(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync14(join27(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -14389,10 +14577,11 @@ function openSqliteExternal(dataDir2, workspaceId2) {
   }
   const q = (sql) => db.prepare(sql);
   const ensure = (a) => q("INSERT OR IGNORE INTO external_agents (workspace_id, agent_id) VALUES (?,?)").run(workspaceId2, a);
+  setupDone();
   return {
     issue(a, now) {
       ensure(a);
-      const t = `orx_${randomBytes22(32).toString("base64url")}`;
+      const t = `orx_${randomBytes23(32).toString("base64url")}`;
       q("UPDATE external_agents SET token_hash=?, issued_at=? WHERE workspace_id=? AND agent_id=?").run(hash(t), now.toISOString(), workspaceId2, a);
       return t;
     },
@@ -14431,7 +14620,7 @@ function openSqliteExternal(dataDir2, workspaceId2) {
     },
     issueLinkCode(a, now, ttlMs) {
       let raw = "";
-      for (const b of randomBytes22(8)) raw += CODE_ALPHABET[b % CODE_ALPHABET.length];
+      for (const b of randomBytes23(8)) raw += CODE_ALPHABET[b % CODE_ALPHABET.length];
       const expiresAt = new Date(now.getTime() + ttlMs).toISOString();
       q("INSERT OR REPLACE INTO external_link_codes (workspace_id, agent_id, code_hash, expires_at) VALUES (?,?,?,?)").run(workspaceId2, a, hash(raw), expiresAt);
       return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt };
@@ -14465,13 +14654,14 @@ function openSqliteExternal(dataDir2, workspaceId2) {
 import { createRequire as createRequire12 } from "node:module";
 import { chmodSync as chmodSync7, mkdirSync as mkdirSync25, readFileSync as readFileSync9, rmSync as rmSync10, writeFileSync as writeFileSync9 } from "node:fs";
 import { join as join28 } from "node:path";
-import { randomBytes as randomBytes23 } from "node:crypto";
+import { randomBytes as randomBytes24 } from "node:crypto";
 var { DatabaseSync: DatabaseSync15 } = createRequire12(import.meta.url)("node:sqlite");
 function openSqliteConnectors(dataDir2, workspaceId2) {
   mkdirSync25(dataDir2, { recursive: true, mode: 448 });
   const dir = join28(dataDir2, "connectors");
   mkdirSync25(dir, { recursive: true, mode: 448 });
   const db = new DatabaseSync15(join28(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -14485,9 +14675,10 @@ function openSqliteConnectors(dataDir2, workspaceId2) {
     return r ? { agentId: r["agent_id"], service: r["service"], url: r["url"], host: r["host"], credentialRef: r["credential_ref"], status: r["status"], createdBy: r["created_by"], createdAt: r["created_at"] } : void 0;
   };
   const file = (ref) => join28(dir, ref);
+  setupDone();
   return {
     add(r, now) {
-      const credentialRef = `${randomBytes23(12).toString("hex")}.cred`;
+      const credentialRef = `${randomBytes24(12).toString("hex")}.cred`;
       q("INSERT INTO connectors (workspace_id, agent_id, service, url, host, credential_ref, status, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)").run(workspaceId2, r.agentId, r.service, r.url, r.host, credentialRef, "login expired", r.createdBy, now.toISOString());
       return row(r.agentId);
     },
@@ -14548,16 +14739,8 @@ function openSqliteConnectors(dataDir2, workspaceId2) {
 // packages/server/src/adapters/https-connector.ts
 import https2 from "node:https";
 import { isIP as isIP3 } from "node:net";
-var ConnectorError = class extends Error {
-  constructor(code, status) {
-    super(`connector ${code}${status ? ` (${status})` : ""}`);
-    this.code = code;
-    this.status = status;
-  }
-  code;
-  status;
-};
-var CONNECTOR_LIMITS = { replyMaxBytes: 256 * 1024, timeoutMs: 6e4, maxMessages: 50 };
+var CONNECTOR_LIMITS = { replyMaxBytes: 256 * 1024, timeoutMs: 6e4, streamIdleMs: 6e4, streamMaxMs: 3e5, maxMessages: 50 };
+var NDJSON = "application/x-ndjson";
 function parseConnectorUrl(raw) {
   let u;
   try {
@@ -14568,13 +14751,13 @@ function parseConnectorUrl(raw) {
   if (u.protocol !== "https:" || u.username || u.password || u.search || u.hash || !u.hostname) return void 0;
   return { url: u, host: u.host.toLowerCase() };
 }
-async function resolvePublic(host, resolve5) {
+async function resolvePublic(host, resolve6) {
   const bare = host.replace(/^\[|\]$/g, "");
   let ips;
   if (isIP3(bare)) ips = [bare];
   else {
     try {
-      ips = await resolve5(bare);
+      ips = await resolve6(bare);
     } catch {
       throw new ConnectorError("unreachable");
     }
@@ -14583,7 +14766,7 @@ async function resolvePublic(host, resolve5) {
   return ips[0];
 }
 function createHttpsConnector(o) {
-  const call = async (path, payload, method = "POST", stop2) => {
+  async function* exchange2(path, payload, method, stop2, stream2) {
     if (stop2?.aborted) throw new ConnectorError("stopped");
     const parsed = parseConnectorUrl(o.url);
     if (!parsed || parsed.host !== o.host.toLowerCase()) throw new ConnectorError("egress_refused");
@@ -14593,31 +14776,93 @@ function createHttpsConnector(o) {
     const u = new URL(parsed.url.href.replace(/\/+$/, "") + path);
     const body = method === "GET" ? "" : JSON.stringify(payload);
     const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), CONNECTOR_LIMITS.timeoutMs);
+    let timer = setTimeout(() => ac.abort(), CONNECTOR_LIMITS.timeoutMs);
+    const hard = setTimeout(() => ac.abort(), CONNECTOR_LIMITS.streamMaxMs);
     const onStop = () => ac.abort();
     stop2?.addEventListener("abort", onStop, { once: true });
     if (stop2?.aborted) ac.abort();
-    const headers = { host: u.host, authorization: `Bearer ${key3}`, accept: "application/json", ...method === "POST" ? { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) } : {} };
+    const accept = stream2 ? `${NDJSON}, application/json` : "application/json";
+    const headers = { host: u.host, authorization: `Bearer ${key3}`, accept, ...method === "POST" ? { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) } : {} };
     try {
       const res = o.send ? await o.send({ ip, url: u, headers, body, signal: ac.signal }) : await pinnedRequest2(ip, u, method, headers, body, ac.signal);
       if (res.status >= 300 && res.status < 400) throw new ConnectorError("redirect", res.status);
       if (res.status === 401 || res.status === 403) throw new ConnectorError("login_expired", res.status);
       if (res.status < 200 || res.status >= 300) throw new ConnectorError("service_error", res.status);
-      let json2 = void 0;
-      try {
-        json2 = res.body ? JSON.parse(res.body) : void 0;
-      } catch {
-        throw new ConnectorError("bad_reply", res.status);
+      const ndjson = stream2 && (res.contentType ?? "").split(";")[0].trim().toLowerCase() === NDJSON;
+      const dec = new TextDecoder("utf-8", { fatal: false });
+      let n = 0, text4 = "";
+      for await (const chunk of abortable(typeof res.body === "string" ? [res.body] : res.body, ac.signal)) {
+        const b = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+        n += b.length;
+        if (n > CONNECTOR_LIMITS.replyMaxBytes) throw new ConnectorError("bad_reply", res.status);
+        text4 += dec.decode(b, { stream: true });
+        if (!ndjson) continue;
+        clearTimeout(timer);
+        timer = setTimeout(() => ac.abort(), CONNECTOR_LIMITS.streamIdleMs);
+        let nl;
+        while ((nl = text4.indexOf("\n")) >= 0) {
+          const line3 = text4.slice(0, nl).trim();
+          text4 = text4.slice(nl + 1);
+          if (line3 !== "") yield { kind: "line", value: parseJson(line3, res.status) };
+        }
       }
-      return { status: res.status, json: json2 };
+      text4 += dec.decode();
+      if (ndjson) {
+        if (text4.trim() !== "") yield { kind: "line", value: parseJson(text4.trim(), res.status) };
+        return;
+      }
+      yield { kind: "json", json: text4 ? parseJson(text4, res.status) : void 0 };
     } catch (e) {
       if (e instanceof ConnectorError) throw e;
       throw new ConnectorError(stop2?.aborted ? "stopped" : ac.signal.aborted ? "timeout" : "unreachable");
     } finally {
       clearTimeout(timer);
+      clearTimeout(hard);
       stop2?.removeEventListener("abort", onStop);
+      ac.abort();
+    }
+  }
+  const call = async (path, payload, method = "POST") => {
+    for await (const _ of exchange2(path, payload, method, void 0, false)) {
     }
   };
+  const turnBody = (input) => ({ session: input.sessionRef ?? null, memory: input.memory, messages: input.messages.slice(-CONNECTOR_LIMITS.maxMessages) });
+  const sessionOf = (s, input) => typeof s === "string" && s.length > 0 && s.length <= 200 ? s : input.sessionRef ?? "";
+  async function* stream(input, signal) {
+    let reply = "";
+    for await (const l of exchange2("", turnBody(input), "POST", signal, true)) {
+      if (l.kind === "json") {
+        const r = readReply(l.json, input);
+        yield { type: "delta", text: r.reply };
+        yield { type: "done", result: r };
+        return;
+      }
+      const v = l.value;
+      if (!v || typeof v !== "object") throw new ConnectorError("bad_reply");
+      if (v.error !== void 0) throw new ConnectorError("service_error");
+      if (typeof v.delta === "string") {
+        if (v.delta !== "") {
+          reply += v.delta;
+          yield { type: "delta", text: v.delta };
+        }
+        continue;
+      }
+      if (v.done === true) {
+        if (reply.trim() === "") throw new ConnectorError("bad_reply");
+        const usage = readUsage(v.usage);
+        yield { type: "done", result: { reply, sessionRef: sessionOf(v.session, input), ...usage ? { usage } : {} } };
+        return;
+      }
+      throw new ConnectorError("bad_reply");
+    }
+    throw new ConnectorError("bad_reply");
+  }
+  function readReply(json3, input) {
+    const j = json3;
+    if (!j || typeof j.reply !== "string" || j.reply.trim() === "") throw new ConnectorError("bad_reply");
+    const usage = readUsage(j.usage);
+    return { reply: j.reply, sessionRef: sessionOf(j.session, input), ...usage ? { usage } : {} };
+  }
   return {
     service: o.service,
     async probe() {
@@ -14629,43 +14874,115 @@ function createHttpsConnector(o) {
       }
     },
     async turn(input, signal) {
-      const { json: json2 } = await call("", { session: input.sessionRef ?? null, memory: input.memory, messages: input.messages.slice(-CONNECTOR_LIMITS.maxMessages) }, "POST", signal);
-      const j = json2;
-      if (!j || typeof j.reply !== "string" || j.reply.trim() === "") throw new ConnectorError("bad_reply");
-      const session = typeof j.session === "string" && j.session.length > 0 && j.session.length <= 200 ? j.session : input.sessionRef ?? "";
-      const u = j.usage;
-      const usage = u && Number.isFinite(u.inTokens) && Number.isFinite(u.outTokens) ? { inTokens: Math.max(0, Math.floor(Number(u.inTokens))), outTokens: Math.max(0, Math.floor(Number(u.outTokens))) } : void 0;
-      return { reply: j.reply, sessionRef: session, ...usage ? { usage } : {} };
+      for await (const l of exchange2("", turnBody(input), "POST", signal, false)) if (l.kind === "json") return readReply(l.json, input);
+      throw new ConnectorError("bad_reply");
     },
+    stream,
     async end(sessionRef) {
       await call("/end", { session: sessionRef }).catch(() => void 0);
     }
   };
 }
+function readUsage(u0) {
+  const u = u0;
+  return u && typeof u === "object" && Number.isFinite(u.inTokens) && Number.isFinite(u.outTokens) ? { inTokens: Math.max(0, Math.floor(Number(u.inTokens))), outTokens: Math.max(0, Math.floor(Number(u.outTokens))) } : void 0;
+}
+function parseJson(s, status) {
+  try {
+    return JSON.parse(s);
+  } catch {
+    throw new ConnectorError("bad_reply", status);
+  }
+}
+async function* abortable(it, signal) {
+  const src = Symbol.asyncIterator in it ? it[Symbol.asyncIterator]() : it[Symbol.iterator]();
+  let onAbort = () => {
+  };
+  const aborted = new Promise((_ok, fail2) => {
+    onAbort = () => fail2(new Error("aborted"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  aborted.catch(() => void 0);
+  try {
+    for (; ; ) {
+      const r = await Promise.race([Promise.resolve(src.next()), aborted]);
+      if (r.done) return;
+      yield r.value;
+    }
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    void Promise.resolve(src.return?.()).catch(() => void 0);
+  }
+}
 function pinnedRequest2(ip, u, method, headers, body, signal) {
   return new Promise((ok3, fail2) => {
     const req = https2.request({ host: ip, port: u.port ? Number(u.port) : 443, path: u.pathname, method, headers, servername: isIP3(u.hostname) ? void 0 : u.hostname.replace(/^\[|\]$/g, ""), signal }, (res) => {
-      const chunks = [];
-      let n = 0;
-      res.on("data", (d) => {
-        n += d.length;
-        if (n > CONNECTOR_LIMITS.replyMaxBytes) {
-          res.destroy(new Error("too_big"));
-          return;
-        }
-        chunks.push(d);
-      });
-      res.on("end", () => ok3({ status: res.statusCode ?? 502, body: Buffer.concat(chunks).toString("utf8") }));
-      res.on("error", fail2);
+      const ct = res.headers["content-type"];
+      ok3({ status: res.statusCode ?? 502, ...typeof ct === "string" ? { contentType: ct } : {}, body: res });
     });
     req.on("error", fail2);
     req.end(method === "GET" ? void 0 : body);
   });
 }
 
+// packages/server/src/domain/budget.ts
+var utcDay = (now) => now.toISOString().slice(0, 10);
+var nextReset = (now) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
+var effectiveLimits = (l) => ({ tokens: l.dailyTokens ?? AGENT_LIMIT_DEFAULTS.dailyTokens, actions: l.dailyActions ?? AGENT_LIMIT_DEFAULTS.dailyActions });
+function overLimit(used, lim) {
+  if (used.actions >= lim.actions) return "actions";
+  if (used.tokens >= lim.tokens) return "tokens";
+  return void 0;
+}
+var estimateTokens = (chars) => Math.ceil(Math.max(0, chars) / 4);
+function checkLimitsBody(raw) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ok: false, error: "send {dailyTokens?, dailyActions?}" };
+  const o = raw;
+  const keys = Object.keys(o);
+  for (const k of keys) if (k !== "dailyTokens" && k !== "dailyActions") return { ok: false, error: `unknown field: ${k}` };
+  if (keys.length === 0) return { ok: false, error: "send at least one of dailyTokens, dailyActions" };
+  const b = AGENT_LIMIT_BOUNDS;
+  const out = {};
+  const one = (k, min, max) => {
+    if (!(k in o)) return void 0;
+    const v = o[k];
+    if (v === null) {
+      out[k] = null;
+      return void 0;
+    }
+    if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) return `${k} must be a whole number from ${min} to ${max}, or null for the default`;
+    out[k] = v;
+    return void 0;
+  };
+  const e = one("dailyTokens", b.tokensMin, b.tokensMax) ?? one("dailyActions", b.actionsMin, b.actionsMax);
+  return e ? { ok: false, error: e } : { ok: true, value: out };
+}
+
 // packages/server/src/adapters/connected-provider.ts
 var CONNECTED_PROVIDER = "connected";
+function createRateWindow(rate) {
+  const starts2 = /* @__PURE__ */ new Map();
+  return {
+    take(agentId, at2) {
+      const kept = (starts2.get(agentId) ?? []).filter((t) => at2 - t < rate.perMs);
+      if (kept.length >= rate.calls) {
+        starts2.set(agentId, kept);
+        return false;
+      }
+      kept.push(at2);
+      starts2.set(agentId, kept);
+      return true;
+    }
+  };
+}
+function connectorTurnTokens(sent, result) {
+  if (result.usage) return { inTokens: result.usage.inTokens, outTokens: result.usage.outTokens, estimated: false };
+  return { inTokens: estimateTokens(sent.prompt.length + sent.memory.length), outTokens: estimateTokens(result.reply.length), estimated: true };
+}
 function createConnectedProvider(d) {
+  const now = d.now ?? Date.now;
+  const window = createRateWindow(d.rate ?? CONNECTOR_RATE);
   return {
     id: CONNECTED_PROVIDER,
     defaultModel: "connected",
@@ -14688,22 +15005,36 @@ function createConnectedProvider(d) {
           const row = d.store.get(input.agentId);
           const conn = d.connector(input.agentId);
           if (!row || !conn) throw new Error("connected agent has no connector");
-          if (!cid || !d.store.hasConsent(input.agentId, cid)) throw new Error("no consent for this conversation");
+          if (!cid || !d.store.hasConsent(input.agentId, cid)) {
+            d.audit({ kind: "connector.refused", agentId: input.agentId, ...cid ? { conversationId: cid } : {}, detail: `${row.service}: no consent` });
+            throw new Error("no consent for this conversation");
+          }
           if (row.status !== "connected") throw new ConnectorError("login_expired");
+          if (!window.take(input.agentId, now())) {
+            d.audit({ kind: "connector.refused", agentId: input.agentId, conversationId: cid, detail: `${row.service}: rate limited` });
+            throw new ConnectorError("rate_limited");
+          }
           const prior = d.store.session(input.agentId, cid);
+          const turnInput = { ...prior ? { sessionRef: prior } : {}, memory: d.memory?.(input.agentId, cid) ?? "", messages: [{ from: "conversation", role: "user", text: input.prompt, tainted: true }] };
           let result;
+          const started = now();
+          const ms = () => `${Math.max(0, Math.round(now() - started))} ms`;
           try {
-            result = await conn.turn({ ...prior ? { sessionRef: prior } : {}, memory: d.memory?.(input.agentId, cid) ?? "", messages: [{ from: "conversation", role: "user", text: input.prompt, tainted: true }] }, input.signal);
+            if (conn.stream) {
+              for await (const ev of conn.stream(turnInput, input.signal)) if (ev.type === "done") result = ev.result;
+            } else result = await conn.turn(turnInput, input.signal);
+            if (!result) throw new ConnectorError("bad_reply");
           } catch (e) {
             const code = e instanceof ConnectorError ? e.code : "unreachable";
             if (code === "login_expired") d.store.setStatus(input.agentId, "login expired");
-            d.audit({ kind: "connector.call", agentId: input.agentId, conversationId: cid, detail: `${row.service}: failed (${code})` });
+            d.audit({ kind: "connector.call", agentId: input.agentId, conversationId: cid, detail: `${row.service}: failed (${code}), ${ms()}` });
             throw e;
           }
           d.store.putSession(input.agentId, cid, result.sessionRef);
-          d.audit({ kind: "connector.call", agentId: input.agentId, conversationId: cid, detail: `${row.service}: ok` });
+          const t = connectorTurnTokens({ prompt: input.prompt, memory: turnInput.memory }, result);
+          d.audit({ kind: "connector.call", agentId: input.agentId, conversationId: cid, detail: `${row.service}: ok, ${t.inTokens} in, ${t.outTokens} out${t.estimated ? " (estimated)" : ""}, ${ms()}` });
           yield { type: "text", text: result.reply };
-          yield { type: "usage", inputTokens: result.usage?.inTokens ?? 0, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: result.usage?.outTokens ?? 0 };
+          yield { type: "usage", inputTokens: t.inTokens, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: t.outTokens, ...t.estimated ? { estimated: true } : {} };
           resolveSession({ providerId: CONNECTED_PROVIDER, value: result.sessionRef });
         } catch (e) {
           rejectSession(e);
@@ -14739,6 +15070,7 @@ var { DatabaseSync: DatabaseSync16 } = createRequire13(import.meta.url)("node:sq
 function openSqlitePeers(dataDir2, workspaceId2) {
   mkdirSync26(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync16(join29(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -14768,6 +15100,7 @@ function openSqlitePeers(dataDir2, workspaceId2) {
     q("DELETE FROM peer_codes WHERE workspace_id=? AND state!='waiting' AND COALESCE(ended_at, expires_at)<=?").run(workspaceId2, old);
   };
   const row = (id2) => q("SELECT id, label, secret, expires_at, state, peer_id FROM peer_codes WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
+  setupDone();
   return {
     addCode(c) {
       q("INSERT INTO peer_codes (workspace_id, id, label, secret, expires_at) VALUES (?,?,?,?,?)").run(workspaceId2, c.id, c.label, c.secret, c.expiresAt);
@@ -14840,6 +15173,7 @@ var { DatabaseSync: DatabaseSync17 } = createRequire14(import.meta.url)("node:sq
 function openSqliteRemoteDms(dataDir2, workspaceId2) {
   mkdirSync27(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync17(join30(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -14850,6 +15184,7 @@ function openSqliteRemoteDms(dataDir2, workspaceId2) {
   const cols = db.prepare("PRAGMA table_info(remote_dms)").all();
   if (!cols.some((c) => c.name === "tainted")) db.exec("ALTER TABLE remote_dms ADD COLUMN tainted INTEGER NOT NULL DEFAULT 1");
   const q = (sql) => db.prepare(sql);
+  setupDone();
   return {
     add: (d) => {
       q("INSERT INTO remote_dms (workspace_id, dm_id, peer_id, ref, text, at, state, tainted) VALUES (?,?,?,?,?,?, 'sent', 1)").run(workspaceId2, d.dmId, d.peerId, d.ref, d.text, d.at);
@@ -14934,46 +15269,13 @@ function loadPeerIdentity(dataDir2) {
 }
 
 // packages/server/src/adapters/peer-link.ts
-import { createHmac as createHmac5, createPublicKey as createPublicKey4, randomBytes as randomBytes24, randomUUID as randomUUID4, sign as sign4, timingSafeEqual as timingSafeEqual5, verify as verify3 } from "node:crypto";
+import { createHmac as createHmac5, createPublicKey as createPublicKey4, randomBytes as randomBytes25, randomUUID as randomUUID4, sign as sign4, timingSafeEqual as timingSafeEqual5, verify as verify3 } from "node:crypto";
 import { constants as cryptoConstants } from "node:crypto";
 import tls from "node:tls";
 
 // packages/server/src/adapters/http/external-api.ts
 import { createServer as createServer3 } from "node:http";
 import { isIP as isIP4 } from "node:net";
-
-// packages/server/src/domain/budget.ts
-var utcDay = (now) => now.toISOString().slice(0, 10);
-var nextReset = (now) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
-var effectiveLimits = (l) => ({ tokens: l.dailyTokens ?? AGENT_LIMIT_DEFAULTS.dailyTokens, actions: l.dailyActions ?? AGENT_LIMIT_DEFAULTS.dailyActions });
-function overLimit(used, lim) {
-  if (used.actions >= lim.actions) return "actions";
-  if (used.tokens >= lim.tokens) return "tokens";
-  return void 0;
-}
-var estimateTokens = (chars) => Math.ceil(Math.max(0, chars) / 4);
-function checkLimitsBody(raw) {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ok: false, error: "send {dailyTokens?, dailyActions?}" };
-  const o = raw;
-  const keys = Object.keys(o);
-  for (const k of keys) if (k !== "dailyTokens" && k !== "dailyActions") return { ok: false, error: `unknown field: ${k}` };
-  if (keys.length === 0) return { ok: false, error: "send at least one of dailyTokens, dailyActions" };
-  const b = AGENT_LIMIT_BOUNDS;
-  const out = {};
-  const one = (k, min, max) => {
-    if (!(k in o)) return void 0;
-    const v = o[k];
-    if (v === null) {
-      out[k] = null;
-      return void 0;
-    }
-    if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) return `${k} must be a whole number from ${min} to ${max}, or null for the default`;
-    out[k] = v;
-    return void 0;
-  };
-  const e = one("dailyTokens", b.tokensMin, b.tokensMax) ?? one("dailyActions", b.actionsMin, b.actionsMax);
-  return e ? { ok: false, error: e } : { ok: true, value: out };
-}
 
 // packages/server/src/domain/usage.ts
 var USAGE_SYSTEM = "system";
@@ -15379,7 +15681,30 @@ function failureReason(e) {
   const msg = e instanceof Error ? e.message : typeof e === "string" ? e : "";
   const m = /The '([A-Za-z0-9._:-]{1,60})' model is not supported when using Codex with a ChatGPT account/.exec(msg);
   if (m) return { reason: "turn.codex_model_not_supported", params: { model: m[1] }, text: `the '${m[1]}' model is not supported when using Codex with a ChatGPT account. Choose another model in its Resources, then send the message again.` };
+  const c = connectorCode(e);
+  if (c === "rate_limited") return { reason: "turn.connector_rate_limited", params: { count: CONNECTOR_RATE.calls }, text: `its service allows ${CONNECTOR_RATE.calls} calls a minute; try again shortly.` };
+  const status = e.status;
+  if (c === "service_error" && Number.isInteger(status) && status >= 100 && status <= 599) return { reason: "turn.connector_service_error_status", params: { status }, text: `its service answered with an error (HTTP ${status}). Try again later.` };
+  if (c) {
+    const [reason, text4] = CONNECTOR_FAILURE[c];
+    return { reason, params: {}, text: text4 };
+  }
   return void 0;
+}
+var CONNECTOR_FAILURE = {
+  rate_limited: ["turn.connector_rate_limited", "its service allows 20 calls a minute; try again shortly."],
+  login_expired: ["turn.connector_login_expired", "sign in to its service again in Settings \u2192 Safety."],
+  bad_reply: ["turn.connector_bad_reply", "its service sent a reply Orcie could not read. Send the message again; if it keeps happening, check the service."],
+  timeout: ["turn.connector_timeout", "its service took too long to answer. Send the message again or try later."],
+  egress_refused: ["turn.connector_egress_refused", "its service address is not one Orcie may send to (a private or local address). Check the address in Settings \u2192 Safety."],
+  unreachable: ["turn.connector_unreachable", "its service could not be reached. Check that the service is up, then send the message again."],
+  service_error: ["turn.connector_service_error", "its service answered with an error. Try again later."],
+  redirect: ["turn.connector_redirect", "its service tried to send the request somewhere else, so nothing was sent on. Check the address in Settings \u2192 Safety."]
+};
+function connectorCode(e) {
+  if (!(e instanceof ConnectorError)) return void 0;
+  const code = e.code;
+  return typeof code === "string" && Object.hasOwn(CONNECTOR_FAILURE, code) ? code : void 0;
 }
 function lastBlock(blocks) {
   for (let i = blocks.length - 1; i >= 0; i--) if (blocks[i].trim() !== "") return blocks[i];
@@ -15749,7 +16074,29 @@ function createRouter(d) {
       const turnGate = gate.begin(ctx);
       const full = d.toolsFor?.(ctx);
       const inner = full && rt !== void 0 ? ((n, a, io) => allowed2(n) ? full(n, a, io) : (refusedGuestTool = true, Promise.reject(new Error("not available in this conversation")))) : full;
-      const handler = inner ? turnGate.wrap(inner) : void 0;
+      const offered = rt === void 0 && agent.providerId === "claude" ? d.connectors?.offered(agentId) ?? [] : [];
+      const offeredNames = new Set(offered.flatMap((c) => c.tools.map((t) => `mcp__${c.server}__${t.name}`)));
+      const connectorCall = async (n, server2, tool, a) => {
+        const audit = (outcome) => d.audit.record({ kind: "connector.called", agentId, conversationId, detail: `${server2}.${tool}: ${outcome}` }, d.clock.now());
+        if (!offeredNames.has(n) || d.connectors?.ticked(agentId, server2, tool) !== true) {
+          audit("refused");
+          throw new Error("this connector tool is not turned on for this agent");
+        }
+        taintNow();
+        try {
+          const out2 = await d.connectors.call(server2, tool, a);
+          audit("ok");
+          return redactor.quiet(out2);
+        } catch (e) {
+          audit("error");
+          throw new Error(redactor.quiet(e instanceof Error ? e.message : `connector ${server2} did not answer`));
+        }
+      };
+      const withConnectors = inner ? (n, a, io) => {
+        const c = connectorName(n);
+        return c ? connectorCall(n, c.server, c.tool, a) : inner(n, a, io);
+      } : void 0;
+      const handler = withConnectors ? turnGate.wrap(withConnectors) : void 0;
       let text4 = "";
       const blocks = [];
       const replyStream = redactor.stream();
@@ -15900,6 +16247,11 @@ function createRouter(d) {
           browser: rt === void 0 && browserNow,
           ...rt !== void 0 ? { restricted: true } : {},
           ...ctx.relaxed === true ? { relaxed: true } : {},
+          ...(() => {
+            const sk = rt === void 0 ? d.skills?.(agentId) : void 0;
+            return sk && sk.length > 0 ? { skills: sk } : {};
+          })(),
+          ...offered.length > 0 ? { connectorTools: offered } : {},
           // D46: the agent's web setting as it is now, read on each model call, so switching web off mid-turn applies at once.
           webNow: () => rt === void 0 && d.store.agent(agentId)?.web === true,
           decide,
@@ -16525,7 +16877,7 @@ function retryLine(attempt, earlier) {
   const more = earlier.length > 10 ? `; and ${earlier.length - 10} more` : "";
   return `${head} Platform tool calls already made: ${listed.join("; ")}${more}. Posts, reminders, promises and notes already made are not made again, and an approval already used stays used (use_approval answers already_used).]`;
 }
-var runbookNote = (names) => names.length === 0 ? "" : `Your runbooks (read one with runbook_read): ${names.join(", ")}.`;
+var runbookNote = (names2) => names2.length === 0 ? "" : `Your runbooks (read one with runbook_read): ${names2.join(", ")}.`;
 
 // packages/server/src/adapters/http/external-api.ts
 function allowedExternalHost(h) {
@@ -16912,18 +17264,18 @@ function createPeerLink(d) {
     socket.on("error", () => void 0);
     return c;
   }
-  const firstFrame = (c, ms = PEER_LIMITS.handshakeMs, keepOnTimeout = false) => new Promise((resolve5) => {
+  const firstFrame = (c, ms = PEER_LIMITS.handshakeMs, keepOnTimeout = false) => new Promise((resolve6) => {
     const t = setTimeout(() => {
-      resolve5(void 0);
+      resolve6(void 0);
       if (!keepOnTimeout) c.socket.destroy();
     }, ms);
     c.onFrame = (f) => {
       clearTimeout(t);
-      resolve5(f);
+      resolve6(f);
     };
     c.socket.once("close", () => {
       clearTimeout(t);
-      resolve5(void 0);
+      resolve6(void 0);
     });
   });
   function establish(c, p) {
@@ -17289,7 +17641,7 @@ orcie-auth: session\r
     });
     return true;
   }
-  const nonce = () => toBase64Url(randomBytes24(16));
+  const nonce = () => toBase64Url(randomBytes25(16));
   const pairAuth = (codeId, secret, target) => {
     const ts = now().getTime(), n = nonce();
     return `pair.${codeId}.${ts}.${n}.${toBase64Url(createHmac5("sha256", Buffer.from(secret)).update(peerPairText(codeId, ts, n, target)).digest())}`;
@@ -17303,13 +17655,13 @@ orcie-auth: session\r
     const at2 = name2 ? void 0 : parsePeerAddress(address);
     if (!name2 && !at2) return Promise.resolve(void 0);
     if (name2 && (!d.relay || !auth)) return Promise.resolve(void 0);
-    return new Promise((resolve5) => {
+    return new Promise((resolve6) => {
       let done = false;
       const finish = (v) => {
         if (!done) {
           done = true;
           clearTimeout(timer);
-          resolve5(v);
+          resolve6(v);
         }
       };
       const timer = setTimeout(() => {
@@ -17449,7 +17801,7 @@ orcie-auth: session\r
       if (!d.listen && !relayName) return fail(409, "no_listener", "the peer listener is turned off on this instance, and it has no Automapal cloud name");
       if (d.store.codes(now()).length >= PEER_LIMITS.pendingCodesMax) return fail(429, "too_many", "too many codes are waiting; cancel one first");
       if (d.store.peers().filter((p) => p.state !== "cut").length >= PEER_LIMITS.peersMax) return fail(429, "too_many", "too many pairings");
-      const id2 = `code_${randomUUID4().replace(/-/g, "").slice(0, 16)}`, secret = randomBytes24(32);
+      const id2 = `code_${randomUUID4().replace(/-/g, "").slice(0, 16)}`, secret = randomBytes25(32);
       const expiresAt = new Date(now().getTime() + PEER_LIMITS.codeTtlMs).toISOString();
       d.store.addCode({ id: id2, label: label3, secret, expiresAt });
       await syncListener();
@@ -17635,6 +17987,7 @@ var allowed = (direction, state) => (direction === "out" ? OUT_STATES : directio
 function openSqlitePairing(dataDir2, workspaceId2) {
   mkdirSync29(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync18(join32(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -17665,6 +18018,7 @@ function openSqlitePairing(dataDir2, workspaceId2) {
       throw e;
     }
   };
+  setupDone();
   return {
     put(row) {
       if ("code" in row) throw new Error("pairing: a code is live state only and never reaches disk");
@@ -18123,12 +18477,12 @@ function createInviteClient(o) {
     } catch {
       throw new PairingError("cloud_unreachable");
     }
-    let json2 = void 0;
+    let json3 = void 0;
     try {
-      json2 = await res.json();
+      json3 = await res.json();
     } catch {
     }
-    return { status: res.status, json: json2 };
+    return { status: res.status, json: json3 };
   }
   const ok3 = (r) => {
     if (r.status < 200 || r.status >= 300) throw refusal(r.status, r.json);
@@ -18342,7 +18696,7 @@ async function nameHeldBy(lookup, name2, peerKey) {
 }
 
 // packages/server/src/adapters/cloud-client.ts
-import { createPublicKey as createPublicKey6, randomBytes as randomBytes25, sign as sign5 } from "node:crypto";
+import { createPublicKey as createPublicKey6, randomBytes as randomBytes26, sign as sign5 } from "node:crypto";
 var CLOUD_URL = "https://orcie.automapal.com";
 var RELAY_URL = "https://relay.orcie.automapal.com";
 var CLOUD_ROOT_PUBLIC = "EZK7a6Alm5uyYTnx7QaXgef-U-WwC_27TSKfWjqaEbk";
@@ -18436,13 +18790,13 @@ function createCloudSignIn(o) {
         body: raw
       });
       const text4 = await capped(r);
-      let json2;
+      let json3;
       try {
-        json2 = text4 ? JSON.parse(text4) : void 0;
+        json3 = text4 ? JSON.parse(text4) : void 0;
       } catch {
-        json2 = void 0;
+        json3 = void 0;
       }
-      return { status: r.status, ...typeof json2 === "object" && json2 !== null && !Array.isArray(json2) ? { json: json2 } : {} };
+      return { status: r.status, ...typeof json3 === "object" && json3 !== null && !Array.isArray(json3) ? { json: json3 } : {} };
     } catch {
       return { status: 0 };
     }
@@ -18485,13 +18839,13 @@ function createCloudSignIn(o) {
           return { status: r.status };
         }
         const text4 = await capped(r);
-        let json2;
+        let json3;
         try {
-          json2 = text4 === void 0 ? void 0 : JSON.parse(text4);
+          json3 = text4 === void 0 ? void 0 : JSON.parse(text4);
         } catch {
-          json2 = void 0;
+          json3 = void 0;
         }
-        return { status: 200, ...typeof json2 === "object" && json2 !== null && !Array.isArray(json2) ? { json: json2 } : {} };
+        return { status: 200, ...typeof json3 === "object" && json3 !== null && !Array.isArray(json3) ? { json: json3 } : {} };
       };
       let start;
       try {
@@ -18540,13 +18894,13 @@ ${iat}`), o.instanceKey).toString("base64url");
         try {
           const r = await doFetch(`${base}${path}`, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15e3), headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
           const text4 = await capped(r);
-          let json2;
+          let json3;
           try {
-            json2 = text4 ? JSON.parse(text4) : void 0;
+            json3 = text4 ? JSON.parse(text4) : void 0;
           } catch {
-            json2 = void 0;
+            json3 = void 0;
           }
-          return { status: r.status, ...typeof json2 === "object" && json2 !== null && !Array.isArray(json2) ? { json: json2 } : {} };
+          return { status: r.status, ...typeof json3 === "object" && json3 !== null && !Array.isArray(json3) ? { json: json3 } : {} };
         } catch {
           return { status: 0 };
         }
@@ -18584,7 +18938,7 @@ ${iat}`), o.instanceKey).toString("base64url");
     async claimName(name2) {
       const instanceId = api.instanceId();
       if (!instanceId) return { ok: false, code: "not_registered" };
-      const r = await signedPost("/api/v1/names", { instance_id: instanceId, name: name2, nonce: randomBytes25(18).toString("base64url"), iat: o.nowS() });
+      const r = await signedPost("/api/v1/names", { instance_id: instanceId, name: name2, nonce: randomBytes26(18).toString("base64url"), iat: o.nowS() });
       if (r.status === 0 || r.status >= 500) return { ok: false, code: "cloud_unreachable" };
       const err2 = r.json?.["error"];
       if (r.status === 409) return { ok: false, code: err2 === "name_held" ? "name_held" : "name_taken" };
@@ -18602,7 +18956,7 @@ ${iat}`), o.instanceKey).toString("base64url");
     async reportLanAddresses(name2, addresses) {
       const instanceId = api.instanceId();
       if (!instanceId) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost("/api/v1/names/lan-address", { instance_id: instanceId, name: name2, addresses: [...addresses], nonce: randomBytes25(18).toString("base64url"), iat: o.nowS() }, SIGN_LAN_ADDRESS);
+      const r = await signedPost("/api/v1/names/lan-address", { instance_id: instanceId, name: name2, addresses: [...addresses], nonce: randomBytes26(18).toString("base64url"), iat: o.nowS() }, SIGN_LAN_ADDRESS);
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       if (r.status === 200) return { kind: "ok" };
       if (r.status === 429) {
@@ -18614,7 +18968,7 @@ ${iat}`), o.instanceKey).toString("base64url");
     async orderCert(name2, csrPem, opts) {
       const instanceId = api.instanceId();
       if (!instanceId) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, ...opts?.lan ? { lan: true } : {}, nonce: randomBytes25(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
+      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, ...opts?.lan ? { lan: true } : {}, nonce: randomBytes26(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       const id2 = r.json?.["order_id"];
       const readyBy = Number(r.json?.["ready_by"]);
@@ -18656,7 +19010,7 @@ ${iat}`), o.instanceKey).toString("base64url")
     },
     async deregister(instanceId, opts) {
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(instanceId)) return { result: "unknown" };
-      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes25(18).toString("base64url"), iat: o.nowS(), ...opts?.freeName ? { free_name: true } : {} }, SIGN_DELETE);
+      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes26(18).toString("base64url"), iat: o.nowS(), ...opts?.freeName ? { free_name: true } : {} }, SIGN_DELETE);
       if (r.status === 200 && r.json?.["deleted"] === true) return { result: "deleted" };
       const err2 = r.json?.["error"];
       if (r.status === 404 && err2 === "unknown_instance") return { result: "unknown" };
@@ -18667,7 +19021,7 @@ ${iat}`), o.instanceKey).toString("base64url")
     async completeName(requestId) {
       const instanceId = api.instanceId();
       if (!instanceId || !REQUEST_ID.test(requestId)) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost(`/api/v1/names/${requestId}/complete`, { instance_id: instanceId, request_id: requestId, nonce: randomBytes25(18).toString("base64url"), iat: o.nowS() });
+      const r = await signedPost(`/api/v1/names/${requestId}/complete`, { instance_id: instanceId, request_id: requestId, nonce: randomBytes26(18).toString("base64url"), iat: o.nowS() });
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       if (r.status === 202) return { kind: "waiting" };
       const name2 = r.json?.["name"];
@@ -19077,6 +19431,7 @@ var { DatabaseSync: DatabaseSync19 } = createRequire16(import.meta.url)("node:sq
 function openSqliteCloud(dataDir2) {
   mkdirSync32(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync19(join37(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -19157,11 +19512,12 @@ function openSqliteCloud(dataDir2) {
     if (get("cloud_access") === void 0 && store.nameState().active) put("cloud_access", "1");
     put("cloud_access_migrated", "1");
   }
+  setupDone();
   return store;
 }
 
 // packages/server/src/adapters/test-cloud.ts
-import { createPublicKey as createPublicKey11, generateKeyPairSync as generateKeyPairSync5, randomBytes as randomBytes26, sign as sign7, verify as verify7 } from "node:crypto";
+import { createPublicKey as createPublicKey11, generateKeyPairSync as generateKeyPairSync5, randomBytes as randomBytes27, sign as sign7, verify as verify7 } from "node:crypto";
 
 // packages/server/src/domain/google-idtoken.ts
 import { verify as verify5 } from "node:crypto";
@@ -19352,7 +19708,7 @@ function jws(typ, payload, key3, kid, extraHeader = {}) {
 function createTestCloud(nowS, issuer = CLOUD_ISSUER) {
   const root = generateKeyPairSync5("ed25519");
   const signing = /* @__PURE__ */ new Map();
-  const addKey = (kid = randomBytes26(6).toString("base64url")) => {
+  const addKey = (kid = randomBytes27(6).toString("base64url")) => {
     const k = generateKeyPairSync5("ed25519");
     signing.set(kid, { priv: k.privateKey, pub: k.publicKey });
     return kid;
@@ -19383,7 +19739,7 @@ function createTestCloud(nowS, issuer = CLOUD_ISSUER) {
         aud: p.instanceId,
         purpose: p.purpose,
         nonce: p.nonce,
-        jti: randomBytes26(18).toString("base64url"),
+        jti: randomBytes27(18).toString("base64url"),
         iat,
         nbf: iat,
         exp: iat + 120,
@@ -19408,14 +19764,14 @@ function createInProcessCloud(nowS, keep, opts = {}) {
   const cloud = createTestCloud(nowS, opts.issuer);
   const codes = /* @__PURE__ */ new Map();
   const requests = /* @__PURE__ */ new Map();
-  const google = generateKeyPairSync5("rsa", { modulusLength: 2048 });
-  const googleKid = randomBytes26(8).toString("hex");
+  const google = testRsaKey("cloud-google");
+  const googleKid = randomBytes27(8).toString("hex");
   const googleKeys = {
     check: async (token, c) => verifyGoogleIdToken(token, { keys: /* @__PURE__ */ new Map([[googleKid, google.publicKey]]), clientId: c.clientId, nonce: c.nonce, nowS: c.nowS }),
     fetches: () => 0
   };
-  const securetoken = generateKeyPairSync5("rsa", { modulusLength: 2048 });
-  const idpKid = randomBytes26(8).toString("hex");
+  const securetoken = testRsaKey("cloud-securetoken");
+  const idpKid = randomBytes27(8).toString("hex");
   const idpToken = (claims) => {
     const head = b64u3({ alg: "RS256", kid: idpKid, typ: "JWT" }), body = b64u3(claims);
     return `${head}.${body}.${sign7("RSA-SHA256", Buffer.from(`${head}.${body}`), securetoken.privateKey).toString("base64url")}`;
@@ -19430,7 +19786,7 @@ function createInProcessCloud(nowS, keep, opts = {}) {
     return `${head}.${body}.${sign7("RSA-SHA256", Buffer.from(`${head}.${body}`), google.privateKey).toString("base64url")}`;
   };
   const instances = keep?.instances ?? /* @__PURE__ */ new Map();
-  const names = keep?.names ?? /* @__PURE__ */ new Map();
+  const names2 = keep?.names ?? /* @__PURE__ */ new Map();
   const nameRequests = /* @__PURE__ */ new Map();
   const nonces = /* @__PURE__ */ new Set();
   const state = { holdNames: false, failDelete: false, oldCloud: false };
@@ -19442,7 +19798,7 @@ function createInProcessCloud(nowS, keep, opts = {}) {
   const certOrders = /* @__PURE__ */ new Map();
   let list2;
   const lookupName = (name2) => {
-    for (const [id2, v] of names) if (v.name === name2) return { instanceId: id2, publicKey: instances.get(id2), revoked: v.revoked };
+    for (const [id2, v] of names2) if (v.name === name2) return { instanceId: id2, publicKey: instances.get(id2), revoked: v.revoked };
     return void 0;
   };
   const fetchFn = (async (url, init) => {
@@ -19469,7 +19825,7 @@ function createInProcessCloud(nowS, keep, opts = {}) {
       }
       const pk = b["public_key"];
       if (typeof pk !== "string") return new Response("", { status: 400 });
-      const id2 = randomBytes26(9).toString("base64url"), challenge = randomBytes26(32).toString("base64url");
+      const id2 = randomBytes27(9).toString("base64url"), challenge = randomBytes27(32).toString("base64url");
       if (b["sig"] !== void 0) {
         const { name: name2, nonce, iat, sig } = b;
         if (typeof name2 !== "string" || checkName(name2) !== "ok" || typeof nonce !== "string" || nonce.length !== 43 || typeof iat !== "number" || Math.abs(iat - nowS()) > 300 || typeof sig !== "string") return Response.json({ error: "malformed" }, { status: 400 });
@@ -19480,7 +19836,7 @@ ${name2}
 ${nonce}
 ${iat}`), key3, Buffer.from(sig, "base64url"))) return Response.json({ error: "bad_request" }, { status: 400 });
         requests.set(id2, { pk, challenge, d94: { name: name2, nonce } });
-        return Response.json({ request_id: id2, challenge, user_code: "BCDF-GHJK", link_url: `${base}/link`, approve_url: `${base}/approve?t=${randomBytes26(32).toString("base64url")}`, expires_in: 600, interval: 5 });
+        return Response.json({ request_id: id2, challenge, user_code: "BCDF-GHJK", link_url: `${base}/link`, approve_url: `${base}/approve?t=${randomBytes27(32).toString("base64url")}`, expires_in: 600, interval: 5 });
       }
       requests.set(id2, { pk, challenge });
       return Response.json({ request_id: id2, challenge, approve_url: `${base}/approve/${id2}` });
@@ -19505,12 +19861,12 @@ ${r.challenge}`), key3, Buffer.from(sig, "base64url"))) return new Response("", 
         }
         if (!r.d94.idToken) return Response.json({ status: "waiting" }, { status: 202 });
         requests.delete(m[1]);
-        const iid2 = opts.uniqueIds ? `inst_${randomBytes26(6).toString("hex")}` : "inst_test";
+        const iid2 = opts.uniqueIds ? `inst_${randomBytes27(6).toString("hex")}` : "inst_test";
         instances.set(iid2, r.pk);
         return Response.json({ instance_id: iid2, name: r.d94.name, id_token: r.d94.idToken });
       }
       requests.delete(m[1]);
-      const iid = opts.uniqueIds ? `inst_${randomBytes26(6).toString("hex")}` : "inst_test";
+      const iid = opts.uniqueIds ? `inst_${randomBytes27(6).toString("hex")}` : "inst_test";
       instances.set(iid, r.pk);
       return Response.json({ instance_id: iid });
     }
@@ -19536,7 +19892,7 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       if (name2.length > 64 || u.searchParams.has("key") && !/^[A-Za-z0-9_-]{43}$/.test(key3)) return Response.json({ error: "malformed" }, { status: 400 });
       const c = checkName(name2);
       if (c !== "ok") return Response.json({ name: name2, available: false, reason: c === "name_reserved" ? "reserved" : "invalid" });
-      const owner = [...names].find(([, v]) => v.name === name2);
+      const owner = [...names2].find(([, v]) => v.name === name2);
       if (owner && instances.get(owner[0]) !== key3) return Response.json({ name: name2, available: false, reason: "taken" });
       return Response.json({ name: name2, available: true });
     }
@@ -19546,9 +19902,9 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       const name2 = String(b["name"]);
       const c = checkName(name2);
       if (c !== "ok") return Response.json({ error: c }, { status: 400 });
-      const owner = [...names].find(([, v]) => v.name === name2);
+      const owner = [...names2].find(([, v]) => v.name === name2);
       if (owner && owner[0] !== b["instance_id"]) return Response.json({ error: "name_taken" }, { status: 409 });
-      const id2 = randomBytes26(16).toString("base64url");
+      const id2 = randomBytes27(16).toString("base64url");
       nameRequests.set(id2, { instanceId: String(b["instance_id"]), name: name2 });
       return Response.json({ request_id: id2, approve_url: `${base}/approve?request=${id2}&purpose=name` });
     }
@@ -19571,7 +19927,7 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       nonces.add(b["nonce"]);
       if (state.failDelete) return new Response("", { status: 503 });
       instances.delete(id2);
-      names.delete(id2);
+      names2.delete(id2);
       for (const [rid, r] of nameRequests) if (r.instanceId === id2) nameRequests.delete(rid);
       return Response.json({ deleted: true });
     }
@@ -19582,8 +19938,8 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       if (!b || !r || r.instanceId !== b["instance_id"] || b["request_id"] !== nc[1]) return new Response("", { status: 404 });
       if (state.holdNames) return Response.json({ state: "waiting" }, { status: 202 });
       nameRequests.delete(nc[1]);
-      const old = names.get(r.instanceId);
-      names.set(r.instanceId, { name: r.name, revoked: false });
+      const old = names2.get(r.instanceId);
+      names2.set(r.instanceId, { name: r.name, revoked: false });
       return Response.json({ name: r.name, name_changed: !!old && old.name !== r.name });
     }
     const st = /^\/api\/v1\/names\/([A-Za-z0-9_-]{1,64})\/statement$/.exec(u.pathname);
@@ -19601,7 +19957,7 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       if (Math.abs(nowS() - Number(iat)) > INVITE_REQUEST_SKEW_S) return Response.json({ error: "request_expired" }, { status: 400 });
       inviteNonces.add(`${inst}.${nonce}`);
       const j = (status, body2) => Response.json(body2, { status });
-      const myName = names.get(inst)?.name;
+      const myName = names2.get(inst)?.name;
       let body = {};
       if (raw) {
         try {
@@ -19688,7 +20044,7 @@ ${iat}`), opts.relayPublic, Buffer.from(sig, "base64url"))) return Response.json
     if (opts.certs && u.pathname === "/api/v1/certs" && init?.method === "POST") {
       const b = signedBody("orcie-c1-cert");
       if (!b) return Response.json({ error: "not_found" }, { status: 404 });
-      const mine = names.get(String(b["instance_id"]));
+      const mine = names2.get(String(b["instance_id"]));
       if (!mine || mine.revoked || b["name"] !== mine.name) return Response.json({ error: "name_not_active" }, { status: 409 });
       if (typeof b["csr"] !== "string" || !Buffer.from(b["csr"].replace(/-----[A-Z ]+-----|\s/g, ""), "base64").includes(Buffer.from(`${mine.name}.${NAME_DOMAIN}`, "ascii"))) return Response.json({ error: "csr_invalid" }, { status: 400 });
       if ([...certOrders.values()].some((o) => o.instanceId === b["instance_id"] && o.state === "pending")) return Response.json({ error: "order_in_progress" }, { status: 409 });
@@ -19739,11 +20095,11 @@ ${iat}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
         return instances.has(instanceId);
       },
       revoke(name2) {
-        for (const v of names.values()) if (v.name === name2) v.revoked = true;
+        for (const v of names2.values()) if (v.name === name2) v.revoked = true;
       },
       /** Another instance already holds `name`, so a claim for it is refused as taken. */
       take(name2) {
-        names.set("inst_other", { name: name2, revoked: false });
+        names2.set("inst_other", { name: name2, revoked: false });
       },
       /**
        * D94: the owner's Google sign-in for the Connect in flight: the cloud registers it at once and holds Google's ID token
@@ -19791,7 +20147,7 @@ ${iat}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
      * `{ idp: uid }` (D149): an Automapal email account's sign-in instead, handing over Identity Platform's token for that uid.
      */
     authorize(p, google2) {
-      const code = randomBytes26(18).toString("base64url");
+      const code = randomBytes27(18).toString("base64url");
       const t = nowS();
       const tok = !google2 ? void 0 : "idp" in google2 ? idpToken({ iss: `https://securetoken.google.com/${TEST_IDP_PROJECT}`, aud: TEST_IDP_PROJECT, sub: google2.idp, user_id: google2.idp, email: p.email, email_verified: true, iat: t, auth_time: t - 5, exp: t + 3600, firebase: { sign_in_provider: "password", identities: {} }, ...google2.over }) : idToken({ iss: "https://accounts.google.com", aud: GOOGLE_CLIENT_ID, sub: google2.sub, email: p.email, email_verified: true, nonce: p.nonce, iat: t, exp: t + 3600, ...google2.over });
       codes.set(code, { assertion: cloud.assertion(p), exp: nowS() + 60, nonce: p.nonce, instanceId: p.instanceId, ...tok ? { idToken: tok } : {} });
@@ -19809,6 +20165,7 @@ var ORG_REF = "*";
 function openSqliteNetRooms(dataDir2, workspaceId2) {
   mkdirSync33(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync20(join38(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -19837,6 +20194,7 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
   const num2 = (v) => Number(v.n);
   const rview = (r) => ({ peerId: r.peer_id, roomId: r.room_id, roomSeq: Number(r.room_seq), body: r.body, bytes: Number(r.bytes), at: r.at });
   const pview = (r) => ({ id: r.id, kind: r.kind, identifier: r.identifier, roomId: r.room_id, createdAt: r.created_at, expiresAt: r.expires_at, ...r.payload ? { payload: r.payload } : {} });
+  setupDone();
   return {
     addPending(p, now, limits) {
       const iso = now.toISOString();
@@ -20014,14 +20372,15 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-shared-agents.ts
 import { createRequire as createRequire18 } from "node:module";
-import { randomBytes as randomBytes27 } from "node:crypto";
+import { randomBytes as randomBytes28 } from "node:crypto";
 import { mkdirSync as mkdirSync34 } from "node:fs";
 import { join as join39 } from "node:path";
 var { DatabaseSync: DatabaseSync21 } = createRequire18(import.meta.url)("node:sqlite");
-var newRef = () => randomBytes27(12).toString("base64url");
+var newRef = () => randomBytes28(12).toString("base64url");
 function openSqliteSharedAgents(dataDir2, workspaceId2) {
   mkdirSync34(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync21(join39(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -20035,6 +20394,7 @@ function openSqliteSharedAgents(dataDir2, workspaceId2) {
   const q = (sql) => db.prepare(sql);
   const view = (r) => ({ peerId: r.peer_id, agentId: r.agent_id, ref: r.ref, sharedAt: r.shared_at, budgetPct: r.budget_pct });
   const one = (peerId, agentId) => q("SELECT * FROM peer_shared_agents WHERE workspace_id=? AND peer_id=? AND agent_id=?").get(workspaceId2, peerId, agentId);
+  setupDone();
   return {
     shares: (peerId) => q("SELECT * FROM peer_shared_agents WHERE workspace_id=? AND peer_id=? ORDER BY shared_at, rowid").all(workspaceId2, peerId).map(view),
     share: (peerId, agentId) => {
@@ -21482,6 +21842,7 @@ var { DatabaseSync: DatabaseSync22 } = createRequire19(import.meta.url)("node:sq
 function openSqliteUsage(dataDir2, workspaceId2) {
   mkdirSync35(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync22(join40(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS usage_names (workspace_id TEXT NOT NULL, person_key TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (workspace_id, person_key));`);
@@ -21512,6 +21873,7 @@ function openSqliteUsage(dataDir2, workspaceId2) {
     ON CONFLICT (workspace_id, day, person_key, agent_id, provider_id, model, provider_account_id) DO UPDATE SET turns = turns + excluded.turns, input_tokens = input_tokens + excluded.input_tokens,
     cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens, cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
     output_tokens = output_tokens + excluded.output_tokens, est_turns = est_turns + excluded.est_turns`);
+  setupDone();
   return {
     add(r) {
       add.run(workspaceId2, r.day, r.personKey, r.agentId, r.providerId, r.model, r.providerAccountId ?? "default", r.turns, r.inputTokens, r.cacheWriteTokens, r.cacheReadTokens, r.outputTokens, r.estTurns);
@@ -21543,6 +21905,7 @@ function openSqliteUsage(dataDir2, workspaceId2) {
 function agentShareable(agentIds, agent) {
   for (const id2 of agentIds) {
     const a = agent(id2);
+    if (a?.providerId === "connected") return { ok: false, code: "connected_not_shareable", agent: a.name };
     if (a?.noSharedRooms === true) return { ok: false, code: "agent_not_shareable", agent: a.name };
   }
   return { ok: true };
@@ -21688,7 +22051,7 @@ function createHiring(d) {
 import { createRequire as createRequire20 } from "node:module";
 import { chmodSync as chmodSync11, existsSync as existsSync15, mkdirSync as mkdirSync36 } from "node:fs";
 import { join as join41 } from "node:path";
-import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, randomBytes as randomBytes28 } from "node:crypto";
+import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, randomBytes as randomBytes29 } from "node:crypto";
 var { DatabaseSync: DatabaseSync23 } = createRequire20(import.meta.url)("node:sqlite");
 var VaultRefused = class extends Error {
   constructor(code) {
@@ -21713,7 +22076,7 @@ var URL_RE = /^https:\/\/[^\s/@?#]{1,253}(\/.*)?$/;
 var SEAL_VERSION = "v1";
 var aad = (vaultId, entryId) => Buffer.from(`orcie/vault/${SEAL_VERSION}\0${vaultId}\0${entryId}`, "utf8");
 function sealSecret(key3, vaultId, entryId, secret) {
-  const iv = randomBytes28(12);
+  const iv = randomBytes29(12);
   const c = createCipheriv3("aes-256-gcm", key3, iv);
   c.setAAD(aad(vaultId, entryId));
   const body = Buffer.concat([c.update(secret, "utf8"), c.final()]);
@@ -21733,7 +22096,7 @@ function openSecret(key3, vaultId, entryId, sealed) {
     throw new VaultUnavailable(VAULT_ENTRY_UNREADABLE);
   }
 }
-var newEntryId = () => "v_" + randomBytes28(12).toString("base64url");
+var newEntryId = () => "v_" + randomBytes29(12).toString("base64url");
 var serviceKey = (service) => service.toLowerCase();
 function plusTagBase(requested) {
   const m = /^([^@+\s]+)\+([^@+\s]+)@([^@\s]+)$/.exec(requested);
@@ -21765,8 +22128,10 @@ function openSqliteVault(opts) {
   const path = vaultDbPath(dataDir2);
   const oldUmask = process.umask(63);
   let db;
+  let setupDone;
   try {
     db = new DatabaseSync23(path);
+    setupDone = beginSetup(db);
     db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA busy_timeout = 5000;
@@ -21815,7 +22180,7 @@ function openSqliteVault(opts) {
       db.close();
       throw new VaultUnavailable(VAULT_ID_MISSING);
     }
-    vaultId = randomBytes28(16).toString("hex");
+    vaultId = randomBytes29(16).toString("hex");
     q("INSERT INTO vault_meta (k, v) VALUES ('vault_id', ?)").run(vaultId);
   }
   let sealKey;
@@ -21869,6 +22234,7 @@ function openSqliteVault(opts) {
     return r;
   };
   const text4 = (v, max = 512) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\0\r\n]/.test(v);
+  setupDone();
   return {
     list() {
       return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? ORDER BY service_lc`).all(workspaceId2).map(view);
@@ -22055,7 +22421,7 @@ function parseVaultGrants(raw) {
 }
 
 // packages/server/src/domain/vault-egress.ts
-var NATIVE_SAFE = /* @__PURE__ */ new Set(["Read", "Glob", "Grep", "LS", "TodoWrite", "ToolSearch"]);
+var NATIVE_SAFE = /* @__PURE__ */ new Set(["Read", "Glob", "Grep", "LS", "TodoWrite", "ToolSearch", "Skill"]);
 var BROWSER_SAFE_AFTER_GET = /* @__PURE__ */ new Set([
   "click",
   "type",
@@ -22123,6 +22489,7 @@ function createVaultEgress(o = {}) {
         const ok3 = host !== void 0 && held.every((h) => h.host !== void 0 && h.host === host);
         return ok3 ? { allow: true } : refuse3("only the login's own https host can be reached after vault_get");
       }
+      if (connectorName(tool)) return refuse3("connector tools are not allowed after vault_get");
       if (tool.startsWith(PLATFORM_PREFIX2) || /^[a-z_]+$/.test(tool)) {
         const name2 = tool.startsWith(PLATFORM_PREFIX2) ? tool.slice(PLATFORM_PREFIX2.length) : tool;
         return PLATFORM_REFUSED.has(name2) ? refuse3(`${name2} is not allowed after vault_get`) : { allow: true };
@@ -22330,11 +22697,12 @@ function createCodeHost(o) {
 import { createRequire as createRequire21 } from "node:module";
 import { mkdirSync as mkdirSync37 } from "node:fs";
 import { join as join42 } from "node:path";
-import { randomBytes as randomBytes29 } from "node:crypto";
+import { randomBytes as randomBytes30 } from "node:crypto";
 var { DatabaseSync: DatabaseSync24 } = createRequire21(import.meta.url)("node:sqlite");
 function openSqliteReminders(dataDir2, workspaceId2) {
   mkdirSync37(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync24(join42(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -22357,8 +22725,9 @@ function openSqliteReminders(dataDir2, workspaceId2) {
     ...r.ended_at ? { endedAt: r.ended_at } : {},
     overdue: r.state === "open" && r.due_at !== null && r.due_at <= now.toISOString()
   });
-  const newId = (prefix) => `${prefix}-${randomBytes29(6).toString("hex")}`;
+  const newId = (prefix) => `${prefix}-${randomBytes30(6).toString("hex")}`;
   const agentFilter = (agentId) => agentId ? { sql: " AND agent_id=?", args: [agentId] } : { sql: "", args: [] };
+  setupDone();
   return {
     reminderConversation(id2) {
       return q("SELECT conversation_id FROM reminders WHERE workspace_id=? AND id=?").get(workspaceId2, id2)?.conversation_id ?? void 0;
@@ -22416,6 +22785,7 @@ var DEFAULT_DOWNLOAD_MAX_MB = 100;
 function openSqliteDownloads(dataDir2) {
   mkdirSync38(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync25(join43(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -22426,6 +22796,7 @@ function openSqliteDownloads(dataDir2) {
     CREATE INDEX IF NOT EXISTS browser_download_asks_agent ON browser_download_asks (agent_id);
   `);
   const askOf = (r) => ({ requestId: Number(r.request_id), agentId: r.agent_id, url: r.url, name: r.name, size: Number(r.size) });
+  setupDone();
   return {
     add: (a, f, at2) => {
       db.prepare("INSERT OR REPLACE INTO browser_downloads (agent_id, name, size, sha256, saved_at) VALUES (?,?,?,?,?)").run(a, f.name, f.size, f.sha256, at2.toISOString());
@@ -22458,8 +22829,613 @@ function openSqliteDownloads(dataDir2) {
   };
 }
 
+// packages/server/src/adapters/sqlite-skills.ts
+import { createRequire as createRequire23 } from "node:module";
+import { mkdirSync as mkdirSync39 } from "node:fs";
+import { join as join44 } from "node:path";
+var { DatabaseSync: DatabaseSync26 } = createRequire23(import.meta.url)("node:sqlite");
+var strings = (t) => {
+  try {
+    const j = JSON.parse(t);
+    return Array.isArray(j) ? j.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+};
+var toRow = (r) => {
+  return { names: strings(r.names), folders: strings(r.folders), hash: r.hash, ...r.prev_hash ? { prevHash: r.prev_hash } : {}, updatedAt: r.updated_at };
+};
+function openSqliteSkills(dataDir2) {
+  mkdirSync39(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync26(join44(dataDir2, "orcie.db"));
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS agent_skills (agent_id TEXT PRIMARY KEY, names TEXT NOT NULL, folders TEXT NOT NULL DEFAULT '[]', hash TEXT NOT NULL, prev_hash TEXT,
+      updated_at TEXT NOT NULL);
+  `);
+  const getQ = db.prepare("SELECT names, folders, hash, prev_hash, updated_at FROM agent_skills WHERE agent_id=?");
+  const get = (a) => {
+    const r = getQ.get(a);
+    return r ? toRow(r) : void 0;
+  };
+  return {
+    get,
+    set: (a, names2, hash2, at2, folders = []) => {
+      const old = get(a);
+      const prev = old && old.hash !== hash2 ? old.prevHash ?? old.hash : old?.prevHash;
+      db.prepare("INSERT OR REPLACE INTO agent_skills (agent_id, names, folders, hash, prev_hash, updated_at) VALUES (?,?,?,?,?,?)").run(a, JSON.stringify([...names2]), JSON.stringify([...folders]), hash2, prev && prev !== hash2 ? prev : null, at2.toISOString());
+      return get(a);
+    },
+    clearPrev: (a) => {
+      db.prepare("UPDATE agent_skills SET prev_hash=NULL WHERE agent_id=?").run(a);
+    },
+    remove: (a) => Number(db.prepare("DELETE FROM agent_skills WHERE agent_id=?").run(a).changes) > 0,
+    close: () => db.close()
+  };
+}
+
+// packages/server/src/adapters/sqlite-mcp-connectors.ts
+import { createRequire as createRequire24 } from "node:module";
+import { mkdirSync as mkdirSync40 } from "node:fs";
+import { join as join45 } from "node:path";
+var { DatabaseSync: DatabaseSync27 } = createRequire24(import.meta.url)("node:sqlite");
+var json2 = (t, fallback) => {
+  try {
+    return JSON.parse(t);
+  } catch {
+    return fallback;
+  }
+};
+var toRow2 = (r) => {
+  const tools = json2(r.tools, []);
+  const headers = json2(r.headers, {});
+  return {
+    name: r.name,
+    url: r.url,
+    refreshedAt: r.refreshed_at,
+    tools: Array.isArray(tools) ? tools.filter((t) => typeof t?.name === "string") : [],
+    headers: typeof headers === "object" && headers !== null && !Array.isArray(headers) ? headers : {}
+  };
+};
+function openSqliteMcpConnectors(dataDir2) {
+  mkdirSync40(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync27(join45(dataDir2, "orcie.db"));
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS mcp_connectors (name TEXT PRIMARY KEY, url TEXT NOT NULL, headers TEXT NOT NULL DEFAULT '{}', tools TEXT NOT NULL DEFAULT '[]',
+      refreshed_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS agent_mcp (agent_id TEXT NOT NULL, server TEXT NOT NULL, tools TEXT NOT NULL, PRIMARY KEY (agent_id, server));
+  `);
+  const getQ = db.prepare("SELECT name, url, headers, tools, refreshed_at FROM mcp_connectors WHERE name=?");
+  const listQ = db.prepare("SELECT name, url, headers, tools, refreshed_at FROM mcp_connectors ORDER BY name");
+  const agentQ = db.prepare("SELECT server, tools FROM agent_mcp WHERE agent_id=? ORDER BY server");
+  return {
+    get: (n) => {
+      const r = getQ.get(n);
+      return r ? toRow2(r) : void 0;
+    },
+    list: () => listQ.all().map(toRow2),
+    put: (row) => {
+      db.prepare("INSERT OR REPLACE INTO mcp_connectors (name, url, headers, tools, refreshed_at) VALUES (?,?,?,?,?)").run(row.name, row.url, JSON.stringify(row.headers), JSON.stringify(row.tools), row.refreshedAt);
+    },
+    agent: (a) => agentQ.all(a).map((r) => {
+      const t = json2(r.tools, []);
+      return { server: r.server, tools: Array.isArray(t) ? t.filter((x) => typeof x === "string").sort() : [] };
+    }).filter((c) => c.tools.length > 0),
+    setAgent: (a, pick2) => {
+      db.exec("BEGIN");
+      try {
+        db.prepare("DELETE FROM agent_mcp WHERE agent_id=?").run(a);
+        const ins = db.prepare("INSERT INTO agent_mcp (agent_id, server, tools) VALUES (?,?,?)");
+        for (const c of pick2) if (c.tools.length > 0) ins.run(a, c.server, JSON.stringify([...new Set(c.tools)].sort()));
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    removeAgent: (a) => {
+      db.prepare("DELETE FROM agent_mcp WHERE agent_id=?").run(a);
+    },
+    remove: (n) => {
+      db.exec("BEGIN");
+      try {
+        if (!getQ.get(n)) {
+          db.exec("ROLLBACK");
+          return void 0;
+        }
+        const had = db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n).filter((r) => {
+          const t = json2(r.tools, []);
+          return Array.isArray(t) && t.length > 0;
+        }).map((r) => r.agent_id);
+        db.prepare("DELETE FROM agent_mcp WHERE server=?").run(n);
+        db.prepare("DELETE FROM mcp_connectors WHERE name=?").run(n);
+        db.exec("COMMIT");
+        return had;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    close: () => db.close()
+  };
+}
+
+// packages/server/src/domain/mcp-connectors.ts
+import { readFileSync as readFileSync15, lstatSync as lstatSync8 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { isAbsolute as isAbsolute4, join as join46 } from "node:path";
+var MCP_LIMITS = { configBytes: 4 * 1024 * 1024, answerBytes: 4 * 1024 * 1024, tools: 500, pages: 10, schemaBytes: 32 * 1024, descriptionMax: 1024, outputChars: 1e5, headers: 8 };
+var MCP_PROTOCOL = "2025-06-18";
+function claudeJsonPath(env2 = process.env) {
+  return env2["CLAUDE_CONFIG_DIR"] ? join46(env2["CLAUDE_CONFIG_DIR"], ".claude.json") : join46(homedir3(), ".claude.json");
+}
+var obj3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
+function readJsonFile(path) {
+  try {
+    const st = lstatSync8(path);
+    if (!st.isFile() || st.size > MCP_LIMITS.configBytes) return void 0;
+    return obj3(JSON.parse(readFileSync15(path, "utf8")));
+  } catch {
+    return void 0;
+  }
+}
+function connectorUrl(v) {
+  if (typeof v !== "string" || v.length > 2048) return void 0;
+  try {
+    const u = new URL(v);
+    return u.protocol === "https:" && !u.username && !u.password && u.hostname ? u : void 0;
+  } catch {
+    return void 0;
+  }
+}
+var names = (v) => Object.keys(obj3(v) ?? {}).filter((k) => /^[A-Za-z0-9_.-]{1,128}$/.test(k)).sort();
+function oneServer(name2, def, source) {
+  const d = obj3(def) ?? {};
+  const type = typeof d["type"] === "string" ? d["type"] : d["url"] !== void 0 ? "http" : "stdio";
+  const transport = type === "sse" ? "sse" : type === "http" || type === "streamable-http" ? "http" : "stdio";
+  const envNames = names(d["env"]), headerNames = names(d["headers"]);
+  const base = { name: name2, transport, envNames, headerNames, source };
+  const nameRefused = !CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") ? "a name must be lower-case letters, digits, - or _ (at most 32)" : RESERVED_CONNECTORS.has(name2) ? "this name is Orcie's own" : void 0;
+  if (transport === "stdio") return { ...base, refused: nameRefused ?? "local (stdio) servers come in a later step" };
+  const u = connectorUrl(d["url"]);
+  if (!u) return { ...base, refused: nameRefused ?? "the URL must be https, without a user name or password" };
+  const withHost = { ...base, host: u.hostname.toLowerCase(), url: u.toString() };
+  if (nameRefused) return { ...withHost, refused: nameRefused };
+  if (transport === "sse") return { ...withHost, refused: "the older SSE transport isn't supported yet: use the server's streamable http URL" };
+  if (headerNames.length > MCP_LIMITS.headers) return { ...withHost, refused: `more than ${MCP_LIMITS.headers} headers` };
+  return withHost;
+}
+function discoverMcp(src = {}) {
+  const cj = readJsonFile(src.claudeJson ?? claudeJsonPath());
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (servers, source) => {
+    for (const [name2, def] of Object.entries(obj3(servers) ?? {})) {
+      const f = oneServer(name2, def, source);
+      if (seen.has(name2)) {
+        out.push({ ...f, refused: "another server already uses this name" });
+        continue;
+      }
+      seen.add(name2);
+      out.push(f);
+    }
+  };
+  add(cj?.["mcpServers"], { kind: "user" });
+  for (const folder of src.folders ?? []) {
+    if (!isAbsolute4(folder)) continue;
+    add(obj3(obj3(cj?.["projects"])?.[folder])?.["mcpServers"], { kind: "folder", folder });
+    add(readJsonFile(join46(folder, ".mcp.json"))?.["mcpServers"], { kind: "folder", folder });
+  }
+  return out;
+}
+var foundView = ({ url: _url, ...f }) => f;
+var McpError = class extends Error {
+};
+var OWN_HEADERS = /* @__PURE__ */ new Set(["host", "content-type", "content-length", "accept", "mcp-session-id", "mcp-protocol-version", "connection", "transfer-encoding", "cookie"]);
+var headerNameOk = (h) => /^[A-Za-z0-9-]{1,64}$/.test(h) && !OWN_HEADERS.has(h.toLowerCase());
+async function readCapped3(res) {
+  const reader = res.body?.getReader();
+  if (!reader) return "";
+  const parts = [];
+  let size = 0;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MCP_LIMITS.answerBytes) {
+      void reader.cancel();
+      throw new McpError("the connector's answer is too large");
+    }
+    parts.push(value);
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+function pickAnswer(text4, eventStream, id2) {
+  const msgs = [];
+  if (eventStream) {
+    for (const ev of text4.replace(/\r\n?/g, "\n").split("\n\n")) {
+      const data = ev.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\n");
+      if (data) {
+        try {
+          msgs.push(JSON.parse(data));
+        } catch {
+        }
+      }
+    }
+  } else {
+    try {
+      const j = JSON.parse(text4);
+      msgs.push(...Array.isArray(j) ? j : [j]);
+    } catch {
+      throw new McpError("the connector's answer is not JSON");
+    }
+  }
+  const m = msgs.map(obj3).find((x) => x !== void 0 && x["id"] === id2);
+  if (!m) throw new McpError("the connector sent no answer");
+  const err2 = obj3(m["error"]);
+  if (err2) throw new McpError(`the connector refused: ${typeof err2["message"] === "string" ? err2["message"].slice(0, 200) : "error"}`);
+  return obj3(m["result"]) ?? {};
+}
+async function openMcp(fetchFn, url, headers, signal) {
+  let sessionId;
+  let nextId = 1;
+  const post = async (payload) => {
+    const h = { ...headers, "content-type": "application/json", accept: "application/json, text/event-stream" };
+    if (sessionId) h["mcp-session-id"] = sessionId;
+    if (payload["method"] !== "initialize") h["mcp-protocol-version"] = MCP_PROTOCOL;
+    let res;
+    try {
+      res = await fetchFn(url, { method: "POST", headers: h, body: JSON.stringify({ jsonrpc: "2.0", ...payload }), redirect: "error", ...signal ? { signal } : {} });
+    } catch (e) {
+      if (signal?.aborted) throw new McpError("the connector timed out");
+      throw new McpError(`the connector can't be reached${e instanceof Error && /redirect/i.test(e.message) ? " (it redirected)" : ""}`);
+    }
+    if (res.status === 401 || res.status === 403) throw new McpError(`the connector refused the secret (HTTP ${res.status})`);
+    if (res.status >= 300) throw new McpError(`the connector answered HTTP ${res.status}`);
+    return res;
+  };
+  const request = async (method, params) => {
+    const id2 = nextId++;
+    const res = await post({ id: id2, method, params });
+    const sid = res.headers.get("mcp-session-id");
+    if (sid && /^[\x21-\x7e]{1,256}$/.test(sid)) sessionId = sid;
+    const ct = res.headers.get("content-type") ?? "";
+    return pickAnswer(await readCapped3(res), ct.includes("text/event-stream"), id2);
+  };
+  await request("initialize", { protocolVersion: MCP_PROTOCOL, capabilities: {}, clientInfo: { name: "orcie", version: "1" } });
+  const n = await post({ method: "notifications/initialized" });
+  await n.body?.cancel();
+  return { request };
+}
+var cutChars = (s, max) => [...s].length > max ? [...s].slice(0, max).join("") : s;
+async function listMcpTools(fetchFn, server2, url, headers, signal) {
+  const s = await openMcp(fetchFn, url, headers, signal);
+  const tools = [], dropped2 = [];
+  let cursor;
+  for (let page = 0; page < MCP_LIMITS.pages; page++) {
+    const r = await s.request("tools/list", cursor ? { cursor } : {});
+    for (const t of Array.isArray(r["tools"]) ? r["tools"] : []) {
+      const o = obj3(t);
+      const name2 = typeof o?.["name"] === "string" ? o["name"] : "";
+      const schema = obj3(o?.["inputSchema"]) ?? { type: "object" };
+      const fits = CONNECTOR_TOOL.test(name2) && `mcp__${server2}__${name2}`.length <= TOOL_NAME_MAX && JSON.stringify(schema).length <= MCP_LIMITS.schemaBytes;
+      if (!fits || tools.some((x) => x.name === name2) || tools.length >= MCP_LIMITS.tools) {
+        dropped2.push(cutChars(name2.replace(/[^\x20-\x7e]/g, "?"), 80));
+        continue;
+      }
+      const description = typeof o?.["description"] === "string" ? cutChars(o["description"].replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " "), MCP_LIMITS.descriptionMax) : void 0;
+      const ann = obj3(o?.["annotations"]);
+      const annotations = ann ? Object.fromEntries(["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"].filter((k) => typeof ann[k] === "boolean").map((k) => [k, ann[k]])) : void 0;
+      tools.push({ name: name2, inputSchema: schema, ...description ? { description } : {}, ...annotations && Object.keys(annotations).length ? { annotations } : {} });
+    }
+    cursor = typeof r["nextCursor"] === "string" && r["nextCursor"] ? r["nextCursor"] : void 0;
+    if (!cursor) break;
+  }
+  return { tools, dropped: dropped2 };
+}
+async function callMcpTool(fetchFn, url, headers, tool, args, signal) {
+  const s = await openMcp(fetchFn, url, headers, signal);
+  const r = await s.request("tools/call", { name: tool, arguments: obj3(args) ?? {} });
+  const parts = (Array.isArray(r["content"]) ? r["content"] : []).map((c) => {
+    const o = obj3(c);
+    if (o?.["type"] === "text" && typeof o["text"] === "string") return o["text"];
+    return `[${typeof o?.["type"] === "string" ? o["type"].replace(/[^a-z_]/g, "").slice(0, 20) : "part"} not shown]`;
+  });
+  let text4 = parts.join("\n");
+  if (!text4 && r["structuredContent"] !== void 0) text4 = JSON.stringify(r["structuredContent"]);
+  text4 = cutChars(text4, MCP_LIMITS.outputChars);
+  if (r["isError"] === true) throw new McpError(`the connector's tool failed: ${cutChars(text4, 500) || "no detail"}`);
+  return text4;
+}
+
+// packages/server/src/domain/skills.ts
+import { createHash as createHash24, randomBytes as randomBytes31 } from "node:crypto";
+import { chmodSync as chmodSync12, closeSync as closeSync4, constants as fsc, existsSync as existsSync16, fstatSync as fstatSync2, lstatSync as lstatSync9, mkdirSync as mkdirSync41, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync16, readSync, renameSync as renameSync5, rmSync as rmSync13, writeFileSync as writeFileSync14 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { isAbsolute as isAbsolute5, join as join47, relative as relative4, resolve as resolve3, sep as sep4 } from "node:path";
+var SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+var SKILL_LIMITS = { filesPerSkill: 200, bytesPerSkill: 5 * 1024 * 1024, skillsPerAgent: 50, descriptionMax: 300 };
+var SNAPSHOT_HASH = /^[0-9a-f]{64}$/;
+function claudeConfigDir(env2 = process.env) {
+  const d = env2.CLAUDE_CONFIG_DIR;
+  return d && isAbsolute5(d) ? d : join47(homedir4(), ".claude");
+}
+var lstatOrUndefined = (p) => {
+  try {
+    return lstatSync9(p);
+  } catch {
+    return void 0;
+  }
+};
+function walk2(dir) {
+  const files = [];
+  let dropped2 = 0;
+  let bytes = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const d = stack.pop();
+    for (const e of readdirSync8(d).sort()) {
+      const abs = join47(d, e), st = lstatOrUndefined(abs);
+      if (!st) {
+        dropped2++;
+        continue;
+      }
+      if (st.isDirectory()) {
+        stack.push(abs);
+        continue;
+      }
+      if (!st.isFile()) {
+        dropped2++;
+        continue;
+      }
+      files.push({ rel: relative4(dir, abs).split(sep4).join("/"), abs, size: st.size });
+      bytes += st.size;
+      if (files.length > SKILL_LIMITS.filesPerSkill) return { files, dropped: dropped2, over: `more than ${SKILL_LIMITS.filesPerSkill} files` };
+      if (bytes > SKILL_LIMITS.bytesPerSkill) return { files, dropped: dropped2, over: `more than ${SKILL_LIMITS.bytesPerSkill / 1024 / 1024} MB` };
+    }
+  }
+  files.sort((a, b) => a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
+  return { files, dropped: dropped2 };
+}
+function skillDescription(skillMd) {
+  const head = skillMd.slice(0, 65536);
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head);
+  if (!m) return "";
+  const line3 = m[1].split(/\r?\n/).find((l) => /^description\s*:/.test(l));
+  if (!line3) return "";
+  let v = line3.replace(/^description\s*:\s*/, "").trim();
+  if (v.startsWith('"') && v.endsWith('"') || v.startsWith("'") && v.endsWith("'")) v = v.slice(1, -1);
+  return v.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, SKILL_LIMITS.descriptionMax);
+}
+function readSkill(dir, name2, source) {
+  const st = lstatOrUndefined(dir);
+  if (!st) return void 0;
+  const base = { name: name2, source, dir };
+  if (st.isSymbolicLink()) return { ...base, description: "", files: 0, bytes: 0, refused: "the folder is a symlink (symlinks are never followed)" };
+  if (!st.isDirectory()) return void 0;
+  const md = lstatOrUndefined(join47(dir, "SKILL.md"));
+  if (!md?.isFile()) return void 0;
+  const w = walk2(dir);
+  const bytes = w.files.reduce((n, f) => n + f.size, 0);
+  let description = "";
+  try {
+    description = skillDescription(readRegular(join47(dir, "SKILL.md"))?.toString("utf8") ?? "");
+  } catch {
+  }
+  const refused = !SKILL_NAME.test(name2) ? "the name is not lower-case letters, digits and dashes (at most 64)" : w.over;
+  return { ...base, description, files: w.files.length, bytes, ...refused ? { refused } : {} };
+}
+function skillsIn(skillsDir, source) {
+  const st = lstatOrUndefined(skillsDir);
+  if (!st?.isDirectory()) return [];
+  let names2;
+  try {
+    names2 = readdirSync8(skillsDir).sort();
+  } catch {
+    return [];
+  }
+  return names2.flatMap((n) => {
+    try {
+      const s = readSkill(join47(skillsDir, n), n, source);
+      return s ? [s] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+function pluginRoots(configDir) {
+  const pluginsDir = resolve3(configDir, "plugins");
+  let installed = {};
+  try {
+    const j = JSON.parse(readFileSync16(join47(pluginsDir, "installed_plugins.json"), "utf8"));
+    installed = j && typeof j.plugins === "object" && j.plugins ? j.plugins : j;
+  } catch {
+    return [];
+  }
+  let enabled = {};
+  try {
+    enabled = JSON.parse(readFileSync16(join47(configDir, "settings.json"), "utf8")).enabledPlugins ?? {};
+  } catch {
+  }
+  const out = [];
+  for (const [id2, v] of Object.entries(installed)) {
+    if (enabled[id2] === false) continue;
+    const entries = Array.isArray(v) ? v : [v];
+    for (const e of entries) {
+      const p = e && typeof e === "object" ? e.installPath : void 0;
+      if (typeof p !== "string" || !isAbsolute5(p)) continue;
+      const root = resolve3(p);
+      if (root !== pluginsDir && !root.startsWith(pluginsDir + sep4)) continue;
+      out.push({ plugin: id2.split("@")[0].slice(0, 64), root });
+    }
+  }
+  return out;
+}
+function discoverSkills(src = {}) {
+  const configDir = src.configDir ?? claudeConfigDir();
+  const out = skillsIn(join47(configDir, "skills"), { kind: "user" });
+  for (const p of pluginRoots(configDir)) out.push(...skillsIn(join47(p.root, "skills"), { kind: "plugin", plugin: p.plugin }));
+  for (const f of src.folders ?? []) if (isAbsolute5(f)) out.push(...skillsIn(join47(f, ".claude", "skills"), { kind: "folder", folder: f }));
+  return out;
+}
+var SkillsRefused = class extends Error {
+  constructor(refused) {
+    super(`skills refused: ${refused.map((r) => `${r.name} (${r.reason})`).join(", ")}`.slice(0, 500));
+    this.refused = refused;
+  }
+  refused;
+};
+var PLUGIN_JSON = JSON.stringify({ name: "orcie-skills", description: "Skills the owner picked for this agent (a read-only copy made by Orcie).", version: "1.0.0" }, null, 2) + "\n";
+function readRegular(abs, max = SKILL_LIMITS.bytesPerSkill) {
+  let fd;
+  try {
+    fd = openSync4(abs, fsc.O_RDONLY | fsc.O_NOFOLLOW | fsc.O_NONBLOCK);
+  } catch {
+    return void 0;
+  }
+  try {
+    const st = fstatSync2(fd);
+    if (!st.isFile() || st.size > max) return void 0;
+    const buf = Buffer.alloc(Math.min(max + 1, st.size + 1));
+    let n = 0;
+    for (let r; n < buf.length && (r = readSync(fd, buf, n, buf.length - n, null)) > 0; ) n += r;
+    return n > max ? void 0 : buf.subarray(0, n);
+  } finally {
+    closeSync4(fd);
+  }
+}
+var skillsRoot = (dataDir2, agentId) => join47(dataDir2, "skills", agentId);
+var snapshotDir = (dataDir2, agentId, hash2) => join47(skillsRoot(dataDir2, agentId), hash2);
+function buildSnapshot(dataDir2, agentId, picked) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(agentId)) throw new Error("bad agent id");
+  const refused = [];
+  const seen = /* @__PURE__ */ new Set();
+  if (picked.length > SKILL_LIMITS.skillsPerAgent) throw new SkillsRefused([{ name: "*", reason: `more than ${SKILL_LIMITS.skillsPerAgent} skills` }]);
+  const walks = [];
+  for (const p of picked) {
+    if (!SKILL_NAME.test(p.name)) {
+      refused.push({ name: p.name.slice(0, 64), reason: "bad name" });
+      continue;
+    }
+    if (seen.has(p.name)) {
+      refused.push({ name: p.name, reason: "picked twice" });
+      continue;
+    }
+    seen.add(p.name);
+    const st = lstatOrUndefined(p.dir);
+    if (!st?.isDirectory()) {
+      refused.push({ name: p.name, reason: st?.isSymbolicLink() ? "the folder is a symlink" : "the folder is gone" });
+      continue;
+    }
+    const w = walk2(p.dir);
+    if (w.over) {
+      refused.push({ name: p.name, reason: w.over });
+      continue;
+    }
+    if (!w.files.some((f) => f.rel === "SKILL.md")) {
+      refused.push({ name: p.name, reason: "no SKILL.md" });
+      continue;
+    }
+    walks.push({ name: p.name, files: w.files });
+  }
+  if (refused.length) throw new SkillsRefused(refused);
+  walks.sort((a, b) => a.name < b.name ? -1 : 1);
+  const h = createHash24("sha256");
+  h.update(`.claude-plugin/plugin.json\0${PLUGIN_JSON.length}\0`).update(PLUGIN_JSON);
+  const contents = [];
+  for (const w of walks) {
+    let total = 0;
+    for (const f of w.files) {
+      const data = readRegular(f.abs, SKILL_LIMITS.bytesPerSkill - total);
+      if (!data) throw new SkillsRefused([{ name: w.name, reason: "a file changed while it was copied (swapped, no longer a regular file, or past the limit)" }]);
+      total += data.length;
+      const rel = `skills/${w.name}/${f.rel}`;
+      h.update(`\0${rel}\0${data.length}\0`).update(data);
+      contents.push({ rel, data });
+    }
+  }
+  const hash2 = h.digest("hex");
+  const root = skillsRoot(dataDir2, agentId), dir = join47(root, hash2);
+  const result = { hash: hash2, dir, files: contents.length, names: walks.map((w) => w.name) };
+  if (existsSync16(join47(dir, ".claude-plugin", "plugin.json"))) return result;
+  mkdirSync41(root, { recursive: true, mode: 493 });
+  const tmp = join47(root, `.tmp-${randomBytes31(6).toString("hex")}`);
+  try {
+    mkdirSync41(join47(tmp, ".claude-plugin"), { recursive: true, mode: 493 });
+    writeFileSync14(join47(tmp, ".claude-plugin", "plugin.json"), PLUGIN_JSON, { mode: 420 });
+    for (const c of contents) {
+      const dest = join47(tmp, ...c.rel.split("/"));
+      mkdirSync41(join47(dest, ".."), { recursive: true, mode: 493 });
+      writeFileSync14(dest, c.data, { mode: 420, flag: "wx" });
+      chmodSync12(dest, 420);
+    }
+    renameSync5(tmp, dir);
+  } catch (e) {
+    rmSync13(tmp, { recursive: true, force: true });
+    if (existsSync16(join47(dir, ".claude-plugin", "plugin.json"))) return result;
+    throw e;
+  }
+  return result;
+}
+function snapshotFiles(dir) {
+  const out = /* @__PURE__ */ new Map();
+  const skillsDir = join47(dir, "skills");
+  if (!lstatOrUndefined(skillsDir)?.isDirectory()) return out;
+  const stack = [skillsDir];
+  while (stack.length) {
+    const d = stack.pop();
+    for (const e of readdirSync8(d)) {
+      const abs = join47(d, e), st = lstatSync9(abs);
+      if (st.isDirectory()) stack.push(abs);
+      else if (st.isFile()) {
+        const data = readRegular(abs, Infinity);
+        if (data) out.set(relative4(skillsDir, abs).split(sep4).join("/"), createHash24("sha256").update(data).digest("hex"));
+      }
+    }
+  }
+  return out;
+}
+function pickFiles(picked) {
+  const out = /* @__PURE__ */ new Map();
+  for (const p of picked) {
+    if (!SKILL_NAME.test(p.name) || !lstatOrUndefined(p.dir)?.isDirectory()) continue;
+    const w = walk2(p.dir);
+    if (w.over) continue;
+    for (const f of w.files) {
+      const data = readRegular(f.abs);
+      if (data) out.set(`${p.name}/${f.rel}`, createHash24("sha256").update(data).digest("hex"));
+    }
+  }
+  return out;
+}
+function diffFiles(before, after) {
+  const added = [], changed = [], removed = [];
+  for (const [k, v] of after) {
+    const b = before.get(k);
+    if (b === void 0) added.push(k);
+    else if (b !== v) changed.push(k);
+  }
+  for (const k of before.keys()) if (!after.has(k)) removed.push(k);
+  return { added: added.sort(), changed: changed.sort(), removed: removed.sort() };
+}
+function pruneSnapshots(dataDir2, agentId, keep) {
+  const root = skillsRoot(dataDir2, agentId);
+  if (!lstatOrUndefined(root)?.isDirectory()) return 0;
+  let n = 0;
+  for (const e of readdirSync8(root)) {
+    if (e === keep) continue;
+    if (!SNAPSHOT_HASH.test(e) && !e.startsWith(".tmp-")) continue;
+    rmSync13(join47(root, e), { recursive: true, force: true });
+    n++;
+  }
+  return n;
+}
+
 // packages/server/src/domain/browser-downloads.ts
-import { createHash as createHash24 } from "node:crypto";
+import { createHash as createHash25 } from "node:crypto";
 var CHUNK = 2 * 1024 * 1024;
 var MB3 = 1024 * 1024;
 function humanSize(n) {
@@ -22506,7 +23482,7 @@ function createDownloadPump(p) {
         overCap(name2, max, url, size);
         continue;
       }
-      const hash2 = createHash24("sha256");
+      const hash2 = createHash25("sha256");
       let off = 0;
       let over = false;
       async function* body() {
@@ -22560,14 +23536,15 @@ function createDownloadPump(p) {
 }
 
 // packages/server/src/adapters/sqlite-tasks.ts
-import { createRequire as createRequire23 } from "node:module";
-import { mkdirSync as mkdirSync39 } from "node:fs";
-import { join as join44 } from "node:path";
-import { randomBytes as randomBytes30 } from "node:crypto";
-var { DatabaseSync: DatabaseSync26 } = createRequire23(import.meta.url)("node:sqlite");
+import { createRequire as createRequire25 } from "node:module";
+import { mkdirSync as mkdirSync42 } from "node:fs";
+import { join as join48 } from "node:path";
+import { randomBytes as randomBytes32 } from "node:crypto";
+var { DatabaseSync: DatabaseSync28 } = createRequire25(import.meta.url)("node:sqlite");
 function openSqliteTasks(dataDir2, workspaceId2) {
-  mkdirSync39(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync26(join44(dataDir2, "orcie.db"));
+  mkdirSync42(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync28(join48(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -22605,12 +23582,13 @@ function openSqliteTasks(dataDir2, workspaceId2) {
       throw e;
     }
   };
+  setupDone();
   return {
     add(t, now) {
       return tx(() => {
         const n = q("SELECT COUNT(*) AS n FROM tasks WHERE workspace_id=? AND agent_id=? AND state IN ('queued','blocked','running')").get(workspaceId2, t.agentId).n;
         if (n >= TASK_LIMITS.queuedPerAgent) return "limit";
-        const id2 = `t-${randomBytes30(6).toString("hex")}`;
+        const id2 = `t-${randomBytes32(6).toString("hex")}`;
         q("INSERT INTO tasks (workspace_id, id, agent_id, source, state, due_at, title, text, held, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, t.agentId, t.source, t.held ? "blocked" : "queued", t.dueAt.toISOString(), t.title, t.text, t.held ? 1 : 0, now.toISOString(), now.toISOString());
         return view(row(id2));
       });
@@ -22753,14 +23731,15 @@ function createTaskTools(d) {
 }
 
 // packages/server/src/adapters/sqlite-self-edit.ts
-import { createRequire as createRequire24 } from "node:module";
-import { mkdirSync as mkdirSync40 } from "node:fs";
-import { join as join45 } from "node:path";
-import { randomBytes as randomBytes31 } from "node:crypto";
-var { DatabaseSync: DatabaseSync27 } = createRequire24(import.meta.url)("node:sqlite");
+import { createRequire as createRequire26 } from "node:module";
+import { mkdirSync as mkdirSync43 } from "node:fs";
+import { join as join49 } from "node:path";
+import { randomBytes as randomBytes33 } from "node:crypto";
+var { DatabaseSync: DatabaseSync29 } = createRequire26(import.meta.url)("node:sqlite");
 function openSqliteSelfEdit(dataDir2, workspaceId2) {
-  mkdirSync40(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync27(join45(dataDir2, "orcie.db"));
+  mkdirSync43(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync29(join49(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -22808,6 +23787,7 @@ function openSqliteSelfEdit(dataDir2, workspaceId2) {
     ...r.decided_at ? { decidedAt: r.decided_at } : {}
   });
   const prow = (a, id2) => q("SELECT * FROM held_proposals WHERE workspace_id=? AND agent_id=? AND id=?").get(workspaceId2, a, id2);
+  setupDone();
   return {
     runbooks: (a) => q("SELECT name, text, updated_at FROM runbooks WHERE workspace_id=? AND agent_id=? ORDER BY name").all(workspaceId2, a).map((r) => ({ name: r.name, bytes: runbookBytes(r.text), updatedAt: r.updated_at })),
     runbook(a, name2) {
@@ -22830,7 +23810,7 @@ function openSqliteSelfEdit(dataDir2, workspaceId2) {
       return r && vview(r);
     },
     addProposal(p) {
-      const id2 = `p-${randomBytes31(6).toString("hex")}`, [f, rb] = tcols(p.target);
+      const id2 = `p-${randomBytes33(6).toString("hex")}`, [f, rb] = tcols(p.target);
       q("INSERT INTO held_proposals (workspace_id, id, agent_id, created_at, reason, state, field, runbook, from_text, to_text) VALUES (?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, p.agentId, p.at.toISOString(), p.reason, "held", f, rb, p.from, p.to);
       return pview(prow(p.agentId, id2));
     },
@@ -23006,12 +23986,12 @@ function createSelfEdit(d) {
 }
 
 // packages/server/src/adapters/sqlite-requests.ts
-import { createRequire as createRequire25 } from "node:module";
-import { mkdirSync as mkdirSync41 } from "node:fs";
-import { join as join46 } from "node:path";
+import { createRequire as createRequire27 } from "node:module";
+import { mkdirSync as mkdirSync44 } from "node:fs";
+import { join as join50 } from "node:path";
 
 // packages/server/src/domain/requests.ts
-import { createHash as createHash25 } from "node:crypto";
+import { createHash as createHash26 } from "node:crypto";
 var APPROVAL_OPTIONS = ["approve", "deny"];
 var APPROVAL_TTL_MS = REQUEST_LIMITS.approvalHours * 36e5;
 var FYI_LIMITS = { perMinute: 1, kept: 20 };
@@ -23104,7 +24084,7 @@ function parseSnooze(v) {
   if (keys.length !== 1 || keys[0] !== "minutes" || typeof m !== "number" || !Number.isInteger(m)) return void 0;
   return m >= REQUEST_LIMITS.snoozeMinMinutes && m <= REQUEST_LIMITS.snoozeMaxMinutes ? m : void 0;
 }
-var actionHash = (action) => createHash25("sha256").update(action, "utf8").digest("hex");
+var actionHash = (action) => createHash26("sha256").update(action, "utf8").digest("hex");
 var urgencyRank = (u) => u === "high" ? 0 : u === "normal" ? 1 : 2;
 var openOrder = (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency) || a.id - b.id;
 function answerMessage(r, a) {
@@ -23116,12 +24096,13 @@ ${a.text}`;
 }
 
 // packages/server/src/adapters/sqlite-requests.ts
-var { DatabaseSync: DatabaseSync28 } = createRequire25(import.meta.url)("node:sqlite");
+var { DatabaseSync: DatabaseSync30 } = createRequire27(import.meta.url)("node:sqlite");
 var PASSWORD_SAVED_ANSWER = "login saved in Passwords";
 var HOUR = 36e5;
 function openSqliteRequests(dataDir2, workspaceId2) {
-  mkdirSync41(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync28(join46(dataDir2, "orcie.db"));
+  mkdirSync44(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync30(join50(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -23170,6 +24151,7 @@ function openSqliteRequests(dataDir2, workspaceId2) {
     }
   };
   const iso = (d) => d.toISOString();
+  setupDone();
   return {
     ask(agentId, conversationId, a, tainted, now) {
       return tx(() => {
@@ -23312,13 +24294,14 @@ function openSqliteRequests(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/sqlite-control.ts
-import { createRequire as createRequire26 } from "node:module";
-import { mkdirSync as mkdirSync42 } from "node:fs";
-import { join as join47 } from "node:path";
-var { DatabaseSync: DatabaseSync29 } = createRequire26(import.meta.url)("node:sqlite");
+import { createRequire as createRequire28 } from "node:module";
+import { mkdirSync as mkdirSync45 } from "node:fs";
+import { join as join51 } from "node:path";
+var { DatabaseSync: DatabaseSync31 } = createRequire28(import.meta.url)("node:sqlite");
 function openSqliteControl(dataDir2, workspaceId2) {
-  mkdirSync42(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync29(join47(dataDir2, "orcie.db"));
+  mkdirSync45(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync31(join51(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -23340,6 +24323,7 @@ function openSqliteControl(dataDir2, workspaceId2) {
   let relaxedSince = q("SELECT since FROM relaxed_mode WHERE workspace_id=?").get(workspaceId2)?.since;
   let hostSince = q("SELECT since FROM host_agents_on WHERE workspace_id=?").get(workspaceId2)?.since;
   let roomName = q("SELECT name FROM room_name WHERE workspace_id=?").get(workspaceId2)?.name;
+  setupDone();
   return {
     relaxedSince: () => relaxedSince,
     hostAgentsSince: () => hostSince,
@@ -23443,13 +24427,14 @@ function openSqliteControl(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/sqlite-activity.ts
-import { createRequire as createRequire27 } from "node:module";
-import { mkdirSync as mkdirSync43 } from "node:fs";
-import { join as join48 } from "node:path";
-var { DatabaseSync: DatabaseSync30 } = createRequire27(import.meta.url)("node:sqlite");
+import { createRequire as createRequire29 } from "node:module";
+import { mkdirSync as mkdirSync46 } from "node:fs";
+import { join as join52 } from "node:path";
+var { DatabaseSync: DatabaseSync32 } = createRequire29(import.meta.url)("node:sqlite");
 function openSqliteActivity(dataDir2, workspaceId2) {
-  mkdirSync43(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync30(join48(dataDir2, "orcie.db"));
+  mkdirSync46(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync32(join52(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -23479,6 +24464,7 @@ function openSqliteActivity(dataDir2, workspaceId2) {
     db.prepare("DELETE FROM activity_log WHERE workspace_id=? AND id <= (SELECT id FROM activity_log WHERE workspace_id=? ORDER BY id DESC LIMIT 1 OFFSET ?)").run(workspaceId2, workspaceId2, ACTIVITY_MAX_ROWS);
     db.prepare("DELETE FROM activity_detail WHERE workspace_id=? AND call_id NOT IN (SELECT call_id FROM activity_log WHERE workspace_id=?)").run(workspaceId2, workspaceId2);
   };
+  setupDone();
   return {
     start(e, at2) {
       db.prepare("INSERT INTO activity_log (workspace_id, call_id, turn_id, agent_id, conversation_id, tool, summary, started_at, args_hash, tainted) VALUES (?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, e.callId, e.turnId, e.agentId, e.conversationId, e.tool.slice(0, 64), e.summary.slice(0, 200), at2.toISOString(), e.argsHash ?? null, e.tainted ? 1 : 0);
@@ -23579,13 +24565,14 @@ function openSqliteActivity(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/sqlite-delivery.ts
-import { createRequire as createRequire28 } from "node:module";
-import { mkdirSync as mkdirSync44 } from "node:fs";
-import { join as join49 } from "node:path";
-var { DatabaseSync: DatabaseSync31 } = createRequire28(import.meta.url)("node:sqlite");
+import { createRequire as createRequire30 } from "node:module";
+import { mkdirSync as mkdirSync47 } from "node:fs";
+import { join as join53 } from "node:path";
+var { DatabaseSync: DatabaseSync33 } = createRequire30(import.meta.url)("node:sqlite");
 function openSqliteDelivery(dataDir2, workspaceId2) {
-  mkdirSync44(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync31(join49(dataDir2, "orcie.db"));
+  mkdirSync47(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync33(join53(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -23643,6 +24630,7 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
       return [...keys].sort();
     }
   };
+  setupDone();
   return {
     review,
     kind: (c) => q("SELECT kind FROM conversations WHERE workspace_id=? AND id=?").get(workspaceId2, c)?.kind,
@@ -23762,15 +24750,16 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/sqlite-memory.ts
-import { createRequire as createRequire29 } from "node:module";
-import { mkdirSync as mkdirSync45 } from "node:fs";
-import { join as join50 } from "node:path";
-var { DatabaseSync: DatabaseSync32 } = createRequire29(import.meta.url)("node:sqlite");
+import { createRequire as createRequire31 } from "node:module";
+import { mkdirSync as mkdirSync48 } from "node:fs";
+import { join as join54 } from "node:path";
+var { DatabaseSync: DatabaseSync34 } = createRequire31(import.meta.url)("node:sqlite");
 var MAX_NOTES = 2e4;
 var keywords = (text4, minLength = 4) => [...new Set(text4.toLowerCase().match(new RegExp(`[\\p{L}\\p{N}]{${minLength},}`, "gu")) ?? [])].slice(0, 30);
 function openSqliteMemory(dataDir2, workspaceId2) {
-  mkdirSync45(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync32(join50(dataDir2, "orcie.db"));
+  mkdirSync48(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync34(join54(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -23816,6 +24805,7 @@ function openSqliteMemory(dataDir2, workspaceId2) {
       WHERE n.workspace_id=? AND n.state='active' AND c.kind='room' AND c.archived=0 AND a.agent_id=? ORDER BY c.rowid`).all(workspaceId2, agentId).map((r) => ({ id: r.id, title: r.title, org: r.host_org }));
   };
   const inList = (ids) => ids.map(() => "?").join(",");
+  setupDone();
   return {
     conversationIds,
     rooms(agentId, turn) {
@@ -24228,13 +25218,14 @@ function inviteRefusal(e) {
 }
 
 // packages/server/src/adapters/sqlite-mirrors.ts
-import { createRequire as createRequire30 } from "node:module";
-import { mkdirSync as mkdirSync46 } from "node:fs";
-import { join as join51 } from "node:path";
-var { DatabaseSync: DatabaseSync33 } = createRequire30(import.meta.url)("node:sqlite");
+import { createRequire as createRequire32 } from "node:module";
+import { mkdirSync as mkdirSync49 } from "node:fs";
+import { join as join55 } from "node:path";
+var { DatabaseSync: DatabaseSync35 } = createRequire32(import.meta.url)("node:sqlite");
 function openSqliteMirrors(dataDir2, workspaceId2) {
-  mkdirSync46(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync33(join51(dataDir2, "orcie.db"));
+  mkdirSync49(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync35(join55(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
   db.exec(`CREATE TABLE IF NOT EXISTS net_mirrors (
     workspace_id TEXT NOT NULL, conversation_id TEXT NOT NULL, peer_id TEXT NOT NULL, room_id TEXT NOT NULL, room_name TEXT NOT NULL,
     host_org TEXT NOT NULL, state TEXT NOT NULL, ended TEXT, created_at TEXT NOT NULL,
@@ -24268,6 +25259,7 @@ function openSqliteMirrors(dataDir2, workspaceId2) {
     createdAt: r.created_at
   };
   const w = workspaceId2;
+  setupDone();
   return {
     create(m) {
       const r = db.prepare(`INSERT OR IGNORE INTO net_mirrors (workspace_id, conversation_id, peer_id, room_id, room_name, host_org, state, created_at)
@@ -24768,25 +25760,25 @@ var REPLAY_WINDOW = 1e3;
 var noBox = (a) => a.providerId === EXTERNAL_PROVIDER || a.providerId === CONNECTED_PROVIDER;
 var agentViewOf = (a, browserOn, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: a.providerId === CONNECTED_PROVIDER ? "connected" : a.providerId === EXTERNAL_PROVIDER ? "external" : a.providerId === HOST_PROVIDER ? "host" : "container", providerId: a.providerId, ...a.providerAccountId && !noBox(a) && a.providerId !== HOST_PROVIDER ? { providerAccountId: a.providerAccountId } : {}, model: a.model, status, workingIn, ...lastReplyAt ? { lastReplyAt } : {}, role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web, browser: a.browser && browserOn, ...a.sudo ? { sudo: true } : {}, ...a.noSharedRooms ? { sharedRooms: false } : {}, org: a.org, ...a.profileBy ? { profileBy: a.profileBy } : {} });
 function packArchive(dir, out) {
-  return new Promise((resolve5) => {
+  return new Promise((resolve6) => {
     const tar = tarCommand();
     if (!tar) {
-      resolve5(false);
+      resolve6(false);
       return;
     }
     execFile5(tar, ["-czf", out, "--exclude=./.cache", "--exclude=.cache", "--exclude=*/.cache", "-C", dir, "."], { timeout: 12e4, windowsHide: true }, (err2) => {
       if (err2) {
-        resolve5(false);
+        resolve6(false);
         return;
       }
-      execFile5(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e2) => resolve5(!e2));
+      execFile5(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e2) => resolve6(!e2));
     });
   });
 }
 function listsBack(out) {
   const tar = tarCommand();
   if (!tar) return Promise.resolve(false);
-  return new Promise((resolve5) => execFile5(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e) => resolve5(!e)));
+  return new Promise((resolve6) => execFile5(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e) => resolve6(!e)));
 }
 var refusal4 = (p) => ({ error: p.error, ...p.code ? { code: p.code } : {}, ...p.field ? { field: p.field } : {} });
 var LOCAL_SIGNIN = { method: "GET", pattern: "/api/local-signin", access: "local" };
@@ -24927,13 +25919,24 @@ async function startServer(given) {
   const tsCookieAttrs = `Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.floor(sessionMaxMs / 1e3)}`;
   const cookieAttrsOf = (req) => isTs(req) ? tsCookieAttrs : isLanTls(req) ? lanTlsCookieAttrs : isLan(req) ? lanCookieAttrs : isPub(req) ? publicCookieAttrs : localCookieAttrs;
   const workspaceId2 = opts.workspaceId ?? "default";
-  const exportsDir = join52(opts.dataDir, "exports");
-  rmSync13(exportsDir, { recursive: true, force: true });
-  mkdirSync47(exportsDir, { recursive: true, mode: 448 });
+  const exportsDir = join56(opts.dataDir, "exports");
+  rmSync14(exportsDir, { recursive: true, force: true });
+  mkdirSync50(exportsDir, { recursive: true, mode: 448 });
   const exportsById = /* @__PURE__ */ new Map();
   const exportNeeds2fa = (res) => {
     audit.record({ kind: "export.refused", detail: "two-step sign-in not set up or not passed" }, clock.now());
     return send(res, 403, { error: "export and import need two-step sign-in set up and passed", code: "2fa_setup_required" });
+  };
+  const SKILL_FOLDERS_MAX = 20;
+  const skillFolderOk = (f) => isAbsolute6(f) && f.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(f);
+  const skillPick = (found, names2) => {
+    const ok3 = [], refused = [];
+    for (const n of names2) {
+      const all = found.filter((s2) => s2.name === n), s = all.find((x) => !x.refused);
+      if (s) ok3.push({ name: n, dir: s.dir });
+      else refused.push({ name: n.slice(0, 64), reason: all[0]?.refused ?? "not found" });
+    }
+    return { ok: ok3, refused };
   };
   const imports = createImports({ dataDir: opts.dataDir, workspaceId: workspaceId2, now: () => clock.now().getTime() });
   const importHost = async () => {
@@ -24944,7 +25947,7 @@ async function startServer(given) {
   const sweepExports = () => {
     const now = clock.now().getTime();
     for (const [k, e] of exportsById) if (e.view.expiresAt && Date.parse(e.view.expiresAt) <= now) {
-      rmSync13(e.file, { force: true });
+      rmSync14(e.file, { force: true });
       exportsById.delete(k);
     }
   };
@@ -24968,7 +25971,7 @@ async function startServer(given) {
     // QA on 122b1a99: never from the stored row; 0.1.29/0.1.30 could store web on for a host agent. Slice 2 opens it on purpose.
     credential: () => credentials.get("provider", "claude") ?? void 0,
     baseUrl: () => hostTunnelBase,
-    folderRefusal: (folder) => hostFolderRefusal(folder, { home: opts.hostHome ?? homedir3(), dataDir: opts.dataDir, realpath: hostRealDir }),
+    folderRefusal: (folder) => hostFolderRefusal(folder, { home: opts.hostHome ?? homedir5(), dataDir: opts.dataDir, realpath: hostRealDir }),
     hookUrl: () => hostTunnelBase.replace(new RegExp(`${HOST_TUNNEL_PREFIX}$`), HOST_HOOK_PATH),
     mcpUrl: () => hostTunnelBase.replace(new RegExp(`${HOST_TUNNEL_PREFIX}$`), HOST_MCP_PATH),
     linked: (id2) => control.hostLink?.(id2),
@@ -25050,6 +26053,52 @@ async function startServer(given) {
   opts.containers?.useAccount?.((id2) => store.agent(id2)?.providerAccountId);
   opts.containers?.useBrowser((id2) => browserAvailable && store.agent(id2)?.browser === true);
   opts.containers?.useSudo?.((id2) => store.agent(id2)?.sudo === true);
+  const skillStore = openSqliteSkills(opts.dataDir);
+  const mcpStore = openSqliteMcpConnectors(opts.dataDir);
+  const mcpFetch = opts.mcpFetch ?? ((u, init) => fetch(u, init));
+  const mcpFound = (folders) => discoverMcp({ ...opts.mcpClaudeJson ? { claudeJson: opts.mcpClaudeJson } : {}, folders });
+  const mcpOffered = (agentId) => mcpStore.agent(agentId).flatMap((p) => {
+    const row = mcpStore.get(p.server);
+    const tools = (row?.tools ?? []).filter((t) => p.tools.includes(t.name)).map((t) => ({ name: t.name, inputSchema: t.inputSchema, ...t.description ? { description: t.description } : {} }));
+    return tools.length ? [{ server: p.server, tools }] : [];
+  });
+  const mcpHeaders = (headers) => {
+    if (!vault) throw new McpError("the vault is not open");
+    const out = {}, secrets = [];
+    for (const [h, m] of Object.entries(headers)) {
+      let secret;
+      try {
+        secret = vault.secretFor(m.entry);
+      } catch {
+        throw new McpError(`the vault entry for the ${h} header can't be used`);
+      }
+      out[h] = m.bearer ? `Bearer ${secret}` : secret;
+      secrets.push(secret);
+    }
+    return { headers: out, secrets };
+  };
+  const hideSecrets = (text4, secrets) => secrets.filter((x) => x.length >= 4).reduce((t, x) => t.split(x).join("[hidden]"), text4);
+  const mcpCall = async (server3, tool, args) => {
+    const row = mcpStore.get(server3);
+    if (!row || !row.tools.some((t) => t.name === tool)) throw new Error("this connector tool is not turned on for this agent");
+    const h = mcpHeaders(row.headers);
+    try {
+      return hideSecrets(await callMcpTool(mcpFetch, row.url, h.headers, tool, args, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS)), h.secrets);
+    } catch (e) {
+      throw new Error(hideSecrets(e instanceof McpError ? e.message : "the connector did not answer", h.secrets));
+    }
+  };
+  const mcpConnectorView = (r) => ({
+    name: r.name,
+    host: new URL(r.url).hostname,
+    headers: r.headers,
+    refreshedAt: r.refreshedAt,
+    tools: r.tools.map((t) => ({ name: t.name, ...t.description ? { description: t.description } : {}, ...t.annotations ? { annotations: t.annotations } : {} }))
+  });
+  opts.containers?.useSkills?.((id2) => {
+    const r = skillStore.get(id2);
+    return r ? { dir: snapshotDir(opts.dataDir, id2, r.hash), hash: r.hash } : void 0;
+  });
   if (opts.hrProviderId !== void 0) {
     if (!providers.ids().includes(opts.hrProviderId)) {
       store.close();
@@ -25114,7 +26163,7 @@ async function startServer(given) {
   const d62 = store.d62Switched();
   if (d62.length > 0) {
     for (const a of d62) audit.record({ kind: "agent.profile_changed", agentId: a.id, detail: "web=true, browser=true (D62 default)" }, clock.now());
-    const names = d62.slice(0, 20).map((a) => a.name).join(", ") + (d62.length > 20 ? ` and ${d62.length - 20} more` : "");
+    const names2 = d62.slice(0, 20).map((a) => a.name).join(", ") + (d62.length > 20 ? ` and ${d62.length - 20} more` : "");
     const where = store.agents().find((a) => a.role === "hr")?.dmId ?? d62[0].dmId;
     store.append({
       conversationId: where,
@@ -25122,7 +26171,7 @@ async function startServer(given) {
       senderName: "System",
       senderRole: "system",
       ...reasonFields(["agent.web_browser_default_on", { names: d62.slice(0, 20).map((a) => a.name).join(", "), ...d62.length > 20 ? { more: d62.length - 20 } : {} }]),
-      text: `Web access and the browser are now on by default for every agent, so they were switched on for: ${names}. To switch either off for an agent, open its Profile.`
+      text: `Web access and the browser are now on by default for every agent, so they were switched on for: ${names2}. To switch either off for an agent, open its Profile.`
     });
     store.d62Told(d62.map((a) => a.id));
   }
@@ -25358,7 +26407,7 @@ async function startServer(given) {
     }
   });
   const lastRetry = /* @__PURE__ */ new Map();
-  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash26("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
+  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash27("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
   const roomFiles = createRoomFiles({
     peer: c4Peer,
     audit: c4Audit,
@@ -25368,7 +26417,7 @@ async function startServer(given) {
     file: (id2) => store.file(id2),
     disk: fileDisk,
     store: { addFile: (f) => store.addFile(f), setFileState: (id2, st, ready) => store.setFileState?.(id2, st, ready?.size, ready?.contentType) },
-    newId: () => `f_${randomBytes32(16).toString("base64url")}`,
+    newId: () => `f_${randomBytes34(16).toString("base64url")}`,
     budget: () => uploads.start(),
     changed: roomChanged
   });
@@ -25445,7 +26494,7 @@ async function startServer(given) {
   }
   const roomIsShared = (cid) => mirrors.byConversation(cid)?.state === "active" || netRooms.sharedWith(cid, clock.now()).length > 0 || netRooms.members(cid).length > 0;
   const shareable = (agentIds) => agentShareable(agentIds, (id2) => store.agent(id2));
-  const NOT_SHAREABLE = (name2) => ({ error: `${name2} is set to "Don't add to shared rooms"`, code: "agent_not_shareable", agent: name2 });
+  const NOT_SHAREABLE = (sc) => sc.code === "connected_not_shareable" ? { error: `${sc.agent} is a connected agent: its service can't receive another Orcie's messages`, code: sc.code, agent: sc.agent } : { error: `${sc.agent} is set to "Don't add to shared rooms"`, code: sc.code, agent: sc.agent };
   const sharedRoomsOf = (agentId) => store.conversations().filter((c) => c.kind === "room" && (mirrors.byConversation(c.id) ? mirrors.byConversation(c.id).state === "active" && mirrors.hasAgent(c.id, agentId) : c.memberIds.includes(agentId) && roomIsShared(c.id))).map((c) => ({ id: c.id, title: c.title }));
   const endConnectorConversation = (agentId, cid) => {
     const ref = connectors.dropSession(agentId, cid);
@@ -25565,7 +26614,7 @@ async function startServer(given) {
     const nowS = () => Math.floor(cloudMs() / 1e3);
     const p = createPairingStore({
       record: pairingRecord,
-      client: createInviteClient({ base, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key3), nowS, nonce: () => randomBytes32(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
+      client: createInviteClient({ base, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key3), nowS, nonce: () => randomBytes34(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
       myName: () => cloudStore.nameState().active,
       myKey: () => peerId.publicKey,
       sign: (m) => edSign(null, m, key3),
@@ -25578,8 +26627,8 @@ async function startServer(given) {
       },
       statement: nameStatementOf = createNameStatement({ base, fetch, root, ...profile ? { issuer: profile.cloud } : {}, keyList: () => cloudStore.keyList(), refreshKeys: () => cloud.refreshKeys(), nowS }),
       now: () => clock.now().getTime(),
-      random: (n) => randomBytes32(n),
-      newId: () => randomBytes32(12).toString("base64url"),
+      random: (n) => randomBytes34(n),
+      newId: () => randomBytes34(12).toString("base64url"),
       audit: (event, detail) => audit.record({ kind: event, detail: Object.entries(detail).map(([k, v]) => `${k}=${v}`).join(" ") }, clock.now()),
       // D101: a pairing that reached `paired` is a C2 peer too: the same row a relay pairing makes once both owners confirmed (the owner
       // confirmed here by accepting the code), so a room can be shared over it. The key is the one the cloud-signed statement gave.
@@ -25690,8 +26739,8 @@ async function startServer(given) {
     const now = clock.now().getTime();
     for (const [k, v] of flows) if (now - v.created > FLOW_MS) flows.delete(k);
     while (flows.size >= 1e3) flows.delete(flows.keys().next().value);
-    const state = randomBytes32(24).toString("base64url");
-    const flow = { ...f, created: now, used: false, nonce: randomBytes32(24).toString("base64url"), verifier: randomBytes32(48).toString("base64url") };
+    const state = randomBytes34(24).toString("base64url");
+    const flow = { ...f, created: now, used: false, nonce: randomBytes34(24).toString("base64url"), verifier: randomBytes34(48).toString("base64url") };
     flows.set(state, flow);
     return { state, flow };
   };
@@ -25709,7 +26758,7 @@ async function startServer(given) {
     hits.set(key3, list2);
     return count2 ? list2.length > max : list2.length >= max;
   };
-  const twoStepSkipFile = join52(opts.dataDir, "twofa-skipped");
+  const twoStepSkipFile = join56(opts.dataDir, "twofa-skipped");
   const twofa = createTwoFactor({
     store: twofaStore,
     clock,
@@ -26058,7 +27107,7 @@ async function startServer(given) {
       }
       let logBytes2;
       try {
-        logBytes2 = (await stat(join52(opts.dataDir, "server.log"))).size;
+        logBytes2 = (await stat(join56(opts.dataDir, "server.log"))).size;
       } catch {
       }
       diskCache = { at: now, diskFreeBytes: diskFreeBytes2, logBytes: logBytes2 };
@@ -26375,7 +27424,7 @@ async function startServer(given) {
   const hireHostAgent = async (res, v) => {
     if (opts.serverMode || onWindows) return send(res, 409, HOST_UNAVAILABLE);
     if (!control.hostAgentsSince?.() || !control.setHostFolder) return send(res, 409, { error: "host agents are turned off in Settings \u2192 Safety", code: "host_agents_off" });
-    const home = opts.hostHome ?? homedir3();
+    const home = opts.hostHome ?? homedir5();
     const folder = expandHome(v.host.folder, home);
     const why = hostFolderRefusal(folder, { home, dataDir: opts.dataDir, realpath: hostRealDir });
     if (why) return send(res, 400, { error: HOST_FOLDER_TEXT[why], code: why });
@@ -26427,7 +27476,7 @@ async function startServer(given) {
     if (!found) return send(res, 409, { error: `there is no tmux session "${session}" running on this Mac`, code: "tmux_session_gone" });
     if (!isClaudeCommand(found.command)) return send(res, 409, { error: `the tmux session "${session}" is not running Claude Code (it runs ${found.command || "something else"})`, code: "tmux_not_claude" });
     if (all.some((s) => s.name !== session && s.folder === found.folder && isClaudeCommand(s.command))) return send(res, 409, { error: "another tmux session runs Claude Code in the same folder, so this session's transcript can't be told apart", code: "tmux_folder_shared" });
-    const home = opts.hostHome ?? homedir3();
+    const home = opts.hostHome ?? homedir5();
     const why = hostFolderRefusal(found.folder, { home, dataDir: opts.dataDir, realpath: hostRealDir });
     if (why) return send(res, 400, { error: HOST_FOLDER_TEXT[why], code: why });
     const offered = await providers.models("claude");
@@ -26642,6 +27691,8 @@ async function startServer(given) {
       if (peerDms?.busy(c)) queueMicrotask(() => peerDms?.turnEnded(c, a));
     },
     codeHost: (ctx, host2) => codeHost.credential(ctx, host2),
+    skills: (a) => skillStore.get(a)?.names,
+    connectors: { offered: mcpOffered, ticked: (a, sv, t) => mcpStore.agent(a).some((p) => p.server === sv && p.tools.includes(t)) && (mcpStore.get(sv)?.tools.some((x) => x.name === t) ?? false), call: mcpCall },
     roster: (cid) => rosterOf(cid),
     runbookNames: (a) => selfEdit.names(a),
     memberName: (pid) => {
@@ -26688,7 +27739,7 @@ async function startServer(given) {
     onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error"),
     imagesBuilding: () => {
       try {
-        return Date.now() - Date.parse(readFileSync15(join52(opts.dataDir, "images-building"), "utf8").trim()) < 30 * 6e4;
+        return Date.now() - Date.parse(readFileSync17(join56(opts.dataDir, "images-building"), "utf8").trim()) < 30 * 6e4;
       } catch {
         return false;
       }
@@ -26731,13 +27782,13 @@ async function startServer(given) {
   const sessions = openSqliteWebSessions(opts.dataDir, workspaceId2);
   sessions.purge(clock.now().getTime(), sessionIdleMs, sessionMaxMs);
   const touchEvery = Math.min(6e4, Math.floor(sessionIdleMs / 100));
-  const hash2 = (t) => createHash26("sha256").update(t).digest("hex");
-  mkdirSync47(opts.dataDir, { recursive: true, mode: 448 });
-  const serviceToken = randomBytes32(32).toString("base64url");
+  const hash2 = (t) => createHash27("sha256").update(t).digest("hex");
+  mkdirSync50(opts.dataDir, { recursive: true, mode: 448 });
+  const serviceToken = randomBytes34(32).toString("base64url");
   let drainSkip = false;
   let drainTimer;
-  writeFileSync14(join52(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
-  chmodSync12(join52(opts.dataDir, "service-token"), 384);
+  writeFileSync15(join56(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
+  chmodSync13(join56(opts.dataDir, "service-token"), 384);
   const signInTokens = /* @__PURE__ */ new Map();
   const streams = /* @__PURE__ */ new Set();
   const streamsByKey = /* @__PURE__ */ new Map();
@@ -26862,7 +27913,7 @@ async function startServer(given) {
     });
   }, 2e3);
   browserPoll.unref();
-  const webRoot = opts.webDir && existsSync16(opts.webDir) ? realpathSync5.native(opts.webDir) : void 0;
+  const webRoot = opts.webDir && existsSync17(opts.webDir) ? realpathSync5.native(opts.webDir) : void 0;
   const baseHeaders = (res) => {
     res.setHeader("Content-Security-Policy", CSP);
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -26926,7 +27977,7 @@ async function startServer(given) {
   const SETUP_CODE_MS = 10 * 6e4, SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   let setupCode;
   let enrollingSession;
-  const setupHash = (c) => createHash26("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
+  const setupHash = (c) => createHash27("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
   const tsLocked = (res, until) => send(res, 429, {
     error: `Sign-in over Tailscale is locked until ${new Date(until).toISOString().slice(11, 16)} UTC after too many failed attempts. This computer and your cloud address still work.`,
     code: "tailscale_locked",
@@ -26939,14 +27990,14 @@ async function startServer(given) {
   const rotate = (req, res, oldKey, passed, personId = OWNER_ID) => {
     const old = sessions.get(oldKey);
     sessions.delete(oldKey);
-    const sid = randomBytes32(32).toString("base64url");
-    addSession(req, sid, randomBytes32(24).toString("base64url"), passed, personId, old ? { created: old.created, ...old.device !== void 0 ? { device: old.device } : {}, ...old.deviceNew !== void 0 ? { deviceNew: old.deviceNew } : {} } : void 0);
+    const sid = randomBytes34(32).toString("base64url");
+    addSession(req, sid, randomBytes34(24).toString("base64url"), passed, personId, old ? { created: old.created, ...old.device !== void 0 ? { device: old.device } : {}, ...old.deviceNew !== void 0 ? { deviceNew: old.deviceNew } : {} } : void 0);
     res.setHeader("Set-Cookie", `${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`);
     const newKey = hash2(sid);
     for (const f of flows.values()) if (f.sessionKey === oldKey) f.sessionKey = newKey;
     return newKey;
   };
-  const readCapped3 = (req, max) => new Promise((done) => {
+  const readCapped4 = (req, max) => new Promise((done) => {
     if (!/^application\/json(\s*;|$)/i.test(req.headers["content-type"] ?? "")) {
       req.resume();
       return done({ ok: false, tooLarge: false });
@@ -27010,18 +28061,18 @@ async function startServer(given) {
     if (!webRoot || req.method !== "GET" && req.method !== "HEAD") return notFound(res);
     let file;
     if (isSafeStaticPath(path)) {
-      const candidate = resolve3(join52(webRoot, decodeURIComponent(path)));
-      if (candidate.startsWith(webRoot + sep4) && existsSync16(candidate) && statSync8(candidate).isFile()) {
+      const candidate = resolve4(join56(webRoot, decodeURIComponent(path)));
+      if (candidate.startsWith(webRoot + sep5) && existsSync17(candidate) && statSync8(candidate).isFile()) {
         const real2 = realpathSync5.native(candidate);
-        if (real2.startsWith(webRoot + sep4)) file = real2;
+        if (real2.startsWith(webRoot + sep5)) file = real2;
       }
     }
     const hashed = file !== void 0 && isHashedAsset(path);
-    file ??= join52(webRoot, "index.html");
-    if (!existsSync16(file)) return notFound(res);
+    file ??= join56(webRoot, "index.html");
+    if (!existsSync17(file)) return notFound(res);
     const enc = hashed ? pickEncoding(req.headers["accept-encoding"]) : void 0;
     const packed = enc ? precompressed(webRoot, file, enc) : void 0;
-    const data = readFileSync15(packed ?? file);
+    const data = readFileSync17(packed ?? file);
     res.writeHead(200, {
       "Content-Type": MIME[extname(file)] ?? "application/octet-stream",
       "Content-Length": data.length,
@@ -27240,28 +28291,28 @@ async function startServer(given) {
     const viewer = viewerFor(person);
     if (!streamsByKey.has(sessionKey)) streamsByKey.set(sessionKey, /* @__PURE__ */ new Set());
     streamsByKey.get(sessionKey).add(res);
-    const send1 = (id2, json2) => {
+    const send1 = (id2, json3) => {
       let ev;
       try {
-        ev = JSON.parse(json2);
+        ev = JSON.parse(json3);
       } catch {
         return;
       }
       if (typeof ev !== "object" || ev === null) return;
       const out = eventForViewer(viewer, ev);
-      if (out) res.write(frame3(id2, out === ev ? json2 : JSON.stringify(out)));
+      if (out) res.write(frame3(id2, out === ev ? json3 : JSON.stringify(out)));
     };
-    const frame3 = (id2, json2) => `id: ${id2}
-data: ${json2}
+    const frame3 = (id2, json3) => `id: ${id2}
+data: ${json3}
 
 `;
     const lastRaw = req.headers["last-event-id"];
     const last = typeof lastRaw === "string" && /^\d{1,15}$/.test(lastRaw) ? Number(lastRaw) : void 0;
     let live = true;
     const queue = [];
-    const off = store.onEvent((id2, json2) => {
-      if (live) send1(id2, json2);
-      else queue.push([id2, json2]);
+    const off = store.onEvent((id2, json3) => {
+      if (live) send1(id2, json3);
+      else queue.push([id2, json3]);
     });
     live = false;
     const max = store.maxEventId();
@@ -27280,7 +28331,7 @@ data: ${json2}
             cursor = e.id;
           }
         }
-        for (const [id2, json2] of queue) if (id2 > cursor) send1(id2, json2);
+        for (const [id2, json3] of queue) if (id2 > cursor) send1(id2, json3);
       }
     }
     queue.length = 0;
@@ -27300,13 +28351,13 @@ data: ${json2}
     if (!carry) {
       let dev = readCookie(req.headers.cookie, deviceCookieName(secureReq(req)));
       if (!dev || !/^[A-Za-z0-9_-]{43}$/.test(dev)) {
-        dev = randomBytes32(32).toString("base64url");
+        dev = randomBytes34(32).toString("base64url");
         devCookie = deviceCookie({ publicMode: secureReq(req), value: dev });
       }
       deviceNew = !sessions.knownDevice(personId, hash2(dev), now, !secureReq(req));
       device = deviceLabel(req.headers["user-agent"]);
     }
-    sessions.add(hash2(sid), { csrf, created: carry?.created ?? now, last: now, passed, personId, publicId: randomBytes32(16).toString("base64url"), host: isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? lanTlsSessionHost(lanPort) : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "" : "", device: device ?? "", deviceNew: deviceNew === true }, MAX_SESSIONS);
+    sessions.add(hash2(sid), { csrf, created: carry?.created ?? now, last: now, passed, personId, publicId: randomBytes34(16).toString("base64url"), host: isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? lanTlsSessionHost(lanPort) : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "" : "", device: device ?? "", deviceNew: deviceNew === true }, MAX_SESSIONS);
     return devCookie;
   };
   const liveViews = /* @__PURE__ */ new Map();
@@ -27321,7 +28372,7 @@ data: ${json2}
     const now = clock.now().getTime();
     for (const [k, exp] of signInTokens) if (exp < now) signInTokens.delete(k);
     while (signInTokens.size >= MAX_PENDING_LINKS) signInTokens.delete(signInTokens.keys().next().value);
-    const token = randomBytes32(32).toString("base64url");
+    const token = randomBytes34(32).toString("base64url");
     signInTokens.set(hash2(token), clock.now().getTime() + SIGNIN_TTL_MS);
     return `http://${linkHost()}/api/local-signin?token=${token}`;
   };
@@ -27330,7 +28381,7 @@ data: ${json2}
     const now = clock.now().getTime();
     for (const [k, exp] of publicSignInTokens) if (exp < now) publicSignInTokens.delete(k);
     while (publicSignInTokens.size >= MAX_PENDING_LINKS) publicSignInTokens.delete(publicSignInTokens.keys().next().value);
-    const token = randomBytes32(32).toString("base64url");
+    const token = randomBytes34(32).toString("base64url");
     publicSignInTokens.set(hash2(token), now + PUBLIC_SIGNIN_TTL_MS);
     return `https://${publicHost}/api/public-signin?token=${token}`;
   };
@@ -27339,7 +28390,7 @@ data: ${json2}
     const now = clock.now().getTime();
     for (const [k, exp] of tsSignInTokens) if (exp < now) tsSignInTokens.delete(k);
     while (tsSignInTokens.size >= MAX_PENDING_LINKS) tsSignInTokens.delete(tsSignInTokens.keys().next().value);
-    const token = randomBytes32(32).toString("base64url");
+    const token = randomBytes34(32).toString("base64url");
     tsSignInTokens.set(hash2(token), now + PUBLIC_SIGNIN_TTL_MS);
     return `https://${tsName}/api/tailscale-signin?token=${token}`;
   };
@@ -27352,7 +28403,7 @@ data: ${json2}
     const now = clock.now().getTime();
     for (const [k, t] of lanSignInTokens) if (t.exp < now) lanSignInTokens.delete(k);
     while (lanSignInTokens.size >= MAX_PENDING_LINKS) lanSignInTokens.delete(lanSignInTokens.keys().next().value);
-    const token = randomBytes32(32).toString("base64url");
+    const token = randomBytes34(32).toString("base64url");
     lanSignInTokens.set(hash2(token), { exp: now + PUBLIC_SIGNIN_TTL_MS, tls: tls2 });
     const base = tls2 ? `https://${st.tls.name}:${st.port}` : first;
     return `${base}/api/lan-signin?token=${token}`;
@@ -27536,8 +28587,8 @@ data: ${json2}
         }
       }
       if ((pub || lan || ts) && session && session.person.id === OWNER_ID) {
-        if (twofa.enrolled() && existsSync16(twoStepSkipFile)) rmSync13(twoStepSkipFile, { force: true });
-        const cloudNoTwoStep = pub && !twofa.enrolled() && existsSync16(twoStepSkipFile);
+        if (twofa.enrolled() && existsSync17(twoStepSkipFile)) rmSync14(twoStepSkipFile, { force: true });
+        const cloudNoTwoStep = pub && !twofa.enrolled() && existsSync17(twoStepSkipFile);
         const pat = hit?.policy.pattern ?? "";
         const before2fa = pat === "/api/session" || pat === "/api/session/logout" || pat === "/api/auth/methods";
         const setupRoute = pat === "/api/2fa" || pat === "/api/2fa/enroll" || pat === "/api/2fa/confirm";
@@ -27603,8 +28654,8 @@ data: ${json2}
           const expiry = signInTokens.get(key4);
           if (token === "" || expiry === void 0 || expiry < clock.now().getTime()) return send(res, 401);
           signInTokens.delete(key4);
-          const sid = randomBytes32(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes32(24).toString("base64url"));
+          const sid = randomBytes34(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes34(24).toString("base64url"));
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
         }
@@ -27733,8 +28784,8 @@ data: ${json2}
             return send(res, 401);
           }
           tsSignInTokens.delete(k);
-          const sid = randomBytes32(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes32(24).toString("base64url"));
+          const sid = randomBytes34(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes34(24).toString("base64url"));
           audit.record({ kind: "tailscale.signin", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
@@ -27752,8 +28803,8 @@ data: ${json2}
           if (token === "" || minted === void 0 || minted.exp < clock.now().getTime()) return send(res, 401);
           if (minted.tls !== isLanTls(req)) return send(res, 401);
           lanSignInTokens.delete(k);
-          const sid = randomBytes32(32).toString("base64url");
-          addSession(req, sid, randomBytes32(24).toString("base64url"));
+          const sid = randomBytes34(32).toString("base64url");
+          addSession(req, sid, randomBytes34(24).toString("base64url"));
           audit.record({ kind: "lan.signin", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`], "Content-Length": 0 });
           return res.end();
@@ -27765,8 +28816,8 @@ data: ${json2}
           const expiry = publicSignInTokens.get(key4);
           if (token === "" || expiry === void 0 || expiry < clock.now().getTime()) return send(res, 401);
           publicSignInTokens.delete(key4);
-          const sid = randomBytes32(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes32(24).toString("base64url"));
+          const sid = randomBytes34(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes34(24).toString("base64url"));
           audit.record({ kind: "signin.public", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
@@ -27920,8 +28971,8 @@ data: ${json2}
             if (found.state === "disabled") return send(res, 403, { error: "disabled" });
             personId = found.id;
           }
-          const token = randomBytes32(32).toString("base64url");
-          const dev = addSession(req, token, randomBytes32(24).toString("base64url"), false, personId);
+          const token = randomBytes34(32).toString("base64url");
+          const dev = addSession(req, token, randomBytes34(24).toString("base64url"), false, personId);
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${token}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           return send(res, 200, { ok: true });
         }
@@ -27992,8 +29043,8 @@ data: ${json2}
           audit.record({ kind: linkUse ? "invite.link_used" : "invite.used", detail: `${linkUse ? `${linkUse.id}: ` : ""}${person.id} with a password` }, clock.now());
           audit.record({ kind: "password.set", detail: person.id }, clock.now());
           if (admitted) for (const r of grants.rooms) clearTrust(r, "invite_accepted");
-          const sid = randomBytes32(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes32(24).toString("base64url"), !passwordNeedsSecondFactor(req, people.get(person.id)), person.id);
+          const sid = randomBytes34(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes34(24).toString("base64url"), !passwordNeedsSecondFactor(req, people.get(person.id)), person.id);
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           audit.record({ kind: "person.signed_in", detail: `${person.id} with a password` }, clock.now());
           return send(res, admitted ? 201 : 202, { state: admitted ? "approved" : "pending", signedIn: true, ...passwordNeedsSecondFactor(req, people.get(person.id)) ? { secondFactor: "enrol" } : {} });
@@ -28027,8 +29078,8 @@ data: ${json2}
           passwords.clearFailures(email);
           passwords.clearBackoff(email);
           const needs = person.id === OWNER_ID || passwordNeedsSecondFactor(req, person);
-          const sid = randomBytes32(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes32(24).toString("base64url"), !needs, person.id);
+          const sid = randomBytes34(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes34(24).toString("base64url"), !needs, person.id);
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           audit.record({ kind: "person.signed_in", detail: `${person.id} with a password` }, clock.now());
           return send(res, 200, { state: person.state, ...needs ? { secondFactor: person.id === OWNER_ID ? "verify" : memberTwofa(person.id, person.email ?? person.id).enrolled() ? "verify" : "enrol" } : {} });
@@ -28181,7 +29232,7 @@ data: ${json2}
             if (cloudFlow) return redirect(cloud.authorizeUrl({ purpose: "link", state: state2, nonce: flow2.nonce, redirectUri }));
             return redirect(idp.authorizeUrl({ clientId: client.clientId, redirectUri, state: state2, nonce: flow2.nonce, codeChallenge: pkceChallenge(flow2.verifier) }));
           }
-          const pre = randomBytes32(24).toString("base64url");
+          const pre = randomBytes34(24).toString("base64url");
           const joinToken = url.searchParams.get("join");
           let joinHash;
           if (joinToken !== null) {
@@ -28336,8 +29387,8 @@ data: ${json2}
             audit.record({ kind: "google.signin_refused", detail: `${person.id} is disabled` }, clock.now());
             return land("/?signin=disabled");
           }
-          const sid = randomBytes32(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes32(24).toString("base64url"), false, person.id);
+          const sid = randomBytes34(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes34(24).toString("base64url"), false, person.id);
           audit.record({ kind: "person.signed_in", detail: `${person.id} with Google` }, clock.now());
           return land(flow.returnTo ?? "/", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
         }
@@ -28530,11 +29581,11 @@ data: ${json2}
           if (!grants) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           const owner = people.get(OWNER_ID);
           if (owner && owner.email.toLowerCase() === email.toLowerCase()) return send(res, 400, { error: "bad_request", code: "bad_email" });
-          const made = invites.create(email, grants, clock.now());
-          if (!made) return send(res, 409, { error: "invite_exists", code: "invite_exists" });
-          audit.record({ kind: "invite.created", detail: `${made.id}: role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)` }, clock.now());
+          const made2 = invites.create(email, grants, clock.now());
+          if (!made2) return send(res, 409, { error: "invite_exists", code: "invite_exists" });
+          audit.record({ kind: "invite.created", detail: `${made2.id}: role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)` }, clock.now());
           recordSensitive(session, "invite_created");
-          const { grants: _g, token: inviteToken, ...pub2 } = made;
+          const { grants: _g, token: inviteToken, ...pub2 } = made2;
           return send(res, 201, { ...pub2, joinUrl: `${publicHost ? `https://${publicHost}` : `http://${linkHost()}`}/join/${inviteToken}` });
         }
         // GAPS 148: replaces the grants of an open invite as a whole. Body: {role?, canSend?, rooms?, agents?} as on create, no email.
@@ -28551,11 +29602,11 @@ data: ${json2}
           const grants = inviteGrants(grantFields, true);
           if (grants?.role === "owner" && (uses !== 1 || b["letInWithoutAsking"] === true)) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           if (!grants) return send(res, 400, { error: "bad_request", code: "bad_grants" });
-          const made = inviteLinks.create({ uses, days, letInWithoutAsking: b["letInWithoutAsking"] === true, grants }, clock.now());
-          audit.record({ kind: "invite.link_created", detail: `${made.row.id}: ${made.row.uses} use(s), ${days} day(s), role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)${made.row.letInWithoutAsking ? ", let in without asking" : ""}` }, clock.now());
+          const made2 = inviteLinks.create({ uses, days, letInWithoutAsking: b["letInWithoutAsking"] === true, grants }, clock.now());
+          audit.record({ kind: "invite.link_created", detail: `${made2.row.id}: ${made2.row.uses} use(s), ${days} day(s), role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)${made2.row.letInWithoutAsking ? ", let in without asking" : ""}` }, clock.now());
           recordSensitive(session, "invite_created");
           const base = publicHost ? `https://${publicHost}` : `http://${linkHost()}`;
-          return send(res, 201, { ...linkView(made.row), url: `${base}/join/${made.token}` });
+          return send(res, 201, { ...linkView(made2.row), url: `${base}/join/${made2.token}` });
         }
         case "GET /api/invite-links":
           return send(res, 200, { links: inviteLinks.list(clock.now()).map(linkView) });
@@ -28696,7 +29747,7 @@ data: ${json2}
         case "GET /api/update":
           return send(res, 200, opts.updateInfo?.() ?? { checked: false, available: false });
         case "GET /api/cloud": {
-          const mine = connectFlow && connectFlow.sessionKey === session.key ? connectFlow : void 0;
+          const mine = connectFlow && connectFlow.sessionKey === session.key && !connectFlow.device ? connectFlow : void 0;
           if (mine) await pollConnect();
           const live = mine && connectFlow === mine && !mine.failed ? mine : void 0;
           return send(res, 200, {
@@ -28790,7 +29841,7 @@ data: ${json2}
             if (check !== "ok") return send(res, 400, { error: check === "name_reserved" ? "that name is reserved" : "3 to 32 characters: a-z, 0-9 and inner -", code: check });
             if (staticPublic) return send(res, 409, { error: "this Orcie has a fixed public address", code: "public_fixed" });
             if (pub) return notFound(res);
-            const nonce = randomBytes32(32).toString("base64url");
+            const nonce = randomBytes34(32).toString("base64url");
             const c = await cloud.connect(wantName, nonce);
             if (!c.ok) {
               audit.record({ kind: "cloud.register_failed", detail: c.reason }, clock.now());
@@ -28835,6 +29886,85 @@ data: ${json2}
           };
           void poll();
           return send(res, 200, { approveUrl: r.approveUrl });
+        }
+        case "POST /api/cloud/lan-link/start":
+        case "GET /api/cloud/lan-link":
+        case "POST /api/cloud/lan-link/confirm":
+        case "POST /api/cloud/lan-link/cancel": {
+          if (pub) {
+            req.resume();
+            return notFound(res);
+          }
+          if (!isFirstOwner(session.person)) {
+            req.resume();
+            return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
+          }
+          if (!cloud) {
+            req.resume();
+            return send(res, 409, { error: "cloud_unavailable", code: "cloud_unavailable" });
+          }
+          const flow = connectFlow?.device && connectFlow.sessionKey === session.key ? connectFlow : void 0;
+          if (key3 === "POST /api/cloud/lan-link/start") {
+            const body2 = await readJson(req);
+            const rb2 = body2.ok ? body2.value : void 0;
+            if (!rb2 || typeof rb2 !== "object" || Array.isArray(rb2) || Object.keys(rb2).some((k) => k !== "name") || typeof rb2["name"] !== "string") return send(res, 400, { error: "bad_request", code: "bad_request" });
+            if (cloud.instanceId()) return send(res, 409, { error: "already_registered", code: "already_registered" });
+            if (staticPublic) return send(res, 409, { error: "public_fixed", code: "public_fixed" });
+            const check = checkName(rb2["name"]);
+            if (check !== "ok") return send(res, 400, { error: check, code: check });
+            if (cloudStore.pendingDelete() && await c1Deregister() === "pending") return send(res, 409, { error: "disconnect_pending", code: "disconnect_pending" });
+            const nonce = randomBytes34(32).toString("base64url");
+            const c = await cloud.connect(rb2["name"], nonce);
+            if (!c.ok) {
+              audit.record({ kind: "cloud.register_failed", detail: c.reason }, clock.now());
+              return send(res, c.reason === "cloud_unreachable" ? 502 : c.reason === "rate_limited" ? 429 : 409, { error: c.reason, code: c.reason });
+            }
+            if (!c.userCode || !c.linkUrl) return send(res, 409, { error: "cloud_not_updated", code: "cloud_not_updated" });
+            const prev = connectFlow;
+            if (prev?.device?.confirm && !prev.failed) await undoConnect(prev, prev.device.confirm.instanceId, "cancelled", "replaced by a new link");
+            connectFlow = { sessionKey: session.key, nonce, name: rb2["name"], created: clock.now().getTime(), approveUrl: c.approveUrl, lastPoll: -Infinity, polling: false, finish: c.finish, device: { userCode: c.userCode, linkUrl: c.linkUrl } };
+            cloudPending = void 0;
+            audit.record({ kind: "cloud.lan_link_started", detail: `${rb2["name"]} from ${viaOf(req)}` }, clock.now());
+            return send(res, 200, { userCode: c.userCode, linkUrl: c.linkUrl, keyPrefix: peerKeyPrefix, expiresIn: 600 });
+          }
+          if (key3 === "POST /api/cloud/lan-link/cancel") {
+            req.resume();
+            if (flow) {
+              connectFlow = void 0;
+              if (flow.device.confirm && !flow.failed) await undoConnect(flow, flow.device.confirm.instanceId, "cancelled", "cancelled on the page");
+              audit.record({ kind: "cloud.lan_link_cancelled", detail: "" }, clock.now());
+            }
+            return send(res, 200, { ok: true });
+          }
+          if (key3 === "GET /api/cloud/lan-link") {
+            if (!flow) return send(res, 200, { state: cloud.instanceId() ? "done" : "none" });
+            await pollConnect();
+            if (flow.failed) return send(res, 200, { state: "failed", code: flow.failed });
+            const cf2 = flow.device.confirm;
+            if (cf2) return send(res, 200, { state: "confirm", email: plainText(cf2.email), name: plainText(cf2.name), codeNeeded: lan && !isLanTls(req) && people.get(OWNER_ID)?.googleSub !== cf2.sub, twoStep: twofa.enrolled() });
+            return send(res, 200, connectFlow === flow ? { state: "waiting", userCode: flow.device.userCode, linkUrl: flow.device.linkUrl } : { state: "done" });
+          }
+          const body = await readJson(req);
+          const rb = body.ok ? body.value : void 0;
+          if (!rb || typeof rb !== "object" || Array.isArray(rb) || Object.keys(rb).some((k) => k !== "code") || rb["code"] !== void 0 && typeof rb["code"] !== "string") return send(res, 400, { error: "bad_request", code: "bad_request" });
+          const cf = flow?.device.confirm;
+          if (!flow || flow.failed || !cf) return send(res, 409, { error: "not_ready", code: "not_ready" });
+          if (clock.now().getTime() - flow.created > CONNECT_MS) {
+            await undoConnect(flow, cf.instanceId, "request_expired", "expired before confirm");
+            return send(res, 409, { error: "request_expired", code: "request_expired" });
+          }
+          const relink = people.get(OWNER_ID)?.googleSub === cf.sub;
+          if (lan && !isLanTls(req) && !relink) {
+            if (!twofa.enrolled()) return send(res, 403, { error: "needs_two_step", code: "needs_two_step" });
+            if (rb["code"] === void 0) return send(res, 403, { error: "code_required", code: "code_required" });
+            const v = twofa.verify({ code: rb["code"] }, { session: session.key, client: clientAddress(req) });
+            if (!v.ok) return twofaRefuse(res, v.refusal);
+          }
+          if (connectFlow !== flow || !flow.device.confirm) return send(res, 409, { error: "not_ready", code: "not_ready" });
+          flow.device.confirm = void 0;
+          await bindConnected(flow, cf.instanceId, cf.name, cf.sub, cf.email);
+          if (flow.failed) return send(res, 409, { error: flow.failed, code: flow.failed });
+          return send(res, 200, { state: "done", name: cf.name });
         }
         case "POST /api/test/cloud/connect": {
           const auth = req.headers.authorization ?? "";
@@ -28983,9 +30113,9 @@ data: ${json2}
           return send(res, 200, { recoveryCodesLeft: tf.recoveryCodesLeft() });
         case "POST /api/2fa/enroll": {
           const body = await readJson(req);
-          const obj3 = body.ok && typeof body.value === "object" && body.value !== null && !Array.isArray(body.value) ? body.value : void 0;
-          if (!obj3) return twofaRefuse(res, "bad_code");
-          const keys = Object.keys(obj3);
+          const obj4 = body.ok && typeof body.value === "object" && body.value !== null && !Array.isArray(body.value) ? body.value : void 0;
+          if (!obj4) return twofaRefuse(res, "bad_code");
+          const keys = Object.keys(obj4);
           if (memberTf) {
             if (keys.length > 0) return twofaRefuse(res, "bad_code");
             if (limited(`enrol:${clientAddress(req)}`, 10, 10 * 6e4, true)) return send(res, 429, { error: "too_many_attempts", code: "too_many_attempts", retryAfter: 600 });
@@ -28993,7 +30123,7 @@ data: ${json2}
             if (keys.length > 0) return twofaRefuse(res, "bad_code");
           } else {
             if (twofa.enrolled()) return twofaRefuse(res, "already_enrolled");
-            const given2 = keys.join() === "setupCode" ? obj3["setupCode"] : void 0;
+            const given2 = keys.join() === "setupCode" ? obj4["setupCode"] : void 0;
             const client = clientAddress(req);
             if (limited(`setupcode:${client}`, 5, 10 * 6e4, false)) return send(res, 429, { error: "too_many_attempts", code: "too_many_attempts", retryAfter: 600 });
             const now = clock.now().getTime();
@@ -29047,7 +30177,7 @@ data: ${json2}
           req.resume();
           if (!local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
           if (twofa.enrolled()) return send(res, 409, { error: "already_enrolled" });
-          const bytes = randomBytes32(8);
+          const bytes = randomBytes34(8);
           let raw = "";
           for (const b of bytes) raw += SETUP_CODE_ALPHABET[b % SETUP_CODE_ALPHABET.length];
           const until = clock.now().getTime() + SETUP_CODE_MS;
@@ -29077,7 +30207,7 @@ data: ${json2}
             req.resume();
             return send(res, 409, { error: "cloud_unavailable", code: "cloud_unavailable" });
           }
-          const flow = connectFlow?.device ? connectFlow : void 0;
+          const flow = connectFlow?.device && connectFlow.sessionKey === "device" ? connectFlow : void 0;
           if (key3 === "POST /api/cloud/device/name-check") {
             const body = await readJson(req);
             const rb = body.ok ? body.value : void 0;
@@ -29096,7 +30226,7 @@ data: ${json2}
             const check = checkName(rb["name"]);
             if (check !== "ok") return send(res, 400, { error: check, code: check });
             if (cloudStore.pendingDelete() && await c1Deregister() === "pending") return send(res, 409, { error: "disconnect_pending", code: "disconnect_pending" });
-            const nonce = randomBytes32(32).toString("base64url");
+            const nonce = randomBytes34(32).toString("base64url");
             const c = await cloud.connect(rb["name"], nonce);
             if (!c.ok) {
               audit.record({ kind: "cloud.register_failed", detail: c.reason }, clock.now());
@@ -29133,7 +30263,7 @@ data: ${json2}
           flow.device.confirm = void 0;
           const cb = await readJson(req);
           if (cb.ok && typeof cb.value === "object" && cb.value !== null && cb.value["twoStep"] === "skip" && !twofa.enrolled()) {
-            writeFileSync14(twoStepSkipFile, "skip\n", { mode: 384 });
+            writeFileSync15(twoStepSkipFile, "skip\n", { mode: 384 });
             audit.record({ kind: "2fa.skipped_at_connect", detail: "owner chose cloud sign-in without two-step" }, clock.now());
           }
           await bindConnected(flow, cf.instanceId, cf.name, cf.sub, cf.email);
@@ -29171,7 +30301,7 @@ data: ${json2}
           const r = twofa.confirm(code, { session: "local-enroll", client: "local" });
           if (!r.ok) return twofaRefuse(res, r.refusal);
           sessions.deleteOthers("", false);
-          rmSync13(twoStepSkipFile, { force: true });
+          rmSync14(twoStepSkipFile, { force: true });
           audit.record({ kind: "2fa.local_enrolled", detail: "orcie 2fa enroll" }, clock.now());
           return send(res, 200, { recoveryCodes: r.recoveryCodes });
         }
@@ -29437,7 +30567,7 @@ data: ${json2}
             const sk2 = hash2(cookieToken(req) ?? "");
             const mine = [...accountFlows.values()].find((x) => x.pid === pid && x.sk === sk2 && x.code);
             if (req.method === "POST") {
-              const body = await readCapped3(req, 4096);
+              const body = await readCapped4(req, 4096);
               let lb;
               try {
                 lb = body.ok && body.text.trim() ? JSON.parse(body.text) : void 0;
@@ -29470,7 +30600,7 @@ data: ${json2}
               return;
             }
             if (req.method === "PUT") {
-              const body = await readCapped3(req, 4096);
+              const body = await readCapped4(req, 4096);
               let v;
               try {
                 v = body.ok ? JSON.parse(body.text) : void 0;
@@ -29505,7 +30635,7 @@ data: ${json2}
           if (!signIns) return send(res, 400, { error: "this provider signs in with orcie setup on the server's machine", code: "sign_in_not_here" });
           const sk = hash2(cookieToken(req) ?? "");
           if (req.method === "POST") {
-            const body = await readCapped3(req, 4096);
+            const body = await readCapped4(req, 4096);
             let lb;
             try {
               lb = body.ok && body.text.trim() ? JSON.parse(body.text) : void 0;
@@ -29580,7 +30710,7 @@ data: ${json2}
           if (!keys) return send(res, 400, { error: "this provider signs in with orcie setup on the server's machine", code: "sign_in_not_here" });
           if (req.method === "PUT" && !keys.paste) return send(res, 400, { error: "OpenAI signs in with a ChatGPT account, not an API key", code: "sign_in_with_chatgpt" });
           if (req.method === "PUT") {
-            const body = await readCapped3(req, CLAUDE_TOKEN_BODY_MAX);
+            const body = await readCapped4(req, CLAUDE_TOKEN_BODY_MAX);
             const bad2 = () => send(res, 400, { error: 'send exactly {"token": "..."}', code: "bad_request" });
             if (!body.ok) {
               if (body.tooLarge) res.setHeader("Connection", "close");
@@ -30024,6 +31154,194 @@ data: ${json2}
           }
           return send(res, 200, agentView(a));
         }
+        // #642 slice 1 (docs/design/agent-skills-mcp.md §4): the owner's skills picker. Owner only, with the second step passed, on
+        // the local address too: it reads the owner's ~/.claude. A skill's folder on the owner's box is never sent.
+        case "GET /api/local/skills": {
+          if (!secondStepPassed(session)) return exportNeeds2fa(res);
+          const a = store.agent(url.searchParams.get("agentId") ?? "");
+          if (!a) return notFound(res);
+          const row = skillStore.get(a.id);
+          const asked = url.searchParams.getAll("folder");
+          if (asked.some((f) => !skillFolderOk(f))) return send(res, 400, { error: "a folder must be an absolute path", code: "bad_folder" });
+          const folders = [.../* @__PURE__ */ new Set([...row?.folders ?? [], ...asked])].slice(0, SKILL_FOLDERS_MAX);
+          const found = discoverSkills({ configDir: opts.skillsConfigDir ?? claudeConfigDir(), folders });
+          const names2 = url.searchParams.has("name") ? url.searchParams.getAll("name") : [...row?.names ?? []];
+          const pick2 = skillPick(found, names2);
+          const diff = diffFiles(row ? snapshotFiles(snapshotDir(opts.dataDir, a.id, row.hash)) : /* @__PURE__ */ new Map(), pickFiles(pick2.ok));
+          const view = { skills: found.map(({ dir: _dir, ...s }) => s), picked: [...row?.names ?? []], folders, ...row ? { hash: row.hash } : {}, diff };
+          return send(res, 200, view);
+        }
+        // #642: the owner's pick for an agent. A new snapshot is made, the agent restarts with it, and the old one is deleted after.
+        case "PUT /api/agents/:id/skills": {
+          if (!secondStepPassed(session)) return exportNeeds2fa(res);
+          const body = await readJson(req);
+          if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
+          const b = body.value;
+          const strs = (v, max) => Array.isArray(v) && v.length <= max && v.every((x) => typeof x === "string" && x.length > 0 && x.length <= 4096);
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => k !== "names" && k !== "folders") || !strs(b["names"], 200) || b["folders"] !== void 0 && !strs(b["folders"], SKILL_FOLDERS_MAX)) {
+            return send(res, 400, { error: "send {names: string[], folders?: string[]}", code: "bad_body" });
+          }
+          const folders = [...new Set(b["folders"] ?? [])];
+          if (folders.some((f) => !skillFolderOk(f))) return send(res, 400, { error: "a folder must be an absolute path", code: "bad_folder" });
+          const a = store.agent(id2 ?? "");
+          if (!a) return notFound(res);
+          if (!hasContainer(a)) return send(res, 409, NO_CONTAINER(a));
+          const names2 = b["names"];
+          const before = skillStore.get(a.id);
+          const restart = (after) => {
+            if (!opts.containers) {
+              after();
+              return;
+            }
+            router.stop(a.id);
+            const p = opts.containers.ensure(a.id).then(after, (e) => {
+              console.error("agent container failed:", e instanceof Error ? e.message : "unknown error");
+            }).finally(() => pending.delete(p));
+            pending.add(p);
+          };
+          if (names2.length === 0) {
+            if (skillStore.remove(a.id)) {
+              audit.record({ kind: "skills.snapshot", agentId: a.id, detail: "removed" }, clock.now());
+              restart(() => {
+                pruneSnapshots(opts.dataDir, a.id, void 0);
+              });
+            }
+            const view2 = { names: [], folders: [], files: 0 };
+            return send(res, 200, view2);
+          }
+          const pick2 = skillPick(discoverSkills({ configDir: opts.skillsConfigDir ?? claudeConfigDir(), folders }), names2);
+          if (pick2.refused.length) return send(res, 409, { error: "some skills can't be copied", code: "skills_refused", refused: pick2.refused });
+          let snap;
+          try {
+            snap = buildSnapshot(opts.dataDir, a.id, pick2.ok);
+          } catch (e) {
+            if (e instanceof SkillsRefused) return send(res, 409, { error: "some skills can't be copied", code: "skills_refused", refused: e.refused });
+            throw e;
+          }
+          const row = skillStore.set(a.id, snap.names, snap.hash, clock.now(), folders);
+          if (before?.hash !== snap.hash || before.names.join() !== snap.names.join()) {
+            audit.record({ kind: "skills.snapshot", agentId: a.id, detail: `${snap.hash.slice(0, 12)}, ${snap.names.length} skills, ${snap.files} files` }, clock.now());
+            restart(() => {
+              pruneSnapshots(opts.dataDir, a.id, snap.hash);
+              skillStore.clearPrev(a.id);
+            });
+          }
+          const view = { names: row.names, folders: row.folders, hash: row.hash, files: snap.files };
+          return send(res, 200, view);
+        }
+        // #642 slice 2 [automapal-orcie-be-3] (docs/design/agent-skills-mcp.md §4): the owner's MCP servers, found read-only, the
+        // connectors the owner connected, and (with agentId) the agent's ticks. Owner, second step. Never a URL or a header value.
+        case "GET /api/local/mcp": {
+          if (!secondStepPassed(session)) return exportNeeds2fa(res);
+          const asked = url.searchParams.getAll("folder");
+          if (asked.length > SKILL_FOLDERS_MAX || asked.some((f) => !skillFolderOk(f))) return send(res, 400, { error: "a folder must be an absolute path", code: "bad_folder" });
+          const agentId = url.searchParams.get("agentId");
+          const a = agentId !== null ? store.agent(agentId) : void 0;
+          if (agentId !== null && !a) return notFound(res);
+          const view = { servers: mcpFound(asked).map(foundView), connectors: mcpStore.list().map(mcpConnectorView), ...a ? { picked: mcpStore.agent(a.id) } : {} };
+          return send(res, 200, view);
+        }
+        // #642 slice 2: connects (or reconnects) a connector: maps each header to a vault entry, lists its tools with that secret,
+        // and keeps the list. A server from the owner's config takes its URL from there; `url` is only for one that isn't.
+        case "POST /api/mcp-connectors/:name/refresh": {
+          if (!secondStepPassed(session)) return exportNeeds2fa(res);
+          const body = await readJson(req);
+          if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
+          const b = body.value;
+          const name2 = hit.params["name"] ?? "";
+          if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a connector name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => k !== "secrets" && k !== "url" && k !== "folders")) return send(res, 400, { error: "send {secrets?, url?, folders?}", code: "bad_body" });
+          const folders = b["folders"];
+          if (folders !== void 0 && (!Array.isArray(folders) || folders.length > SKILL_FOLDERS_MAX || !folders.every((f) => typeof f === "string" && skillFolderOk(f)))) return send(res, 400, { error: "a folder must be an absolute path", code: "bad_folder" });
+          const rawSecrets = b["secrets"];
+          if (rawSecrets !== void 0 && (typeof rawSecrets !== "object" || rawSecrets === null || Array.isArray(rawSecrets))) return send(res, 400, { error: "secrets maps a header to {entry, bearer?}", code: "bad_body" });
+          const before = mcpStore.get(name2);
+          const found = mcpFound(folders ?? []).find((f) => f.name === name2);
+          let target2;
+          if (found) {
+            if (found.refused) return send(res, 409, { error: found.refused, code: "connector_refused" });
+            if (b["url"] !== void 0) return send(res, 400, { error: "this server's URL comes from your config", code: "bad_url" });
+            target2 = found.url;
+          } else if (b["url"] !== void 0) {
+            target2 = connectorUrl(b["url"])?.toString();
+            if (!target2) return send(res, 400, { error: "the URL must be https, without a user name or password", code: "bad_url" });
+          } else target2 = before?.url;
+          if (!target2) return send(res, 404, { error: "no MCP server with this name was found: give its https URL", code: "not_found" });
+          const mapped = {};
+          for (const [h, m] of Object.entries(rawSecrets ?? before?.headers ?? {})) {
+            const o = m;
+            if (!headerNameOk(h) || !o || typeof o !== "object" || Array.isArray(o) || Object.keys(o).some((k) => k !== "entry" && k !== "bearer") || typeof o["entry"] !== "string" || o["bearer"] !== void 0 && typeof o["bearer"] !== "boolean") return send(res, 400, { error: `the ${h.slice(0, 64)} header can't take a secret`, code: "bad_header" });
+            mapped[h] = { entry: o["entry"], ...o["bearer"] === true ? { bearer: true } : {} };
+          }
+          if (Object.keys(mapped).length > MCP_LIMITS.headers) return send(res, 400, { error: `at most ${MCP_LIMITS.headers} headers`, code: "bad_header" });
+          const unmapped = (found?.headerNames ?? []).filter((h) => !Object.keys(mapped).some((k) => k.toLowerCase() === h.toLowerCase()));
+          if (unmapped.length) return send(res, 409, { error: "map every header the server needs to a vault entry", code: "header_unmapped", headers: unmapped });
+          if (!vault) return send(res, 503, { error: vaultDown ?? "the vault is not open", code: "vault_unavailable" });
+          if (Object.values(mapped).some((m) => !vault.get(m.entry))) return send(res, 409, { error: "a vault entry was not found", code: "entry_not_found" });
+          let listed;
+          let secrets = [];
+          try {
+            const h = mcpHeaders(mapped);
+            secrets = h.secrets;
+            listed = await listMcpTools(mcpFetch, name2, target2, h.headers, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS));
+          } catch (e) {
+            if (!(e instanceof McpError)) throw e;
+            audit.record({ kind: "connector.refreshed", detail: `${name2}: error` }, clock.now());
+            return send(res, 502, { error: hideSecrets(e.message, secrets), code: "connector_failed" });
+          }
+          const row = { name: name2, url: target2, headers: mapped, tools: listed.tools, refreshedAt: clock.now().toISOString() };
+          mcpStore.put(row);
+          audit.record({ kind: "connector.refreshed", detail: `${name2} (${new URL(target2).hostname}): ${listed.tools.length} tools${listed.dropped.length ? `, ${listed.dropped.length} dropped` : ""}` }, clock.now());
+          const view = { ...mcpConnectorView(row), dropped: listed.dropped };
+          return send(res, 200, view);
+        }
+        // #642 [automapal-orcie-be-3]: the owner forgets a connector: its row (URL, header mapping, tool list) and every agent's
+        // ticks for it go at once. 204; an unknown name is 404. The vault entries stay. Audited per agent, then once overall.
+        case "DELETE /api/local/mcp/:server": {
+          if (!secondStepPassed(session)) return exportNeeds2fa(res);
+          const name2 = hit.params["server"] ?? "";
+          if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a connector name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
+          const had = mcpStore.remove(name2);
+          if (!had) return notFound(res);
+          for (const agentId of had) audit.record({ kind: "connector.removed", agentId, detail: `${name2}: forgotten` }, clock.now());
+          audit.record({ kind: "connector.forgotten", detail: `${name2}: ${had.length} agent(s) lost its tools` }, clock.now());
+          return send(res, 204);
+        }
+        // #642 slice 2: which connector tools an agent may use (every tool starts unticked). Takes effect at the next turn: the
+        // tools travel on the turn, so the container doesn't restart.
+        case "PUT /api/agents/:id/mcp-connectors": {
+          if (!secondStepPassed(session)) return exportNeeds2fa(res);
+          const body = await readJson(req);
+          if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
+          const b = body.value;
+          const list2 = b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).every((k) => k === "connectors") ? b["connectors"] : void 0;
+          const pickOk = (c) => {
+            const o = c;
+            return !!o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).every((k) => k === "server" || k === "tools") && typeof o["server"] === "string" && Array.isArray(o["tools"]) && o["tools"].length <= MCP_LIMITS.tools && o["tools"].every((t) => typeof t === "string" && CONNECTOR_TOOL.test(t));
+          };
+          if (!Array.isArray(list2) || list2.length > 100 || !list2.every(pickOk)) return send(res, 400, { error: "send {connectors: [{server, tools: string[]}]}", code: "bad_body" });
+          const a = store.agent(id2 ?? "");
+          if (!a) return notFound(res);
+          const pick2 = list2;
+          if (new Set(pick2.map((c) => c.server)).size !== pick2.length) return send(res, 400, { error: "a server is named twice", code: "bad_body" });
+          for (const c of pick2) {
+            const row = mcpStore.get(c.server);
+            if (!row) return send(res, 409, { error: `${c.server} is not connected: refresh it first`, code: "connector_unknown" });
+            const missing = c.tools.filter((t) => !row.tools.some((x) => x.name === t));
+            if (missing.length) return send(res, 409, { error: `${c.server} doesn't list these tools: refresh it`, code: "tool_unknown", tools: missing });
+          }
+          const before = new Map(mcpStore.agent(a.id).map((c) => [c.server, c.tools.join("\n")]));
+          mcpStore.setAgent(a.id, pick2);
+          const after = mcpStore.agent(a.id);
+          for (const c of after) {
+            const was = before.get(c.server);
+            if (was === void 0) audit.record({ kind: "connector.added", agentId: a.id, detail: `${c.server}: ${c.tools.join(", ").slice(0, 500)}` }, clock.now());
+            else if (was !== c.tools.join("\n")) audit.record({ kind: "connector.tools_changed", agentId: a.id, detail: `${c.server}: ${c.tools.join(", ").slice(0, 500)}` }, clock.now());
+          }
+          for (const sv of before.keys()) if (!after.some((c) => c.server === sv)) audit.record({ kind: "connector.removed", agentId: a.id, detail: sv }, clock.now());
+          const view = { connectors: after };
+          return send(res, 200, view);
+        }
         case "POST /api/agents/:id/pause":
         case "POST /api/agents/:id/resume": {
           const body = await readJson(req);
@@ -30307,10 +31625,15 @@ data: ${json2}
           if (b["consent"] !== true) return send(res, 409, { error: "Adding this agent sends your messages to its service. Send consent: true to agree.", code: "consent_required" });
           const name2 = b["name"], service = b["service"], rawUrl = b["url"];
           if (typeof name2 !== "string" || !AGENT_NAME_PATTERN.test(name2) || name2.trim() === "" || isReservedAgentName(name2)) return send(res, 400, { error: "name must be 1 to 40 letters, digits, spaces, _ or -, and not a reserved name" });
-          if (typeof service !== "string" || service.trim() === "" || service.length > 40) return send(res, 400, { error: "service is the service's name, up to 40 characters" });
+          if (typeof service !== "string" || service.trim() === "" || service.length > 40 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(service)) return send(res, 400, { error: "service is the service's name, up to 40 characters" });
           const parsedUrl = typeof rawUrl === "string" ? parseConnectorUrl(rawUrl) : void 0;
           if (!parsedUrl) return send(res, 400, { error: "url must be an https address with a host name (no credentials in it)" });
           if (store.agents().some((a) => agentNameKey(a.name) === agentNameKey(name2.trim()))) return send(res, 409, { error: "an agent with that name exists", code: "name_taken" });
+          const capped2 = hireCapHit(store, clock.now(), opts.hireCaps);
+          if (capped2) {
+            audit.record({ kind: "hire.refused", detail: capped2.reason }, clock.now());
+            return send(res, capped2.cap === "total" ? 409 : 429, { error: capped2.reason, code: capped2.cap === "total" ? "agent_limit" : "hire_rate" });
+          }
           const created = store.createAgent({ name: name2.trim(), providerId: CONNECTED_PROVIDER, model: CONNECTED_PROVIDER, cpus: 1, memoryMb: 1024 });
           const who = session?.person.id ?? "owner";
           connectors.add({ agentId: created.id, service: service.trim(), url: parsedUrl.url.toString(), host: parsedUrl.host, createdBy: who }, clock.now());
@@ -30322,7 +31645,7 @@ data: ${json2}
           const body = await readJson(req);
           if (!body.ok) return send(res, body.status, { error: "bad_body" });
           const b = body.value;
-          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "token" || typeof b["token"] !== "string" || b["token"].trim() === "" || b["token"].length > 4096) return send(res, 400, { error: "send {token}" });
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "token" || typeof b["token"] !== "string" || b["token"].length > 4096 || !/^[\x21-\x7e]+$/.test(b["token"].trim())) return send(res, 400, { error: "send {token}: printable characters, no spaces inside" });
           const a = store.agent(id2);
           if (!a || a.providerId !== CONNECTED_PROVIDER || !connectors.get(a.id)) return notFound(res);
           connectors.setCredential(a.id, b["token"].trim());
@@ -30638,7 +31961,7 @@ data: ${json2}
           if (!USAGE_RANGES.includes(range)) return send(res, 400, { error: "range must be today, 7d or 30d", code: "bad_range" });
           const r = range;
           const known = new Map([...store.agents(), ...store.retiredAgents()].map((a) => [a.id, a]));
-          const names = usageStore.names();
+          const names2 = usageStore.names();
           return send(res, 200, usageView(
             r,
             usageStore.rows(usageFromDay(r, clock.now())),
@@ -30647,7 +31970,7 @@ data: ${json2}
               const a = known.get(id3);
               return a ? { name: a.name, providerId: a.providerId, model: a.model } : void 0;
             },
-            (key4) => usagePersonName(key4, usagePerson, names),
+            (key4) => usagePersonName(key4, usagePerson, names2),
             clock.now(),
             new Set(recentModelMismatch().keys())
           ));
@@ -30978,7 +32301,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             if (!control.hostAgentsSince?.() || !hostSessions) return send(res, 409, { error: "host agents are turned off in Settings \u2192 Safety", code: "host_agents_off" });
             await hostSessions.stop(a.id).catch(() => void 0);
             const hostFolderNow = control.hostFolder?.(a.id);
-            if (hostFolderNow && hostFolderRefusal(hostFolderNow, { home: opts.hostHome ?? homedir3(), dataDir: opts.dataDir, realpath: hostRealDir }) === "folder_unsafe") return send(res, 409, { error: HOST_FOLDER_UNSAFE, code: "host_folder_unsafe" });
+            if (hostFolderNow && hostFolderRefusal(hostFolderNow, { home: opts.hostHome ?? homedir5(), dataDir: opts.dataDir, realpath: hostRealDir }) === "folder_unsafe") return send(res, 409, { error: HOST_FOLDER_UNSAFE, code: "host_folder_unsafe" });
             if (await hostSessions.start(a.id) !== "running") return send(res, 503, { error: "the agent's session on this Mac could not be started" });
             audit.record({ kind: "agent.restarted", agentId: a.id, detail: "host" }, clock.now());
             return send(res, 200, { restarted: true });
@@ -31016,10 +32339,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             }
             let archive;
             if (b["archive"] === true && !noBox(a) && a.providerId !== HOST_PROVIDER) {
-              const dir = opts.containers?.storageDir(a.id) ?? join52(opts.dataDir, "agents", a.id);
-              const outDir = join52(opts.dataDir, "archives");
-              mkdirSync47(outDir, { recursive: true, mode: 448 });
-              mkdirSync47(dir, { recursive: true, mode: 448 });
+              const dir = opts.containers?.storageDir(a.id) ?? join56(opts.dataDir, "agents", a.id);
+              const outDir = join56(opts.dataDir, "archives");
+              mkdirSync50(outDir, { recursive: true, mode: 448 });
+              mkdirSync50(dir, { recursive: true, mode: 448 });
               const name2 = `${a.id}-${clock.now().toISOString().replace(/[:.]/g, "-")}.tar.gz`;
               if (opts.containers && !noBox(a)) {
                 try {
@@ -31031,12 +32354,12 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
               let ok3;
               try {
                 const packed = await opts.containers?.archive?.(a.id, outDir, name2) ?? false;
-                ok3 = packed ? await listsBack(join52(outDir, name2)) : await packArchive(dir, join52(outDir, name2));
+                ok3 = packed ? await listsBack(join56(outDir, name2)) : await packArchive(dir, join56(outDir, name2));
               } catch {
                 ok3 = false;
               }
               if (!ok3) {
-                rmSync13(join52(outDir, name2), { force: true });
+                rmSync14(join56(outDir, name2), { force: true });
                 if (opts.containers && !noBox(a)) {
                   try {
                     await opts.containers.ensure(a.id);
@@ -31049,6 +32372,9 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             }
             if (!store.retire(a.id)) return notFound(res);
             endAgentGrants({ agentId: a.id });
+            mcpStore.removeAgent(a.id);
+            skillStore.remove(a.id);
+            rmSync14(skillsRoot(opts.dataDir, a.id), { recursive: true, force: true });
             downloads.clear(a.id);
             if (notices.dismissDownloads(a.id) > 0) store.publishEvent({ type: "notices", open: notices.open().length });
             control.clearReport(a.id);
@@ -31111,7 +32437,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           if (!parsed.ok) return send(res, 400, { error: parsed.error });
           const wasMember = store.conversation(id2)?.memberIds.includes(parsed.value.agentId) ?? false;
           const sc = wasMember || store.conversation(id2)?.kind !== "room" || !roomIsShared(id2) ? void 0 : shareable([parsed.value.agentId]);
-          if (sc && !sc.ok) return send(res, 409, NOT_SHAREABLE(sc.agent));
+          if (sc && !sc.ok) return send(res, 409, NOT_SHAREABLE(sc));
           const isConnected = store.agent(parsed.value.agentId)?.providerId === CONNECTED_PROVIDER;
           if (isConnected && !wasMember && parsed.value.consent !== true) {
             const svc = connectors.get(parsed.value.agentId)?.service ?? "its service";
@@ -31241,7 +32567,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                 if (!target2) {
                   if (own0.archived) return send(res, 409, { error: "archived", code: "archived" });
                   const scu = shareable(own0.memberIds);
-                  if (!scu.ok) return send(res, 409, NOT_SHAREABLE(scu.agent));
+                  if (!scu.ok) return send(res, 409, NOT_SHAREABLE(scu));
                   const u = roomPending.inviteUnpaired(ib.identifier, ib.name, id2);
                   if (!u.ok) return send(res, u.status, { error: u.code, code: u.code });
                   return send(res, 202, { status: "pairing", identifier: ib.identifier });
@@ -31270,7 +32596,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
               }
               const own = store.conversation(id2);
               const sc = own?.kind === "room" && !mirrors.byConversation(id2) ? shareable(own.memberIds) : void 0;
-              if (sc && !sc.ok) return send(res, 409, NOT_SHAREABLE(sc.agent));
+              if (sc && !sc.ok) return send(res, 409, NOT_SHAREABLE(sc));
               r = roomHost.share(id2, sharePeerId);
               if (r.ok) {
                 recordSensitive(session, "peer_added", { roomId: id2 });
@@ -31280,7 +32606,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
               const b = parseMirrorAddAgentBody(body.value);
               if (!b) return send(res, 400, { error: "send {agentId}", code: "bad_body" });
               const sc = mirrors.byConversation(id2) ? shareable([b.agentId]) : void 0;
-              if (sc && !sc.ok) return send(res, 409, NOT_SHAREABLE(sc.agent));
+              if (sc && !sc.ok) return send(res, 409, NOT_SHAREABLE(sc));
               r = roomGuest.addAgent(id2, b.agentId);
             } else {
               if (!parseMirrorLeaveBody(body.value)) return send(res, 400, { error: "send {}", code: "bad_body" });
@@ -31415,7 +32741,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             }
             return refuseUpload(req, res, 413, { error: "the file is over 25 MB", code: "too_large" });
           }
-          const fid = `f_${randomBytes32(16).toString("base64url")}`;
+          const fid = `f_${randomBytes34(16).toString("base64url")}`;
           const name2 = cleanFileName(typeof req.headers[FILE_NAME_HEADER.toLowerCase()] === "string" ? req.headers[FILE_NAME_HEADER.toLowerCase()] : void 0);
           const contentType = detectType(got.head);
           try {
@@ -31448,10 +32774,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const live = new Set(store.agents().map((a) => a.id));
           if (ids.some((a) => !live.has(a))) return notFound(res);
           if ([...exportsById.values()].some((e) => e.view.state === "running")) return send(res, 409, { error: "export_running" });
-          const id3 = randomBytes32(16).toString("base64url");
+          const id3 = randomBytes34(16).toString("base64url");
           const createdAt = clock.now().toISOString();
           const view = { id: id3, state: "running", scope: "agents", agents: ids.length, createdAt, progress: { done: 0, total: 0 } };
-          const file = join52(exportsDir, `${id3}.orcie-bundle`);
+          const file = join56(exportsDir, `${id3}.orcie-bundle`);
           exportsById.set(id3, { view, file });
           const passphrase = parsed.value.passphrase;
           void exportAgents({
@@ -31538,7 +32864,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           if (!secondStepPassed(session)) return exportNeeds2fa(res);
           sweepExports();
           const e = exportsById.get(id2);
-          if (!e || e.view.state !== "ready" || !existsSync16(e.file)) return notFound(res);
+          if (!e || e.view.state !== "ready" || !existsSync17(e.file)) return notFound(res);
           audit.record({ kind: "export.downloaded", detail: e.view.sha256 ?? "" }, clock.now());
           res.setHeader("Cache-Control", "private, no-store");
           res.writeHead(200, {
@@ -31556,7 +32882,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const e = exportsById.get(id2);
           if (!e) return notFound(res);
           if (e.view.state === "running") return send(res, 409, { error: "export_running" });
-          rmSync13(e.file, { force: true });
+          rmSync14(e.file, { force: true });
           exportsById.delete(id2);
           return send(res, 200, { ok: true });
         }
@@ -31721,7 +33047,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
   let lanPort;
   let lanTlsTimer;
   let lanTlsWhy;
-  const lanTlsDir = tlsCfg?.dir ?? join52(opts.dataDir, "lan-tls");
+  const lanTlsDir = tlsCfg?.dir ?? join56(opts.dataDir, "lan-tls");
   const lanDomain = tlsCfg?.domain ?? "lan.orcie.automapal.com";
   const lanTlsName = () => {
     const t = tlsCfg;
@@ -31739,7 +33065,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     const t = tlsCfg;
     const name2 = lanTlsName();
     if (!t || !name2) return void 0;
-    const r = loadLanTls({ keyFile: t.keyFile ?? join52(lanTlsDir, "key.pem"), certFile: t.certFile ?? join52(lanTlsDir, "chain.pem"), name: name2, now: clock.now().getTime() });
+    const r = loadLanTls({ keyFile: t.keyFile ?? join56(lanTlsDir, "key.pem"), certFile: t.certFile ?? join56(lanTlsDir, "chain.pem"), name: name2, now: clock.now().getTime() });
     const why = r.ok ? void 0 : r.why;
     if (why !== lanTlsWhy) {
       lanTlsWhy = why;
@@ -31871,7 +33197,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     return publicPortBound;
   };
   const c1Cert = instanceCertSource(opts.instanceTlsDir);
-  const c1Limits = new InstanceLimits({ file: join52(opts.dataDir, "unauth-budget.json") });
+  const c1Limits = new InstanceLimits({ file: join56(opts.dataDir, "unauth-budget.json") });
   const certsOn = opts.instanceCerts ?? process.env["ORCIE_INSTANCE_CERTS"] === "1";
   const certDir = opts.instanceTlsDir ?? defaultTlsDir();
   const c1Orderer = certsOn && cloud ? createCertOrderer({ dir: certDir, cloud, nameDomain, name: () => cloud?.instanceId() ? cloudStore.nameState().active : void 0 }) : void 0;
@@ -31893,7 +33219,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     lanTlsEnsure();
     if (!c1Orderer || c1Stopped) return;
     try {
-      ensureInstanceTlsKey({ dataDir: opts.dataDir, ...opts.repoDir ? { repoDir: opts.repoDir } : {}, path: join52(certDir, TLS_KEY_FILE) });
+      ensureInstanceTlsKey({ dataDir: opts.dataDir, ...opts.repoDir ? { repoDir: opts.repoDir } : {}, path: join56(certDir, TLS_KEY_FILE) });
     } catch {
       return;
     }
@@ -32383,10 +33709,10 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
   });
   const ownActivityBeat = setInterval(() => ownActivity.refresh(), ROOM_LIMITS.activityTtlMs / 3);
   ownActivityBeat.unref?.();
-  const offOwnActivity = store.onEvent((_id, json2) => {
+  const offOwnActivity = store.onEvent((_id, json3) => {
     let ev;
     try {
-      ev = JSON.parse(json2);
+      ev = JSON.parse(json3);
     } catch {
       return;
     }
@@ -32514,10 +33840,10 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
   }, opts.pendingSweepMs ?? 3e4);
   appliedSweep.unref();
   const offInvites = pairingStore?.onChange(() => store.publishEvent({ type: "invites", waiting: invitesWaiting(pairingStore.list()) })) ?? (() => void 0);
-  const offRoomEvents = store.onEvent((_id, json2) => {
+  const offRoomEvents = store.onEvent((_id, json3) => {
     let ev;
     try {
-      ev = JSON.parse(json2);
+      ev = JSON.parse(json3);
     } catch {
       return;
     }
@@ -32670,6 +33996,8 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       tasks.close();
       selfEditStore.close();
       notices.close();
+      skillStore.close();
+      mcpStore.close();
       requests.close();
       control.close();
       activity.close();
@@ -32692,14 +34020,14 @@ function isSafeStaticPath(path) {
 
 // packages/server/src/adapters/colima-vm.ts
 import { execFile as execFile6 } from "node:child_process";
-import { existsSync as existsSync17 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
-import { join as join53 } from "node:path";
+import { existsSync as existsSync18 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { join as join57 } from "node:path";
 var COLIMA_PROFILE2 = "orcie";
 var COLIMA_CONTEXT = `colima-${COLIMA_PROFILE2}`;
 var BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
 var GiB = 1024 ** 3;
-var COLIMA_LIMA_HOME = join53(".colima", "_lima");
+var COLIMA_LIMA_HOME = join57(".colima", "_lima");
 var OWN_INSTANCE = `colima-${COLIMA_PROFILE2}`;
 var SAFE_NAME2 = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function stopCommand(instance) {
@@ -32736,12 +34064,12 @@ var round1 = (n) => Math.round(n * 10) / 10;
 function openColimaVm(o = {}) {
   const platform2 = o.platform ?? process.platform;
   const exec = o.exec ?? realExec;
-  const exists = o.exists ?? existsSync17;
+  const exists = o.exists ?? existsSync18;
   const restartMs = o.restartMs ?? 10 * 6e4;
-  const colima = BIN_DIRS.map((d) => join53(d, "colima")).find((p) => exists(p));
-  const docker2 = BIN_DIRS.map((d) => join53(d, "docker")).find((p) => exists(p)) ?? "docker";
-  const limactl = BIN_DIRS.map((d) => join53(d, "limactl")).find((p) => exists(p));
-  const home = o.home ?? homedir4();
+  const colima = BIN_DIRS.map((d) => join57(d, "colima")).find((p) => exists(p));
+  const docker2 = BIN_DIRS.map((d) => join57(d, "docker")).find((p) => exists(p)) ?? "docker";
+  const limactl = BIN_DIRS.map((d) => join57(d, "limactl")).find((p) => exists(p));
+  const home = o.home ?? homedir6();
   const profile = async () => {
     if (!colima) return void 0;
     const r = await exec(colima, ["list", "--json"], 15e3);
@@ -32794,7 +34122,7 @@ function openColimaVm(o = {}) {
     },
     async others() {
       if (platform2 !== "darwin" || !limactl) return [];
-      const lists = await Promise.all([exec(limactl, ["list", "--json"], 15e3), exec(limactl, ["list", "--json"], 15e3, { LIMA_HOME: join53(home, COLIMA_LIMA_HOME) })]);
+      const lists = await Promise.all([exec(limactl, ["list", "--json"], 15e3), exec(limactl, ["list", "--json"], 15e3, { LIMA_HOME: join57(home, COLIMA_LIMA_HOME) })]);
       const seen = /* @__PURE__ */ new Map();
       for (const r of lists) if (r.code === 0) {
         for (const v of parseLimaList(r.stdout)) if (!seen.has(v.name)) seen.set(v.name, v);
@@ -32808,9 +34136,9 @@ function pick(k, v) {
 }
 
 // packages/server/src/adapters/data-dir-lock.ts
-import { closeSync as closeSync4, linkSync, openSync as openSync4, readFileSync as readFileSync16, rmSync as rmSync14, statSync as statSync9, writeSync as writeSync2 } from "node:fs";
+import { closeSync as closeSync5, linkSync, openSync as openSync5, readFileSync as readFileSync18, rmSync as rmSync15, statSync as statSync9, writeSync as writeSync2 } from "node:fs";
 import { uptime } from "node:os";
-import { join as join54 } from "node:path";
+import { join as join58 } from "node:path";
 var DataDirLockedError = class extends Error {
   constructor(pid, dataDir2) {
     super(`another Orcie server (pid ${pid}) is already using ${dataDir2}. Stop it first (orcie down), or point this one at its own data directory.`);
@@ -32820,7 +34148,7 @@ var DataDirLockedError = class extends Error {
   pid;
   dataDir;
 };
-var lockPath = (dataDir2) => join54(dataDir2, "server.lock");
+var lockPath = (dataDir2) => join58(dataDir2, "server.lock");
 var pidAlive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -32851,42 +34179,42 @@ function acquireDataDirLock(dataDir2, opts = {}) {
         noLinks = true;
       }
     }
-    const fd = openSync4(path, "wx", 384);
+    const fd = openSync5(path, "wx", 384);
     try {
       writeSync2(fd, content);
     } finally {
-      closeSync4(fd);
+      closeSync5(fd);
     }
   };
   let waited = 0;
   for (let attempt = 0; attempt < 3; attempt++) {
     const tmp = `${path}.new.${pid}.${Math.random().toString(36).slice(2)}`;
     try {
-      const fd = openSync4(tmp, "wx", 384);
+      const fd = openSync5(tmp, "wx", 384);
       try {
         writeSync2(fd, `${pid}
 `);
       } finally {
-        closeSync4(fd);
+        closeSync5(fd);
       }
       place(tmp, `${pid}
 `);
-      rmSync14(tmp, { force: true });
+      rmSync15(tmp, { force: true });
       return { release: () => {
         try {
-          if (Number(readFileSync16(path, "utf8").trim()) === pid) rmSync14(path, { force: true });
+          if (Number(readFileSync18(path, "utf8").trim()) === pid) rmSync15(path, { force: true });
         } catch {
         }
       } };
     } catch (e) {
-      rmSync14(tmp, { force: true });
+      rmSync15(tmp, { force: true });
       if (e.code !== "EEXIST") throw e;
     }
     let other = NaN;
     let mtime = 0;
     let text4 = "";
     try {
-      text4 = readFileSync16(path, "utf8").trim();
+      text4 = readFileSync18(path, "utf8").trim();
       other = Number(text4);
       mtime = statSync9(path).mtimeMs;
     } catch {
@@ -32910,18 +34238,18 @@ function acquireDataDirLock(dataDir2, opts = {}) {
     }
     let got = "";
     try {
-      got = readFileSync16(mine, "utf8").trim();
+      got = readFileSync18(mine, "utf8").trim();
     } catch {
     }
     if (got === "") {
       sleep2(100);
       try {
-        got = readFileSync16(mine, "utf8").trim();
+        got = readFileSync18(mine, "utf8").trim();
       } catch {
       }
     }
     if (got === String(other) || got === "") {
-      rmSync14(mine, { force: true });
+      rmSync15(mine, { force: true });
       continue;
     }
     try {
@@ -32929,7 +34257,7 @@ function acquireDataDirLock(dataDir2, opts = {}) {
 `);
     } catch {
     }
-    rmSync14(mine, { force: true });
+    rmSync15(mine, { force: true });
   }
   throw new Error(`could not take the lock on ${dataDir2}`);
 }
@@ -32966,7 +34294,7 @@ function parseCloudProfile(env2) {
 }
 
 // packages/server/src/cli/update.ts
-import { basename, dirname as dirname6, join as join55 } from "node:path";
+import { basename, dirname as dirname6, join as join59 } from "node:path";
 var NPM_NAME = "@automapal/orcie";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
@@ -32977,20 +34305,20 @@ function newer(a, b) {
 }
 function installKind(p) {
   if (p.exists(p.serverEnv)) return "server";
-  if (!p.exists(join55(p.root, "RELEASE"))) return "clone";
+  if (!p.exists(join59(p.root, "RELEASE"))) return "clone";
   try {
-    if (JSON.parse(p.read(join55(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
+    if (JSON.parse(p.read(join59(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
   } catch {
   }
   if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
   return "release";
 }
 function currentVersion(read, root) {
-  const v = (read(join55(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
+  const v = (read(join59(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
   return validVersion(v) ? v : void 0;
 }
 var CHECK_EVERY_MS = 24 * 36e5;
-var cacheFile = (dataDir2) => join55(dataDir2, "update-check.json");
+var cacheFile = (dataDir2) => join59(dataDir2, "update-check.json");
 function parseCache(text4) {
   try {
     const j = JSON.parse(text4 ?? "");
@@ -33019,17 +34347,17 @@ function startUpdateChecks(d) {
 
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile7, spawn as spawn2 } from "node:child_process";
-import { existsSync as existsSync18, mkdirSync as mkdirSync48, readFileSync as readFileSync17, writeFileSync as writeFileSync15 } from "node:fs";
-import { dirname as dirname7, join as join56 } from "node:path";
+import { existsSync as existsSync19, mkdirSync as mkdirSync51, readFileSync as readFileSync19, writeFileSync as writeFileSync16 } from "node:fs";
+import { dirname as dirname7, join as join60 } from "node:path";
 import { fileURLToPath } from "node:url";
 function readCacheText(dataDir2) {
   try {
-    return readFileSync17(cacheFile(dataDir2), "utf8");
+    return readFileSync19(cacheFile(dataDir2), "utf8");
   } catch {
     return void 0;
   }
 }
-function refreshInBackground(dataDir2, script2 = join56(dirname7(fileURLToPath(import.meta.url)), "update-check.js")) {
+function refreshInBackground(dataDir2, script2 = join60(dirname7(fileURLToPath(import.meta.url)), "update-check.js")) {
   try {
     const p = spawn2(process.execPath, ["--no-warnings", script2, dataDir2], { detached: true, stdio: "ignore", windowsHide: true });
     p.on("error", () => {
@@ -33041,15 +34369,15 @@ function refreshInBackground(dataDir2, script2 = join56(dirname7(fileURLToPath(i
 
 // packages/server/src/main.ts
 var env = process.env;
-var releaseRoot = resolve4(dirname8(fileURLToPath2(import.meta.url)), "../../..");
+var releaseRoot = resolve5(dirname8(fileURLToPath2(import.meta.url)), "../../..");
 var testSwitches = Object.keys(env).filter((k) => k.startsWith("ORCIE_TEST_")).sort();
-if (testSwitches.length > 0 && existsSync19(join57(releaseRoot, "RELEASE"))) {
+if (testSwitches.length > 0 && existsSync20(join61(releaseRoot, "RELEASE"))) {
   console.error(`orcie: not starting: ${testSwitches.join(", ")} ${testSwitches.length === 1 ? "is a test-only setting" : "are test-only settings"}, and this is a release build. Unset ${testSwitches.length === 1 ? "it" : "them"} and start again.`);
   process.exit(1);
 }
-var dataDir = resolve4(env["ORCIE_DATA_DIR"] ?? ".data/local");
+var dataDir = resolve5(env["ORCIE_DATA_DIR"] ?? ".data/local");
 var workspaceId = env["ORCIE_WORKSPACE"] ?? "default";
-mkdirSync49(dataDir, { recursive: true });
+mkdirSync52(dataDir, { recursive: true });
 var dataLock;
 try {
   dataLock = acquireDataDirLock(dataDir);
@@ -33091,7 +34419,7 @@ if (image) {
   let agentKnown = () => false;
   const plan = enginePlan(process.platform, process.platform === "darwin" ? await dockerOperatingSystem() : void 0);
   const vmBlock = process.platform === "darwin" ? createVmHostBlock({
-    env: { platform: "darwin", host: { cpus: cpus2().length, memGiB: totalmem2() / 1024 ** 3 }, home: homedir5(), path: env["PATH"] ?? "", exists: existsSync19 },
+    env: { platform: "darwin", host: { cpus: cpus2().length, memGiB: totalmem2() / 1024 ** 3 }, home: homedir7(), path: env["PATH"] ?? "", exists: existsSync20 },
     cask: false,
     interactive: false,
     yes: false,
@@ -33119,6 +34447,8 @@ if (image) {
     // Head 3: after the rules, the helper checks that none of Orcie's ports answers from the agent's network.
     ...plan.hostBlock || vmBlock ? { hostBlock: { image, ports: [env["ORCIE_PORT"] ?? 8088, env["ORCIE_PUBLIC_PORT"], env["ORCIE_PEER_PORT"] ?? 7792, env["ORCIE_EXTERNAL_PORT"] ?? 7790].filter((p) => p !== void 0).map(Number), ...vmBlock ? vmBlock : {} } } : {}
   });
+  const swept = await sweepProbes(cliExec());
+  if (swept) console.log(`orcie: removed ${swept} probe container${swept === 1 ? "" : "s"} that never started`);
   if (dockerNamespace !== workspaceId && runtime.removeLegacy) {
     const { removed, left } = await runtime.removeLegacy(workspaceId, dataDir);
     if (removed.length) console.log(`orcie: moved to this install's own container names (D48); removed old containers ${removed.join(", ")} (storage kept)`);
@@ -33166,7 +34496,7 @@ if (image) {
   if (geminiImage) addGemini();
   const notSetUp = [...codexImage ? [] : ["openai"], ...geminiImage ? [] : ["gemini"]];
   const buildProviderImage = createImageBuilder({
-    root: resolve4(dirname8(fileURLToPath2(import.meta.url)), "../../.."),
+    root: resolve5(dirname8(fileURLToPath2(import.meta.url)), "../../.."),
     dataDir,
     ...env["ORCIE_BUILD"] ? { buildId: env["ORCIE_BUILD"] } : {},
     onBuilt: (pid, img) => {
@@ -33241,16 +34571,16 @@ var onPath = (name2) => findOnPath(name2, {
 var hostTmux = env["ORCIE_TMUX"] ?? onPath("tmux");
 var hostClaude = env["ORCIE_CLAUDE_BIN"] ?? onPath("claude");
 var hostAgents = real && process.platform === "darwin" && env["ORCIE_SERVER_MODE"] !== "1" && hostTmux && hostClaude ? { tmux: hostTmux, claude: hostClaude, node: process.execPath } : void 0;
-var updateKind = installKind({ root: releaseRoot, exists: existsSync19, read: (p) => {
+var updateKind = installKind({ root: releaseRoot, exists: existsSync20, read: (p) => {
   try {
-    return readFileSync18(p, "utf8");
+    return readFileSync20(p, "utf8");
   } catch {
     return void 0;
   }
 }, serverEnv: env["ORCIE_SERVER_ENV_FILE"] ?? "/etc/orcie/orcie.env" });
 var updateCurrent = currentVersion((p) => {
   try {
-    return readFileSync18(p, "utf8");
+    return readFileSync20(p, "utf8");
   } catch {
     return void 0;
   }
@@ -33261,7 +34591,7 @@ var stopUpdateChecks = startUpdateChecks({
   disabled: updateOff,
   cache: () => parseCache(readCacheText(dataDir)),
   now: Date.now,
-  refresh: () => refreshInBackground(dataDir, join57(releaseRoot, "packages/server/dist/cli/update-check.js")),
+  refresh: () => refreshInBackground(dataDir, join61(releaseRoot, "packages/server/dist/cli/update-check.js")),
   every: (fn, ms) => {
     const t = setInterval(fn, ms);
     t.unref();
@@ -33293,7 +34623,7 @@ var server = await startServer({
   // ORCIE_HR=1 (set by `orcie up`): the platform starts with its HR agent, on Claude in Docker mode and on the fake provider otherwise (D33).
   // Docker mode starts with HR only (lead's decision); the owner hires everyone else through HR or the form.
   ...env["ORCIE_HR"] === "1" ? { hrProviderId: hrStart.providerId, ...real ? { hrModel: hrStart.model } : {} } : {},
-  ...env["ORCIE_WEB_DIR"] ? { webDir: resolve4(env["ORCIE_WEB_DIR"]) } : {},
+  ...env["ORCIE_WEB_DIR"] ? { webDir: resolve5(env["ORCIE_WEB_DIR"]) } : {},
   testLogin: env["ORCIE_TEST_LOGIN"] === "1",
   ...localCloud ? { localCloud } : {},
   ...cloudProfile ? { cloudProfile } : {},
@@ -33309,7 +34639,7 @@ var server = await startServer({
   // D136: home-network access, only with the port `orcie lan on` saved.
   ...env["ORCIE_LAN_PORT"] && Number.isInteger(Number(env["ORCIE_LAN_PORT"])) ? { lan: { on: true, port: Number(env["ORCIE_LAN_PORT"]) } } : {},
   // D144: TLS on the home network's port once the cloud has issued the certificate for `<cloud name>.lan.…`; the server's own key and the chain live in <data>/lan-tls.
-  lanTls: { dir: join57(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
+  lanTls: { dir: join61(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
   // D107: the Tailscale listener, only with the port and tailnet name `orcie public tailscale on` saved (the server refuses a bad name).
   ...env["ORCIE_TAILSCALE_PORT"] && Number.isInteger(Number(env["ORCIE_TAILSCALE_PORT"])) && env["ORCIE_TAILSCALE_NAME"] ? { tailscale: { on: true, port: Number(env["ORCIE_TAILSCALE_PORT"]), name: env["ORCIE_TAILSCALE_NAME"] } } : {},
   // L2.3: member posting is off unless this is 1; each person also needs the owner's can-send grant.
@@ -33318,7 +34648,7 @@ var server = await startServer({
   // Optional pre-seed for setups without a screen: the first Google sign-in with this verified email becomes the owner (L2.2).
   ...env["ORCIE_OWNER_EMAIL"] ? { ownerEmail: env["ORCIE_OWNER_EMAIL"] } : {},
   ...env["ORCIE_SERVER_KEY"] ? { serverKey: env["ORCIE_SERVER_KEY"] } : {},
-  repoDir: resolve4(dirname8(fileURLToPath2(import.meta.url)), "../../.."),
+  repoDir: resolve5(dirname8(fileURLToPath2(import.meta.url)), "../../.."),
   // External agents' listener (spec 07.5): loopback by default; a private-network address to reach it from other machines. "off" disables it.
   // Peer listener for direct pairing (C2, D44): same rules; "off" disables it. It opens only while a code waits or a pairing exists.
   ...env["ORCIE_PEER_HOST"] === "off" ? {} : { peer: { host: defaultPeerHost(env, networkInterfaces2()), port: Number(env["ORCIE_PEER_PORT"] ?? 7792) } },
