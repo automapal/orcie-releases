@@ -1696,6 +1696,7 @@ Or type this secret into the app by hand: ${s.secret}`);
 }
 
 // packages/server/src/cli/connect-core.ts
+var RETRY = /(?:[.;])? ?(?:[Cc]heck the network and |[Ww]ait a minute and )?[Rr]un `orcie connect` again(?: and pick another)?(?=[.;])/g;
 var plain = (v) => String(v ?? "").replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "").slice(0, 200);
 var WHY = {
   token_invalid: "The sign-in could not be checked, so nothing was linked.",
@@ -1711,7 +1712,8 @@ var WHY = {
 };
 var POLL_MS = 5e3;
 var LIFE_MS = 10 * 6e4 + 15e3;
-async function runConnect(io, opts = {}) {
+async function runConnect(raw, opts = {}) {
+  const io = opts.fromSetup ? { ...raw, log: (l) => raw.log(l.replace(RETRY, "")) } : raw;
   const st = await io.post("/api/2fa/local-status");
   if (st.status !== 200) {
     io.log(`The server refused (${st.status}). Is it running, and is it the one for this data folder?`);
@@ -1829,7 +1831,8 @@ var saved = (() => {
 })();
 var port = process.env["ORCIE_PORT"] ?? (saved || "8088");
 var nameArg = process.argv.slice(2).find((a) => a.startsWith("--name="))?.slice(7);
-var unknown = process.argv.slice(2).find((a) => !a.startsWith("--name="));
+var fromSetup = process.argv.slice(2).includes("--from-setup");
+var unknown = process.argv.slice(2).find((a) => !a.startsWith("--name=") && a !== "--from-setup");
 if (unknown !== void 0) {
   console.error(`orcie connect: unknown option '${unknown}' (only --name=NAME)`);
   process.exit(2);
@@ -1876,7 +1879,7 @@ try {
     now: () => Date.now(),
     tty,
     enroll: () => runEnroll({ post: (p, b) => post(p, b), ask, log: (l) => console.log(l) })
-  }, nameArg !== void 0 ? { name: nameArg } : {});
+  }, { ...nameArg !== void 0 ? { name: nameArg } : {}, fromSetup });
 } catch {
   console.error(`Could not reach the server on 127.0.0.1:${port}. Is it running? Start it with \`./orcie up\`.`);
   process.exitCode = 1;

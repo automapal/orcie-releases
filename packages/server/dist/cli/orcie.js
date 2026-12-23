@@ -5009,7 +5009,7 @@ async function ensureLanTls(d, o = {}) {
       return false;
     }
     if (st?.tls.state === "none" && (st.linked === false || waited >= (o.timeoutS ?? 90))) {
-      d.log("HTTPS for the home network needs this server linked to the Automapal cloud (`sudo orcie connect`); the http link works meanwhile.");
+      if (!o.quietUnlinked) d.log("HTTPS for the home network needs this server linked to the Automapal cloud (`sudo orcie connect`); the http link works meanwhile.");
       return false;
     }
     if (waited >= (o.timeoutS ?? 90)) {
@@ -5058,7 +5058,7 @@ async function lanCommand(d, args) {
       const st = tok ? await d.post(`${url(s.port)}/api/2fa/local-status`, { authorization: `Bearer ${tok}` }) : void 0;
       const enrolled = st?.status === 200 ? st.body.enrolled : void 0;
       d.log("It is plain http: anyone on your network can read what you see and type there, so passwords, tokens and owner-power actions are refused over it. Owners only.");
-      if (args.includes("--wait") && await ensureLanTls(d)) {
+      if (args.includes("--wait") && await ensureLanTls(d, { quietUnlinked: true })) {
         d.log("Next, `orcie lan link` for an encrypted sign-in link.");
         return 0;
       }
@@ -7167,14 +7167,11 @@ async function serverSetup(io, flags = {}) {
     say("The Orcie service didn't answer within 60 s. See why with `sudo journalctl -u orcie.service -n 50 --no-pager`, then run `sudo orcie restart` and `sudo orcie lan link`.");
     return 1;
   }
-  let linked = false, saidConnect = false;
+  let linked = false;
   if (flags.yes !== true && io.interactive) {
     say("\nOptional: link this server to your Automapal account (Google or email) for an encrypted https address on your home network.");
-    linked = (await asUser(["connect", ...flags.name !== void 0 ? [`--name=${flags.name}`] : []])).code === 0;
-    if (!linked) {
-      say("Not linked: the link below is plain http. `sudo orcie connect` adds https later.");
-      saidConnect = true;
-    }
+    linked = (await asUser(["connect", "--from-setup", ...flags.name !== void 0 ? [`--name=${flags.name}`] : []])).code === 0;
+    if (!linked) say("Not linked to the cloud; setup goes on with a plain-http link.");
   }
   const on = (await asUser(["lan", "on", "--wait"])).code === 0;
   const got = on ? await io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, "lan", "link", "--url"]) : void 0;
@@ -7192,12 +7189,13 @@ ${NO_LAN_INTERFACE} Orcie runs on http://127.0.0.1:${port}; from another compute
   } else if (link) {
     say(`
 Open this on any device on your network: ${link}`);
-    say("It works once, within 10 minutes. `sudo orcie lan link` gives a new one." + (linked || saidConnect || link.startsWith("https://") ? "" : " Optional later: `sudo orcie connect` for an https address."));
+    say("It works once, within 10 minutes. `sudo orcie lan link` gives a new one.");
   } else {
     say(`
 Home network access is not on (see above). Orcie runs on http://127.0.0.1:${port}; from another computer use an SSH tunnel (\`ssh -L ${port}:127.0.0.1:${port} <this box>\`), then open this link there:`);
     await asUser(["signin"]);
   }
+  if (!linked && !link?.startsWith("https://") && !(noLan && got?.code === 2 && urls.length)) say("Not linked to the cloud, so the link is plain http: run `sudo orcie connect` to get the https link.");
   say("Next: sign in to an AI provider on the page (Settings \u2192 AI providers). `sudo orcie status` shows the service; run later commands with `sudo orcie <command>`.");
   return 0;
 }
