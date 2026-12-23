@@ -10348,9 +10348,14 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       const match = words.map((w, i) => `"${w}"${i === words.length - 1 ? "*" : ""}`).join(" ");
       const out = [], rids = [];
       let cursor = opts2.before ?? Number.MAX_SAFE_INTEGER, scanned = 0, more = false;
-      const sql = opts2.conversationId ? "SELECT m.rowid AS rid, m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ? AND f.workspace_id=? AND f.conversation_id=? AND f.rowid < ? AND (m.delivery IS NULL OR m.delivery = 'delivered') ORDER BY f.rowid DESC LIMIT 200" : "SELECT m.rowid AS rid, m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ? AND f.workspace_id=? AND f.rowid < ? AND (m.delivery IS NULL OR m.delivery = 'delivered') ORDER BY f.rowid DESC LIMIT 200";
+      const within2 = opts2.conversationId ? void 0 : opts2.within;
+      const sql = `SELECT m.rowid AS rid, m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid WHERE messages_fts MATCH ? AND f.workspace_id=?
+        ${opts2.conversationId ? "AND f.conversation_id=?" : ""} ${within2 ? "AND f.conversation_id IN (SELECT value FROM json_each(?))" : ""}
+        AND f.rowid < ? AND (m.delivery IS NULL OR m.delivery = 'delivered') ORDER BY f.rowid DESC LIMIT 200`;
+      if (within2 && within2.length === 0) return { results: [] };
+      const scope = opts2.conversationId ? [opts2.conversationId] : within2 ? [JSON.stringify(within2)] : [];
       outer: while (scanned < 5e3) {
-        const rows = opts2.conversationId ? q(sql).all(match, workspaceId2, opts2.conversationId, cursor) : q(sql).all(match, workspaceId2, cursor);
+        const rows = q(sql).all(match, workspaceId2, ...scope, cursor);
         if (rows.length === 0) break;
         for (const r of rows) {
           scanned++;
@@ -10598,12 +10603,17 @@ function lastMessageText(prompt) {
   return last ? last[1].replace(/\n {4}\| /g, "\n") : prompt;
 }
 var defaultEcho = (text4) => /^\s*echo\s*:/i.test(text4) ? "NO_REPLY" : `echo: ${text4}`;
-var FakeProvider = class {
+var FakeProvider = class _FakeProvider {
   constructor(id2 = "fake") {
     this.id = id2;
   }
   id;
   login = "ok";
+  /** Turns kept in `turns` (the oldest are dropped): an e2e server runs for the whole suite, and every kept turn holds its
+   *  closures, which grew the heap ~41 MB an hour under the stub load (#153 soak). Read the newest by `seq`, not by index. */
+  static MAX_TURNS = 200;
+  /** Turns started since construction or reset(), dropped ones included; each turn's `seq` is its 1-based number in that count. */
+  turnCount = 0;
   turns = [];
   /** Test control surface (served over HTTP only with the test flag): scripted replies and a gate for the next turn. */
   /** Replies in order; one with `forAgent` is taken only by that agent's turn (e2e: a stray turn of another agent must not eat it). */
@@ -10632,6 +10642,7 @@ var FakeProvider = class {
   }
   reset() {
     this.turns.length = 0;
+    this.turnCount = 0;
     this.scripted = [];
     this.release();
     this.login = "ok";
@@ -10652,7 +10663,8 @@ var FakeProvider = class {
   runTurn(input) {
     const session = input.sessionRef ?? { providerId: this.id, value: `fake-session-${++this.n}` };
     const toolResults = [];
-    this.turns.push({ ...input, sessionOut: session.value, toolResults });
+    this.turns.push({ ...input, seq: ++this.turnCount, sessionOut: session.value, toolResults });
+    if (this.turns.length > _FakeProvider.MAX_TURNS) this.turns.splice(0, this.turns.length - _FakeProvider.MAX_TURNS);
     const gate = this.gate;
     this.gate = void 0;
     if (gate) this.waiting = gate;
@@ -17538,9 +17550,9 @@ var keyOf = (s) => {
     return void 0;
   }
 };
-function acceptAddressFrame(pinned, current, f, nowMs) {
+function acceptAddressFrame(pinned, current, f, nowMs, learn = false) {
   if (typeof f.address !== "string" || typeof f.at !== "number" || typeof f.sig !== "string") return void 0;
-  if (!parseRelayAddress(f.address) || !parseRelayAddress(current) || f.address === current) return void 0;
+  if (!parseRelayAddress(f.address) || !(parseRelayAddress(current) || learn && current === "") || f.address === current) return void 0;
   if (Math.abs(f.at - nowMs) > PEER_LIMITS.clockSkewMs) return void 0;
   const sig = fromBase64Url(f.sig);
   if (!sig || sig.length !== 64) return void 0;
@@ -17632,13 +17644,17 @@ function createPeerLink(d) {
     c.onFrame = (f) => {
       clearTimeout(t);
       resolve6(f);
+      c.onFrame = (g) => {
+        if ((c.early ??= []).length < 16) c.early.push(g);
+        else c.socket.destroy();
+      };
     };
     c.socket.once("close", () => {
       clearTimeout(t);
       resolve6(void 0);
     });
   });
-  function establish(c, p) {
+  function establish(c, p, first) {
     const old = sessions.get(p.id);
     if (old && old !== c) old.socket.destroy();
     c.peerId = p.id;
@@ -17662,6 +17678,17 @@ function createPeerLink(d) {
     if (cur?.confirmedByMe && cur.state !== "cut") void fingerprint2(cur).then((fp) => {
       if (!stopped) send(c, { t: "confirm", fingerprint: fp });
     });
+    const mine = relaySockets.has(c.socket) ? d.relay?.name() : void 0;
+    if (mine) {
+      const address = `relay:${mine}`, at2 = now().getTime();
+      send(c, { t: "address", address, at: at2, sig: toBase64Url(sign4(null, Buffer.from(peerAddressText(address, at2)), d.identity.keyPem)) });
+    }
+    const early = [...first ? [first] : [], ...c.early ?? []];
+    c.early = void 0;
+    for (const f of early) {
+      if (c.socket.destroyed) break;
+      onSessionFrame(c, f);
+    }
     if (d.onSession) setImmediate(() => {
       if (!stopped && sessions.get(p.id) === c) {
         try {
@@ -17683,11 +17710,12 @@ function createPeerLink(d) {
       return;
     }
     if (f.t === "address") {
-      const next = acceptAddressFrame(p.key, p.address, f, now().getTime());
-      if (next) {
+      const next = f.address === p.address ? void 0 : acceptAddressFrame(p.key, p.address, f, now().getTime(), relaySockets.has(c.socket));
+      if (f.address === p.address) {
+      } else if (next) {
         d.store.update(p.id, { address: next });
         relayNext.delete(p.id);
-        audit("peer.address_changed", `pairing ${p.id}: the other instance moved to ${next}`);
+        audit("peer.address_changed", p.address ? `pairing ${p.id}: the other instance moved to ${next}` : `pairing ${p.id}: the other instance is reachable at ${next}`);
       } else audit("peer.refused", `pairing ${p.id}: an address message that was not signed by the pinned key, or not a cloud address`);
       send(c, { t: "address_ok" });
       return;
@@ -18095,8 +18123,7 @@ orcie-auth: session\r
       return;
     }
     if (c.socket.destroyed) return;
-    establish(c, cur);
-    if (f) onSessionFrame(c, f);
+    establish(c, cur, f);
   }
   const timers = [];
   if (d.timers !== false) {
@@ -29446,6 +29473,7 @@ data: ${json3}
           }
           if (key3 === "GET /api/test/turns") {
             return send(res, 200, { turns: defaultFake.turns.map((t) => ({
+              seq: t.seq,
               agentId: t.agentId,
               model: t.model,
               prompt: t.prompt,
@@ -31084,7 +31112,12 @@ data: ${json3}
           if (!body.ok) return send(res, body.status, { error: "bad_body" });
           const parsed = parsePostBody(body.value, isOwner ? holdsVaultSecret : void 0);
           if (!parsed.ok) return send(res, 400, { error: parsed.error, ...parsed.code ? { code: parsed.code } : {} });
-          if (!isOwner && (parsed.value.parentSeq !== void 0 || parsed.value.attachmentIds)) return send(res, 400, { error: "members post text only" });
+          if (!isOwner && parsed.value.attachmentIds) return send(res, 400, { error: "members post text only" });
+          if (!isOwner && parsed.value.parentSeq !== void 0) {
+            const p = store.messageBySeq?.(id2, parsed.value.parentSeq);
+            const top = p?.parentSeq !== void 0 ? store.messageBySeq?.(id2, p.parentSeq) : p;
+            if (!p || !top || !deliveryVisible(p.delivery, "other") || !deliveryVisible(top.delivery, "other")) return send(res, 400, { error: "parentSeq is not a message of this conversation", code: "bad_parent" });
+          }
           if (!isOwner) {
             const wait = people.takePost(me.id, clock.now(), MEMBER_POST_LIMITS);
             if (wait !== void 0) {
@@ -31869,6 +31902,7 @@ data: ${json3}
             const agent = typeof agentIdRaw === "string" ? store.agent(agentIdRaw) : void 0;
             if (agentIdRaw === void 0) return send(res, 400, { error: "a local connector is connected through an agent's connector sidecar: send agentId", code: "agent_needed" });
             if (!agent) return send(res, 404, { error: "not_found", code: "not_found" });
+            if (before?.stdio && rawSecrets === void 0 && before.stdio.pin !== found.pin && found.envNames.length > 0) return send(res, 409, { error: "this local connector now runs another command: map its env values to vault entries again", code: "secrets_needed" });
             const env2 = {};
             for (const [n, m] of Object.entries(rawSecrets ?? before?.stdio?.env ?? {})) {
               const o = m;
@@ -31910,7 +31944,7 @@ data: ${json3}
             if (!target2) return send(res, 400, { error: "the URL must be https, without a user name or password", code: "bad_url" });
           } else target2 = before?.url;
           if (!target2) return send(res, 404, { error: "no MCP server with this name was found: give its https URL", code: "not_found" });
-          if (before && rawSecrets === void 0 && new URL(target2).origin !== new URL(before.url).origin) return send(res, 409, { error: "this connector now points at another server: map its headers to vault entries again", code: "secrets_needed" });
+          if (before && !before.stdio && rawSecrets === void 0 && new URL(target2).origin !== new URL(before.url).origin) return send(res, 409, { error: "this connector now points at another server: map its headers to vault entries again", code: "secrets_needed" });
           const mapped = {};
           for (const [h, m] of Object.entries(rawSecrets ?? before?.headers ?? {})) {
             const o = m;
@@ -33564,7 +33598,8 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const v = reqViewer();
           const canSee2 = (cid) => v.role === "owner" ? !v.hides?.(cid) && (cid === only || !store.conversation(cid)?.archived) : v.canSeeConversation(cid);
           if (only !== void 0 && !canSee2(only)) return send(res, 200, { results: [] });
-          return send(res, 200, store.search(qtext, { limit, ...before !== void 0 ? { before } : {}, ...only !== void 0 ? { conversationId: only } : {}, showTaint: v.role === "owner", canSee: canSee2 }));
+          const within2 = v.role === "owner" || only !== void 0 ? void 0 : store.conversations().map((c) => c.id).filter(canSee2);
+          return send(res, 200, store.search(qtext, { limit, ...before !== void 0 ? { before } : {}, ...only !== void 0 ? { conversationId: only } : {}, ...within2 ? { within: within2 } : {}, showTaint: v.role === "owner", canSee: canSee2 }));
         }
         default:
           return send(res, 501, { error: "not_implemented" });
