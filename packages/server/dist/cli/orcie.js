@@ -1308,6 +1308,7 @@ var PATTERNS = [
 var CREDENTIAL = PATTERNS.filter(([, to]) => to !== "[token:hex]" && to !== "$1 [token]").map(([re, to]) => [new RegExp(re.source, re.flags.replace("g", "")), to.replace(/^\[(?:token:)?|\]$/g, "")]).concat([[/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}/i, "bearer"]]);
 
 // packages/server/src/domain/activity.ts
+var CONNECTOR_PROVIDERS = /* @__PURE__ */ new Set(["claude", "openai", "gemini"]);
 var HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 var safeHost = (h) => typeof h === "string" && HOST.test(h) ? h.toLowerCase() : void 0;
 
@@ -1509,7 +1510,7 @@ function runContainerTurn(t, input) {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         signal: abort.signal,
-        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}, ...input.skills && input.skills.length > 0 && input.restricted !== true ? { skills: [...input.skills] } : {}, ...input.connectorTools && input.connectorTools.length > 0 && input.restricted !== true && t.providerId === CLAUDE_PROVIDER_ID ? { connectorTools: input.connectorTools } : {}, ...t.agentRuntime !== void 0 ? { runtime: t.agentRuntime } : {} })
+        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}, ...input.skills && input.skills.length > 0 && input.restricted !== true ? { skills: [...input.skills] } : {}, ...input.connectorTools && input.connectorTools.length > 0 && input.restricted !== true && CONNECTOR_PROVIDERS.has(t.providerId) ? { connectorTools: input.connectorTools } : {}, ...t.agentRuntime !== void 0 ? { runtime: t.agentRuntime } : {} })
       }).catch((e) => {
         throw abort.signal.aborted ? e : new ProviderTurnError("the agent container did not answer", "container_down", { cause: "no_connect", port: info.hostPort ?? 0 });
       });
@@ -2002,6 +2003,8 @@ var containerName = (workspaceId2, agentId) => `automapal-orcie-${workspaceId2}-
 var BROWSER_LABEL = "com.automapal.orcie.browser";
 var SKILLS_LABEL = "com.automapal.orcie.skills";
 var SKILLS_MOUNT = "/opt/orcie-skills";
+var CONNECTORS_LABEL = "com.automapal.orcie.connectors";
+var CONNECTORS_PIDS_LIMIT = 256;
 var SKILLS_HASH = /^[0-9a-f]{64}$/;
 function agentSecurityFlags(sudo) {
   if (!sudo) return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only"];
@@ -2594,7 +2597,7 @@ function createDockerRuntime(opts) {
     }
     return void 0;
   }
-  async function createSidecarNet(net) {
+  async function createSidecarNet(net, what = "browser") {
     const start = createHash3("sha256").update(net).digest().readUInt16BE(0);
     let last = "";
     for (let k = 0; k < 64; k++) {
@@ -2604,7 +2607,7 @@ function createDockerRuntime(opts) {
       last = r.stderr;
       if (!/overlap/i.test(r.stderr)) break;
     }
-    throw new Error(`the browser's network could not be made${last ? `: ${last.trim().slice(0, 200)}` : ""}`);
+    throw new Error(`the ${what}'s network could not be made${last ? `: ${last.trim().slice(0, 200)}` : ""}`);
   }
   async function egressHoldNow(agentId, hosts) {
     const addr = await sidecarAddr(`${nameOf(agentId)}-browser-net`);
@@ -2718,8 +2721,161 @@ function createDockerRuntime(opts) {
       if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind2, "rm", n]);
     }
   }
+  async function ensureConnectorsNow(spec, user) {
+    if (!IMAGE_REF.test(spec.image) || !IMAGE_REF.test(spec.egressImage)) throw new Error("invalid connectors image reference");
+    const base = nameOf(spec.agentId), sc = `${base}-connectors`, net = `${base}-connectors-net`, vol = `${base}-connectors-cache`;
+    const l = await lookup(spec.agentId, "-connectors");
+    if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
+    const want = await exec(["image", "inspect", "--format", "{{.Id}}", spec.image]);
+    if (want.code !== 0) throw new Error("connectors image not found; run setup again to build it");
+    const wantId = want.stdout.trim();
+    const hmac = envLabel(envKey, wantId, spec.fingerprint);
+    const fixed = await sidecarAddr(net);
+    const atFixed = l.kind === "ours" && fixed !== void 0 && l.j.NetworkSettings?.Networks?.[net]?.IPAddress === fixed;
+    const sameLabels = l.kind === "ours" && l.j.Config?.Labels?.[ENV_LABEL] === hmac && l.j.Config?.Labels?.[CONNECTORS_LABEL] === "sidecar";
+    if (l.kind === "ours" && l.j.State?.Running === true && l.j.Image === wantId && sameLabels && atFixed) {
+      await ensureEgress(spec.egressImage, user, net);
+      await connectorsUnhold(fixed);
+      return;
+    }
+    if (l.kind === "ours") {
+      forget(l.j.Id);
+      await must(["rm", "--force", sc]);
+    }
+    const ni = await exec(["network", "inspect", "--format", `{{.Internal}} {{index .Labels "${WORKSPACE_LABEL}"}}`, net]);
+    const good = ni.code === 0 && ni.stdout.trim() === `true ${opts.workspaceId}` && fixed !== void 0;
+    if (ni.code === 0 && !good) {
+      if (!ni.stdout.trim().endsWith(` ${opts.workspaceId}`)) throw new Error("container runtime refused: a network with this name is not ours (D34)");
+      await serial("egress", () => exec(["network", "disconnect", "--force", net, egressName]));
+      await must(["network", "rm", net]);
+    }
+    if (!good) await createSidecarNet(net, "connector sidecar");
+    const addr = await sidecarAddr(net);
+    if (!addr) throw new Error("the connector sidecar's network has no fixed address for it");
+    await ensureEgress(spec.egressImage, user, net);
+    if ((await exec(["volume", "inspect", vol])).code !== 0) await must(["volume", "create", "--label", label, vol]);
+    await must([
+      "run",
+      "--detach",
+      "--init",
+      ...LOG_LIMIT,
+      "--name",
+      sc,
+      "--label",
+      label,
+      "--label",
+      `${CONNECTORS_LABEL}=sidecar`,
+      "--label",
+      `${ENV_LABEL}=${hmac}`,
+      "--network",
+      net,
+      "--ip",
+      addr,
+      "--user",
+      user,
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--cpus",
+      "1",
+      "--memory",
+      "1024m",
+      "--memory-swap",
+      "1024m",
+      "--pids-limit",
+      String(CONNECTORS_PIDS_LIMIT),
+      "--read-only",
+      "--tmpfs",
+      "/tmp:rw,nosuid,nodev,size=256m",
+      "--mount",
+      `type=volume,src=${vol},dst=/cache`,
+      "--restart",
+      "no",
+      "--",
+      spec.image
+    ]);
+    const started = await lookup(spec.agentId, "-connectors");
+    if (started.kind !== "ours" || started.j.State?.Running !== true) {
+      if (started.kind === "ours") {
+        forget(started.j.Id);
+        await exec(["rm", "--force", started.j.Id ?? sc]);
+      }
+      throw new Error("the connector sidecar stopped right after it started; see its log");
+    }
+    await connectorsUnhold(addr);
+  }
+  async function connectorsUnhold(addr) {
+    const e = await lookupName(egressName);
+    if (e.kind !== "ours" || e.j.State?.Running !== true) throw new Error("the egress proxy isn't running");
+    const r = await exec(["exec", "-i", e.j.Id, "node", "/app/src/ctl.mjs", "egress"], `${JSON.stringify({ cmd: "unhold", addr })}
+`, 1e4);
+    let ok = false;
+    try {
+      ok = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "").held === false;
+    } catch {
+    }
+    if (!ok) throw new Error("the egress proxy didn't take the connector sidecar's address");
+  }
+  async function removeConnectorsNow(agentId) {
+    const base = nameOf(agentId);
+    const l = await lookup(agentId, "-connectors");
+    if (l.kind === "ours") {
+      forget(l.j.Id);
+      await exec(["rm", "--force", l.j.Id ?? `${base}-connectors`]);
+    }
+    await serial("egress", async () => {
+      if ((await lookupName(egressName)).kind === "ours") await exec(["network", "disconnect", "--force", `${base}-connectors-net`, egressName]);
+    });
+    for (const [kind2, n] of [["network", `${base}-connectors-net`], ["volume", `${base}-connectors-cache`]]) {
+      const r = await exec([kind2, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n]);
+      if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind2, "rm", n]);
+    }
+  }
   return {
     inspect,
+    startConnectors(spec) {
+      const user = spec.user ?? "1000:1000";
+      if (!USER_SPEC.test(user)) return Promise.reject(new Error("invalid container user"));
+      return serial(`c:${spec.agentId}`, () => ensureConnectorsNow(spec, user));
+    },
+    removeConnectors(agentId) {
+      return serial(`c:${agentId}`, () => removeConnectorsNow(agentId));
+    },
+    async connectorPipe(agentId) {
+      const l = await lookup(agentId, "-connectors");
+      if (l.kind !== "ours" || l.j.State?.Running !== true || l.j.Config?.Labels?.[CONNECTORS_LABEL] !== "sidecar") return void 0;
+      const p = (opts.spawn ?? cliSpawn)(["exec", "-i", l.j.Id, "node", "/app/ctl.mjs"]);
+      let ended = false;
+      const ends = [];
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        for (const f of ends) f();
+      };
+      p.on("exit", end);
+      p.stdout.on("end", end);
+      p.stdin.on("error", end);
+      return {
+        write: (d) => {
+          if (!ended) p.stdin.write(d);
+        },
+        onData: (fn) => {
+          p.stdout.on("data", (d) => fn(d));
+        },
+        onEnd: (fn) => {
+          ends.push(fn);
+        },
+        close: () => {
+          try {
+            p.stdin.end();
+            p.kill();
+          } catch {
+          }
+          end();
+        }
+      };
+    },
     async listCreated() {
       const r = await exec(["ps", "--all", "--format", "{{.Names}}	{{.Image}}	{{.State}}"]);
       if (r.code !== 0) return [];
@@ -3543,7 +3699,7 @@ function imageTag(buildId) {
 }
 var imagesFor = (buildId) => {
   const t = imageTag(buildId);
-  return { agent: `orcie-agent:${t}`, browser: `orcie-browser:${t}`, codex: `orcie-agent-codex:${t}`, gemini: `orcie-agent-gemini:${t}` };
+  return { agent: `orcie-agent:${t}`, browser: `orcie-browser:${t}`, codex: `orcie-agent-codex:${t}`, gemini: `orcie-agent-gemini:${t}`, connectors: `orcie-connectors:${t}` };
 };
 var agentImageOf = (s, img) => s.image.startsWith("orcie-agent:") ? img.agent : s.image;
 function namespaceFor(dataDir2, os = process.platform) {
@@ -3598,6 +3754,8 @@ async function buildImages(d, hadCodex, hadGemini = false) {
   }
   const b = await obtainImage(d, "packages/browser/Dockerfile", img.browser, label);
   if (!b.ok) d.log("Building the browser image failed (see above). Agents work; an agent's browser will not start until setup builds it.");
+  const k = await obtainImage(d, "packages/connectors/Dockerfile", img.connectors, label);
+  if (!k.ok) d.log("Building the connectors image failed (see above). Agents work; local MCP connectors will not start until setup builds it.");
   const c = await obtainImage(d, "packages/agent/Dockerfile.codex", img.codex, label);
   if (!c.ok) d.log(`Building the Codex (OpenAI) agent image failed (see above). Claude agents work; OpenAI agents are ${hadCodex ? "no longer" : "not"} offered until setup builds it.`);
   const g = await obtainImage(d, "packages/agent/Dockerfile.gemini", img.gemini, label);
@@ -3846,7 +4004,7 @@ async function up(d, o = {}) {
   const rebuildImages = async () => {
     if (s.mode === "docker" && d.buildId) {
       try {
-        const stale = [...s.image.startsWith("orcie-agent:") ? [img.agent] : [], img.browser, ...s.codexImage ? [img.codex] : [], ...s.geminiImage ? [img.gemini] : []];
+        const stale = [...s.image.startsWith("orcie-agent:") ? [img.agent] : [], img.browser, img.connectors, ...s.codexImage ? [img.codex] : [], ...s.geminiImage ? [img.gemini] : []];
         const old = [];
         for (const i of stale) if (await imageBuild(d, i) !== d.buildId) old.push(i);
         if (old.length) {
@@ -3901,6 +4059,7 @@ async function up(d, o = {}) {
     ...s.mode === "docker" ? {
       ORCIE_AGENT_IMAGE: agentImageOf(s, img),
       ORCIE_BROWSER_IMAGE: img.browser,
+      ORCIE_CONNECTORS_IMAGE: img.connectors,
       ...s.codexImage ? { ORCIE_CODEX_IMAGE: img.codex } : {},
       ...s.geminiImage ? { ORCIE_GEMINI_IMAGE: img.gemini } : {},
       ...s.dockerNamespace ? { ORCIE_DOCKER_NAMESPACE: s.dockerNamespace } : {}
@@ -4215,7 +4374,7 @@ async function imagesCommand(d, args) {
     d.log("Docker isn't reachable.");
     return 1;
   }
-  const ours = ls.stdout.split("\n").map((x) => x.trim()).filter((x) => /^orcie-(agent|agent-codex|agent-gemini|browser):[A-Za-z0-9_.-]+$/.test(x));
+  const ours = ls.stdout.split("\n").map((x) => x.trim()).filter((x) => /^orcie-(agent|agent-codex|agent-gemini|browser|connectors):[A-Za-z0-9_.-]+$/.test(x));
   if (sub === "list" || sub === void 0) {
     for (const i of ours) d.log(`${keep.has(i) ? "this build " : "other      "} ${i}`);
     if (!ours.length) d.log("No Orcie images.");
@@ -4287,7 +4446,7 @@ async function uninstall(d, o = {}) {
   const pid = readPid(d);
   const running = pid !== void 0 && d.alive(pid) || s !== void 0 && (await d.get(`http://127.0.0.1:${s.port}/api/health`))?.status === 200;
   const ls = await d.run("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}	{{.Size}}"]);
-  const images = ls.code === 0 ? ls.stdout.split("\n").map((x) => x.trim().split("	")).filter(([n]) => /^orcie-(agent|agent-codex|agent-gemini|browser):[A-Za-z0-9_.-]+$/.test(n ?? "")) : [];
+  const images = ls.code === 0 ? ls.stdout.split("\n").map((x) => x.trim().split("	")).filter(([n]) => /^orcie-(agent|agent-codex|agent-gemini|browser|connectors):[A-Za-z0-9_.-]+$/.test(n ?? "")) : [];
   if (images.length) {
     d.log("2/4 Orcie images on this machine:");
     for (const [n, size] of images) {
@@ -4388,7 +4547,7 @@ async function reset(d, r, o = {}) {
   await d.runtime.removeLegacy?.(d.workspaceId, d.dataDir).catch(() => void 0);
   done.unshift(ws ? `server stopped; ${ws.containers} container(s), ${ws.networks} network(s), ${ws.volumes} volume(s) removed` : "server stopped");
   const ls = own ? { code: 1, stdout: "", stderr: "" } : await d.run("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]);
-  const images = ls.code === 0 ? ls.stdout.split("\n").map((x) => x.trim()).filter((n) => /^orcie-(agent|agent-codex|agent-gemini|browser)[^\s]*:/.test(n)) : [];
+  const images = ls.code === 0 ? ls.stdout.split("\n").map((x) => x.trim()).filter((n) => /^orcie-(agent|agent-codex|agent-gemini|browser|connectors)[^\s]*:/.test(n)) : [];
   let removed = 0;
   for (const n of images) if ((await d.run("docker", ["image", "rm", n])).code === 0) removed++;
   if (images.length) done.push(`${removed} of ${images.length} image(s) removed`);

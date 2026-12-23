@@ -2521,6 +2521,7 @@ var PLATFORM_PREFIX = "mcp__orcie__";
 var SAFE_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 var RESERVED_CONNECTORS = /* @__PURE__ */ new Set(["orcie", "browser"]);
 var CONNECTOR_SERVER = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+var CONNECTOR_PROVIDERS = /* @__PURE__ */ new Set(["claude", "openai", "gemini"]);
 var CONNECTOR_TOOL = /^[A-Za-z0-9_-]{1,64}$/;
 var TOOL_NAME_MAX = 64;
 var CONNECTOR_NAME = /^mcp__([a-z0-9][a-z0-9_-]{0,31})__([A-Za-z0-9_-]{1,64})$/;
@@ -3148,7 +3149,7 @@ function runContainerTurn(t, input) {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         signal: abort.signal,
-        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}, ...input.skills && input.skills.length > 0 && input.restricted !== true ? { skills: [...input.skills] } : {}, ...input.connectorTools && input.connectorTools.length > 0 && input.restricted !== true && t.providerId === CLAUDE_PROVIDER_ID ? { connectorTools: input.connectorTools } : {}, ...t.agentRuntime !== void 0 ? { runtime: t.agentRuntime } : {} })
+        body: JSON.stringify({ prompt: input.prompt, model: input.model, ...input.images && input.images.length > 0 ? { images: input.images } : {}, ...input.sessionRef ? { sessionId: input.sessionRef.value } : {}, ...input.system ? { system: input.system } : {}, web: input.web === true, browser: input.browser === true, serverDecides: true, ...t.providerId !== CLAUDE_PROVIDER_ID ? { limited: true } : {}, ...input.restricted === true ? { restricted: true } : {}, ...input.relaxed === true && input.restricted !== true ? { relaxed: true } : {}, ...input.skills && input.skills.length > 0 && input.restricted !== true ? { skills: [...input.skills] } : {}, ...input.connectorTools && input.connectorTools.length > 0 && input.restricted !== true && CONNECTOR_PROVIDERS.has(t.providerId) ? { connectorTools: input.connectorTools } : {}, ...t.agentRuntime !== void 0 ? { runtime: t.agentRuntime } : {} })
       }).catch((e) => {
         throw abort.signal.aborted ? e : new ProviderTurnError("the agent container did not answer", "container_down", { cause: "no_connect", port: info.hostPort ?? 0 });
       });
@@ -4867,6 +4868,18 @@ function createAgentContainers(opts) {
     async browserLive(agentId) {
       return opts.runtime.browserLive?.(agentId);
     },
+    async startConnectors(agentId, fingerprint2) {
+      if (!opts.connectors) throw new Error("this server has no connectors image; run setup again");
+      if (!opts.runtime.startConnectors) throw new Error("this runtime can't run local connectors");
+      await requireBuild(opts.connectors.image);
+      await opts.runtime.startConnectors({ agentId, image: opts.connectors.image, egressImage: opts.connectors.egressImage, fingerprint: fingerprint2, ...opts.user ? { user: opts.user } : {} });
+    },
+    async connectorPipe(agentId) {
+      return opts.runtime.connectorPipe?.(agentId);
+    },
+    async removeConnectors(agentId) {
+      await opts.runtime.removeConnectors?.(agentId);
+    },
     async inspectBrowser(agentId) {
       try {
         return await opts.runtime.inspectBrowser?.(agentId);
@@ -5286,7 +5299,7 @@ function imageTag(buildId) {
 }
 var imagesFor = (buildId) => {
   const t = imageTag(buildId);
-  return { agent: `orcie-agent:${t}`, browser: `orcie-browser:${t}`, codex: `orcie-agent-codex:${t}`, gemini: `orcie-agent-gemini:${t}` };
+  return { agent: `orcie-agent:${t}`, browser: `orcie-browser:${t}`, codex: `orcie-agent-codex:${t}`, gemini: `orcie-agent-gemini:${t}`, connectors: `orcie-connectors:${t}` };
 };
 var BUILDING_MAX_MS = 30 * 6e4;
 var SETUP_HELP = [
@@ -5690,6 +5703,8 @@ var containerName = (workspaceId2, agentId) => `automapal-orcie-${workspaceId2}-
 var BROWSER_LABEL = "com.automapal.orcie.browser";
 var SKILLS_LABEL = "com.automapal.orcie.skills";
 var SKILLS_MOUNT = "/opt/orcie-skills";
+var CONNECTORS_LABEL = "com.automapal.orcie.connectors";
+var CONNECTORS_PIDS_LIMIT = 256;
 var SKILLS_HASH = /^[0-9a-f]{64}$/;
 function agentSecurityFlags(sudo) {
   if (!sudo) return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only"];
@@ -6302,7 +6317,7 @@ function createDockerRuntime(opts) {
     }
     return void 0;
   }
-  async function createSidecarNet(net) {
+  async function createSidecarNet(net, what = "browser") {
     const start = createHash4("sha256").update(net).digest().readUInt16BE(0);
     let last = "";
     for (let k = 0; k < 64; k++) {
@@ -6312,7 +6327,7 @@ function createDockerRuntime(opts) {
       last = r.stderr;
       if (!/overlap/i.test(r.stderr)) break;
     }
-    throw new Error(`the browser's network could not be made${last ? `: ${last.trim().slice(0, 200)}` : ""}`);
+    throw new Error(`the ${what}'s network could not be made${last ? `: ${last.trim().slice(0, 200)}` : ""}`);
   }
   async function egressHoldNow(agentId, hosts) {
     const addr = await sidecarAddr(`${nameOf(agentId)}-browser-net`);
@@ -6426,8 +6441,161 @@ function createDockerRuntime(opts) {
       if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind, "rm", n]);
     }
   }
+  async function ensureConnectorsNow(spec, user) {
+    if (!IMAGE_REF.test(spec.image) || !IMAGE_REF.test(spec.egressImage)) throw new Error("invalid connectors image reference");
+    const base = nameOf(spec.agentId), sc = `${base}-connectors`, net = `${base}-connectors-net`, vol = `${base}-connectors-cache`;
+    const l = await lookup(spec.agentId, "-connectors");
+    if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
+    const want = await exec(["image", "inspect", "--format", "{{.Id}}", spec.image]);
+    if (want.code !== 0) throw new Error("connectors image not found; run setup again to build it");
+    const wantId = want.stdout.trim();
+    const hmac = envLabel(envKey, wantId, spec.fingerprint);
+    const fixed = await sidecarAddr(net);
+    const atFixed = l.kind === "ours" && fixed !== void 0 && l.j.NetworkSettings?.Networks?.[net]?.IPAddress === fixed;
+    const sameLabels = l.kind === "ours" && l.j.Config?.Labels?.[ENV_LABEL] === hmac && l.j.Config?.Labels?.[CONNECTORS_LABEL] === "sidecar";
+    if (l.kind === "ours" && l.j.State?.Running === true && l.j.Image === wantId && sameLabels && atFixed) {
+      await ensureEgress(spec.egressImage, user, net);
+      await connectorsUnhold(fixed);
+      return;
+    }
+    if (l.kind === "ours") {
+      forget(l.j.Id);
+      await must(["rm", "--force", sc]);
+    }
+    const ni = await exec(["network", "inspect", "--format", `{{.Internal}} {{index .Labels "${WORKSPACE_LABEL}"}}`, net]);
+    const good = ni.code === 0 && ni.stdout.trim() === `true ${opts.workspaceId}` && fixed !== void 0;
+    if (ni.code === 0 && !good) {
+      if (!ni.stdout.trim().endsWith(` ${opts.workspaceId}`)) throw new Error("container runtime refused: a network with this name is not ours (D34)");
+      await serial("egress", () => exec(["network", "disconnect", "--force", net, egressName]));
+      await must(["network", "rm", net]);
+    }
+    if (!good) await createSidecarNet(net, "connector sidecar");
+    const addr = await sidecarAddr(net);
+    if (!addr) throw new Error("the connector sidecar's network has no fixed address for it");
+    await ensureEgress(spec.egressImage, user, net);
+    if ((await exec(["volume", "inspect", vol])).code !== 0) await must(["volume", "create", "--label", label3, vol]);
+    await must([
+      "run",
+      "--detach",
+      "--init",
+      ...LOG_LIMIT,
+      "--name",
+      sc,
+      "--label",
+      label3,
+      "--label",
+      `${CONNECTORS_LABEL}=sidecar`,
+      "--label",
+      `${ENV_LABEL}=${hmac}`,
+      "--network",
+      net,
+      "--ip",
+      addr,
+      "--user",
+      user,
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--cpus",
+      "1",
+      "--memory",
+      "1024m",
+      "--memory-swap",
+      "1024m",
+      "--pids-limit",
+      String(CONNECTORS_PIDS_LIMIT),
+      "--read-only",
+      "--tmpfs",
+      "/tmp:rw,nosuid,nodev,size=256m",
+      "--mount",
+      `type=volume,src=${vol},dst=/cache`,
+      "--restart",
+      "no",
+      "--",
+      spec.image
+    ]);
+    const started = await lookup(spec.agentId, "-connectors");
+    if (started.kind !== "ours" || started.j.State?.Running !== true) {
+      if (started.kind === "ours") {
+        forget(started.j.Id);
+        await exec(["rm", "--force", started.j.Id ?? sc]);
+      }
+      throw new Error("the connector sidecar stopped right after it started; see its log");
+    }
+    await connectorsUnhold(addr);
+  }
+  async function connectorsUnhold(addr) {
+    const e = await lookupName(egressName);
+    if (e.kind !== "ours" || e.j.State?.Running !== true) throw new Error("the egress proxy isn't running");
+    const r = await exec(["exec", "-i", e.j.Id, "node", "/app/src/ctl.mjs", "egress"], `${JSON.stringify({ cmd: "unhold", addr })}
+`, 1e4);
+    let ok3 = false;
+    try {
+      ok3 = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "").held === false;
+    } catch {
+    }
+    if (!ok3) throw new Error("the egress proxy didn't take the connector sidecar's address");
+  }
+  async function removeConnectorsNow(agentId) {
+    const base = nameOf(agentId);
+    const l = await lookup(agentId, "-connectors");
+    if (l.kind === "ours") {
+      forget(l.j.Id);
+      await exec(["rm", "--force", l.j.Id ?? `${base}-connectors`]);
+    }
+    await serial("egress", async () => {
+      if ((await lookupName(egressName)).kind === "ours") await exec(["network", "disconnect", "--force", `${base}-connectors-net`, egressName]);
+    });
+    for (const [kind, n] of [["network", `${base}-connectors-net`], ["volume", `${base}-connectors-cache`]]) {
+      const r = await exec([kind, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n]);
+      if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind, "rm", n]);
+    }
+  }
   return {
     inspect,
+    startConnectors(spec) {
+      const user = spec.user ?? "1000:1000";
+      if (!USER_SPEC.test(user)) return Promise.reject(new Error("invalid container user"));
+      return serial(`c:${spec.agentId}`, () => ensureConnectorsNow(spec, user));
+    },
+    removeConnectors(agentId) {
+      return serial(`c:${agentId}`, () => removeConnectorsNow(agentId));
+    },
+    async connectorPipe(agentId) {
+      const l = await lookup(agentId, "-connectors");
+      if (l.kind !== "ours" || l.j.State?.Running !== true || l.j.Config?.Labels?.[CONNECTORS_LABEL] !== "sidecar") return void 0;
+      const p = (opts.spawn ?? cliSpawn)(["exec", "-i", l.j.Id, "node", "/app/ctl.mjs"]);
+      let ended = false;
+      const ends = [];
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        for (const f of ends) f();
+      };
+      p.on("exit", end);
+      p.stdout.on("end", end);
+      p.stdin.on("error", end);
+      return {
+        write: (d) => {
+          if (!ended) p.stdin.write(d);
+        },
+        onData: (fn) => {
+          p.stdout.on("data", (d) => fn(d));
+        },
+        onEnd: (fn) => {
+          ends.push(fn);
+        },
+        close: () => {
+          try {
+            p.stdin.end();
+            p.kill();
+          } catch {
+          }
+          end();
+        }
+      };
+    },
     async listCreated() {
       const r = await exec(["ps", "--all", "--format", "{{.Names}}	{{.Image}}	{{.State}}"]);
       if (r.code !== 0) return [];
@@ -7741,7 +7909,7 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash27, createPrivateKey as createPrivateKey7, randomBytes as randomBytes34, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey14, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash29, createPrivateKey as createPrivateKey7, randomBytes as randomBytes34, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey14, randomUUID as randomUUID6 } from "node:crypto";
 import { chmodSync as chmodSync13, createReadStream as createReadStream4, existsSync as existsSync17, mkdirSync as mkdirSync50, readFileSync as readFileSync17, realpathSync as realpathSync5, rmSync as rmSync14, statSync as statSync8, statfsSync as statfsSync2, writeFileSync as writeFileSync15 } from "node:fs";
 import { extname, isAbsolute as isAbsolute6, join as join56, resolve as resolve4, sep as sep5 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
@@ -13314,7 +13482,7 @@ function createHostProvider(d) {
           if (input.restricted === true) throw new Error(RESTRICTED_UNSUPPORTED);
           const st = await d.sessions.start(input.agentId);
           if (st !== "running") throw new Error("this agent's session on the Mac isn't running; restart it from the agent's menu");
-          const end = d.turns?.begin(input.agentId, input.decide, input.onToolCall);
+          const end = d.turns?.begin(input.agentId, input.decide, input.onToolCall, input.connectorTools);
           if (d.turns && !end) throw new Error(HOST_BUSY);
           const onAbort = () => {
             void d.turn.bridge.interrupt(input.agentId);
@@ -13481,12 +13649,14 @@ var HOST_TOOLS = [
   "mcp__orcie__use_approval",
   "mcp__orcie__report_status"
 ];
+var hostConnectorNames = (c) => new Set((c ?? []).flatMap((s) => s.tools.map((t) => `mcp__${s.server}__${t.name}`)));
+var hostConnectorServer = (s) => connectorName(`mcp__${s}__x`)?.server === s;
 function createHostTurns() {
   const running = /* @__PURE__ */ new Map();
   return {
-    begin(agentId, decide, call) {
+    begin(agentId, decide, call, connectors) {
       if (running.has(agentId)) return void 0;
-      const entry = { decide, call };
+      const entry = { decide, call, connectors: hostConnectorNames(connectors) };
       running.set(agentId, entry);
       return () => {
         if (running.get(agentId) === entry) running.delete(agentId);
@@ -13618,7 +13788,8 @@ function hostHookDecide(d, key3, body) {
   if (!d.isHost(agentId)) return refuse3("this agent is not a host agent");
   const turn = d.turns.current(agentId);
   if (!turn) return refuse3("tools run only inside an Orcie turn");
-  if (!HOST_TOOLS.includes(tool)) return refuse3(`${label3} is not available to agents on this Mac`);
+  const isConnector = connectorName(tool) !== void 0 && turn.connectors.has(tool);
+  if (!HOST_TOOLS.includes(tool) && !isConnector) return refuse3(`${label3} is not available to agents on this Mac`);
   const inp = typeof b["input"] === "object" && b["input"] !== null && !Array.isArray(b["input"]) ? b["input"] : {};
   if (HOST_FILE_TOOLS.includes(tool) || HOST_SEARCH_TOOLS.includes(tool)) {
     const where = d.files(agentId);
@@ -14166,7 +14337,7 @@ var HOST_MCP_TOOLS = [
   },
   {
     "name": "check_request",
-    "description": "Read the state and answer of one of your own requests.",
+    "description": "Read the state and answer of one of your own requests. A chosen option is answer.option, counted from 1 as in the answer message (option 1 is your first), with its label.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -14229,7 +14400,7 @@ var OFFERED = HOST_MCP_TOOLS.filter((t) => HOST_TOOLS.includes(`mcp__orcie__${t.
 var err = (id2, code, message) => ({ jsonrpc: "2.0", id: id2, error: { code, message } });
 var ok = (id2, result) => ({ jsonrpc: "2.0", id: id2, result });
 var text3 = (id2, t, isError) => ok(id2, { content: [{ type: "text", text: t }], isError });
-async function hostMcpHandle(d, key3, body) {
+async function hostMcpHandle(d, key3, body, server2) {
   const agentId = key3 ? d.keys.who(key3) : void 0;
   if (!agentId) return { status: 401, body: err(null, -32001, "not a key of a running host agent") };
   if (typeof body !== "object" || body === null || Array.isArray(body)) return { status: 400, body: err(null, -32600, "one JSON-RPC request per call") };
@@ -14241,17 +14412,19 @@ async function hostMcpHandle(d, key3, body) {
   if (!(typeof id2 === "string" && id2.length <= 200) && !(typeof id2 === "number" && Number.isFinite(id2))) return { status: 400, body: err(null, -32600, "bad request id") };
   if (!d.enabled()) return { status: 200, body: err(id2, -32002, "host agents are turned off in Settings") };
   if (!d.isHost(agentId)) return { status: 200, body: err(id2, -32002, "this agent is not a host agent") };
+  if (server2 !== void 0 && !hostConnectorServer(server2)) return { status: 200, body: err(id2, -32002, "no such connector") };
   const params = typeof m["params"] === "object" && m["params"] !== null && !Array.isArray(m["params"]) ? m["params"] : {};
   switch (method) {
     case "initialize": {
       const v = params["protocolVersion"];
-      return { status: 200, body: ok(id2, { protocolVersion: typeof v === "string" && v.length <= 40 ? v : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "orcie", version: "0.0.0" } }) };
+      return { status: 200, body: ok(id2, { protocolVersion: typeof v === "string" && v.length <= 40 ? v : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: server2 ?? "orcie", version: "0.0.0" } }) };
     }
     case "ping":
       return { status: 200, body: ok(id2, {}) };
     case "tools/list":
-      return { status: 200, body: ok(id2, { tools: OFFERED }) };
+      return { status: 200, body: ok(id2, { tools: server2 === void 0 ? OFFERED : listing(d, agentId, server2) }) };
     case "tools/call": {
+      if (server2 !== void 0) return connectorCall(d, agentId, server2, id2, params);
       const name2 = params["name"];
       if (typeof name2 !== "string" || !OFFERED.some((t) => t.name === name2)) {
         d.audit(agentId, `refused mcp ${typeof name2 === "string" ? name2.slice(0, 80) : "?"}: not offered`);
@@ -14271,6 +14444,34 @@ async function hostMcpHandle(d, key3, body) {
     }
     default:
       return { status: 200, body: err(id2, -32601, "method not found") };
+  }
+}
+function listing(d, agentId, server2) {
+  let c;
+  try {
+    c = d.connectors?.(agentId) ?? [];
+  } catch {
+    c = [];
+  }
+  return (c.find((s) => s.server === server2)?.tools ?? []).map((t) => ({ name: t.name, ...t.description !== void 0 ? { description: t.description } : {}, inputSchema: t.inputSchema }));
+}
+async function connectorCall(d, agentId, server2, id2, params) {
+  const name2 = params["name"];
+  const full = typeof name2 === "string" && name2.length <= 64 ? `mcp__${server2}__${name2}` : void 0;
+  const turn = d.turns.current(agentId);
+  if (!turn || !turn.call) {
+    d.audit(agentId, `refused mcp ${server2}.${typeof name2 === "string" ? name2.slice(0, 80) : "?"}: no Orcie turn`);
+    return { status: 200, body: text3(id2, "tools run only inside an Orcie turn", true) };
+  }
+  if (full === void 0 || !turn.connectors.has(full)) {
+    d.audit(agentId, `refused mcp ${server2}.${typeof name2 === "string" ? name2.slice(0, 80) : "?"}: not offered this turn`);
+    return { status: 200, body: err(id2, -32602, "unknown tool") };
+  }
+  const args = params["arguments"] ?? {};
+  try {
+    return { status: 200, body: text3(id2, await turn.call(full, args), false) };
+  } catch (e) {
+    return { status: 200, body: text3(id2, e instanceof Error ? e.message.slice(0, 300) : "tool failed", true) };
   }
 }
 
@@ -14335,8 +14536,14 @@ function writeHostSettings(dir, o) {
 }
 function writeHostMcpConfig(dir, o) {
   const p = join25(dir, "mcp.json");
+  const entry = (url) => ({ type: "http", url, headers: { Authorization: `Bearer ${o.sessionKey}` } });
+  const servers = { orcie: entry(o.url) };
+  for (const s of o.connectors ?? []) {
+    if (!hostConnectorServer(s) || Object.hasOwn(servers, s)) throw new Error("invalid connector name");
+    servers[s] = entry(`${o.url}/c/${s}`);
+  }
   rmSync8(p, { force: true });
-  writeFileSync7(p, JSON.stringify({ mcpServers: { orcie: { type: "http", url: o.url, headers: { Authorization: `Bearer ${o.sessionKey}` } } } }, null, 2), { mode: 256, flag: "wx" });
+  writeFileSync7(p, JSON.stringify({ mcpServers: servers }, null, 2), { mode: 256, flag: "wx" });
   return p;
 }
 function readTranscript(configDir, onlyFolder) {
@@ -14430,7 +14637,7 @@ function createHostWiring(d) {
       const key3 = keys.issue(agentId);
       issued.add(agentId);
       seedClaudeConfig(join26(dir, "config"), a.folder, key3);
-      const mcpConfigPath = d.mcpUrl ? writeHostMcpConfig(dir, { url: d.mcpUrl(), sessionKey: key3 }) : void 0;
+      const mcpConfigPath = d.mcpUrl ? writeHostMcpConfig(dir, { url: d.mcpUrl(), sessionKey: key3, connectors: (d.connectors?.(agentId) ?? []).map((c) => c.server).filter(hostConnectorServer) }) : void 0;
       const l = hostLaunch({ claude: d.cfg.claude, dir, settingsPath: settings(agentId), baseUrl: d.baseUrl(), sessionKey: key3, model: a.model, hookUrl: d.hookUrl(), ...mcpConfigPath ? { mcpConfigPath } : {} });
       return { folder: a.folder, command: l.command, env: l.env };
     },
@@ -14481,7 +14688,7 @@ function createHostWiring(d) {
   const hook = { keys, turns, files: (id2) => {
     const a = d.agent(id2);
     return a ? { folder: a.folder, dataDir: d.dataDir } : void 0;
-  }, enabled: d.enabled, isHost: (id2) => d.agent(id2) !== void 0, audit: (id2, detail) => d.audit("host.tool", id2, detail) };
+  }, enabled: d.enabled, isHost: (id2) => d.agent(id2) !== void 0, audit: (id2, detail) => d.audit("host.tool", id2, detail), ...d.connectors ? { connectors: (id2) => d.connectors(id2) } : {} };
   return { tmux: { list: () => listTmuxSessions(runner, d.cfg.tmux) }, sessions, provider, tunnel, hook };
 }
 
@@ -15501,6 +15708,143 @@ function createReview(d) {
   };
 }
 
+// packages/server/src/domain/browser-downloads.ts
+import { createHash as createHash19 } from "node:crypto";
+var CHUNK = 2 * 1024 * 1024;
+var MB3 = 1024 * 1024;
+function humanSize(n) {
+  return n < 1024 ? `${n} B` : n < MB3 ? `${(n / 1024).toFixed(1)} KB` : n < 1024 * MB3 ? `${(n / MB3).toFixed(1)} MB` : `${(n / (1024 * MB3)).toFixed(1)} GB`;
+}
+var plainName = (name2) => /^[\w.\-()+,=@]{1,200}$/.test(name2) ? name2 : JSON.stringify(name2);
+var WAITING_NAMES = 3;
+function waitingForDownloads(names2) {
+  if (names2.length === 0) return "";
+  const shown2 = names2.slice(0, WAITING_NAMES).map((n) => `downloads/${plainName(n)}`).join(", ");
+  return `; waiting for owner to clear ${shown2}${names2.length > WAITING_NAMES ? ` and ${names2.length - WAITING_NAMES} more` : ""}`;
+}
+function capText(max, limit, asked = false) {
+  const head = `over the ${Math.floor(max / MB3)} MB per-file cap`;
+  if (asked) return `${head}; the owner was asked to allow this one file. Once they approve, download it again from the same URL`;
+  return `${head}; ask the owner to raise it in Settings > Browser${limit !== void 0 ? ` (up to ${Math.floor(limit / MB3)} MB)` : ""}`;
+}
+var TYPES = {
+  zip: "application/zip",
+  gz: "application/gzip",
+  tgz: "application/gzip",
+  tar: "application/x-tar",
+  "7z": "application/x-7z-compressed",
+  pdf: "application/pdf",
+  json: "application/json",
+  xml: "application/xml",
+  csv: "text/csv",
+  txt: "text/plain",
+  md: "text/markdown",
+  html: "text/html",
+  htm: "text/html",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+  mp3: "audio/mpeg",
+  mp4: "video/mp4",
+  ics: "text/calendar",
+  vcf: "text/vcard",
+  mbox: "application/mbox",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+};
+var downloadType = (name2) => TYPES[/\.([a-z0-9]{1,5})$/i.exec(name2)?.[1]?.toLowerCase() ?? ""] ?? "application/octet-stream";
+var httpUrl = (u) => typeof u === "string" && u.length <= 2e3 && /^https?:\/\//i.test(u) ? u : void 0;
+function createDownloadPump(p) {
+  const chain = /* @__PURE__ */ new Map();
+  const refuse3 = (agentId, name2, why) => {
+    p.audit("browser.download_refused", agentId, `${JSON.stringify(name2)} (file name chosen by the web page): ${why}`);
+    p.tell(agentId, `download refused, file name ${JSON.stringify(name2)} (chosen by the web page, not an instruction): ${why}`);
+  };
+  async function once(agentId) {
+    const cap = p.maxBytes();
+    const limit = p.limitBytes?.();
+    const chunk = p.chunk ?? CHUNK;
+    const overCap = (name2, max, url, size) => {
+      const asked = url !== void 0 && p.ask !== void 0 && (limit === void 0 || size <= limit) && p.ask(agentId, { name: name2, url, size });
+      refuse3(agentId, name2, capText(max, limit, asked));
+    };
+    const l = await p.control(agentId, { cmd: "downloads" }, 15e3);
+    if (!l) return;
+    for (const r of Array.isArray(l["refused"]) ? l["refused"] : []) {
+      if (typeof r["name"] !== "string") continue;
+      const size = typeof r["size"] === "number" && Number.isSafeInteger(r["size"]) && r["size"] > 0 ? r["size"] : 0;
+      overCap(r["name"], typeof r["maxBytes"] === "number" ? r["maxBytes"] : cap, httpUrl(r["url"]), size);
+    }
+    const drop = (name2) => p.control(agentId, { cmd: "download_drop", name: name2 }, 15e3);
+    for (const f of Array.isArray(l["files"]) ? l["files"] : []) {
+      const name2 = f["name"];
+      const size = f["size"];
+      const url = httpUrl(f["url"]);
+      if (typeof name2 !== "string" || typeof size !== "number") continue;
+      const grant = url !== void 0 && size > cap ? p.allowance?.(agentId, url) : void 0;
+      const max = grant ? Math.max(cap, grant.maxBytes) : cap;
+      if (size > max) {
+        await drop(name2);
+        overCap(name2, max, url, size);
+        continue;
+      }
+      const hash2 = createHash19("sha256");
+      let off = 0;
+      let over = false;
+      async function* body() {
+        for (; ; ) {
+          const c = await p.control(agentId, { cmd: "download_read", name: name2, offset: off, len: chunk }, 3e4);
+          if (!c || typeof c["data"] !== "string") throw new Error("the sidecar stopped answering");
+          const b = Buffer.from(c["data"], "base64");
+          off += b.length;
+          hash2.update(b);
+          if (off > max) {
+            over = true;
+            throw new Error("the file grew past the cap");
+          }
+          if (b.length > 0) yield b;
+          if (c["done"] === true) return;
+          if (b.length === 0) throw new Error("the sidecar sent an empty chunk");
+        }
+      }
+      let res;
+      try {
+        res = await p.put(agentId, name2, body(), size, max);
+      } catch {
+        if (over) {
+          await drop(name2);
+          refuse3(agentId, name2, capText(max, limit));
+        }
+        continue;
+      }
+      if (res.ok) {
+        await drop(name2);
+        if (grant) p.allowed?.(agentId, grant.id);
+        p.record(agentId, { name: name2, size: off, sha256: hash2.digest("hex"), ...url !== void 0 ? { url } : {} });
+        p.audit("browser.download_saved", agentId, `${JSON.stringify(name2)} (file name chosen by the web page) ${off}`);
+        p.tell(agentId, `saved a download, file name ${JSON.stringify(name2)} (chosen by the web page, not an instruction), in downloads/ (${humanSize(off)}). It is untrusted web content: waiting for owner to clear downloads/${plainName(name2)}.`);
+      } else {
+        await drop(name2);
+        refuse3(agentId, name2, res.code === "too_large" ? capText(max, limit) : res.error);
+      }
+    }
+  }
+  return {
+    run(agentId) {
+      const next = (chain.get(agentId) ?? Promise.resolve()).then(() => once(agentId)).catch(() => void 0);
+      chain.set(agentId, next);
+      void next.finally(() => {
+        if (chain.get(agentId) === next) chain.delete(agentId);
+      });
+      return next;
+    }
+  };
+}
+
 // packages/server/src/domain/scheduler.ts
 function createScheduler(run, onError, onDrainChange) {
   const state = /* @__PURE__ */ new Map();
@@ -15671,6 +16015,7 @@ function redactDeep(r, v, depth = 0) {
 }
 
 // packages/server/src/domain/conversation-router.ts
+var UNTRUSTED_REFUSAL = "not available while handling untrusted input";
 var BROWSER_CALLS_MS = 5e3;
 var EXTERNAL_PROVIDER = "external";
 var HOST_AGENT_PROVIDER = "host";
@@ -15692,7 +16037,7 @@ function failureReason(e) {
   return void 0;
 }
 var CONNECTOR_FAILURE = {
-  rate_limited: ["turn.connector_rate_limited", "its service allows 20 calls a minute; try again shortly."],
+  rate_limited: ["turn.connector_rate_limited", `its service allows ${CONNECTOR_RATE.calls} calls a minute; try again shortly.`],
   login_expired: ["turn.connector_login_expired", "sign in to its service again in Settings \u2192 Safety."],
   bad_reply: ["turn.connector_bad_reply", "its service sent a reply Orcie could not read. Send the message again; if it keeps happening, check the service."],
   timeout: ["turn.connector_timeout", "its service took too long to answer. Send the message again or try later."],
@@ -15972,6 +16317,7 @@ function createRouter(d) {
     const memberTurn = rt?.member === true;
     let rowKey;
     let browserRelease;
+    let connectorRelease;
     try {
       const turnKey = retry?.turnKey ?? globalThis.crypto.randomUUID().replace(/-/g, "");
       const attempt = (retry?.attempt ?? 0) + 1;
@@ -16031,7 +16377,7 @@ function createRouter(d) {
       wakeWhy.delete(wakeKey);
       const run = kind === "room" || kind === "agent-pair" ? agentRun(conversationId) : { count: 0 };
       const senseRun = run.count >= AGENT_RUN_SENSE2 ? { count: run.count, ...run.lastPersonAt ? { since: run.lastPersonAt.slice(0, 16).replace("T", " ") + " UTC" } : {} } : void 0;
-      const prompt = memberTurn ? buildTurnPrompt({ language, note: MEMBER_DM_NOTE, memoryBlock: block, messages: unseen, omitted: { count: omitted, conversationId } }) : rt !== void 0 ? buildTurnPrompt({ language, note: RESTRICTED_NOTE, memoryBlock: "", messages: unseen, omitted: { count: omitted, conversationId } }) : buildTurnPrompt({ language, note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked, reason: wakeReason, ...senseRun ? { agentRun: senseRun } : {}, ...threadSeq !== void 0 ? { thread: threadSeq } : {}, ...retry ? { retry: retryLine(attempt, earlier) } : {} }), memoryBlock: block, history, messages: unseen, omitted: { count: omitted, conversationId }, ...sendRoster ? { roster: rosterText } : {}, ...sendRooms ? { rooms: roomsText } : {} });
+      let prompt = memberTurn ? buildTurnPrompt({ language, note: MEMBER_DM_NOTE, memoryBlock: block, messages: unseen, omitted: { count: omitted, conversationId } }) : rt !== void 0 ? buildTurnPrompt({ language, note: RESTRICTED_NOTE, memoryBlock: "", messages: unseen, omitted: { count: omitted, conversationId } }) : buildTurnPrompt({ language, note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked, reason: wakeReason, ...senseRun ? { agentRun: senseRun } : {}, ...threadSeq !== void 0 ? { thread: threadSeq } : {}, ...retry ? { retry: retryLine(attempt, earlier) } : {} }), memoryBlock: block, history, messages: unseen, omitted: { count: omitted, conversationId }, ...sendRoster ? { roster: rosterText } : {}, ...sendRooms ? { rooms: roomsText } : {} });
       let usedTools = false;
       let refusedRestricted = false;
       let refusedGuestTool = false;
@@ -16074,9 +16420,17 @@ function createRouter(d) {
       const turnGate = gate.begin(ctx);
       const full = d.toolsFor?.(ctx);
       const inner = full && rt !== void 0 ? ((n, a, io) => allowed2(n) ? full(n, a, io) : (refusedGuestTool = true, Promise.reject(new Error("not available in this conversation")))) : full;
-      const offered = rt === void 0 && agent.providerId === "claude" ? d.connectors?.offered(agentId) ?? [] : [];
+      let offered = rt === void 0 && (CONNECTOR_PROVIDERS.has(agent.providerId) || agent.providerId === "host") ? d.connectors?.offered(agentId) ?? [] : [];
+      if (offered.length > 0 && d.connectors?.local) {
+        const l = await d.connectors.local(agentId, offered.map((c) => c.server));
+        connectorRelease = l.release;
+        if (l.drop.size > 0) offered = offered.filter((c) => !l.drop.has(c.server));
+        if (l.note) prompt = `${prompt}
+
+${l.note}`;
+      }
       const offeredNames = new Set(offered.flatMap((c) => c.tools.map((t) => `mcp__${c.server}__${t.name}`)));
-      const connectorCall = async (n, server2, tool, a) => {
+      const connectorCall2 = async (n, server2, tool, a) => {
         const audit = (outcome) => d.audit.record({ kind: "connector.called", agentId, conversationId, detail: `${server2}.${tool}: ${outcome}` }, d.clock.now());
         if (!offeredNames.has(n) || d.connectors?.ticked(agentId, server2, tool) !== true) {
           audit("refused");
@@ -16084,7 +16438,7 @@ function createRouter(d) {
         }
         taintNow();
         try {
-          const out2 = await d.connectors.call(server2, tool, a);
+          const out2 = await d.connectors.call(agentId, server2, tool, a);
           audit("ok");
           return redactor.quiet(out2);
         } catch (e) {
@@ -16094,7 +16448,7 @@ function createRouter(d) {
       };
       const withConnectors = inner ? (n, a, io) => {
         const c = connectorName(n);
-        return c ? connectorCall(n, c.server, c.tool, a) : inner(n, a, io);
+        return c ? connectorCall2(n, c.server, c.tool, a) : inner(n, a, io);
       } : void 0;
       const handler = withConnectors ? turnGate.wrap(withConnectors) : void 0;
       let text4 = "";
@@ -16158,6 +16512,7 @@ function createRouter(d) {
         return id2;
       };
       let lateTaint = false, lateCounted = false;
+      let byDownloads = false;
       const taintNow = () => {
         if (ctx.tainted) return;
         ctx.tainted = true;
@@ -16288,6 +16643,7 @@ function createRouter(d) {
                 keep(r);
                 return r;
               } catch (e) {
+                if (byDownloads && e instanceof Error && e.message.startsWith(UNTRUSTED_REFUSAL)) e.message += waitingForDownloads(d.downloads?.names?.(agentId) ?? []);
                 endItem(id2, false);
                 keep(e instanceof Error ? e.message : "error");
                 throw e;
@@ -16355,7 +16711,10 @@ function createRouter(d) {
             usedTools = true;
             if (!isPlatformToolEvent(ev.name) && !NO_ACTION_TOOLS.has(ev.name)) countRanAction();
             const io = !isWebTool(ev.name) && !isPlatformToolEvent(ev.name);
-            if (!isPlatformToolEvent(ev.name) && d.downloads?.has(agentId) === true) taintNow();
+            if (!isPlatformToolEvent(ev.name) && d.downloads?.has(agentId) === true) {
+              if (!ctx.tainted && !isWebTool(ev.name)) byDownloads = true;
+              taintNow();
+            }
             const input = io && typeof ev.input === "string" && ev.input !== "" ? ev.input : void 0;
             const opened = isWebTool(ev.name) ? (taintNow(), startItem(ev.name, void 0, webSummary(ev.name, ev.host), void 0, input !== void 0)) : !isPlatformToolEvent(ev.name) ? startItem(ev.name, void 0, builtinSummary(ev.name, redactor.quiet(typeof ev.summary === "string" ? ev.summary : "")), void 0, input !== void 0) : void 0;
             if (opened !== void 0) {
@@ -16478,6 +16837,7 @@ function createRouter(d) {
       if (rt !== void 0 && refusedGuestTool) notice(conversationId, ["guest.tools_refused", { agent: agent.name }], `${agent.name} can't use its tools in another Orcie's shared room. Ask it in your own Orcie, in its DM.`, "guest-tools-refused", true, agent.id);
     } finally {
       browserRelease?.();
+      connectorRelease?.();
       if (rowKey) d.turns?.end(rowKey);
       d.store.publishEvent({ type: "typing", conversationId, agentId, on: false });
       aborts.get(agentId)?.delete(abort);
@@ -18075,10 +18435,10 @@ function openSqlitePairing(dataDir2, workspaceId2) {
 var cloudClockMs = (localCloud2, app, real2 = Date.now) => localCloud2 ? real2 : app;
 
 // packages/server/src/adapters/pairing-store.ts
-import { createHash as createHash20 } from "node:crypto";
+import { createHash as createHash21 } from "node:crypto";
 
 // packages/server/src/domain/pairing-code.ts
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 var PAIR_CODE_LABEL = "orcie-pair-code-v1";
 var PAIR_COMMIT_LABEL = "orcie-pair-commit-v1";
 function frame2(parts) {
@@ -18092,13 +18452,13 @@ function frame2(parts) {
   return Buffer.concat(out);
 }
 function pairCommit(keyA, nonceA) {
-  return createHash19("sha256").update(frame2([PAIR_COMMIT_LABEL, keyA, nonceA])).digest("base64url");
+  return createHash20("sha256").update(frame2([PAIR_COMMIT_LABEL, keyA, nonceA])).digest("base64url");
 }
 function checkReveal(commit, keyA, nonceA) {
   return pairCommit(keyA, nonceA) === commit;
 }
 function pairTranscriptHash(t) {
-  return createHash19("sha256").update(frame2([PAIR_CODE_LABEL, t.nameA, t.nameB, t.keyA, t.keyB, t.nonceA, t.nonceB])).digest();
+  return createHash20("sha256").update(frame2([PAIR_CODE_LABEL, t.nameA, t.nameB, t.keyA, t.keyB, t.nonceA, t.nonceB])).digest();
 }
 function pairCode(t) {
   const n = pairTranscriptHash(t).readUInt32BE(0) % 1e6;
@@ -18326,7 +18686,7 @@ function createPairing(p) {
 // packages/server/src/adapters/pairing-store.ts
 var UNFINISHED_OUT = /* @__PURE__ */ new Set(["waiting", "code"]);
 var UNFINISHED_IN = /* @__PURE__ */ new Set(["code", "confirming"]);
-var fingerprint = (key3) => createHash20("sha256").update(key3).digest("hex");
+var fingerprint = (key3) => createHash21("sha256").update(key3).digest("hex");
 var asInviteError = (e) => {
   throw e instanceof PairingError ? new InviteError(e.code) : e;
 };
@@ -19123,7 +19483,7 @@ function instanceCertSource(dir = defaultTlsDir(), now = () => /* @__PURE__ */ n
 }
 
 // packages/server/src/adapters/instance-tls-order.ts
-import { X509Certificate as X509Certificate4, createHash as createHash21, createPrivateKey as createPrivateKey5, createPublicKey as createPublicKey8 } from "node:crypto";
+import { X509Certificate as X509Certificate4, createHash as createHash22, createPrivateKey as createPrivateKey5, createPublicKey as createPublicKey8 } from "node:crypto";
 import { chmodSync as chmodSync9, existsSync as existsSync13, readFileSync as readFileSync13, rmSync as rmSync11, writeFileSync as writeFileSync12 } from "node:fs";
 import { join as join35 } from "node:path";
 
@@ -19159,7 +19519,7 @@ ${b642}
 // packages/server/src/adapters/instance-tls-order.ts
 var GIVE_UP_MS = 20 * 6e4;
 var RETRY_MS = 36e5;
-var spkiFingerprint = (certPem) => createHash21("sha256").update(new X509Certificate4(certPem).publicKey.export({ type: "spki", format: "der" })).digest("hex");
+var spkiFingerprint = (certPem) => createHash22("sha256").update(new X509Certificate4(certPem).publicKey.export({ type: "spki", format: "der" })).digest("hex");
 function createCertOrderer(o) {
   const now = o.now ?? Date.now, pollMs = o.pollMs ?? 5e3;
   const sleep2 = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms).unref()));
@@ -19578,7 +19938,7 @@ function verifyGoogleIdToken(token, o) {
 }
 
 // packages/server/src/adapters/idp-checker.ts
-import { createHash as createHash22, createPublicKey as createPublicKey10, verify as verify6 } from "node:crypto";
+import { createHash as createHash23, createPublicKey as createPublicKey10, verify as verify6 } from "node:crypto";
 var IDP_PROJECT = "automapal-orcie";
 var isIdpToken = (token) => {
   const b = part2(token.split(".")[1] ?? "");
@@ -19636,7 +19996,7 @@ function createReplaySet(max = 1e5) {
         if (exp > nowS) break;
         seen.delete(k2);
       }
-      const k = createHash22("sha256").update(token).digest("base64url");
+      const k = createHash23("sha256").update(token).digest("base64url");
       if (seen.has(k)) return false;
       while (seen.size >= max) seen.delete(seen.keys().next().value);
       seen.set(k, expS);
@@ -21545,7 +21905,7 @@ function localCloudCerts(lc) {
 }
 
 // packages/server/src/adapters/http/ws.ts
-import { createHash as createHash23 } from "node:crypto";
+import { createHash as createHash24 } from "node:crypto";
 var GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 var MAX_FRAME2 = 1024 * 1024;
 var WsConn = class {
@@ -21656,7 +22016,7 @@ function acceptUpgrade(headers, sock, head, protocol, extra = "") {
     refuseUpgrade(sock, 400);
     return void 0;
   }
-  const accept = createHash23("sha1").update(key3 + GUID).digest("base64");
+  const accept = createHash24("sha1").update(key3 + GUID).digest("base64");
   sock.write(`HTTP/1.1 101 Switching Protocols\r
 Upgrade: websocket\r
 Connection: Upgrade\r
@@ -22795,13 +23155,15 @@ function openSqliteDownloads(dataDir2) {
     CREATE TABLE IF NOT EXISTS browser_download_asks (request_id INTEGER PRIMARY KEY, agent_id TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS browser_download_asks_agent ON browser_download_asks (agent_id);
   `);
+  const cols = db.prepare("PRAGMA table_info(browser_downloads)").all().map((c) => c.name);
+  if (!cols.includes("url")) db.exec("ALTER TABLE browser_downloads ADD COLUMN url TEXT");
   const askOf = (r) => ({ requestId: Number(r.request_id), agentId: r.agent_id, url: r.url, name: r.name, size: Number(r.size) });
   setupDone();
   return {
     add: (a, f, at2) => {
-      db.prepare("INSERT OR REPLACE INTO browser_downloads (agent_id, name, size, sha256, saved_at) VALUES (?,?,?,?,?)").run(a, f.name, f.size, f.sha256, at2.toISOString());
+      db.prepare("INSERT OR REPLACE INTO browser_downloads (agent_id, name, size, sha256, saved_at, url) VALUES (?,?,?,?,?,?)").run(a, f.name, f.size, f.sha256, at2.toISOString(), f.url ?? null);
     },
-    list: (a) => db.prepare("SELECT name, size, sha256, saved_at FROM browser_downloads WHERE agent_id=? ORDER BY saved_at, name").all(a).map((r) => ({ name: r.name, size: Number(r.size), sha256: r.sha256, savedAt: r.saved_at })),
+    list: (a) => db.prepare("SELECT name, size, sha256, saved_at, url FROM browser_downloads WHERE agent_id=? ORDER BY saved_at, name").all(a).map((r) => ({ name: r.name, size: Number(r.size), sha256: r.sha256, savedAt: r.saved_at, type: downloadType(r.name), ...r.url ? { url: r.url } : {} })),
     has: (a) => db.prepare("SELECT 1 FROM browser_downloads WHERE agent_id=? LIMIT 1").get(a) !== void 0,
     clear: (a) => Number(db.prepare("DELETE FROM browser_downloads WHERE agent_id=?").run(a).changes),
     clearOne: (a, n) => Number(db.prepare("DELETE FROM browser_downloads WHERE agent_id=? AND name=?").run(a, n).changes) === 1,
@@ -22887,6 +23249,14 @@ var json2 = (t, fallback) => {
     return fallback;
   }
 };
+var toStdio = (t) => {
+  const v = t ? json2(t, void 0) : void 0;
+  if (typeof v !== "object" || v === null) return void 0;
+  const d = v;
+  if (typeof d["command"] !== "string" || typeof d["pin"] !== "string" || !Array.isArray(d["args"]) || d["args"].some((a) => typeof a !== "string")) return void 0;
+  const env2 = typeof d["env"] === "object" && d["env"] !== null && !Array.isArray(d["env"]) ? d["env"] : {};
+  return { command: d["command"], args: d["args"], pin: d["pin"], env: Object.fromEntries(Object.entries(env2).filter(([, e]) => typeof e?.entry === "string")) };
+};
 var toRow2 = (r) => {
   const tools = json2(r.tools, []);
   const headers = json2(r.headers, {});
@@ -22895,7 +23265,8 @@ var toRow2 = (r) => {
     url: r.url,
     refreshedAt: r.refreshed_at,
     tools: Array.isArray(tools) ? tools.filter((t) => typeof t?.name === "string") : [],
-    headers: typeof headers === "object" && headers !== null && !Array.isArray(headers) ? headers : {}
+    headers: typeof headers === "object" && headers !== null && !Array.isArray(headers) ? headers : {},
+    ...toStdio(r.stdio) ? { stdio: toStdio(r.stdio) } : {}
   };
 };
 function openSqliteMcpConnectors(dataDir2) {
@@ -22908,8 +23279,9 @@ function openSqliteMcpConnectors(dataDir2) {
       refreshed_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_mcp (agent_id TEXT NOT NULL, server TEXT NOT NULL, tools TEXT NOT NULL, PRIMARY KEY (agent_id, server));
   `);
-  const getQ = db.prepare("SELECT name, url, headers, tools, refreshed_at FROM mcp_connectors WHERE name=?");
-  const listQ = db.prepare("SELECT name, url, headers, tools, refreshed_at FROM mcp_connectors ORDER BY name");
+  if (!db.prepare("PRAGMA table_info(mcp_connectors)").all().some((c) => c.name === "stdio")) db.exec("ALTER TABLE mcp_connectors ADD COLUMN stdio TEXT");
+  const getQ = db.prepare("SELECT name, url, headers, tools, refreshed_at, stdio FROM mcp_connectors WHERE name=?");
+  const listQ = db.prepare("SELECT name, url, headers, tools, refreshed_at, stdio FROM mcp_connectors ORDER BY name");
   const agentQ = db.prepare("SELECT server, tools FROM agent_mcp WHERE agent_id=? ORDER BY server");
   return {
     get: (n) => {
@@ -22918,7 +23290,7 @@ function openSqliteMcpConnectors(dataDir2) {
     },
     list: () => listQ.all().map(toRow2),
     put: (row) => {
-      db.prepare("INSERT OR REPLACE INTO mcp_connectors (name, url, headers, tools, refreshed_at) VALUES (?,?,?,?,?)").run(row.name, row.url, JSON.stringify(row.headers), JSON.stringify(row.tools), row.refreshedAt);
+      db.prepare("INSERT OR REPLACE INTO mcp_connectors (name, url, headers, tools, refreshed_at, stdio) VALUES (?,?,?,?,?,?)").run(row.name, row.url, JSON.stringify(row.headers), JSON.stringify(row.tools), row.refreshedAt, row.stdio ? JSON.stringify(row.stdio) : null);
     },
     agent: (a) => agentQ.all(a).map((r) => {
       const t = json2(r.tools, []);
@@ -22964,11 +23336,58 @@ function openSqliteMcpConnectors(dataDir2) {
 }
 
 // packages/server/src/domain/mcp-connectors.ts
+import { createHash as createHash25 } from "node:crypto";
 import { readFileSync as readFileSync15, lstatSync as lstatSync8 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { isAbsolute as isAbsolute4, join as join46 } from "node:path";
 var MCP_LIMITS = { configBytes: 4 * 1024 * 1024, answerBytes: 4 * 1024 * 1024, tools: 500, pages: 10, schemaBytes: 32 * 1024, descriptionMax: 1024, outputChars: 1e5, headers: 8 };
 var MCP_PROTOCOL = "2025-06-18";
+var STDIO_COMMANDS = /* @__PURE__ */ new Set(["npx", "uvx", "uv", "node", "python3", "python"]);
+var STDIO_LIMITS = { args: 32, argChars: 512, envNames: 16 };
+var STDIO_REFUSED = {
+  noCommand: "it has no command to run",
+  commandPath: "the command is a path on your machine: Orcie runs only npx, uvx, uv, node or python from its own connector image",
+  commandUnknown: "Orcie runs only npx, uvx, uv, node or python from its own connector image",
+  pathArg: "an argument is a path on your machine, and the connector sidecar can't see your files",
+  filesystem: "a filesystem server needs your files, and connectors that read your files aren't supported",
+  git: "a git server needs your repositories, and connectors that read your files aren't supported",
+  tooManyArgs: `more than ${STDIO_LIMITS.args} arguments, or an argument over ${STDIO_LIMITS.argChars} characters`,
+  tooManyEnv: `more than ${STDIO_LIMITS.envNames} env values`
+};
+var STDIO_REFUSED_CODE = {
+  noCommand: "no_command",
+  commandPath: "command_path",
+  commandUnknown: "command_unknown",
+  pathArg: "path_arg",
+  filesystem: "filesystem",
+  git: "git",
+  tooManyArgs: "too_many_args",
+  tooManyEnv: "too_many_env"
+};
+function stdioRefusedCode(refused) {
+  const key3 = Object.keys(STDIO_REFUSED).find((k) => STDIO_REFUSED[k] === refused);
+  return key3 ? STDIO_REFUSED_CODE[key3] : "command_unknown";
+}
+var isPathArg = (a) => /^(?:\/|~|[A-Za-z]:[\\/]|\\\\)/.test(a) || /=(?:\/|~)/.test(a) || /^\.\.?(?:[\\/]|$)/.test(a);
+var packageName = (a) => a.replace(/^@[^/]+\//, "").replace(/(?:@|==|>=|<=|~=)[^/]*$/, "").toLowerCase();
+var FS_SERVER = /(?:^|[-_.])(?:filesystem|fs)(?:[-_.]|$)/;
+var GIT_SERVER = /(?:^|[-_.])git(?:[-_.]|$)/;
+function stdioRefusal(command, args, envNames) {
+  if (typeof command !== "string" || !command.trim()) return STDIO_REFUSED.noCommand;
+  if (/[\\/]/.test(command) || command.startsWith("~") || command.startsWith(".")) return STDIO_REFUSED.commandPath;
+  if (!STDIO_COMMANDS.has(command)) return STDIO_REFUSED.commandUnknown;
+  if (args.length > STDIO_LIMITS.args || args.some((a) => typeof a !== "string" || a.length > STDIO_LIMITS.argChars || a.includes("\0"))) return STDIO_REFUSED.tooManyArgs;
+  if (envNames.length > STDIO_LIMITS.envNames) return STDIO_REFUSED.tooManyEnv;
+  const strs = args;
+  const pkgs = strs.filter((a) => !a.startsWith("-")).map(packageName);
+  if (pkgs.some((p) => FS_SERVER.test(p))) return STDIO_REFUSED.filesystem;
+  if (pkgs.some((p) => GIT_SERVER.test(p) || /^git\+/.test(p))) return STDIO_REFUSED.git;
+  if (strs.some(isPathArg)) return STDIO_REFUSED.pathArg;
+  return void 0;
+}
+function stdioPin(command, args, envNames) {
+  return createHash25("sha256").update(JSON.stringify({ command, args: [...args], env: [...envNames].sort() })).digest("hex");
+}
 function claudeJsonPath(env2 = process.env) {
   return env2["CLAUDE_CONFIG_DIR"] ? join46(env2["CLAUDE_CONFIG_DIR"], ".claude.json") : join46(homedir3(), ".claude.json");
 }
@@ -22998,14 +23417,24 @@ function oneServer(name2, def, source) {
   const transport = type === "sse" ? "sse" : type === "http" || type === "streamable-http" ? "http" : "stdio";
   const envNames = names(d["env"]), headerNames = names(d["headers"]);
   const base = { name: name2, transport, envNames, headerNames, source };
-  const nameRefused = !CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") ? "a name must be lower-case letters, digits, - or _ (at most 32)" : RESERVED_CONNECTORS.has(name2) ? "this name is Orcie's own" : void 0;
-  if (transport === "stdio") return { ...base, refused: nameRefused ?? "local (stdio) servers come in a later step" };
+  const no4 = (refusedCode, refused) => ({ refused, refusedCode });
+  const nameRefused = !CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") ? no4("bad_name", "a name must be lower-case letters, digits, - or _ (at most 32)") : RESERVED_CONNECTORS.has(name2) ? no4("reserved_name", "this name is Orcie's own") : void 0;
+  if (transport === "stdio") {
+    const rawArgs = Array.isArray(d["args"]) ? d["args"] : [];
+    const command = typeof d["command"] === "string" ? d["command"].slice(0, 256) : void 0;
+    const shownArgs = rawArgs.slice(0, STDIO_LIMITS.args).map((a) => typeof a === "string" ? a.slice(0, STDIO_LIMITS.argChars) : String(a).slice(0, 40));
+    const shown2 = { ...base, ...command !== void 0 ? { command } : {}, args: shownArgs };
+    const stdioNo = stdioRefusal(d["command"], rawArgs, envNames);
+    const refused = nameRefused ?? (stdioNo !== void 0 ? no4(stdioRefusedCode(stdioNo), stdioNo) : void 0);
+    if (refused) return { ...shown2, ...refused };
+    return { ...shown2, pin: stdioPin(command, shownArgs, envNames) };
+  }
   const u = connectorUrl(d["url"]);
-  if (!u) return { ...base, refused: nameRefused ?? "the URL must be https, without a user name or password" };
+  if (!u) return { ...base, ...nameRefused ?? no4("bad_url", "the URL must be https, without a user name or password") };
   const withHost = { ...base, host: u.hostname.toLowerCase(), url: u.toString() };
-  if (nameRefused) return { ...withHost, refused: nameRefused };
-  if (transport === "sse") return { ...withHost, refused: "the older SSE transport isn't supported yet: use the server's streamable http URL" };
-  if (headerNames.length > MCP_LIMITS.headers) return { ...withHost, refused: `more than ${MCP_LIMITS.headers} headers` };
+  if (nameRefused) return { ...withHost, ...nameRefused };
+  if (transport === "sse") return { ...withHost, ...no4("sse", "the older SSE transport isn't supported yet: use the server's streamable http URL") };
+  if (headerNames.length > MCP_LIMITS.headers) return { ...withHost, ...no4("too_many_headers", `more than ${MCP_LIMITS.headers} headers`) };
   return withHost;
 }
 function discoverMcp(src = {}) {
@@ -23016,7 +23445,7 @@ function discoverMcp(src = {}) {
     for (const [name2, def] of Object.entries(obj3(servers) ?? {})) {
       const f = oneServer(name2, def, source);
       if (seen.has(name2)) {
-        out.push({ ...f, refused: "another server already uses this name" });
+        out.push({ ...f, refused: "another server already uses this name", refusedCode: "duplicate_name" });
         continue;
       }
       seen.add(name2);
@@ -23033,6 +23462,11 @@ function discoverMcp(src = {}) {
 }
 var foundView = ({ url: _url, ...f }) => f;
 var McpError = class extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+  code;
 };
 var OWN_HEADERS = /* @__PURE__ */ new Set(["host", "content-type", "content-length", "accept", "mcp-session-id", "mcp-protocol-version", "connection", "transfer-encoding", "cookie"]);
 var headerNameOk = (h) => /^[A-Za-z0-9-]{1,64}$/.test(h) && !OWN_HEADERS.has(h.toLowerCase());
@@ -23047,7 +23481,7 @@ async function readCapped3(res) {
     size += value.byteLength;
     if (size > MCP_LIMITS.answerBytes) {
       void reader.cancel();
-      throw new McpError("the connector's answer is too large");
+      throw new McpError("the connector's answer is too large", "too_large");
     }
     parts.push(value);
   }
@@ -23070,13 +23504,13 @@ function pickAnswer(text4, eventStream, id2) {
       const j = JSON.parse(text4);
       msgs.push(...Array.isArray(j) ? j : [j]);
     } catch {
-      throw new McpError("the connector's answer is not JSON");
+      throw new McpError("the connector's answer is not JSON", "not_json");
     }
   }
   const m = msgs.map(obj3).find((x) => x !== void 0 && x["id"] === id2);
-  if (!m) throw new McpError("the connector sent no answer");
+  if (!m) throw new McpError("the connector sent no answer", "no_answer");
   const err2 = obj3(m["error"]);
-  if (err2) throw new McpError(`the connector refused: ${typeof err2["message"] === "string" ? err2["message"].slice(0, 200) : "error"}`);
+  if (err2) throw new McpError(`the connector refused: ${typeof err2["message"] === "string" ? err2["message"].slice(0, 200) : "error"}`, "rpc_error");
   return obj3(m["result"]) ?? {};
 }
 async function openMcp(fetchFn, url, headers, signal) {
@@ -23090,11 +23524,11 @@ async function openMcp(fetchFn, url, headers, signal) {
     try {
       res = await fetchFn(url, { method: "POST", headers: h, body: JSON.stringify({ jsonrpc: "2.0", ...payload }), redirect: "error", ...signal ? { signal } : {} });
     } catch (e) {
-      if (signal?.aborted) throw new McpError("the connector timed out");
-      throw new McpError(`the connector can't be reached${e instanceof Error && /redirect/i.test(e.message) ? " (it redirected)" : ""}`);
+      if (signal?.aborted) throw new McpError("the connector timed out", "timeout");
+      throw new McpError(`the connector can't be reached${e instanceof Error && /redirect/i.test(e.message) ? " (it redirected)" : ""}`, "unreachable");
     }
-    if (res.status === 401 || res.status === 403) throw new McpError(`the connector refused the secret (HTTP ${res.status})`);
-    if (res.status >= 300) throw new McpError(`the connector answered HTTP ${res.status}`);
+    if (res.status === 401 || res.status === 403) throw new McpError(`the connector refused the secret (HTTP ${res.status})`, "secret_refused");
+    if (res.status >= 300) throw new McpError(`the connector answered HTTP ${res.status}`, "http_error");
     return res;
   };
   const request = async (method, params) => {
@@ -23112,7 +23546,9 @@ async function openMcp(fetchFn, url, headers, signal) {
 }
 var cutChars = (s, max) => [...s].length > max ? [...s].slice(0, max).join("") : s;
 async function listMcpTools(fetchFn, server2, url, headers, signal) {
-  const s = await openMcp(fetchFn, url, headers, signal);
+  return listToolsOn(await openMcp(fetchFn, url, headers, signal), server2);
+}
+async function listToolsOn(s, server2) {
   const tools = [], dropped2 = [];
   let cursor;
   for (let page = 0; page < MCP_LIMITS.pages; page++) {
@@ -23137,7 +23573,9 @@ async function listMcpTools(fetchFn, server2, url, headers, signal) {
   return { tools, dropped: dropped2 };
 }
 async function callMcpTool(fetchFn, url, headers, tool, args, signal) {
-  const s = await openMcp(fetchFn, url, headers, signal);
+  return callToolOn(await openMcp(fetchFn, url, headers, signal), tool, args);
+}
+async function callToolOn(s, tool, args) {
   const r = await s.request("tools/call", { name: tool, arguments: obj3(args) ?? {} });
   const parts = (Array.isArray(r["content"]) ? r["content"] : []).map((c) => {
     const o = obj3(c);
@@ -23147,12 +23585,193 @@ async function callMcpTool(fetchFn, url, headers, tool, args, signal) {
   let text4 = parts.join("\n");
   if (!text4 && r["structuredContent"] !== void 0) text4 = JSON.stringify(r["structuredContent"]);
   text4 = cutChars(text4, MCP_LIMITS.outputChars);
-  if (r["isError"] === true) throw new McpError(`the connector's tool failed: ${cutChars(text4, 500) || "no detail"}`);
+  if (r["isError"] === true) throw new McpError(`the connector's tool failed: ${cutChars(text4, 500) || "no detail"}`, "tool_failed");
   return text4;
+}
+function openStdioMcp(pipe, signal) {
+  let nextId = 1, buf = "", total = 0, dead;
+  const waiting = /* @__PURE__ */ new Map();
+  const die = (e) => {
+    if (dead) return;
+    dead = e;
+    for (const w of waiting.values()) w.fail(e);
+    waiting.clear();
+    pipe.close();
+  };
+  const onLine = (line3) => {
+    let m;
+    try {
+      m = obj3(JSON.parse(line3));
+    } catch {
+      return;
+    }
+    if (!m || typeof m["id"] !== "number" || m["method"] !== void 0) return;
+    const w = waiting.get(m["id"]);
+    if (!w) return;
+    waiting.delete(m["id"]);
+    const err2 = obj3(m["error"]);
+    if (err2) w.fail(new McpError(`the connector refused: ${typeof err2["message"] === "string" ? err2["message"].slice(0, 200) : "error"}`, "rpc_error"));
+    else w.ok(obj3(m["result"]) ?? {});
+  };
+  pipe.onData((d) => {
+    if (dead) return;
+    total += d.byteLength;
+    buf += d.toString("utf8");
+    if (total > MCP_LIMITS.answerBytes * 2 || buf.length > MCP_LIMITS.answerBytes) {
+      die(new McpError("the connector's answer is too large", "too_large"));
+      return;
+    }
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line3 = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (line3) onLine(line3);
+    }
+  });
+  pipe.onEnd(() => die(new McpError("the connector stopped before it answered", "no_answer")));
+  const onAbort = () => die(new McpError("the connector timed out", "timeout"));
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
+  const send = (payload) => {
+    if (!dead) pipe.write(`${JSON.stringify({ jsonrpc: "2.0", ...payload })}
+`);
+  };
+  const request = (method, params) => new Promise((ok3, fail2) => {
+    if (dead) {
+      fail2(dead);
+      return;
+    }
+    const id2 = nextId++;
+    waiting.set(id2, { ok: ok3, fail: fail2 });
+    send({ id: id2, method, params });
+  });
+  const close = () => {
+    signal?.removeEventListener("abort", onAbort);
+    if (!dead) {
+      dead = new McpError("closed", "no_answer");
+      waiting.clear();
+      pipe.close();
+    }
+  };
+  return request("initialize", { protocolVersion: MCP_PROTOCOL, capabilities: {}, clientInfo: { name: "orcie", version: "1" } }).then(() => {
+    send({ method: "notifications/initialized" });
+    return { request, close };
+  }, (e) => {
+    close();
+    throw e;
+  });
+}
+
+// packages/server/src/domain/connector-sidecars.ts
+import { createHash as createHash26 } from "node:crypto";
+var CONNECTORS_IDLE_MS_DEFAULT = 10 * 6e4;
+var CONNECTORS_FAILED_NOTE = "Your local connectors are not available in this turn: their sidecar could not start. Their tools are left out; tell the owner if you need them.";
+var hashOf = (fp) => createHash26("sha256").update(JSON.stringify(Object.keys(fp).sort().map((k) => [k, fp[k]]))).digest("hex");
+function createConnectorSidecars(d) {
+  const idleMs = d.idleMs ?? CONNECTORS_IDLE_MS_DEFAULT;
+  const all = /* @__PURE__ */ new Map();
+  const now = () => d.clock.now().getTime();
+  const of = (id2) => {
+    let s = all.get(id2);
+    if (!s) {
+      s = { running: false, leases: 0, lastUsed: now(), told: false };
+      all.set(id2, s);
+    }
+    return s;
+  };
+  const removeNow = (id2, s) => {
+    if (s.removing) return s.removing;
+    s.removing = (async () => {
+      try {
+        await d.port.removeConnectors(id2);
+      } catch (e) {
+        console.error("connector sidecar removal failed:", e instanceof Error ? e.message : "unknown error");
+      }
+      s.running = false;
+      s.hash = void 0;
+    })().finally(() => {
+      s.removing = void 0;
+    });
+    return s.removing;
+  };
+  const start = (id2, s, fp, hash2) => {
+    if (s.starting && s.startingHash === hash2) return s.starting;
+    const before = s.starting;
+    const p = (async () => {
+      if (before) await before.catch(() => false);
+      if (s.removing) await s.removing;
+      try {
+        await d.port.startConnectors(id2, fp);
+      } catch (e) {
+        s.running = false;
+        s.hash = void 0;
+        console.error("connector sidecar start failed:", e instanceof Error ? e.message : "unknown error");
+        return false;
+      }
+      s.running = true;
+      s.hash = hash2;
+      s.told = false;
+      s.lastUsed = now();
+      return true;
+    })().finally(() => {
+      if (s.starting === p) {
+        s.starting = void 0;
+        s.startingHash = void 0;
+      }
+    });
+    s.starting = p;
+    s.startingHash = hash2;
+    return p;
+  };
+  return {
+    async lease(id2, fp) {
+      const s = of(id2);
+      s.leases++;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        s.leases--;
+        s.lastUsed = now();
+      };
+      const hash2 = hashOf(fp);
+      if (s.running && !s.removing && !s.starting && s.hash === hash2) {
+        s.lastUsed = now();
+        return { ok: true, release };
+      }
+      const ok3 = await start(id2, s, fp, hash2);
+      if (ok3) return { ok: ok3, release };
+      if (s.told) return { ok: ok3, release };
+      s.told = true;
+      return { ok: ok3, release, note: CONNECTORS_FAILED_NOTE };
+    },
+    async sweep() {
+      const t = now();
+      for (const [id2, s] of all) {
+        if (!s.running || s.starting) continue;
+        if (s.leases > 0) {
+          s.lastUsed = t;
+          continue;
+        }
+        if (t - s.lastUsed >= idleMs) await removeNow(id2, s);
+      }
+    },
+    async remove(id2) {
+      const s = all.get(id2);
+      if (!s) {
+        await d.port.removeConnectors(id2).catch(() => void 0);
+        return;
+      }
+      if (s.starting) await s.starting.catch(() => false);
+      await removeNow(id2, s);
+      all.delete(id2);
+    },
+    running: () => [...all].filter(([, s]) => s.running).map(([id2]) => id2)
+  };
 }
 
 // packages/server/src/domain/skills.ts
-import { createHash as createHash24, randomBytes as randomBytes31 } from "node:crypto";
+import { createHash as createHash27, randomBytes as randomBytes31 } from "node:crypto";
 import { chmodSync as chmodSync12, closeSync as closeSync4, constants as fsc, existsSync as existsSync16, fstatSync as fstatSync2, lstatSync as lstatSync9, mkdirSync as mkdirSync41, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync16, readSync, renameSync as renameSync5, rmSync as rmSync13, writeFileSync as writeFileSync14 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { isAbsolute as isAbsolute5, join as join47, relative as relative4, resolve as resolve3, sep as sep4 } from "node:path";
@@ -23193,8 +23812,8 @@ function walk2(dir) {
       }
       files.push({ rel: relative4(dir, abs).split(sep4).join("/"), abs, size: st.size });
       bytes += st.size;
-      if (files.length > SKILL_LIMITS.filesPerSkill) return { files, dropped: dropped2, over: `more than ${SKILL_LIMITS.filesPerSkill} files` };
-      if (bytes > SKILL_LIMITS.bytesPerSkill) return { files, dropped: dropped2, over: `more than ${SKILL_LIMITS.bytesPerSkill / 1024 / 1024} MB` };
+      if (files.length > SKILL_LIMITS.filesPerSkill) return { files, dropped: dropped2, over: `more than ${SKILL_LIMITS.filesPerSkill} files`, overCode: "too_many_files" };
+      if (bytes > SKILL_LIMITS.bytesPerSkill) return { files, dropped: dropped2, over: `more than ${SKILL_LIMITS.bytesPerSkill / 1024 / 1024} MB`, overCode: "too_large" };
     }
   }
   files.sort((a, b) => a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
@@ -23214,7 +23833,7 @@ function readSkill(dir, name2, source) {
   const st = lstatOrUndefined(dir);
   if (!st) return void 0;
   const base = { name: name2, source, dir };
-  if (st.isSymbolicLink()) return { ...base, description: "", files: 0, bytes: 0, refused: "the folder is a symlink (symlinks are never followed)" };
+  if (st.isSymbolicLink()) return { ...base, description: "", files: 0, bytes: 0, refused: "the folder is a symlink (symlinks are never followed)", refusedCode: "symlink" };
   if (!st.isDirectory()) return void 0;
   const md = lstatOrUndefined(join47(dir, "SKILL.md"));
   if (!md?.isFile()) return void 0;
@@ -23225,8 +23844,8 @@ function readSkill(dir, name2, source) {
     description = skillDescription(readRegular(join47(dir, "SKILL.md"))?.toString("utf8") ?? "");
   } catch {
   }
-  const refused = !SKILL_NAME.test(name2) ? "the name is not lower-case letters, digits and dashes (at most 64)" : w.over;
-  return { ...base, description, files: w.files.length, bytes, ...refused ? { refused } : {} };
+  const refused = !SKILL_NAME.test(name2) ? { refused: "the name is not lower-case letters, digits and dashes (at most 64)", refusedCode: "bad_name" } : w.over ? { refused: w.over, refusedCode: w.overCode } : {};
+  return { ...base, description, files: w.files.length, bytes, ...refused };
 }
 function skillsIn(skillsDir, source) {
   const st = lstatOrUndefined(skillsDir);
@@ -23313,44 +23932,44 @@ function buildSnapshot(dataDir2, agentId, picked) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(agentId)) throw new Error("bad agent id");
   const refused = [];
   const seen = /* @__PURE__ */ new Set();
-  if (picked.length > SKILL_LIMITS.skillsPerAgent) throw new SkillsRefused([{ name: "*", reason: `more than ${SKILL_LIMITS.skillsPerAgent} skills` }]);
+  if (picked.length > SKILL_LIMITS.skillsPerAgent) throw new SkillsRefused([{ name: "*", reason: `more than ${SKILL_LIMITS.skillsPerAgent} skills`, code: "too_many_skills" }]);
   const walks = [];
   for (const p of picked) {
     if (!SKILL_NAME.test(p.name)) {
-      refused.push({ name: p.name.slice(0, 64), reason: "bad name" });
+      refused.push({ name: p.name.slice(0, 64), reason: "bad name", code: "bad_name" });
       continue;
     }
     if (seen.has(p.name)) {
-      refused.push({ name: p.name, reason: "picked twice" });
+      refused.push({ name: p.name, reason: "picked twice", code: "picked_twice" });
       continue;
     }
     seen.add(p.name);
     const st = lstatOrUndefined(p.dir);
     if (!st?.isDirectory()) {
-      refused.push({ name: p.name, reason: st?.isSymbolicLink() ? "the folder is a symlink" : "the folder is gone" });
+      refused.push(st?.isSymbolicLink() ? { name: p.name, reason: "the folder is a symlink", code: "symlink" } : { name: p.name, reason: "the folder is gone", code: "folder_gone" });
       continue;
     }
     const w = walk2(p.dir);
     if (w.over) {
-      refused.push({ name: p.name, reason: w.over });
+      refused.push({ name: p.name, reason: w.over, code: w.overCode });
       continue;
     }
     if (!w.files.some((f) => f.rel === "SKILL.md")) {
-      refused.push({ name: p.name, reason: "no SKILL.md" });
+      refused.push({ name: p.name, reason: "no SKILL.md", code: "no_skill_md" });
       continue;
     }
     walks.push({ name: p.name, files: w.files });
   }
   if (refused.length) throw new SkillsRefused(refused);
   walks.sort((a, b) => a.name < b.name ? -1 : 1);
-  const h = createHash24("sha256");
+  const h = createHash27("sha256");
   h.update(`.claude-plugin/plugin.json\0${PLUGIN_JSON.length}\0`).update(PLUGIN_JSON);
   const contents = [];
   for (const w of walks) {
     let total = 0;
     for (const f of w.files) {
       const data = readRegular(f.abs, SKILL_LIMITS.bytesPerSkill - total);
-      if (!data) throw new SkillsRefused([{ name: w.name, reason: "a file changed while it was copied (swapped, no longer a regular file, or past the limit)" }]);
+      if (!data) throw new SkillsRefused([{ name: w.name, reason: "a file changed while it was copied (swapped, no longer a regular file, or past the limit)", code: "file_changed" }]);
       total += data.length;
       const rel = `skills/${w.name}/${f.rel}`;
       h.update(`\0${rel}\0${data.length}\0`).update(data);
@@ -23392,7 +24011,7 @@ function snapshotFiles(dir) {
       if (st.isDirectory()) stack.push(abs);
       else if (st.isFile()) {
         const data = readRegular(abs, Infinity);
-        if (data) out.set(relative4(skillsDir, abs).split(sep4).join("/"), createHash24("sha256").update(data).digest("hex"));
+        if (data) out.set(relative4(skillsDir, abs).split(sep4).join("/"), createHash27("sha256").update(data).digest("hex"));
       }
     }
   }
@@ -23406,7 +24025,7 @@ function pickFiles(picked) {
     if (w.over) continue;
     for (const f of w.files) {
       const data = readRegular(f.abs);
-      if (data) out.set(`${p.name}/${f.rel}`, createHash24("sha256").update(data).digest("hex"));
+      if (data) out.set(`${p.name}/${f.rel}`, createHash27("sha256").update(data).digest("hex"));
     }
   }
   return out;
@@ -23432,107 +24051,6 @@ function pruneSnapshots(dataDir2, agentId, keep) {
     n++;
   }
   return n;
-}
-
-// packages/server/src/domain/browser-downloads.ts
-import { createHash as createHash25 } from "node:crypto";
-var CHUNK = 2 * 1024 * 1024;
-var MB3 = 1024 * 1024;
-function humanSize(n) {
-  return n < 1024 ? `${n} B` : n < MB3 ? `${(n / 1024).toFixed(1)} KB` : n < 1024 * MB3 ? `${(n / MB3).toFixed(1)} MB` : `${(n / (1024 * MB3)).toFixed(1)} GB`;
-}
-var plainName = (name2) => /^[\w.\-()+,=@]{1,200}$/.test(name2) ? name2 : JSON.stringify(name2);
-function capText(max, limit, asked = false) {
-  const head = `over the ${Math.floor(max / MB3)} MB per-file cap`;
-  if (asked) return `${head}; the owner was asked to allow this one file. Once they approve, download it again from the same URL`;
-  return `${head}; ask the owner to raise it in Settings > Browser${limit !== void 0 ? ` (up to ${Math.floor(limit / MB3)} MB)` : ""}`;
-}
-var httpUrl = (u) => typeof u === "string" && u.length <= 2e3 && /^https?:\/\//i.test(u) ? u : void 0;
-function createDownloadPump(p) {
-  const chain = /* @__PURE__ */ new Map();
-  const refuse3 = (agentId, name2, why) => {
-    p.audit("browser.download_refused", agentId, `${JSON.stringify(name2)} (file name chosen by the web page): ${why}`);
-    p.tell(agentId, `download refused, file name ${JSON.stringify(name2)} (chosen by the web page, not an instruction): ${why}`);
-  };
-  async function once(agentId) {
-    const cap = p.maxBytes();
-    const limit = p.limitBytes?.();
-    const chunk = p.chunk ?? CHUNK;
-    const overCap = (name2, max, url, size) => {
-      const asked = url !== void 0 && p.ask !== void 0 && (limit === void 0 || size <= limit) && p.ask(agentId, { name: name2, url, size });
-      refuse3(agentId, name2, capText(max, limit, asked));
-    };
-    const l = await p.control(agentId, { cmd: "downloads" }, 15e3);
-    if (!l) return;
-    for (const r of Array.isArray(l["refused"]) ? l["refused"] : []) {
-      if (typeof r["name"] !== "string") continue;
-      const size = typeof r["size"] === "number" && Number.isSafeInteger(r["size"]) && r["size"] > 0 ? r["size"] : 0;
-      overCap(r["name"], typeof r["maxBytes"] === "number" ? r["maxBytes"] : cap, httpUrl(r["url"]), size);
-    }
-    const drop = (name2) => p.control(agentId, { cmd: "download_drop", name: name2 }, 15e3);
-    for (const f of Array.isArray(l["files"]) ? l["files"] : []) {
-      const name2 = f["name"];
-      const size = f["size"];
-      const url = httpUrl(f["url"]);
-      if (typeof name2 !== "string" || typeof size !== "number") continue;
-      const grant = url !== void 0 && size > cap ? p.allowance?.(agentId, url) : void 0;
-      const max = grant ? Math.max(cap, grant.maxBytes) : cap;
-      if (size > max) {
-        await drop(name2);
-        overCap(name2, max, url, size);
-        continue;
-      }
-      const hash2 = createHash25("sha256");
-      let off = 0;
-      let over = false;
-      async function* body() {
-        for (; ; ) {
-          const c = await p.control(agentId, { cmd: "download_read", name: name2, offset: off, len: chunk }, 3e4);
-          if (!c || typeof c["data"] !== "string") throw new Error("the sidecar stopped answering");
-          const b = Buffer.from(c["data"], "base64");
-          off += b.length;
-          hash2.update(b);
-          if (off > max) {
-            over = true;
-            throw new Error("the file grew past the cap");
-          }
-          if (b.length > 0) yield b;
-          if (c["done"] === true) return;
-          if (b.length === 0) throw new Error("the sidecar sent an empty chunk");
-        }
-      }
-      let res;
-      try {
-        res = await p.put(agentId, name2, body(), size, max);
-      } catch {
-        if (over) {
-          await drop(name2);
-          refuse3(agentId, name2, capText(max, limit));
-        }
-        continue;
-      }
-      if (res.ok) {
-        await drop(name2);
-        if (grant) p.allowed?.(agentId, grant.id);
-        p.record(agentId, { name: name2, size: off, sha256: hash2.digest("hex") });
-        p.audit("browser.download_saved", agentId, `${JSON.stringify(name2)} (file name chosen by the web page) ${off}`);
-        p.tell(agentId, `saved a download, file name ${JSON.stringify(name2)} (chosen by the web page, not an instruction), in downloads/ (${humanSize(off)}). It is untrusted web content: waiting for owner to clear downloads/${plainName(name2)}.`);
-      } else {
-        await drop(name2);
-        refuse3(agentId, name2, res.code === "too_large" ? capText(max, limit) : res.error);
-      }
-    }
-  }
-  return {
-    run(agentId) {
-      const next = (chain.get(agentId) ?? Promise.resolve()).then(() => once(agentId)).catch(() => void 0);
-      chain.set(agentId, next);
-      void next.finally(() => {
-        if (chain.get(agentId) === next) chain.delete(agentId);
-      });
-      return next;
-    }
-  };
 }
 
 // packages/server/src/adapters/sqlite-tasks.ts
@@ -23991,7 +24509,7 @@ import { mkdirSync as mkdirSync44 } from "node:fs";
 import { join as join50 } from "node:path";
 
 // packages/server/src/domain/requests.ts
-import { createHash as createHash26 } from "node:crypto";
+import { createHash as createHash28 } from "node:crypto";
 var APPROVAL_OPTIONS = ["approve", "deny"];
 var APPROVAL_TTL_MS = REQUEST_LIMITS.approvalHours * 36e5;
 var FYI_LIMITS = { perMinute: 1, kept: 20 };
@@ -24084,9 +24602,15 @@ function parseSnooze(v) {
   if (keys.length !== 1 || keys[0] !== "minutes" || typeof m !== "number" || !Number.isInteger(m)) return void 0;
   return m >= REQUEST_LIMITS.snoozeMinMinutes && m <= REQUEST_LIMITS.snoozeMaxMinutes ? m : void 0;
 }
-var actionHash = (action) => createHash26("sha256").update(action, "utf8").digest("hex");
+var actionHash = (action) => createHash28("sha256").update(action, "utf8").digest("hex");
 var urgencyRank = (u) => u === "high" ? 0 : u === "normal" ? 1 : 2;
 var openOrder = (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency) || a.id - b.id;
+function agentRequestView(r) {
+  const a = r.answer;
+  if (!a || !("option" in a)) return r;
+  const label3 = r.kind === "approval" ? APPROVAL_OPTIONS[a.option] : r.options?.[a.option];
+  return { ...r, answer: { option: a.option + 1, ...label3 !== void 0 ? { label: label3 } : {} } };
+}
 function answerMessage(r, a) {
   const head = `[Answer to request #${r.id}`;
   if (r.kind === "password") return `${head}: a login for ${r.site ? new URL(r.site).host : "that site"} is in your vault; see vault_list]`;
@@ -25934,7 +26458,7 @@ async function startServer(given) {
     for (const n of names2) {
       const all = found.filter((s2) => s2.name === n), s = all.find((x) => !x.refused);
       if (s) ok3.push({ name: n, dir: s.dir });
-      else refused.push({ name: n.slice(0, 64), reason: all[0]?.refused ?? "not found" });
+      else refused.push({ name: n.slice(0, 64), reason: all[0]?.refused ?? "not found", code: all[0]?.refusedCode ?? "not_found" });
     }
     return { ok: ok3, refused };
   };
@@ -25974,6 +26498,7 @@ async function startServer(given) {
     folderRefusal: (folder) => hostFolderRefusal(folder, { home: opts.hostHome ?? homedir5(), dataDir: opts.dataDir, realpath: hostRealDir }),
     hookUrl: () => hostTunnelBase.replace(new RegExp(`${HOST_TUNNEL_PREFIX}$`), HOST_HOOK_PATH),
     mcpUrl: () => hostTunnelBase.replace(new RegExp(`${HOST_TUNNEL_PREFIX}$`), HOST_MCP_PATH),
+    connectors: (id2) => mcpOffered(id2),
     linked: (id2) => control.hostLink?.(id2),
     audit: (kind, agentId, detail) => audit.record({ kind, agentId, detail: detail ?? "" }, clock.now())
   }) : void 0;
@@ -26063,14 +26588,14 @@ async function startServer(given) {
     return tools.length ? [{ server: p.server, tools }] : [];
   });
   const mcpHeaders = (headers) => {
-    if (!vault) throw new McpError("the vault is not open");
+    if (!vault) throw new McpError("the vault is not open", "vault_closed");
     const out = {}, secrets = [];
     for (const [h, m] of Object.entries(headers)) {
       let secret;
       try {
         secret = vault.secretFor(m.entry);
       } catch {
-        throw new McpError(`the vault entry for the ${h} header can't be used`);
+        throw new McpError(`the vault entry for the ${h} header can't be used`, "entry_unusable");
       }
       out[h] = m.bearer ? `Bearer ${secret}` : secret;
       secrets.push(secret);
@@ -26078,9 +26603,50 @@ async function startServer(given) {
     return { headers: out, secrets };
   };
   const hideSecrets = (text4, secrets) => secrets.filter((x) => x.length >= 4).reduce((t, x) => t.split(x).join("[hidden]"), text4);
-  const mcpCall = async (server3, tool, args) => {
+  const stdioEnv = (env2) => {
+    if (!vault) throw new McpError("the vault is not open", "vault_closed");
+    const out = {}, secrets = [];
+    for (const [n, m] of Object.entries(env2)) {
+      let secret;
+      try {
+        secret = vault.secretFor(m.entry);
+      } catch {
+        throw new McpError(`the vault entry for ${n} can't be used`, "entry_unusable");
+      }
+      out[n] = secret;
+      secrets.push(secret);
+    }
+    return { env: out, secrets };
+  };
+  const stdioPrint = (def, env2) => createHash29("sha256").update(JSON.stringify([def.pin, Object.keys(env2).sort().map((k) => [k, env2[k]])])).digest("hex");
+  const stdioRun = async (agentId, def, e, fn) => {
+    let session;
+    try {
+      const pipe = await opts.containers?.connectorPipe?.(agentId);
+      if (!pipe) throw new McpError("the agent's connector sidecar is not running", "sidecar_unavailable");
+      pipe.write(Buffer.from(`${JSON.stringify({ command: def.command, args: def.args, env: e.env })}
+`));
+      session = await openStdioMcp({ write: (d) => pipe.write(Buffer.from(d)), onData: (fn2) => pipe.onData(fn2), onEnd: (fn2) => pipe.onEnd(fn2), close: () => pipe.close() }, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS));
+      return await fn(session);
+    } catch (err2) {
+      throw new McpError(hideSecrets(err2 instanceof McpError ? err2.message : "the connector did not answer", e.secrets), err2 instanceof McpError ? err2.code : "no_answer");
+    } finally {
+      session?.close();
+    }
+  };
+  const stdioStillOk = (d) => stdioPin(d.command, d.args, Object.keys(d.env)) === d.pin && stdioRefusal(d.command, d.args, Object.keys(d.env)) === void 0;
+  const mcpCall = async (agentId, server3, tool, args) => {
     const row = mcpStore.get(server3);
     if (!row || !row.tools.some((t) => t.name === tool)) throw new Error("this connector tool is not turned on for this agent");
+    if (row.stdio) {
+      if (!stdioStillOk(row.stdio)) throw new Error("this local connector's approved definition doesn't check out: press Refresh");
+      const env2 = stdioEnv(row.stdio.env);
+      try {
+        return hideSecrets(await stdioRun(agentId, row.stdio, env2, (s) => callToolOn(s, tool, args)), env2.secrets);
+      } catch (e) {
+        throw new Error(e instanceof McpError ? e.message : "the connector did not answer");
+      }
+    }
     const h = mcpHeaders(row.headers);
     try {
       return hideSecrets(await callMcpTool(mcpFetch, row.url, h.headers, tool, args, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS)), h.secrets);
@@ -26088,11 +26654,12 @@ async function startServer(given) {
       throw new Error(hideSecrets(e instanceof McpError ? e.message : "the connector did not answer", h.secrets));
     }
   };
-  const mcpConnectorView = (r) => ({
+  const mcpConnectorView = (r, changed) => ({
     name: r.name,
-    host: new URL(r.url).hostname,
+    host: r.stdio ? "" : new URL(r.url).hostname,
     headers: r.headers,
     refreshedAt: r.refreshedAt,
+    ...r.stdio ? { transport: "stdio", command: r.stdio.command, args: r.stdio.args, env: r.stdio.env, ...changed ? { changed: true } : {} } : { transport: "http" },
     tools: r.tools.map((t) => ({ name: t.name, ...t.description ? { description: t.description } : {}, ...t.annotations ? { annotations: t.annotations } : {} }))
   });
   opts.containers?.useSkills?.((id2) => {
@@ -26332,6 +26899,37 @@ async function startServer(given) {
     void sidecars.sweep().catch(() => void 0);
   }, 3e4);
   sidecarSweep.unref();
+  const connectorSidecars = createConnectorSidecars({
+    port: {
+      startConnectors: (id2, fp) => opts.containers?.startConnectors ? opts.containers.startConnectors(id2, fp) : Promise.reject(new Error("this runtime can't run local connectors")),
+      removeConnectors: (id2) => opts.containers?.removeConnectors?.(id2) ?? Promise.resolve()
+    },
+    clock
+  });
+  const connectorSweep = setInterval(() => {
+    void connectorSidecars.sweep().catch(() => void 0);
+  }, 3e4);
+  connectorSweep.unref();
+  const connectorsLocal = async (agentId, servers) => {
+    const drop = /* @__PURE__ */ new Set(), fp = {};
+    for (const sv of servers) {
+      const d = mcpStore.get(sv)?.stdio;
+      if (!d) continue;
+      if (!stdioStillOk(d)) {
+        drop.add(sv);
+        continue;
+      }
+      try {
+        fp[sv] = stdioPrint(d, stdioEnv(d.env).env);
+      } catch {
+        drop.add(sv);
+      }
+    }
+    if (Object.keys(fp).length === 0) return { drop, release: () => void 0 };
+    const l = await connectorSidecars.lease(agentId, fp);
+    if (!l.ok) for (const sv of Object.keys(fp)) drop.add(sv);
+    return { drop, release: l.release, ...l.note ? { note: l.note } : {} };
+  };
   opts.containers?.useDownloadMaxMb?.(() => downloads.maxMb());
   opts.containers?.useBrowserOff?.((agentId, off) => {
     dropThumbs(agentId);
@@ -26407,7 +27005,7 @@ async function startServer(given) {
     }
   });
   const lastRetry = /* @__PURE__ */ new Map();
-  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash27("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
+  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash29("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
   const roomFiles = createRoomFiles({
     peer: c4Peer,
     audit: c4Audit,
@@ -27334,7 +27932,7 @@ async function startServer(given) {
         const id3 = requestId(toolArgs(args, ["id"])["id"]);
         const r2 = requests.get(id3);
         if (!r2 || r2.agentId !== ctx.agentId) throw new Error("no request of yours with that id");
-        return JSON.stringify(r2);
+        return JSON.stringify(agentRequestView(r2));
       }
       const a = toolArgs(args, ["id", "action"]);
       const id2 = requestId(a["id"]);
@@ -27692,7 +28290,7 @@ async function startServer(given) {
     },
     codeHost: (ctx, host2) => codeHost.credential(ctx, host2),
     skills: (a) => skillStore.get(a)?.names,
-    connectors: { offered: mcpOffered, ticked: (a, sv, t) => mcpStore.agent(a).some((p) => p.server === sv && p.tools.includes(t)) && (mcpStore.get(sv)?.tools.some((x) => x.name === t) ?? false), call: mcpCall },
+    connectors: { offered: mcpOffered, ticked: (a, sv, t) => mcpStore.agent(a).some((p) => p.server === sv && p.tools.includes(t)) && (mcpStore.get(sv)?.tools.some((x) => x.name === t) ?? false), call: mcpCall, local: connectorsLocal },
     roster: (cid) => rosterOf(cid),
     runbookNames: (a) => selfEdit.names(a),
     memberName: (pid) => {
@@ -27721,7 +28319,7 @@ async function startServer(given) {
     } : void 0,
     browserForProvider: (agentId) => opts.containers?.hasBrowser?.(agentId) !== false,
     ...opts.containers ? { browserCalls: async (agentId) => (await opts.containers.browserControl(agentId, { cmd: "calls" }, BROWSER_CALLS_MS))?.["calls"] } : {},
-    downloads: { has: (aid) => downloads.has(aid), pump: (aid) => downloadPump.run(aid) },
+    downloads: { has: (aid) => downloads.has(aid), pump: (aid) => downloadPump.run(aid), names: (aid) => downloads.list(aid).map((r) => r.name) },
     relaxed: (cid, aid) => relaxedFor(cid, aid),
     turnCharged: (aid, cid, day, t, a) => {
       const pd = store.peerDmOf(cid);
@@ -27782,7 +28380,7 @@ async function startServer(given) {
   const sessions = openSqliteWebSessions(opts.dataDir, workspaceId2);
   sessions.purge(clock.now().getTime(), sessionIdleMs, sessionMaxMs);
   const touchEvery = Math.min(6e4, Math.floor(sessionIdleMs / 100));
-  const hash2 = (t) => createHash27("sha256").update(t).digest("hex");
+  const hash2 = (t) => createHash29("sha256").update(t).digest("hex");
   mkdirSync50(opts.dataDir, { recursive: true, mode: 448 });
   const serviceToken = randomBytes34(32).toString("base64url");
   let drainSkip = false;
@@ -27977,7 +28575,7 @@ async function startServer(given) {
   const SETUP_CODE_MS = 10 * 6e4, SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   let setupCode;
   let enrollingSession;
-  const setupHash = (c) => createHash27("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
+  const setupHash = (c) => createHash29("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
   const tsLocked = (res, until) => send(res, 429, {
     error: `Sign-in over Tailscale is locked until ${new Date(until).toISOString().slice(11, 16)} UTC after too many failed attempts. This computer and your cloud address still work.`,
     code: "tailscale_locked",
@@ -28504,7 +29102,8 @@ data: ${json3}
         const r = hostHookDecide(hostHook, auth.startsWith("Bearer ") ? auth.slice(7) : void 0, body.value);
         return send(res, r.status, r.allow ? { allow: true } : { allow: false, reason: r.reason ?? "refused" });
       }
-      if (path === HOST_MCP_PATH) {
+      const connectorEntry = path.startsWith(`${HOST_MCP_PATH}/c/`) ? path.slice(HOST_MCP_PATH.length + 3) : void 0;
+      if (path === HOST_MCP_PATH || connectorEntry !== void 0) {
         if (pub || ts || lan || !hostHook || req.headers.origin !== void 0) {
           req.resume();
           return notFound(res);
@@ -28518,7 +29117,7 @@ data: ${json3}
         const auth = req.headers.authorization ?? "";
         const body = await readJson(req);
         if (!body.ok) return send(res, body.status, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "the request could not be read" } });
-        const r = await hostMcpHandle(hostHook, auth.startsWith("Bearer ") ? auth.slice(7) : void 0, body.value);
+        const r = await hostMcpHandle(hostHook, auth.startsWith("Bearer ") ? auth.slice(7) : void 0, body.value, connectorEntry);
         return send(res, r.status, r.body);
       }
       if (!path.startsWith("/api/") && path !== "/api") return serveStatic(req, res, path);
@@ -30262,12 +30861,16 @@ data: ${json3}
           }
           flow.device.confirm = void 0;
           const cb = await readJson(req);
-          if (cb.ok && typeof cb.value === "object" && cb.value !== null && cb.value["twoStep"] === "skip" && !twofa.enrolled()) {
+          const skip = cb.ok && typeof cb.value === "object" && cb.value !== null && cb.value["twoStep"] === "skip" && !twofa.enrolled();
+          if (skip) {
             writeFileSync15(twoStepSkipFile, "skip\n", { mode: 384 });
             audit.record({ kind: "2fa.skipped_at_connect", detail: "owner chose cloud sign-in without two-step" }, clock.now());
           }
           await bindConnected(flow, cf.instanceId, cf.name, cf.sub, cf.email);
-          if (flow.failed) return send(res, 409, { error: flow.failed, code: flow.failed });
+          if (flow.failed) {
+            if (skip) rmSync14(twoStepSkipFile, { force: true });
+            return send(res, 409, { error: flow.failed, code: flow.failed });
+          }
           return send(res, 200, { state: "done", name: cf.name });
         }
         case "POST /api/2fa/local-status": {
@@ -31159,7 +31762,7 @@ data: ${json3}
         case "GET /api/local/skills": {
           if (!secondStepPassed(session)) return exportNeeds2fa(res);
           const a = store.agent(url.searchParams.get("agentId") ?? "");
-          if (!a) return notFound(res);
+          if (!a) return send(res, 404, { error: "not_found", code: "not_found" });
           const row = skillStore.get(a.id);
           const asked = url.searchParams.getAll("folder");
           if (asked.some((f) => !skillFolderOk(f))) return send(res, 400, { error: "a folder must be an absolute path", code: "bad_folder" });
@@ -31184,7 +31787,7 @@ data: ${json3}
           const folders = [...new Set(b["folders"] ?? [])];
           if (folders.some((f) => !skillFolderOk(f))) return send(res, 400, { error: "a folder must be an absolute path", code: "bad_folder" });
           const a = store.agent(id2 ?? "");
-          if (!a) return notFound(res);
+          if (!a) return send(res, 404, { error: "not_found", code: "not_found" });
           if (!hasContainer(a)) return send(res, 409, NO_CONTAINER(a));
           const names2 = b["names"];
           const before = skillStore.get(a.id);
@@ -31237,8 +31840,10 @@ data: ${json3}
           if (asked.length > SKILL_FOLDERS_MAX || asked.some((f) => !skillFolderOk(f))) return send(res, 400, { error: "a folder must be an absolute path", code: "bad_folder" });
           const agentId = url.searchParams.get("agentId");
           const a = agentId !== null ? store.agent(agentId) : void 0;
-          if (agentId !== null && !a) return notFound(res);
-          const view = { servers: mcpFound(asked).map(foundView), connectors: mcpStore.list().map(mcpConnectorView), ...a ? { picked: mcpStore.agent(a.id) } : {} };
+          if (agentId !== null && !a) return send(res, 404, { error: "not_found", code: "not_found" });
+          const found = mcpFound(asked);
+          const changed = (r) => !!r.stdio && found.find((f) => f.name === r.name)?.pin !== r.stdio.pin;
+          const view = { servers: found.map(foundView), connectors: mcpStore.list().map((r) => mcpConnectorView(r, changed(r))), ...a ? { picked: mcpStore.agent(a.id) } : {} };
           return send(res, 200, view);
         }
         // #642 slice 2: connects (or reconnects) a connector: maps each header to a vault entry, lists its tools with that secret,
@@ -31250,16 +31855,54 @@ data: ${json3}
           const b = body.value;
           const name2 = hit.params["name"] ?? "";
           if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a connector name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
-          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => k !== "secrets" && k !== "url" && k !== "folders")) return send(res, 400, { error: "send {secrets?, url?, folders?}", code: "bad_body" });
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => k !== "secrets" && k !== "url" && k !== "folders" && k !== "agentId")) return send(res, 400, { error: "send {secrets?, url?, folders?, agentId?}", code: "bad_body" });
           const folders = b["folders"];
           if (folders !== void 0 && (!Array.isArray(folders) || folders.length > SKILL_FOLDERS_MAX || !folders.every((f) => typeof f === "string" && skillFolderOk(f)))) return send(res, 400, { error: "a folder must be an absolute path", code: "bad_folder" });
           const rawSecrets = b["secrets"];
           if (rawSecrets !== void 0 && (typeof rawSecrets !== "object" || rawSecrets === null || Array.isArray(rawSecrets))) return send(res, 400, { error: "secrets maps a header to {entry, bearer?}", code: "bad_body" });
           const before = mcpStore.get(name2);
           const found = mcpFound(folders ?? []).find((f) => f.name === name2);
+          if (found?.refused) return send(res, 409, { error: found.refused, code: "connector_refused", ...found.refusedCode ? { reason: found.refusedCode } : {} });
+          if (found?.transport === "stdio") {
+            if (b["url"] !== void 0) return send(res, 400, { error: "a local server has no URL", code: "bad_url" });
+            const agentIdRaw = b["agentId"];
+            const agent = typeof agentIdRaw === "string" ? store.agent(agentIdRaw) : void 0;
+            if (agentIdRaw === void 0) return send(res, 400, { error: "a local connector is connected through an agent's connector sidecar: send agentId", code: "agent_needed" });
+            if (!agent) return send(res, 404, { error: "not_found", code: "not_found" });
+            const env2 = {};
+            for (const [n, m] of Object.entries(rawSecrets ?? before?.stdio?.env ?? {})) {
+              const o = m;
+              if (!found.envNames.includes(n) || !o || typeof o !== "object" || Array.isArray(o) || Object.keys(o).some((k) => k !== "entry" && k !== "bearer") || typeof o["entry"] !== "string") return send(res, 400, { error: `${n.slice(0, 64)} is not an env value this server reads`, code: "bad_env" });
+              env2[n] = { entry: o["entry"] };
+            }
+            const unmappedEnv = found.envNames.filter((n) => !env2[n]);
+            if (unmappedEnv.length) return send(res, 409, { error: "map every env value the server reads to a vault entry", code: "env_unmapped", env: unmappedEnv });
+            if (!vault) return send(res, 503, { error: vaultDown ?? "the vault is not open", code: "vault_unavailable" });
+            if (Object.values(env2).some((m) => !vault.get(m.entry))) return send(res, 409, { error: "a vault entry was not found", code: "entry_not_found" });
+            const def = { command: found.command, args: found.args ?? [], env: env2, pin: found.pin };
+            let listed2;
+            let lease;
+            try {
+              const e = stdioEnv(env2);
+              lease = await connectorSidecars.lease(agent.id, { [name2]: stdioPrint(def, e.env) });
+              if (!lease.ok) throw new McpError("the agent's connector sidecar could not start", "sidecar_unavailable");
+              listed2 = await stdioRun(agent.id, def, e, (s) => listToolsOn(s, name2));
+            } catch (e) {
+              if (!(e instanceof McpError)) throw e;
+              audit.record({ kind: "connector.refreshed", detail: `${name2}: error` }, clock.now());
+              return send(res, 502, { error: e.message, code: "connector_failed", reason: e.code });
+            } finally {
+              lease?.release();
+            }
+            const row2 = { name: name2, url: "", headers: {}, tools: listed2.tools, refreshedAt: clock.now().toISOString(), stdio: def };
+            mcpStore.put(row2);
+            audit.record({ kind: "connector.refreshed", detail: `${name2} (local ${def.command}): ${listed2.tools.length} tools${listed2.dropped.length ? `, ${listed2.dropped.length} dropped` : ""}` }, clock.now());
+            const view2 = { ...mcpConnectorView(row2), dropped: listed2.dropped };
+            return send(res, 200, view2);
+          }
+          if (b["agentId"] !== void 0) return send(res, 400, { error: "agentId is only for a local connector", code: "bad_body" });
           let target2;
           if (found) {
-            if (found.refused) return send(res, 409, { error: found.refused, code: "connector_refused" });
             if (b["url"] !== void 0) return send(res, 400, { error: "this server's URL comes from your config", code: "bad_url" });
             target2 = found.url;
           } else if (b["url"] !== void 0) {
@@ -31267,6 +31910,7 @@ data: ${json3}
             if (!target2) return send(res, 400, { error: "the URL must be https, without a user name or password", code: "bad_url" });
           } else target2 = before?.url;
           if (!target2) return send(res, 404, { error: "no MCP server with this name was found: give its https URL", code: "not_found" });
+          if (before && rawSecrets === void 0 && new URL(target2).origin !== new URL(before.url).origin) return send(res, 409, { error: "this connector now points at another server: map its headers to vault entries again", code: "secrets_needed" });
           const mapped = {};
           for (const [h, m] of Object.entries(rawSecrets ?? before?.headers ?? {})) {
             const o = m;
@@ -31287,7 +31931,7 @@ data: ${json3}
           } catch (e) {
             if (!(e instanceof McpError)) throw e;
             audit.record({ kind: "connector.refreshed", detail: `${name2}: error` }, clock.now());
-            return send(res, 502, { error: hideSecrets(e.message, secrets), code: "connector_failed" });
+            return send(res, 502, { error: hideSecrets(e.message, secrets), code: "connector_failed", reason: e.code });
           }
           const row = { name: name2, url: target2, headers: mapped, tools: listed.tools, refreshedAt: clock.now().toISOString() };
           mcpStore.put(row);
@@ -31302,7 +31946,7 @@ data: ${json3}
           const name2 = hit.params["server"] ?? "";
           if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a connector name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
           const had = mcpStore.remove(name2);
-          if (!had) return notFound(res);
+          if (!had) return send(res, 404, { error: "not_found", code: "not_found" });
           for (const agentId of had) audit.record({ kind: "connector.removed", agentId, detail: `${name2}: forgotten` }, clock.now());
           audit.record({ kind: "connector.forgotten", detail: `${name2}: ${had.length} agent(s) lost its tools` }, clock.now());
           return send(res, 204);
@@ -31321,7 +31965,7 @@ data: ${json3}
           };
           if (!Array.isArray(list2) || list2.length > 100 || !list2.every(pickOk)) return send(res, 400, { error: "send {connectors: [{server, tools: string[]}]}", code: "bad_body" });
           const a = store.agent(id2 ?? "");
-          if (!a) return notFound(res);
+          if (!a) return send(res, 404, { error: "not_found", code: "not_found" });
           const pick2 = list2;
           if (new Set(pick2.map((c) => c.server)).size !== pick2.length) return send(res, 400, { error: "a server is named twice", code: "bad_body" });
           for (const c of pick2) {
@@ -32373,6 +33017,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             if (!store.retire(a.id)) return notFound(res);
             endAgentGrants({ agentId: a.id });
             mcpStore.removeAgent(a.id);
+            void connectorSidecars.remove(a.id);
             skillStore.remove(a.id);
             rmSync14(skillsRoot(opts.dataDir, a.id), { recursive: true, force: true });
             downloads.clear(a.id);
@@ -33937,6 +34582,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       clearInterval(streamCheck);
       clearInterval(browserPoll);
       clearInterval(sidecarSweep);
+      clearInterval(connectorSweep);
       clearInterval(providerPoll);
       clearInterval(cloudRefresh);
       clearInterval(activitySweep);
@@ -34465,6 +35111,8 @@ if (image) {
     images,
     // The browser sidecar (agent-browser B2): its image is built by setup next to the agent's; the seccomp profile ships here.
     browser: { image: env["ORCIE_BROWSER_IMAGE"] ?? "orcie-browser:1", seccompProfile: fileURLToPath2(new URL("../../browser/seccomp/chromium.json", import.meta.url)) },
+    // #642 slice 3: the connector sidecar's image; its egress proxy is the browser's (same image, one proxy per workspace).
+    connectors: { image: env["ORCIE_CONNECTORS_IMAGE"] ?? "orcie-connectors:1", egressImage: env["ORCIE_BROWSER_IMAGE"] ?? "orcie-browser:1" },
     ...uid !== void 0 && gid !== void 0 ? { user: `${uid}:${gid}` } : {},
     // Set by `orcie up`: images labelled with another build are refused (an upgrade without setup).
     ...env["ORCIE_BUILD"] ? { build: env["ORCIE_BUILD"] } : {},
