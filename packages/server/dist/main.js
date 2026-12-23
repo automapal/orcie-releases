@@ -504,6 +504,23 @@ var HIRE_PLAN_LIMITS = {
   notes: 1e3
 };
 var HIRE_PLAN_SIZES = ["small", "standard", "large"];
+var ARG_HIDDEN = "***";
+var SECRET_WORD = "(?:key|token|secret|passwd|password|pwd|credentials?|auth)";
+var SECRET_FLAG = new RegExp(`^-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*$`, "i");
+var SECRET_FLAG_EQ = new RegExp(`^(-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*=).+$`, "i");
+var SECRET_ASSIGN = new RegExp(`^([A-Za-z_][A-Za-z0-9_]*${SECRET_WORD}[A-Za-z0-9_]*=).+$`, "i");
+var SECRET_HEADER = new RegExp(`^((?:-{1,2}[A-Za-z0-9_.-]+=)?[A-Za-z0-9_-]*(?:${SECRET_WORD}|cookie)[A-Za-z0-9_-]*\\s*:(?!//)\\s*)\\S.*$`, "i");
+var URL_IN_ARG = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#\s]*@)?([^?#\s]*)(\?[^#\s]*)?(#\S*)?/g;
+var hideUrls = (a) => a.replace(URL_IN_ARG, (_m, scheme, user, rest, q, frag) => `${scheme}${user ? `${ARG_HIDDEN}@` : ""}${rest}${q ? `?${ARG_HIDDEN}` : ""}${frag ? `#${ARG_HIDDEN}` : ""}`);
+function hideArgSecrets(args) {
+  return args.map((a, i) => {
+    const prev = i > 0 ? args[i - 1] : "";
+    if (SECRET_FLAG.test(prev) && !a.startsWith("-")) return ARG_HIDDEN;
+    const eq = SECRET_FLAG_EQ.exec(a) ?? SECRET_ASSIGN.exec(a) ?? SECRET_HEADER.exec(a);
+    if (eq) return `${eq[1]}${ARG_HIDDEN}`;
+    return hideUrls(a);
+  });
+}
 
 // packages/contract/src/reminders.ts
 var REMINDER_LIMITS = {
@@ -23620,7 +23637,7 @@ function discoverMcp(src = {}) {
   }
   return out;
 }
-var foundView = ({ url: _url, ...f }) => f;
+var foundView = ({ url: _url, ...f }) => f.args ? { ...f, args: hideArgSecrets(f.args) } : f;
 var McpError = class extends Error {
   constructor(message, code) {
     super(message);
@@ -26832,7 +26849,7 @@ async function startServer(given) {
     host: r.stdio ? "" : new URL(r.url).hostname,
     headers: r.headers,
     refreshedAt: r.refreshedAt,
-    ...r.stdio ? { transport: "stdio", command: r.stdio.command, args: r.stdio.args, env: r.stdio.env, ...changed ? { changed: true } : {} } : { transport: "http" },
+    ...r.stdio ? { transport: "stdio", command: r.stdio.command, args: hideArgSecrets(r.stdio.args), env: r.stdio.env, ...changed ? { changed: true } : {} } : { transport: "http" },
     tools: r.tools.map((t) => ({ name: t.name, ...t.description ? { description: t.description } : {}, ...t.annotations ? { annotations: t.annotations } : {} }))
   });
   opts.containers?.useSkills?.((id2) => {
