@@ -1712,9 +1712,28 @@ var WHY = {
 };
 var POLL_MS = 5e3;
 var LIFE_MS = 10 * 6e4 + 15e3;
+var SETTLE_MS = 2e4;
+var SETTLE_STEP_MS = 1e3;
+async function firstCall(io) {
+  const until = io.now() + SETTLE_MS;
+  for (; ; ) {
+    let r, err;
+    try {
+      r = await io.post("/api/2fa/local-status");
+    } catch (e) {
+      err = e;
+    }
+    if (r && r.status !== 401) return r;
+    if (io.now() >= until) {
+      if (r) return r;
+      throw err;
+    }
+    await io.sleep(SETTLE_STEP_MS);
+  }
+}
 async function runConnect(raw, opts = {}) {
   const io = opts.fromSetup ? { ...raw, log: (l) => raw.log(l.replace(RETRY, "")) } : raw;
-  const st = await io.post("/api/2fa/local-status");
+  const st = await firstCall(io);
   if (st.status !== 200) {
     io.log(`The server refused (${st.status}). Is it running, and is it the one for this data folder?`);
     return 1;
@@ -1837,14 +1856,19 @@ if (unknown !== void 0) {
   console.error(`orcie connect: unknown option '${unknown}' (only --name=NAME)`);
   process.exit(2);
 }
+var tokenFile = join(dataDir, "service-token");
 var token;
 try {
-  token = readFileSync(join(dataDir, "service-token"), "utf8").trim();
+  token = readFileSync(tokenFile, "utf8").trim();
 } catch {
   console.error(`No service token in ${dataDir}. Is the server running? Start it with \`./orcie up\` first.`);
   process.exit(1);
 }
 var post = async (path, body) => {
+  try {
+    token = readFileSync(tokenFile, "utf8").trim() || token;
+  } catch {
+  }
   const res = await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, ...body !== void 0 ? { "content-type": "application/json" } : {} }, ...body !== void 0 ? { body: JSON.stringify(body) } : {} });
   return { status: res.status, json: await res.json().catch(() => void 0) };
 };

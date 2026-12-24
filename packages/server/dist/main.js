@@ -510,17 +510,19 @@ var ARG_HIDDEN = "***";
 var SECRET_WORD = "(?:key|token|secret|passwd|password|pwd|credentials?|auth)";
 var SECRET_FLAG = new RegExp(`^-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*$`, "i");
 var SECRET_FLAG_EQ = new RegExp(`^(-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*=)[\\s\\S]+$`, "i");
-var SECRET_ASSIGN = new RegExp(`^([A-Za-z_][A-Za-z0-9_]*${SECRET_WORD}[A-Za-z0-9_]*=)[\\s\\S]+$`, "i");
+var SECRET_ASSIGN = new RegExp(`^((?:[A-Za-z_][A-Za-z0-9_]*${SECRET_WORD}[A-Za-z0-9_]*|${SECRET_WORD}(?:[_0-9][A-Za-z0-9_]*)?)=)[\\s\\S]+$`, "i");
 var SECRET_HEADER = new RegExp(`^((?:-{1,2}[A-Za-z0-9_.-]+=)?[A-Za-z0-9_-]*(?:${SECRET_WORD}|cookie)[A-Za-z0-9_-]*\\s*:(?!//)\\s*)\\S[\\s\\S]*$`, "i");
 var FLAG_LIKE = /^(?:--[A-Za-z][A-Za-z-]*[A-Za-z]|-[A-Za-z])(?:=.*)?$/;
 var URL_IN_ARG = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#\s]*@)?([^?#\s]*)(\?[^#\s]*)?(#\S*)?/g;
 var PATH_TOKEN = /^(?=[^/]*[0-9])(?=[^/]*[A-Za-z])[A-Za-z0-9_\-:~%]{20,}$/;
 var hidePath = (rest) => rest.split("/").map((seg, i) => i > 0 && PATH_TOKEN.test(seg) ? ARG_HIDDEN : seg).join("/");
 var hideUrls = (a) => a.replace(URL_IN_ARG, (_m, scheme, user, rest, q, frag) => `${scheme}${user ? `${ARG_HIDDEN}@` : ""}${hidePath(rest)}${q ? `?${ARG_HIDDEN}` : ""}${frag ? `#${ARG_HIDDEN}` : ""}`);
-var SCHEMELESS_LOGIN = /(^|=)[^\s:/@=]+:[^\s/@]+@(?=[A-Za-z0-9[])/;
+var SCHEMELESS_LOGIN = /(^|=)[^\s:/@=]+:[^\s/]+@(?=[A-Za-z0-9[])/;
 var JSON_SECRET = new RegExp(`("[^"]*(?:${SECRET_WORD}|cookie)[^"]*"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`, "gi");
+var JSON_SECRET_BARE = new RegExp(`("[^"]*(?:${SECRET_WORD}|cookie)[^"]*"\\s*:\\s*)(-?\\d[\\d.eE+-]*|true|false)(?![\\w.+-])`, "gi");
 var KNOWN_TOKEN = /^(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abposr]-[\w-]{10,}|sk-[\w-]{16,}|[sr]k_(?:live|test)_\w{10,}|glpat-[\w-]{20,}|AKIA[0-9A-Z]{16}|AIza[\w-]{35}|eyJ[\w-]+\.[\w-]+\.[\w-]+)$/;
-var ASSIGN = /^([A-Za-z_][A-Za-z0-9_.-]*=|-{1,2}[A-Za-z0-9_.-]+=)(.+)$/;
+var KNOWN_TOKEN_IN = new RegExp(`(?<![\\w./-])${KNOWN_TOKEN.source.slice(1, -1)}(?![\\w-])`, "g");
+var ASSIGN = /^([A-Za-z_][A-Za-z0-9_.-]*=|-{1,2}[A-Za-z0-9_.-]+=)([\s\S]+)$/;
 function hideArgSecrets(args, opts = {}) {
   const short = new Set(opts.secretShortFlags ?? []);
   const secretFlag = (f) => SECRET_FLAG.test(f) || short.has(f);
@@ -533,7 +535,9 @@ function hideArgSecrets(args, opts = {}) {
     if (kv && short.has(kv[1].slice(0, -1))) return `${kv[1]}${ARG_HIDDEN}`;
     if (KNOWN_TOKEN.test(a)) return ARG_HIDDEN;
     if (kv && KNOWN_TOKEN.test(kv[2])) return `${kv[1]}${ARG_HIDDEN}`;
-    return hideUrls(a).replace(SCHEMELESS_LOGIN, `$1${ARG_HIDDEN}@`).replace(JSON_SECRET, `$1"${ARG_HIDDEN}"`);
+    const inner = kv && kv[1].startsWith("-") ? SECRET_ASSIGN.exec(kv[2]) : null;
+    if (inner) return `${kv[1]}${inner[1]}${ARG_HIDDEN}`;
+    return hideUrls(a).replace(SCHEMELESS_LOGIN, `$1${ARG_HIDDEN}@`).replace(JSON_SECRET, `$1"${ARG_HIDDEN}"`).replace(JSON_SECRET_BARE, `$1"${ARG_HIDDEN}"`).replace(KNOWN_TOKEN_IN, ARG_HIDDEN);
   });
 }
 function argSecretValues(args, opts = {}) {
@@ -558,6 +562,8 @@ function argSecretValues(args, opts = {}) {
     if (kv && short.has(kv[1].slice(0, -1))) return add(kv[2]);
     if (KNOWN_TOKEN.test(a)) return add(a);
     if (kv && KNOWN_TOKEN.test(kv[2])) return add(kv[2]);
+    const inner = kv && kv[1].startsWith("-") ? SECRET_ASSIGN.exec(kv[2]) : null;
+    if (inner) return add(kv[2].slice(inner[1].length));
     for (const m of a.matchAll(URL_IN_ARG)) {
       if (m[2]) login(m[2].slice(0, -1));
       m[3].split("/").forEach((seg, j) => {
@@ -572,6 +578,8 @@ function argSecretValues(args, opts = {}) {
     const sl = SCHEMELESS_LOGIN.exec(a);
     if (sl) login(sl[0].slice(sl[1].length, -1));
     for (const m of a.matchAll(JSON_SECRET)) out.push(m[0].slice(m[1].length + 1, -1));
+    for (const m of a.matchAll(JSON_SECRET_BARE)) if (m[2].length >= 4 && !/^(?:true|false)$/i.test(m[2])) out.push(m[2]);
+    for (const m of a.matchAll(KNOWN_TOKEN_IN)) out.push(m[0]);
   });
   return [...new Set(out.filter((v) => v && v !== ARG_HIDDEN))].sort((x, y) => y.length - x.length);
 }
