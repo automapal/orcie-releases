@@ -1293,7 +1293,8 @@ var PROVIDERS = {
   // gpt-5.6-luna (not gpt-6-sol, the CLI default). The server narrows this list to what the signed-in account offers (D68).
   // D123 (owner, 2026-12-15): the picker lists every model the ChatGPT account offers (accountList), as for OpenRouter; only the
   // ones in `supported` can be hired or switched to, the rest say "not supported yet" (their request shape isn't checked).
-  openai: { name: "OpenAI", models: ["gpt-6-luna", "gpt-5.6-luna"], retired: ["gpt-5.5", "gpt-6-sol"], accountList: true, supported: ["gpt-6-luna", "gpt-5.6-luna"] },
+  // gpt-6.3-astra (#236): in the Codex 0.180.0 catalog (minimal_client_version 0.177.0), code-mode only like the luna models.
+  openai: { name: "OpenAI", models: ["gpt-6-luna", "gpt-5.6-luna", "gpt-6.3-astra"], retired: ["gpt-5.5", "gpt-6-sol"], accountList: true, supported: ["gpt-6-luna", "gpt-5.6-luna", "gpt-6.3-astra"] },
   // D103: runs the Gemini CLI, signed in with the owner's Google account ("Login with Google"). Models the pinned CLI (0.73.0) knows;
   // narrowed to what the account offers when that is known.
   // D112: Claude Code against OpenRouter's Anthropic-compatible API, signed in with the owner's OpenRouter key. OpenRouter's own ids;
@@ -1431,6 +1432,7 @@ var NOTICE_REASONS = [
   "turn.codex_model_not_supported",
   "turn.container_down",
   "turn.provider_limit",
+  "turn.provider_limit_until",
   "turn.local_unreachable",
   "turn.host_folder_shared",
   "turn.host_not_claude",
@@ -2263,6 +2265,25 @@ function tarCommand(os = hostPlatform.os, env2 = hostPlatform.env) {
   return root && /^[A-Za-z]:\\/.test(root) ? win32.join(root, "System32", "tar.exe") : void 0;
 }
 
+// packages/server/src/adapters/audit-repeat.ts
+var REPEATS_KEPT = 200;
+function collapsingAudit(log) {
+  const seen = /* @__PURE__ */ new Map();
+  return (e, repeatKey) => {
+    const r = repeatKey !== void 0 ? seen.get(repeatKey) : void 0;
+    if (r && log.bump) {
+      r.count += 1;
+      const tail = ` (+${r.count - 1} more)`;
+      log.bump(r.id, `${r.first.slice(0, 300 - tail.length)}${tail}`);
+      return;
+    }
+    const id2 = log.record(e, /* @__PURE__ */ new Date());
+    if (repeatKey === void 0 || typeof id2 !== "number") return;
+    seen.set(repeatKey, { id: id2, first: e.detail, count: 1 });
+    if (seen.size > REPEATS_KEPT) seen.delete(seen.keys().next().value);
+  };
+}
+
 // packages/server/src/adapters/sqlite-audit.ts
 import { createRequire } from "node:module";
 
@@ -2294,12 +2315,15 @@ function openSqliteAudit(dataDir2, workspaceId2) {
   setupDone();
   return {
     record(e, at2) {
-      db.prepare("INSERT INTO audit (workspace_id, at, kind, agent_id, conversation_id, detail) VALUES (?,?,?,?,?,?)").run(workspaceId2, at2.toISOString(), e.kind.slice(0, 80), e.agentId ?? null, e.conversationId ?? null, (auditActor.getStore() ? `${e.detail.slice(0, 260)} (by ${auditActor.getStore().id})` : e.detail).slice(0, 300));
+      return Number(db.prepare("INSERT INTO audit (workspace_id, at, kind, agent_id, conversation_id, detail) VALUES (?,?,?,?,?,?)").run(workspaceId2, at2.toISOString(), e.kind.slice(0, 80), e.agentId ?? null, e.conversationId ?? null, (auditActor.getStore() ? `${e.detail.slice(0, 260)} (by ${auditActor.getStore().id})` : e.detail).slice(0, 300)).lastInsertRowid);
+    },
+    bump(id2, detail) {
+      db.prepare("UPDATE audit SET detail=? WHERE id=? AND workspace_id=?").run(detail.slice(0, 300), id2, workspaceId2);
     },
     recent(limit) {
       return db.prepare("SELECT at, kind, agent_id, conversation_id, detail FROM audit WHERE workspace_id=? ORDER BY id DESC LIMIT ?").all(workspaceId2, Math.max(1, limit)).map((r) => ({ at: r.at, kind: r.kind, detail: r.detail, ...r.agent_id ? { agentId: r.agent_id } : {}, ...r.conversation_id ? { conversationId: r.conversation_id } : {} }));
     },
-    page({ limit, before, kind }) {
+    page({ limit, before, kind, exclude }) {
       const where = ["workspace_id=?"];
       const args = [workspaceId2];
       if (before !== void 0) {
@@ -2313,6 +2337,15 @@ function openSqliteAudit(dataDir2, workspaceId2) {
         } else {
           where.push("kind=?");
           args.push(kind);
+        }
+      }
+      if (exclude !== void 0) {
+        if (exclude.endsWith(".")) {
+          where.push("substr(kind, 1, ?)!=?");
+          args.push(exclude.length, exclude);
+        } else {
+          where.push("kind!=?");
+          args.push(exclude);
         }
       }
       args.push(Math.min(Math.max(1, limit), 500));
@@ -2704,6 +2737,42 @@ function builtinSummary(name2, detail) {
   return room < 2 ? cut(label3, ACTIVITY_SUMMARY_MAX) : `${label3} "${cut(shown2, room)}"`;
 }
 
+// packages/server/src/ports.ts
+var ConnectorError = class extends Error {
+  constructor(code, status) {
+    super(`connector ${code}${status ? ` (${status})` : ""}`);
+    this.code = code;
+    this.status = status;
+  }
+  code;
+  status;
+};
+var CONNECTOR_RATE = { calls: 20, perMs: 6e4 };
+function resumeLabel(ms, now = Date.now()) {
+  const iso = new Date(ms).toISOString();
+  return ms - now < 20 * 36e5 ? `${iso.slice(11, 16)} UTC` : `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+var ProviderTurnError = class extends Error {
+  constructor(message, code, reason, resumeAt) {
+    super(message);
+    this.code = code;
+    this.reason = reason;
+    this.resumeAt = resumeAt;
+  }
+  code;
+  reason;
+  resumeAt;
+};
+var InviteError = class extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+    this.name = "InviteError";
+  }
+  code;
+};
+var reasonFields = (r) => ({ noticeReason: r[0], ...r[1] ? { noticeParams: r[1] } : {} });
+
 // packages/server/src/adapters/model-proxy.ts
 var ANTHROPIC_API = "https://api.anthropic.com";
 var MODEL_BODY_MAX = 32 * 1024 * 1024;
@@ -2990,6 +3059,61 @@ function createModelLimiter(now = Date.now, perMinute = MODEL_CALLS_PER_MINUTE, 
     }
   };
 }
+var COOLDOWN_DEFAULT_MS = 6e4;
+var COOLDOWN_MAX_MS = 7 * 24 * 36e5;
+var cooldownGens = 0;
+function createProviderCooldown(now = Date.now) {
+  const m = /* @__PURE__ */ new Map();
+  const live = (key3) => {
+    const c = m.get(key3);
+    if (c && c.until > now()) return c;
+    if (c) m.delete(key3);
+    return void 0;
+  };
+  return {
+    until: (key3) => live(key3)?.until,
+    gen: (key3) => live(key3)?.gen,
+    trip(key3, untilMs) {
+      const c = live(key3);
+      if (c) {
+        c.until = Math.max(c.until, untilMs);
+        return { gen: c.gen, fresh: false };
+      }
+      const gen = ++cooldownGens;
+      m.set(key3, { until: untilMs, gen });
+      return { gen, fresh: true };
+    }
+  };
+}
+function resetAt(h, now) {
+  const at2 = (v, secondsAreDelta) => {
+    const s = v?.trim();
+    if (!s) return void 0;
+    if (/^[0-9]{1,12}(\.[0-9]+)?$/.test(s)) {
+      const n = Number(s);
+      return secondsAreDelta || n < 1e9 ? now + n * 1e3 : n * 1e3;
+    }
+    const t = Date.parse(s);
+    return Number.isFinite(t) ? t : void 0;
+  };
+  const cap = (t) => Math.min(t, now + COOLDOWN_MAX_MS);
+  const retry = at2(h.get("retry-after"), true);
+  if (retry !== void 0 && retry > now) return cap(retry);
+  const named = [];
+  if (h.get("anthropic-ratelimit-unified-status")?.trim().toLowerCase() === "rejected") named.push(at2(h.get("anthropic-ratelimit-unified-reset"), false));
+  for (const k of ["anthropic-ratelimit-requests-reset", "anthropic-ratelimit-tokens-reset", "anthropic-ratelimit-input-tokens-reset", "anthropic-ratelimit-output-tokens-reset", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens"]) {
+    const v = h.get(k);
+    const dur = v && /^([0-9]+(\.[0-9]+)?(ms|h|m|s))+$/.test(v.trim()) ? durationMs(v.trim()) : void 0;
+    named.push(dur !== void 0 ? now + dur : at2(v, false));
+  }
+  const ok3 = named.filter((t) => t !== void 0 && t > now);
+  return cap(ok3.length ? Math.max(...ok3) : now + COOLDOWN_DEFAULT_MS);
+}
+function durationMs(s) {
+  let ms = 0;
+  for (const [, n, u] of s.matchAll(/([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)/g)) ms += Number(n) * { h: 36e5, m: 6e4, s: 1e3, ms: 1 }[u];
+  return ms;
+}
 async function proxyModelCall(d, l, signal) {
   const auth = { Authorization: `Bearer ${d.agentToken}` };
   const started = Date.now();
@@ -3013,6 +3137,13 @@ async function proxyModelCall(d, l, signal) {
   if (!credential) return refuse3(503, "the provider is not signed in");
   const target = d.rules.upstream(l.path, l.headers, credential);
   if ("refused" in target) return refuse3(503, target.refused);
+  const ck = d.cooldownKey ?? "", cooled = d.cooldown?.until(ck);
+  if (cooled !== void 0) {
+    const message = `the provider's usage limit was reached; it resumes at ${resumeLabel(cooled)}`;
+    d.onUpstreamStatus?.(429, cooled);
+    d.audit?.(d.agentId, `refused 429 ${l.method} ${l.path.split("?")[0]?.slice(0, 120)}: ${message}`, `429:${d.cooldown.gen(ck)}`);
+    return reply(429, "application/json", JSON.stringify({ type: "error", error: { type: "rate_limit_error", message } }));
+  }
   if (!d.limiter.take(d.agentId)) return refuse3(429, "too many model calls from this agent; slow down");
   const prev = lastOutcome.get(d.limiter)?.get(d.agentId);
   const retried = prev !== void 0 && prev.path === l.path.split("?")[0] && (prev.status >= 429 || prev.status === 0);
@@ -3053,10 +3184,13 @@ async function proxyModelCall(d, l, signal) {
       return refuse3(502, "the provider answered with a redirect, which is refused");
     }
     const gone = droppedBetas(l.headers);
-    d.audit?.(d.agentId, `${l.method} ${l.path.split("?")[0]} ${up.status} ${Date.now() - started}ms${gone.length ? ` (dropped beta ${gone.join(",")})` : ""}`);
+    const resume = up.status === 429 ? resetAt(up.headers, Date.now()) : void 0;
+    const tripped = resume !== void 0 ? d.cooldown?.trip(ck, resume) : void 0;
+    d.audit?.(d.agentId, `${l.method} ${l.path.split("?")[0]} ${up.status} ${Date.now() - started}ms${gone.length ? ` (dropped beta ${gone.join(",")})` : ""}`, ...tripped ? [`429:${tripped.gen}`] : []);
     const headersMs = Date.now() - started, retryAfter = up.headers.get("retry-after");
     remember(up.status);
-    d.onUpstreamStatus?.(up.status);
+    if (resume !== void 0) d.onUpstreamStatus?.(up.status, d.cooldown?.until(ck) ?? resume);
+    else d.onUpstreamStatus?.(up.status);
     let bytes = 0, firstByteMs, lastByteMs;
     const shaped = up.body && up.ok && d.rules.transformResponse ? up.body.pipeThrough(d.rules.transformResponse(l.path)) : up.body;
     const counted = shaped ? shaped.pipeThrough(new TransformStream({ transform(c, ctl) {
@@ -3096,36 +3230,6 @@ function accountCredentials(base, accountId) {
   }
   return v;
 }
-
-// packages/server/src/ports.ts
-var ConnectorError = class extends Error {
-  constructor(code, status) {
-    super(`connector ${code}${status ? ` (${status})` : ""}`);
-    this.code = code;
-    this.status = status;
-  }
-  code;
-  status;
-};
-var CONNECTOR_RATE = { calls: 20, perMs: 6e4 };
-var ProviderTurnError = class extends Error {
-  constructor(message, code, reason) {
-    super(message);
-    this.code = code;
-    this.reason = reason;
-  }
-  code;
-  reason;
-};
-var InviteError = class extends Error {
-  constructor(code) {
-    super(code);
-    this.code = code;
-    this.name = "InviteError";
-  }
-  code;
-};
-var reasonFields = (r) => ({ noticeReason: r[0], ...r[1] ? { noticeParams: r[1] } : {} });
 
 // packages/server/src/adapters/claude-provider.ts
 var TOOL_USE_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -3185,7 +3289,7 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
 });
 function createClaudeProvider(opts) {
   const doFetch = opts.fetch ?? fetch;
-  const limiter = createModelLimiter();
+  const limiter = createModelLimiter(), cooldown = createProviderCooldown();
   return {
     id: CLAUDE_PROVIDER_ID,
     async signIn() {
@@ -3215,6 +3319,8 @@ function createClaudeProvider(opts) {
       agentToken: opts.agentToken,
       fetch: doFetch,
       limiter,
+      cooldown,
+      cooldownKey: opts.accountOf?.(input.agentId) ?? "",
       credential: () => accountCredentials(opts.credentials, opts.accountOf?.(input.agentId)).get("provider", CLAUDE_PROVIDER_ID),
       rules: anthropicRules(opts.modelUpstream),
       ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
@@ -3283,6 +3389,7 @@ function runContainerTurn(t, input) {
       const answer = (id2, body) => t.fetch(`${base}/toolresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id: id2, ...body }) }).catch(() => void 0);
       const modelCalls = /* @__PURE__ */ new Map();
       let lastUpstream = 0;
+      let resumeAt;
       const runModel = (l) => {
         const id2 = String(l["id"]);
         if (modelCalls.has(id2)) return;
@@ -3303,9 +3410,11 @@ function runContainerTurn(t, input) {
           ...t.modelAudit ? { audit: t.modelAudit } : {},
           ...t.modelLog ? { log: t.modelLog } : {},
           ...input.restricted === true ? { maxTokens: RESTRICTED_MAX_TOKENS } : {},
-          onUpstreamStatus: (status) => {
+          onUpstreamStatus: (status, at2) => {
             lastUpstream = status;
+            resumeAt = status === 429 ? at2 : void 0;
           },
+          ...t.cooldown ? { cooldown: t.cooldown, cooldownKey: t.cooldownKey ?? "" } : {},
           ...t.upstreamFetch ? { upstreamFetch: t.upstreamFetch } : {},
           onUnreachable: () => {
             unreachable = true;
@@ -3405,7 +3514,7 @@ function runContainerTurn(t, input) {
         else if (l.type === "toolcall" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["name"] === "string" && l["name"].length <= 64) runCall(l["id"], l["name"], l["args"]);
         else if (l.type === "error") {
           const msg = typeof l["message"] === "string" ? l["message"] : "turn failed";
-          throw l["code"] === "model_not_found" || l["code"] === "stopped_vault" ? new ProviderTurnError(msg, l["code"]) : lastUpstream === 429 ? new ProviderTurnError(msg, "provider_limit") : new Error(msg);
+          throw l["code"] === "model_not_found" || l["code"] === "stopped_vault" ? new ProviderTurnError(msg, l["code"]) : lastUpstream === 429 ? new ProviderTurnError(msg, "provider_limit", void 0, resumeAt) : new Error(msg);
         }
       };
       const idleMs = t.idleMs ?? TURN_IDLE_MS;
@@ -3594,7 +3703,7 @@ function pinnedRequest(a, u, init = {}) {
 var LOCAL_PROVIDER_ID = "local";
 function createLocalProvider(opts) {
   const doFetch = opts.fetch ?? fetch;
-  const limiter = createModelLimiter();
+  const limiter = createModelLimiter(), cooldown = createProviderCooldown();
   const lf = createLocalFetch(opts.resolve);
   const upstreamFetch = ((url, init) => lf(String(url), { ...init?.method ? { method: init.method } : {}, headers: init?.headers ?? {}, ...init?.body ? { body: init.body } : {}, ...init?.signal ? { signal: init.signal } : {} }));
   return {
@@ -3621,6 +3730,8 @@ function createLocalProvider(opts) {
         upstreamFetch,
         localLabel: ep.label,
         limiter,
+        cooldown,
+        cooldownKey: `${accountId ?? ""}|${ep.row.baseUrl}`,
         credential: () => accountCredentials(opts.credentials, accountId).get("provider", LOCAL_PROVIDER_ID) ?? NO_LOCAL_KEY,
         rules: localRules(ep.row.baseUrl),
         ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
@@ -3645,7 +3756,7 @@ var OPENAI_TOP_TOOL_TYPES = [...OPENAI_TOOL_TYPES, "tool_search"];
 var OPENAI_SEARCH_TOOL_TYPES = ["function", "custom", "namespace"];
 var OPENAI_ITEM_TYPES = ["message", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "tool_search_call", "tool_search_output", "reasoning", "additional_tools"];
 var OPENAI_CODE_MODE_TOOLS = {
-  functions: { exec: "custom", wait: "function", request_user_input: "function", request_user_input_async: "function" },
+  functions: { exec: "custom", wait: "function", request_user_input: "function", request_user_input_async: "function", list_agent_models: "function", send_message_to_user_async: "function" },
   clock: { sleep: "function" },
   collaboration: { followup_task: "function", interrupt_agent: "function", list_agents: "function", send_message: "function", spawn_agent: "function", wait_agent: "function" }
 };
@@ -4118,7 +4229,7 @@ function testOpenAIIssuer(env2) {
 }
 
 // packages/server/src/adapters/openai-models.ts
-var CODEX_CLIENT_VERSION = "0.174.0";
+var CODEX_CLIENT_VERSION = "0.180.0";
 var OK_FOR_MS = 10 * 6e4;
 var FAILED_FOR_MS = 6e4;
 var MAX_BYTES = 1024 * 1024;
@@ -4201,7 +4312,7 @@ function openaiKind(credentials) {
 }
 function createOpenAIProvider(opts) {
   const doFetch = opts.fetch ?? fetch;
-  const limiter = createModelLimiter();
+  const limiter = createModelLimiter(), cooldown = createProviderCooldown();
   const rules = openaiRules(opts.modelUpstream?.chatgpt ? { chatgpt: opts.modelUpstream.chatgpt } : {});
   const issuer = opts.modelUpstream?.issuer ? { issuer: opts.modelUpstream.issuer } : {};
   const modelsBase = opts.modelUpstream?.chatgpt ?? (opts.modelUpstream?.issuer ? `${opts.modelUpstream.issuer.replace(/\/+$/, "")}/backend-api/codex` : void 0);
@@ -4228,6 +4339,8 @@ function createOpenAIProvider(opts) {
       agentToken: opts.agentToken,
       fetch: doFetch,
       limiter,
+      cooldown,
+      cooldownKey: opts.accountOf?.(input.agentId) ?? "",
       // Refreshed before each model call that needs it; the tokens never leave the server.
       credential: () => freshChatGPTCredential(accountCredentials(opts.credentials, opts.accountOf?.(input.agentId)), { fetch: doFetch, ...issuer }),
       rules,
@@ -4543,7 +4656,7 @@ function geminiAccount(credentials) {
 }
 function createGeminiProvider(opts) {
   const doFetch = opts.fetch ?? fetch;
-  const limiter = createModelLimiter();
+  const limiter = createModelLimiter(), cooldown = createProviderCooldown();
   const rules = geminiRules(opts.hosts?.codeAssist ? { base: opts.hosts.codeAssist } : {});
   const freshOf = (c) => () => freshGoogleCredential(c, { fetch: doFetch, ...opts.hosts ? { hosts: opts.hosts } : {} });
   return {
@@ -4560,6 +4673,8 @@ function createGeminiProvider(opts) {
       agentToken: opts.agentToken,
       fetch: doFetch,
       limiter,
+      cooldown,
+      cooldownKey: opts.accountOf?.(input.agentId) ?? "",
       // Refreshed before each model call that needs it; the tokens never leave the server.
       credential: freshOf(accountCredentials(opts.credentials, opts.accountOf?.(input.agentId))),
       rules,
@@ -4597,7 +4712,7 @@ var cleanDeepSeekKey = (raw) => {
 };
 function createDeepSeekProvider(opts) {
   const doFetch = opts.fetch ?? fetch;
-  const limiter = createModelLimiter();
+  const limiter = createModelLimiter(), cooldown = createProviderCooldown();
   const rules = deepseekRules(opts.modelUpstream);
   return {
     id: DEEPSEEK_PROVIDER_ID,
@@ -4614,6 +4729,8 @@ function createDeepSeekProvider(opts) {
       agentToken: opts.agentToken,
       fetch: doFetch,
       limiter,
+      cooldown,
+      cooldownKey: opts.accountOf?.(input.agentId) ?? "",
       credential: () => accountCredentials(opts.credentials, opts.accountOf?.(input.agentId)).get("provider", DEEPSEEK_PROVIDER_ID),
       rules,
       ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
@@ -4683,7 +4800,7 @@ var cleanOpenRouterKey = (raw) => {
 };
 function createOpenRouterProvider(opts) {
   const doFetch = opts.fetch ?? fetch;
-  const limiter = createModelLimiter();
+  const limiter = createModelLimiter(), cooldown = createProviderCooldown();
   const rules = openrouterRules(opts.modelUpstream);
   const accountModels = openrouterModelsReader({ fetch: doFetch, ...opts.modelUpstream ? { base: opts.modelUpstream } : {} });
   return {
@@ -4701,6 +4818,8 @@ function createOpenRouterProvider(opts) {
       agentToken: opts.agentToken,
       fetch: doFetch,
       limiter,
+      cooldown,
+      cooldownKey: opts.accountOf?.(input.agentId) ?? "",
       credential: () => accountCredentials(opts.credentials, opts.accountOf?.(input.agentId)).get("provider", OPENROUTER_PROVIDER_ID),
       rules,
       ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
@@ -10867,18 +10986,19 @@ var FakeProvider = class _FakeProvider {
         ...u === null ? [] : [{ type: "usage", inputTokens: u?.inputTokens ?? input.prompt.length, cacheWriteTokens: u?.cacheWriteTokens ?? 0, cacheReadTokens: u?.cacheReadTokens ?? 0, outputTokens: u?.outputTokens ?? input.prompt.length + 6, ...u?.estimated === true ? { estimated: true } : {} }],
         ...split ? [{ type: "models", models: split.map((m) => ({ model: m.model, inputTokens: m.inputTokens ?? 0, cacheWriteTokens: m.cacheWriteTokens ?? 0, cacheReadTokens: m.cacheReadTokens ?? 0, outputTokens: m.outputTokens ?? 0 })) }] : []
       ];
-      return { fail: fail2, calls, events };
+      const resumeAt = typeof next === "object" && next !== null && "resumeAt" in next ? next.resumeAt : void 0;
+      return { fail: fail2, calls, events, resumeAt };
     };
     const holds = this.holds;
     return {
       session: Promise.resolve(session),
       async *[Symbol.asyncIterator]() {
         if (gate) await gate.promise;
-        const { fail: fail2, calls, events } = plan(gate ? self.takeFor(input.agentId) : early);
+        const { fail: fail2, calls, events, resumeAt } = plan(gate ? self.takeFor(input.agentId) : early);
         if (fail2 === "model_not_found") throw new ProviderTurnError("the provider reports that this model doesn't exist", "model_not_found");
         if (fail2 === "stopped_vault") throw new ProviderTurnError("stopped: another turn signed in with a password", "stopped_vault");
         if (fail2 === "container_down") throw new ProviderTurnError("agent container is not running", "container_down");
-        if (fail2 === "provider_limit") throw new ProviderTurnError("the provider answered 429", "provider_limit");
+        if (fail2 === "provider_limit") throw new ProviderTurnError("the provider answered 429", "provider_limit", void 0, resumeAt);
         if (fail2 === "host_folder_shared" || fail2 === "host_not_claude") throw new ProviderTurnError("scripted host session refusal", fail2);
         if (fail2 === "restricted_unsupported") throw new Error(RESTRICTED_UNSUPPORTED);
         if (fail2 === "transient") throw new Error("the provider is overloaded (scripted transient failure)");
@@ -16432,6 +16552,13 @@ function createRouter(d) {
   const overBudget = /* @__PURE__ */ new Set();
   const buildWaiting = /* @__PURE__ */ new Map();
   const lastAsked = /* @__PURE__ */ new Map();
+  const limitWaiting = /* @__PURE__ */ new Map();
+  const limitUntil = /* @__PURE__ */ new Map();
+  const waitForLimit = (agentId, conversationId, asked, until) => {
+    const k = pkey(agentId, conversationId), was = limitWaiting.get(k);
+    limitWaiting.set(k, { agentId, conversationId, asked: (was?.asked ?? false) || asked, until: Math.max(was?.until ?? 0, until) });
+    limitUntil.set(agentId, Math.max(limitUntil.get(agentId) ?? 0, until));
+  };
   function limitState(agentId) {
     const c = d.control;
     const lim = effectiveLimits(c.agentLimits(agentId));
@@ -16489,6 +16616,11 @@ function createRouter(d) {
     const kind = d.delivery.kind(conversationId);
     if (!agent || !kind) return;
     if (agent.providerId === EXTERNAL_PROVIDER) return;
+    const cooled = limitUntil.get(agentId);
+    if (cooled !== void 0 && cooled > d.clock.now().getTime()) {
+      waitForLimit(agentId, conversationId, asked, cooled);
+      return;
+    }
     if (!d.delivery.members(conversationId).some((m) => m.id === agentId)) return;
     const startPos = d.delivery.position(agentId, conversationId);
     const tail = d.delivery.unseenTail ? d.delivery.unseenTail(agentId, conversationId, WAKE_MAX_MESSAGES) : { messages: d.delivery.unseen(agentId, conversationId, BATCH), older: 0, olderTainted: false, olderAllOwner: true };
@@ -17146,6 +17278,12 @@ ${l.note}`;
       return notice(conversationId, ["turn.container_down", { agent: agent.name, ...r }], `${agent.name} could not answer: ${why2}. Restart it, then send the message again. If it keeps happening, run \`orcie doctor\`.`, "agent-container-down", true, agent.id);
     }
     if (e instanceof ProviderTurnError && e.code === "local_unreachable") return notice(conversationId, ["turn.local_unreachable", { agent: agent.name }], `${agent.name} could not answer: ${e.message}. Nothing was sent anywhere else. Check that it is running, then send the message again.`, "local_unreachable", true, agent.id);
+    if (e instanceof ProviderTurnError && e.code === "provider_limit" && e.resumeAt !== void 0 && e.resumeAt > d.clock.now().getTime()) {
+      const k = pkey(agentId, conversationId);
+      waitForLimit(agentId, conversationId, lastAsked.get(k) ?? false, e.resumeAt);
+      const at2 = resumeLabel(e.resumeAt, d.clock.now().getTime());
+      return notice(conversationId, ["turn.provider_limit_until", { at: at2 }], `The AI provider's usage limit was reached. Agents resume at ${at2} and answer then; nothing needs to be sent again.`, "provider-limit");
+    }
     if (e instanceof ProviderTurnError && e.code === "provider_limit") return notice(conversationId, ["turn.provider_limit", { agent: agent.name }], `${agent.name} could not answer: its AI provider's usage limit was reached. Try again later.`, "provider-limit", true, agent.id);
     if (e instanceof ProviderTurnError && e.code === "host_folder_shared") return notice(conversationId, ["turn.host_folder_shared", { agent: agent.name }], `${agent.name} could not answer: another tmux session runs Claude Code in the same folder as its session, so their replies can't be told apart. Nothing was sent. Close the other session or unlink the agent, then send the message again.`, "agent-failed", true, agent.id);
     if (e instanceof ProviderTurnError && e.code === "host_not_claude") return notice(conversationId, ["turn.host_not_claude", { agent: agent.name }], `${agent.name} could not answer: its tmux session is not running Claude Code any more. Nothing was sent. Start claude in it or unlink the agent, then send the message again.`, "agent-failed", true, agent.id);
@@ -17437,6 +17575,12 @@ ${l.note}`;
         if (b === "tokens" || b === "actions") continue;
         overBudget.delete(id2);
         if (b === void 0) this.wakeAgent(id2);
+      }
+      for (const [id2, until] of [...limitUntil]) if (until <= nowMs) limitUntil.delete(id2);
+      for (const [k, w] of [...limitWaiting]) {
+        if (w.until > nowMs) continue;
+        limitWaiting.delete(k);
+        if (d.wakesFromPeerOnly?.(w.conversationId) !== true && d.delivery.members(w.conversationId).some((m) => m.id === w.agentId) && d.delivery.unseen(w.agentId, w.conversationId, 1).length > 0) scheduler.wake(w.agentId, w.conversationId, w.asked);
       }
       if (buildWaiting.size > 0 && !d.imagesBuilding?.()) {
         const waiting = [...buildWaiting.values()];
@@ -32954,11 +33098,12 @@ data: ${json3}
         case "GET /api/audit": {
           const p = url.searchParams;
           const num2 = (k) => p.has(k) ? /^[0-9]{1,15}$/.test(p.get(k)) ? Number(p.get(k)) : NaN : void 0;
-          const limit = num2("limit"), before = num2("before"), kind = p.get("kind") ?? void 0;
+          const limit = num2("limit"), before = num2("before"), kind = p.get("kind") ?? void 0, exclude = p.get("exclude") ?? void 0;
           if (Number.isNaN(limit) || limit !== void 0 && (limit < 1 || limit > 500)) return send(res, 400, { error: "limit must be 1 to 500" });
           if (Number.isNaN(before)) return send(res, 400, { error: "before must be an entry id" });
           if (kind !== void 0 && !/^[a-z0-9_]+(\.[a-z0-9_]+)*\.?$/.test(kind)) return send(res, 400, { error: "kind is not a valid kind" });
-          return send(res, 200, { entries: audit.page({ limit: limit ?? 100, ...before !== void 0 ? { before } : {}, ...kind !== void 0 ? { kind } : {} }) });
+          if (exclude !== void 0 && !/^[a-z0-9_]+(\.[a-z0-9_]+)*\.?$/.test(exclude)) return send(res, 400, { error: "exclude is not a valid kind" });
+          return send(res, 200, { entries: audit.page({ limit: limit ?? 100, ...before !== void 0 ? { before } : {}, ...kind !== void 0 ? { kind } : {}, ...exclude !== void 0 ? { exclude } : {} }) });
         }
         case "GET /api/activity/:id/detail": {
           const d = id2 ? activity.getDetail?.(id2) : void 0;
@@ -35594,7 +35739,8 @@ if (image) {
   });
   const providers = createProviderRegistry();
   const modelAudit = openSqliteAudit(dataDir, workspaceId);
-  const audited = (agentId, detail) => modelAudit.record({ kind: "model.call", agentId, detail }, /* @__PURE__ */ new Date());
+  const modelRows = collapsingAudit(modelAudit);
+  const audited = (agentId, detail, repeatKey) => modelRows({ kind: "model.call", agentId, detail }, repeatKey);
   diskAudit = (e) => modelAudit.record({ kind: e.kind, agentId: e.agentId, detail: "" }, /* @__PURE__ */ new Date());
   providers.register(createClaudeProvider({ runtime, credentials, accountOf: (id2) => containers.accountOf?.(id2), agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
   const providerKeys = { claude: claudeProviderKeys(credentials) };

@@ -524,7 +524,8 @@ var PROVIDERS = {
   // gpt-5.6-luna (not gpt-6-sol, the CLI default). The server narrows this list to what the signed-in account offers (D68).
   // D123 (owner, 2026-12-15): the picker lists every model the ChatGPT account offers (accountList), as for OpenRouter; only the
   // ones in `supported` can be hired or switched to, the rest say "not supported yet" (their request shape isn't checked).
-  openai: { name: "OpenAI", models: ["gpt-6-luna", "gpt-5.6-luna"], retired: ["gpt-5.5", "gpt-6-sol"], accountList: true, supported: ["gpt-6-luna", "gpt-5.6-luna"] },
+  // gpt-6.3-astra (#236): in the Codex 0.180.0 catalog (minimal_client_version 0.177.0), code-mode only like the luna models.
+  openai: { name: "OpenAI", models: ["gpt-6-luna", "gpt-5.6-luna", "gpt-6.3-astra"], retired: ["gpt-5.5", "gpt-6-sol"], accountList: true, supported: ["gpt-6-luna", "gpt-5.6-luna", "gpt-6.3-astra"] },
   // D103: runs the Gemini CLI, signed in with the owner's Google account ("Login with Google"). Models the pinned CLI (0.73.0) knows;
   // narrowed to what the account offers when that is known.
   // D112: Claude Code against OpenRouter's Anthropic-compatible API, signed in with the owner's OpenRouter key. OpenRouter's own ids;
@@ -704,6 +705,23 @@ function createGeminiSignIns(o) {
     }
   };
 }
+
+// packages/server/src/ports.ts
+function resumeLabel(ms, now = Date.now()) {
+  const iso = new Date(ms).toISOString();
+  return ms - now < 20 * 36e5 ? `${iso.slice(11, 16)} UTC` : `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+var ProviderTurnError = class extends Error {
+  constructor(message, code, reason, resumeAt) {
+    super(message);
+    this.code = code;
+    this.reason = reason;
+    this.resumeAt = resumeAt;
+  }
+  code;
+  reason;
+  resumeAt;
+};
 
 // packages/server/src/adapters/model-proxy.ts
 var ANTHROPIC_API = "https://api.anthropic.com";
@@ -955,6 +973,61 @@ function createModelLimiter(now = Date.now, perMinute = MODEL_CALLS_PER_MINUTE, 
     }
   };
 }
+var COOLDOWN_DEFAULT_MS = 6e4;
+var COOLDOWN_MAX_MS = 7 * 24 * 36e5;
+var cooldownGens = 0;
+function createProviderCooldown(now = Date.now) {
+  const m = /* @__PURE__ */ new Map();
+  const live = (key) => {
+    const c = m.get(key);
+    if (c && c.until > now()) return c;
+    if (c) m.delete(key);
+    return void 0;
+  };
+  return {
+    until: (key) => live(key)?.until,
+    gen: (key) => live(key)?.gen,
+    trip(key, untilMs) {
+      const c = live(key);
+      if (c) {
+        c.until = Math.max(c.until, untilMs);
+        return { gen: c.gen, fresh: false };
+      }
+      const gen = ++cooldownGens;
+      m.set(key, { until: untilMs, gen });
+      return { gen, fresh: true };
+    }
+  };
+}
+function resetAt(h, now) {
+  const at = (v, secondsAreDelta) => {
+    const s = v?.trim();
+    if (!s) return void 0;
+    if (/^[0-9]{1,12}(\.[0-9]+)?$/.test(s)) {
+      const n = Number(s);
+      return secondsAreDelta || n < 1e9 ? now + n * 1e3 : n * 1e3;
+    }
+    const t = Date.parse(s);
+    return Number.isFinite(t) ? t : void 0;
+  };
+  const cap = (t) => Math.min(t, now + COOLDOWN_MAX_MS);
+  const retry = at(h.get("retry-after"), true);
+  if (retry !== void 0 && retry > now) return cap(retry);
+  const named = [];
+  if (h.get("anthropic-ratelimit-unified-status")?.trim().toLowerCase() === "rejected") named.push(at(h.get("anthropic-ratelimit-unified-reset"), false));
+  for (const k of ["anthropic-ratelimit-requests-reset", "anthropic-ratelimit-tokens-reset", "anthropic-ratelimit-input-tokens-reset", "anthropic-ratelimit-output-tokens-reset", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens"]) {
+    const v = h.get(k);
+    const dur = v && /^([0-9]+(\.[0-9]+)?(ms|h|m|s))+$/.test(v.trim()) ? durationMs(v.trim()) : void 0;
+    named.push(dur !== void 0 ? now + dur : at(v, false));
+  }
+  const ok = named.filter((t) => t !== void 0 && t > now);
+  return cap(ok.length ? Math.max(...ok) : now + COOLDOWN_DEFAULT_MS);
+}
+function durationMs(s) {
+  let ms = 0;
+  for (const [, n, u] of s.matchAll(/([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)/g)) ms += Number(n) * { h: 36e5, m: 6e4, s: 1e3, ms: 1 }[u];
+  return ms;
+}
 async function proxyModelCall(d, l, signal) {
   const auth = { Authorization: `Bearer ${d.agentToken}` };
   const started = Date.now();
@@ -978,6 +1051,13 @@ async function proxyModelCall(d, l, signal) {
   if (!credential) return refuse(503, "the provider is not signed in");
   const target = d.rules.upstream(l.path, l.headers, credential);
   if ("refused" in target) return refuse(503, target.refused);
+  const ck = d.cooldownKey ?? "", cooled = d.cooldown?.until(ck);
+  if (cooled !== void 0) {
+    const message = `the provider's usage limit was reached; it resumes at ${resumeLabel(cooled)}`;
+    d.onUpstreamStatus?.(429, cooled);
+    d.audit?.(d.agentId, `refused 429 ${l.method} ${l.path.split("?")[0]?.slice(0, 120)}: ${message}`, `429:${d.cooldown.gen(ck)}`);
+    return reply(429, "application/json", JSON.stringify({ type: "error", error: { type: "rate_limit_error", message } }));
+  }
   if (!d.limiter.take(d.agentId)) return refuse(429, "too many model calls from this agent; slow down");
   const prev = lastOutcome.get(d.limiter)?.get(d.agentId);
   const retried = prev !== void 0 && prev.path === l.path.split("?")[0] && (prev.status >= 429 || prev.status === 0);
@@ -1018,10 +1098,13 @@ async function proxyModelCall(d, l, signal) {
       return refuse(502, "the provider answered with a redirect, which is refused");
     }
     const gone = droppedBetas(l.headers);
-    d.audit?.(d.agentId, `${l.method} ${l.path.split("?")[0]} ${up2.status} ${Date.now() - started}ms${gone.length ? ` (dropped beta ${gone.join(",")})` : ""}`);
+    const resume = up2.status === 429 ? resetAt(up2.headers, Date.now()) : void 0;
+    const tripped = resume !== void 0 ? d.cooldown?.trip(ck, resume) : void 0;
+    d.audit?.(d.agentId, `${l.method} ${l.path.split("?")[0]} ${up2.status} ${Date.now() - started}ms${gone.length ? ` (dropped beta ${gone.join(",")})` : ""}`, ...tripped ? [`429:${tripped.gen}`] : []);
     const headersMs = Date.now() - started, retryAfter = up2.headers.get("retry-after");
     remember(up2.status);
-    d.onUpstreamStatus?.(up2.status);
+    if (resume !== void 0) d.onUpstreamStatus?.(up2.status, d.cooldown?.until(ck) ?? resume);
+    else d.onUpstreamStatus?.(up2.status);
     let bytes = 0, firstByteMs, lastByteMs;
     const shaped = up2.body && up2.ok && d.rules.transformResponse ? up2.body.pipeThrough(d.rules.transformResponse(l.path)) : up2.body;
     const counted = shaped ? shaped.pipeThrough(new TransformStream({ transform(c, ctl) {
@@ -1352,17 +1435,6 @@ function accountCredentials(base, accountId) {
   return v;
 }
 
-// packages/server/src/ports.ts
-var ProviderTurnError = class extends Error {
-  constructor(message, code, reason) {
-    super(message);
-    this.code = code;
-    this.reason = reason;
-  }
-  code;
-  reason;
-};
-
 // packages/server/src/adapters/claude-provider.ts
 var TOOL_USE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 var CLAUDE_PROVIDER_ID = "claude";
@@ -1442,7 +1514,7 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
 });
 function createClaudeProvider(opts) {
   const doFetch = opts.fetch ?? fetch;
-  const limiter = createModelLimiter();
+  const limiter = createModelLimiter(), cooldown = createProviderCooldown();
   return {
     id: CLAUDE_PROVIDER_ID,
     async signIn() {
@@ -1472,6 +1544,8 @@ function createClaudeProvider(opts) {
       agentToken: opts.agentToken,
       fetch: doFetch,
       limiter,
+      cooldown,
+      cooldownKey: opts.accountOf?.(input.agentId) ?? "",
       credential: () => accountCredentials(opts.credentials, opts.accountOf?.(input.agentId)).get("provider", CLAUDE_PROVIDER_ID),
       rules: anthropicRules(opts.modelUpstream),
       ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
@@ -1540,6 +1614,7 @@ function runContainerTurn(t, input) {
       const answer = (id, body) => t.fetch(`${base}/toolresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id, ...body }) }).catch(() => void 0);
       const modelCalls = /* @__PURE__ */ new Map();
       let lastUpstream = 0;
+      let resumeAt;
       const runModel = (l) => {
         const id = String(l["id"]);
         if (modelCalls.has(id)) return;
@@ -1560,9 +1635,11 @@ function runContainerTurn(t, input) {
           ...t.modelAudit ? { audit: t.modelAudit } : {},
           ...t.modelLog ? { log: t.modelLog } : {},
           ...input.restricted === true ? { maxTokens: RESTRICTED_MAX_TOKENS } : {},
-          onUpstreamStatus: (status2) => {
+          onUpstreamStatus: (status2, at) => {
             lastUpstream = status2;
+            resumeAt = status2 === 429 ? at : void 0;
           },
+          ...t.cooldown ? { cooldown: t.cooldown, cooldownKey: t.cooldownKey ?? "" } : {},
           ...t.upstreamFetch ? { upstreamFetch: t.upstreamFetch } : {},
           onUnreachable: () => {
             unreachable = true;
@@ -1662,7 +1739,7 @@ function runContainerTurn(t, input) {
         else if (l.type === "toolcall" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["name"] === "string" && l["name"].length <= 64) runCall(l["id"], l["name"], l["args"]);
         else if (l.type === "error") {
           const msg = typeof l["message"] === "string" ? l["message"] : "turn failed";
-          throw l["code"] === "model_not_found" || l["code"] === "stopped_vault" ? new ProviderTurnError(msg, l["code"]) : lastUpstream === 429 ? new ProviderTurnError(msg, "provider_limit") : new Error(msg);
+          throw l["code"] === "model_not_found" || l["code"] === "stopped_vault" ? new ProviderTurnError(msg, l["code"]) : lastUpstream === 429 ? new ProviderTurnError(msg, "provider_limit", void 0, resumeAt) : new Error(msg);
         }
       };
       const idleMs = t.idleMs ?? TURN_IDLE_MS;
