@@ -343,8 +343,11 @@ function isValidId(value) {
 
 // packages/contract/src/vault.ts
 var CODE_HOST_DEFAULT_ACCOUNT = "x-access-token";
-var CODE_HOST_PATTERN = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+$/;
+var CODE_HOST_GITLAB_ACCOUNT = "oauth2";
+var CODE_HOST_PATTERN = /^((?![0-9.]+(:|$))[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+|((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9]))(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$/;
 var GITHUB_TOKEN_PATTERN = /^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/;
+var GITLAB_TOKEN_PATTERN = /^glpat-[A-Za-z0-9_.-]{20,}$/;
+var codeHostDefaultAccount = (secret) => GITLAB_TOKEN_PATTERN.test(secret) ? CODE_HOST_GITLAB_ACCOUNT : CODE_HOST_DEFAULT_ACCOUNT;
 var codeHostSecretOk = (host, secret) => host !== "github.com" || GITHUB_TOKEN_PATTERN.test(secret);
 var isCodeHost = (v) => typeof v === "string" && v.length <= 253 && CODE_HOST_PATTERN.test(v);
 var isAgentPrefix = (v) => typeof v === "string" && v.trim().length > 0 && v.length <= 64 && !/[\0-\x1f\x7f]/.test(v);
@@ -1520,7 +1523,7 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
 });
 function createClaudeProvider(opts) {
   const doFetch = opts.fetch ?? fetch;
-  const limiter = createModelLimiter(), cooldown = createProviderCooldown();
+  const limiter = createModelLimiter(), cooldown = opts.cooldown ?? createProviderCooldown();
   return {
     id: CLAUDE_PROVIDER_ID,
     async signIn() {
@@ -1698,7 +1701,8 @@ function runContainerTurn(t, input) {
         } catch {
           c = void 0;
         }
-        void t.fetch(`${base}/credentialresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(c ? { id, username: c.username, password: c.password } : { id }) }).catch(() => void 0);
+        const body = c && "password" in c ? { id, username: c.username, password: c.password } : c ? { id, refused: c.refused } : { id };
+        void t.fetch(`${base}/credentialresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => void 0);
       };
       const decoder = new TextDecoder();
       let buf = "";
@@ -4077,7 +4081,13 @@ async function up(d, o = {}) {
       return stopped;
     }
   }
-  if (s0.mode === "docker" && !o.fromSetup && await d.credentials.get("provider", "claude") === void 0) d.log(`Claude is not signed in: agents on Claude wait until you sign in (on the page under Settings \u2192 AI providers, or \`${localCmd(d, "provider signin claude")}\`).`);
+  if (s0.mode === "docker" && !o.fromSetup) {
+    const signedIn = d.credentials.list("provider");
+    if (signedIn.length === 0) d.log(`No AI provider is signed in: agents wait until you sign in (on the page under Settings \u2192 AI providers, or \`${localCmd(d, "provider signin <name>")}\`).`);
+    for (const [pid2, name2, has] of [["openai", "OpenAI", s0.codexImage !== void 0], ["gemini", "Gemini", s0.geminiImage !== void 0]]) {
+      if (signedIn.includes(pid2) && !has) d.log(`${name2} is signed in but its agent image isn't set up, so nothing runs on it yet: build it on the page under Settings \u2192 AI providers, or run \`${localCmd(d, "setup")}\` again.`);
+    }
+  }
   if (s0.mode === "docker") {
     const e = await ensureEngine(engineIo(d, false), "up");
     if (!e.ok) {
@@ -5108,7 +5118,7 @@ async function ensureLanTls(d, o = {}) {
       d.log(`HTTPS for the home network isn't ready (${st.tls.error ?? st.tls.state}); the http link works meanwhile, and it retries by itself. \`orcie lan status\` shows when it is.`);
       return false;
     }
-    if (st?.tls.state === "none" && (st.linked === false || waited >= (o.timeoutS ?? 90))) {
+    if (st?.tls.state === "none" && (st.linked === false || st.linked === void 0 && waited >= (o.timeoutS ?? 90))) {
       if (!o.quietUnlinked) d.log("HTTPS for the home network needs this server linked to the Automapal cloud (`sudo orcie connect`); the http link works meanwhile.");
       return false;
     }
@@ -6133,6 +6143,7 @@ function openSqliteVault(opts) {
     if (!cols.has("exclude_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN exclude_prefixes TEXT NOT NULL DEFAULT '[]'");
     if (!cols.has("last_used_at")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_at TEXT");
     if (!cols.has("last_used_by")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_by TEXT");
+    if (!cols.has("allow_api")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_api INTEGER NOT NULL DEFAULT 0");
   } finally {
     process.umask(oldUmask);
   }
@@ -6200,13 +6211,13 @@ function openSqliteVault(opts) {
       updatedAt: r.updated_at,
       kind: code ? "code_host" : "login",
       ...code && r.host ? { host: r.host } : {},
-      ...code ? { access: r.access === "write" ? "write" : "read" } : {},
+      ...code ? { access: r.access === "write" ? "write" : "read", allowApi: Number(r.allow_api) === 1 } : {},
       grantPrefixes: code ? prefixList(r.grant_prefixes) : [],
       excludePrefixes: code ? prefixList(r.exclude_prefixes) : [],
       ...r.last_used_at && r.last_used_by ? { lastUsedAt: r.last_used_at, lastUsedBy: r.last_used_by } : {}
     };
   };
-  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by";
+  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by, allow_api";
   const row = (id) => q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND id=?`).get(workspaceId2, id);
   const must = (id) => {
     const r = row(id);
@@ -6227,15 +6238,16 @@ function openSqliteVault(opts) {
       const code = e?.kind === "code_host";
       if (e && e.kind !== void 0 && e.kind !== "login" && !code) throw new VaultRefused("bad_request");
       if (e && code && (!isCodeHost(e.host) || e.url !== void 0 || e.access !== void 0 && e.access !== "read" && e.access !== "write")) throw new VaultRefused("bad_request");
-      if (e && !code && (e.host !== void 0 || e.access !== void 0)) throw new VaultRefused("bad_request");
-      if (e && code && (e.account === void 0 || e.account === "")) e = { ...e, account: CODE_HOST_DEFAULT_ACCOUNT };
+      if (e && !code && (e.host !== void 0 || e.access !== void 0 || e.allowApi !== void 0)) throw new VaultRefused("bad_request");
+      if (e && e.allowApi !== void 0 && typeof e.allowApi !== "boolean") throw new VaultRefused("bad_request");
+      if (e && code && (e.account === void 0 || e.account === "")) e = { ...e, account: codeHostDefaultAccount(typeof e.secret === "string" ? e.secret : "") };
       if (e && code && typeof e.secret === "string" && e.secret.length > 0 && !codeHostSecretOk(e.host, e.secret)) throw new VaultRefused("not_a_token");
       if (!e || !SERVICE.test(e.service ?? "") || !text(e.account) || typeof e.secret !== "string" || e.secret.length === 0 || e.secret.length > VAULT_SECRET_MAX || e.url !== void 0 && !URL_RE.test(e.url)) throw new VaultRefused("bad_request");
       const k = key();
       return tx(() => {
         if (q("SELECT 1 FROM vault_entries WHERE workspace_id=? AND service_lc=?").get(workspaceId2, serviceKey(e.service))) throw new VaultRefused("duplicate_service");
         const id = newEntryId(), at = now();
-        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access, allow_api) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
           id,
           workspaceId2,
           e.service,
@@ -6248,7 +6260,8 @@ function openSqliteVault(opts) {
           at,
           code ? "code_host" : "login",
           code ? e.host : null,
-          code ? e.access ?? "read" : null
+          code ? e.access ?? "read" : null,
+          code && e.allowApi === true ? 1 : 0
         );
         lockDown(dataDir2);
         return view(must(id));
@@ -6257,10 +6270,11 @@ function openSqliteVault(opts) {
     update(id, p) {
       if (!p || p.account !== void 0 && !text(p.account) || p.secret !== void 0 && (typeof p.secret !== "string" || p.secret.length === 0 || p.secret.length > VAULT_SECRET_MAX) || p.url !== void 0 && p.url !== "" && !URL_RE.test(p.url)) throw new VaultRefused("bad_request");
       if (p.access !== void 0 && p.access !== "read" && p.access !== "write") throw new VaultRefused("bad_request");
+      if (p.allowApi !== void 0 && typeof p.allowApi !== "boolean") throw new VaultRefused("bad_request");
       const k = p.secret !== void 0 ? key() : void 0;
       return tx(() => {
         const r = must(id);
-        if (p.access !== void 0 && r.kind !== "code_host") throw new VaultRefused("bad_request");
+        if ((p.access !== void 0 || p.allowApi !== void 0) && r.kind !== "code_host") throw new VaultRefused("bad_request");
         if (p.url !== void 0 && p.url !== "" && r.kind === "code_host") throw new VaultRefused("bad_request");
         if (p.secret !== void 0 && r.kind === "code_host" && !codeHostSecretOk(r.host ?? "", p.secret)) throw new VaultRefused("not_a_token");
         if (p.secret !== void 0 && p.secret.length < VAULT_MIN_GRANTABLE && (grantsOf(id).length > 0 || prefixList(r.grant_prefixes).length > 0)) throw new VaultRefused("secret_too_short");
@@ -6268,6 +6282,7 @@ function openSqliteVault(opts) {
         if (p.account !== void 0) q("UPDATE vault_entries SET account=? WHERE id=?").run(p.account, id);
         if (p.url !== void 0) q("UPDATE vault_entries SET url=? WHERE id=?").run(p.url === "" ? null : p.url, id);
         if (p.access !== void 0) q("UPDATE vault_entries SET access=? WHERE id=?").run(p.access, id);
+        if (p.allowApi !== void 0) q("UPDATE vault_entries SET allow_api=? WHERE id=?").run(p.allowApi ? 1 : 0, id);
         if (p.secret !== void 0) q("UPDATE vault_entries SET secret_enc=?, short=? WHERE id=?").run(sealSecret(k, vaultId, id, p.secret), p.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0, id);
         q("UPDATE vault_entries SET updated_at=? WHERE id=?").run(at, r.id);
         return view(must(id));
@@ -6688,7 +6703,7 @@ async function doctor(d) {
     if (reach) add(memberReachLine(reach));
     if (s.mode === "docker") {
       const providers = d.credentials.list("provider");
-      add(providers.length ? { name: "AI providers", level: "ok", detail: providers.join(", ") } : { name: "AI providers", level: "fail", detail: "none signed in, so no agent can answer", fix: "Sign in on the page under Settings \u2192 AI providers, or run `orcie provider signin claude`." });
+      add(providers.length ? { name: "AI providers", level: "ok", detail: providers.join(", ") } : { name: "AI providers", level: "fail", detail: "none signed in, so no agent can answer", fix: "Sign in on the page under Settings \u2192 AI providers, or run `orcie provider signin <name>`." });
       if (d.buildId) {
         const img = imagesFor(d.buildId);
         let browserBuilt = false;
@@ -7375,14 +7390,16 @@ async function serverSetup(io, flags = {}) {
     io.write(SERVER_UNIT_FILE, unitText, 420);
     return sh("systemctl", ["daemon-reload"]);
   })) return 1;
-  if (io.exists("/sys/kernel/security/apparmor") && !await step(`browser AppArmor profile ${APPARMOR_FILE}`, async () => {
+  let loaded = false;
+  if (io.exists("/sys/kernel/security/apparmor") && await step(`browser AppArmor profile ${APPARMOR_FILE}`, async () => {
     const src = `${io.root}/${BROWSER_PROFILE_FILE}`;
     const bytes = io.read(src);
     if (bytes === void 0) return "missing  (the browser stays off; reinstall Orcie)";
     if (createHash9("sha256").update(bytes).digest("hex") !== BROWSER_PROFILE_SHA256) return "refused  (differs from the shipped profile; reinstall Orcie)";
     if (io.read(APPARMOR_FILE) !== bytes) io.write(APPARMOR_FILE, bytes, 420);
-    return await sh("apparmor_parser", ["-r", APPARMOR_FILE]) ? "loaded  " : "failed  (the browser stays off; run `sudo apparmor_parser -r " + APPARMOR_FILE + "`)";
-  })) say("The browser profile was not loaded; agents answer with their browser off.");
+    loaded = await sh("apparmor_parser", ["-r", APPARMOR_FILE]);
+    return loaded ? "loaded  " : "failed  (the browser stays off; run `sudo apparmor_parser -r " + APPARMOR_FILE + "`)";
+  }) && !loaded) say("The browser profile was not loaded; agents answer with their browser off.");
   const asUser = (args) => io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, ...args], { inherit: true });
   await io.run("systemctl", ["stop", "orcie.service"]);
   say("\nNow the first-run steps, as the orcie user (AI sign-in, then the name and two-step)...");

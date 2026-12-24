@@ -119,10 +119,16 @@ function assertNever(value) {
 
 // packages/contract/src/vault.ts
 var CODE_HOST_DEFAULT_ACCOUNT = "x-access-token";
-var CODE_HOST_PATTERN = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+$/;
+var CODE_HOST_GITLAB_ACCOUNT = "oauth2";
+var CODE_HOST_PATTERN = /^((?![0-9.]+(:|$))[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+|((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9]))(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$/;
 var GITHUB_TOKEN_PATTERN = /^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/;
 var GITHUB_FINE_GRAINED_PATTERN = /^github_pat_[A-Za-z0-9_]{20,}$/;
+var GITLAB_TOKEN_PATTERN = /^glpat-[A-Za-z0-9_.-]{20,}$/;
+var GITLAB_SUDO_SCOPES = ["read_repository", "write_repository", "read_api"];
+var GITLAB_API_SCOPE = "api";
 var codeHostSudoScopeOk = (host, secret) => host === "github.com" && GITHUB_FINE_GRAINED_PATTERN.test(secret);
+var codeHostSudoTokenKind = (host, secret) => codeHostSudoScopeOk(host, secret) ? "github" : host !== "github.com" && GITLAB_TOKEN_PATTERN.test(secret) ? "gitlab" : void 0;
+var codeHostDefaultAccount = (secret) => GITLAB_TOKEN_PATTERN.test(secret) ? CODE_HOST_GITLAB_ACCOUNT : CODE_HOST_DEFAULT_ACCOUNT;
 var codeHostSecretOk = (host, secret) => host !== "github.com" || GITHUB_TOKEN_PATTERN.test(secret);
 var isCodeHost = (v) => typeof v === "string" && v.length <= 253 && CODE_HOST_PATTERN.test(v);
 var isAgentPrefix = (v) => typeof v === "string" && v.trim().length > 0 && v.length <= 64 && !/[\0-\x1f\x7f]/.test(v);
@@ -3295,7 +3301,7 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
 });
 function createClaudeProvider(opts) {
   const doFetch = opts.fetch ?? fetch;
-  const limiter = createModelLimiter(), cooldown = createProviderCooldown();
+  const limiter = createModelLimiter(), cooldown = opts.cooldown ?? createProviderCooldown();
   return {
     id: CLAUDE_PROVIDER_ID,
     async signIn() {
@@ -3473,7 +3479,8 @@ function runContainerTurn(t, input) {
         } catch {
           c = void 0;
         }
-        void t.fetch(`${base}/credentialresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(c ? { id: id2, username: c.username, password: c.password } : { id: id2 }) }).catch(() => void 0);
+        const body = c && "password" in c ? { id: id2, username: c.username, password: c.password } : c ? { id: id2, refused: c.refused } : { id: id2 };
+        void t.fetch(`${base}/credentialresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => void 0);
       };
       const decoder = new TextDecoder();
       let buf = "";
@@ -4702,6 +4709,9 @@ function geminiProviderKeys(credentials, o = {}) {
 function hrProviderFor(has, claudeModel) {
   const pid = firstSignedIn(has) ?? "claude";
   return { providerId: pid, model: pid === "claude" ? claudeModel : defaultModel(pid) ?? claudeModel };
+}
+function registeredSignIn(registered, stored) {
+  return (id2) => registered.includes(id2) && stored(id2);
 }
 function hrFollowTarget(current, signedIn) {
   if (signedIn(current)) return void 0;
@@ -8197,7 +8207,7 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash29, createPrivateKey as createPrivateKey7, randomBytes as randomBytes34, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey14, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash30, createPrivateKey as createPrivateKey7, randomBytes as randomBytes34, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey14, randomUUID as randomUUID6 } from "node:crypto";
 import { chmodSync as chmodSync13, createReadStream as createReadStream4, existsSync as existsSync17, mkdirSync as mkdirSync50, readFileSync as readFileSync17, realpathSync as realpathSync5, rmSync as rmSync14, statSync as statSync8, statfsSync as statfsSync2, writeFileSync as writeFileSync15 } from "node:fs";
 import { extname, isAbsolute as isAbsolute6, join as join56, resolve as resolve4, sep as sep5 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
@@ -11041,7 +11051,8 @@ var FakeProvider = class _FakeProvider {
           }
           if (c.name === "git_credential") {
             const got = input.codeHost?.(String(c.args["host"] ?? ""));
-            toolResults.push({ name: c.name, ok: got !== void 0, out: got ? `credential for ${got.username}` : "no credential" });
+            const given = got && "password" in got ? got : void 0;
+            toolResults.push({ name: c.name, ok: given !== void 0, out: given ? `credential for ${given.username}` : got && "refused" in got ? `no credential: ${got.refused}` : "no credential" });
             continue;
           }
           if (c.end) {
@@ -13913,6 +13924,12 @@ async function hostModelCall(d, c, signal) {
   if ("refused" in target) return refuse3(503, target.refused);
   if (body && a.rules.rewrite) body = a.rules.rewrite(body, c.path, credential);
   if (body && a.maxTokens !== void 0) body = capOutput(body, a.maxTokens);
+  const ck = d.cooldownKey ?? "", cooled = d.cooldown?.until(ck);
+  if (cooled !== void 0) {
+    const message = `the provider's usage limit was reached; it resumes at ${resumeLabel(cooled)}`;
+    d.audit(agentId, `refused 429 ${c.method} ${c.path.split("?")[0]?.slice(0, 120)}: ${message}`, `429:${d.cooldown.gen(ck)}`);
+    return error(429, message);
+  }
   if (!d.limiter.take(agentId)) return refuse3(429, "too many model calls from this agent; slow down");
   const started = Date.now();
   let up;
@@ -13928,7 +13945,8 @@ async function hostModelCall(d, c, signal) {
     return refuse3(502, "the provider answered with a redirect, which is refused");
   }
   const gone = droppedBetas(headers);
-  d.audit(agentId, `${c.method} ${c.path.split("?")[0]} ${up.status} ${Date.now() - started}ms${gone.length ? ` (dropped beta ${gone.join(",")})` : ""}`);
+  const tripped = up.status === 429 ? d.cooldown?.trip(ck, resetAt(up.headers, Date.now())) : void 0;
+  d.audit(agentId, `${c.method} ${c.path.split("?")[0]} ${up.status} ${Date.now() - started}ms${gone.length ? ` (dropped beta ${gone.join(",")})` : ""}`, ...tripped ? [`429:${tripped.gen}`] : []);
   const shaped = up.body && up.ok && a.rules.transformResponse ? up.body.pipeThrough(a.rules.transformResponse(c.path)) : up.body;
   let released = false;
   const release = () => {
@@ -15068,7 +15086,9 @@ function createHostWiring(d) {
     enabled: d.enabled,
     credential: d.credential,
     limiter: createModelLimiter(),
-    audit: (id2, detail) => d.audit("model.call", id2, detail)
+    cooldown: d.cooldown ?? createProviderCooldown(),
+    cooldownKey: "",
+    audit: d.modelAudit ? (id2, detail, repeatKey) => d.modelAudit(id2, detail, repeatKey) : (id2, detail) => d.audit("model.call", id2, detail)
   };
   const hook = { keys, turns, files: (id2) => {
     const a = d.agent(id2);
@@ -19059,12 +19079,12 @@ function createPairing(p) {
         const st = await p.statement(f.from);
         if (!commit || !st || st.name !== f.from || !p.myName() || f.from === p.myName()) return;
         const nonceB = p.random(NONCE_LEN);
-        const rec = { id: f.inviteId, dir: "in", peer: st, state: "responded", expiresAt: p.now() + INVITE_TTL_MS2, commit, myNonce: nonceB };
-        recs.set(rec.id, rec);
+        const rec2 = { id: f.inviteId, dir: "in", peer: st, state: "responded", expiresAt: p.now() + INVITE_TTL_MS2, commit, myNonce: nonceB };
+        recs.set(rec2.id, rec2);
         try {
-          await p.send(f.from, "respond", rec.id, { key: b64(p.myKey()), nonce: b64(nonceB) });
+          await p.send(f.from, "respond", rec2.id, { key: b64(p.myKey()), nonce: b64(nonceB) });
         } catch (e) {
-          recs.delete(rec.id);
+          recs.delete(rec2.id);
           if (e instanceof PairingError && (e.code === "cloud_unreachable" || e.code === "rate_limited")) throw e;
         }
         return;
@@ -20764,9 +20784,9 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
     }
     const st = /^\/api\/v1\/names\/([A-Za-z0-9_-]{1,64})\/statement$/.exec(u.pathname);
     if (st && (init?.method ?? "GET") === "GET") {
-      const rec = lookupName(st[1]);
-      if (!rec || rec.revoked) return Response.json({ error: "not_found" }, { status: 404 });
-      return new Response(cloud.statement({ name: st[1], instanceId: rec.instanceId, publicKey: rec.publicKey }), { status: 200, headers: { "content-type": "application/jose" } });
+      const rec2 = lookupName(st[1]);
+      if (!rec2 || rec2.revoked) return Response.json({ error: "not_found" }, { status: 404 });
+      return new Response(cloud.statement({ name: st[1], instanceId: rec2.instanceId, publicKey: rec2.publicKey }), { status: 200, headers: { "content-type": "application/jose" } });
     }
     if (u.pathname === "/api/v1/invites" || u.pathname === "/api/v1/mailbox" || u.pathname === "/api/v1/mailbox/received" || /^\/api\/v1\/invites\/[A-Za-z0-9_-]{1,64}(\/decline)?$/.test(u.pathname)) {
       const method = init?.method ?? "GET", h = new Headers(init?.headers), raw = String(init?.body ?? "");
@@ -20857,9 +20877,9 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       if (!/^\d{1,12}$/.test(iat) || Math.abs(nowS() - Number(iat)) > 60 || !verify7(null, Buffer.from(`orcie-c1-lookup
 ${look[1]}
 ${iat}`), opts.relayPublic, Buffer.from(sig, "base64url"))) return Response.json({ error: "relay_auth" }, { status: 401 });
-      const rec = lookupName(look[1]);
-      if (!rec) return Response.json({ error: "not_found" }, { status: 404 });
-      return Response.json({ name: look[1], instance_id: rec.instanceId, public_key: rec.publicKey, revoked: rec.revoked });
+      const rec2 = lookupName(look[1]);
+      if (!rec2) return Response.json({ error: "not_found" }, { status: 404 });
+      return Response.json({ name: look[1], instance_id: rec2.instanceId, public_key: rec2.publicKey, revoked: rec2.revoked });
     }
     if (opts.certs && u.pathname === "/api/v1/certs" && init?.method === "POST") {
       const b = signedBody("orcie-c1-cert");
@@ -22272,6 +22292,111 @@ function createOwnActivity(d) {
   };
 }
 
+// packages/server/src/domain/gitlab-token-check.ts
+import { createHash as createHash24 } from "node:crypto";
+var MAX_BODY = 64 * 1024;
+var BOT_USERNAME = /^(project|group)_\d+_bot(_[0-9a-z]+)?\d*$/;
+async function getJson(f, url, token, timeoutMs) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const r = await f(url, { method: "GET", redirect: "manual", signal: ac.signal, headers: { accept: "application/json", ...token ? { "private-token": token } : {} } });
+    if (r.status !== 200) return { status: r.status };
+    const text4 = await r.text();
+    if (text4.length > MAX_BODY) return { status: r.status };
+    try {
+      return { status: 200, body: JSON.parse(text4) };
+    } catch {
+      return { status: 200 };
+    }
+  } catch {
+    return "unreachable";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+var rec = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : void 0;
+function botVerdict(user, userId) {
+  if (!user || user["id"] !== userId) return void 0;
+  const name2 = typeof user["username"] === "string" ? user["username"] : "";
+  if (user["bot"] === false) return "person";
+  if (user["bot"] === true) return BOT_USERNAME.test(name2) ? "bot" : "person";
+  return void 0;
+}
+async function checkGitlabToken(o) {
+  const base = `https://${o.host}/api/v4`;
+  const t = o.timeoutMs ?? 1e4;
+  const self = await getJson(o.fetch, `${base}/personal_access_tokens/self`, o.token, t);
+  if (self === "unreachable") return "unreachable";
+  if (self.status === 401) return "rejected";
+  if (self.status === 403 || self.status === 404) return "unverified";
+  if (self.status !== 200) return "unreachable";
+  const s = rec(self.body);
+  if (!s) return "unverified";
+  if (s["revoked"] === true || s["active"] === false) return "inactive";
+  if (typeof s["expires_at"] === "string" && s["expires_at"] !== "") {
+    const exp = Date.parse(s["expires_at"].length === 10 ? `${s["expires_at"]}T23:59:59Z` : s["expires_at"]);
+    if (!Number.isFinite(exp)) return "unverified";
+    if (exp < o.now()) return "inactive";
+  }
+  if (s["active"] !== true) return "unverified";
+  const scopes = s["scopes"];
+  if (!Array.isArray(scopes) || scopes.length === 0 || !scopes.every((x) => typeof x === "string")) return "unverified";
+  const allowed2 = /* @__PURE__ */ new Set([...GITLAB_SUDO_SCOPES, ...o.allowApi ? [GITLAB_API_SCOPE] : []]);
+  if (!scopes.every((x) => allowed2.has(x))) return "scopes";
+  if (Array.isArray(s["granular_scopes"]) ? s["granular_scopes"].length > 0 : s["granular_scopes"] != null) return "scopes";
+  const userId = s["user_id"];
+  if (typeof userId !== "number" || !Number.isInteger(userId) || userId <= 0) return "unverified";
+  const me = await getJson(o.fetch, `${base}/user`, o.token, t);
+  let verdict = me !== "unreachable" && me.status === 200 ? botVerdict(rec(me.body), userId) : void 0;
+  if (verdict === void 0) {
+    for (const token of [o.token, void 0]) {
+      const u = await getJson(o.fetch, `${base}/users/${userId}`, token, t);
+      verdict = u !== "unreachable" && u.status === 200 ? botVerdict(rec(u.body), userId) : void 0;
+      if (verdict !== void 0) break;
+    }
+  }
+  if (verdict === "person") return "personal";
+  return verdict === "bot" ? "ok" : "unverified";
+}
+var GITLAB_CHECK_TTL_MS = 60 * 6e4;
+function createGitlabChecks(o) {
+  const ttl = o.ttlMs ?? GITLAB_CHECK_TTL_MS;
+  const done = /* @__PURE__ */ new Map();
+  const running = /* @__PURE__ */ new Map();
+  const keyOf2 = (host, secret, allowApi) => createHash24("sha256").update(`${host}\0${allowApi ? 1 : 0}\0${secret}`).digest("hex");
+  const status = (id2, host, secret, allowApi) => {
+    const d = done.get(id2);
+    return d && d.key === keyOf2(host, secret, allowApi) && o.now() - d.at < ttl ? d.outcome : "pending";
+  };
+  const check = (id2, host, secret, allowApi) => {
+    const key3 = keyOf2(host, secret, allowApi);
+    const r = running.get(id2);
+    if (r && r.key === key3) return r.p;
+    const p = checkGitlabToken({ host, token: secret, allowApi, fetch: o.fetch, now: o.now, ...o.timeoutMs !== void 0 ? { timeoutMs: o.timeoutMs } : {} }).catch(() => "unverified").then((outcome) => {
+      if (running.get(id2)?.p === p) running.delete(id2);
+      done.set(id2, { key: key3, outcome, at: o.now() });
+      o.onResult?.(id2, host, outcome);
+      return outcome;
+    });
+    running.set(id2, { key: key3, p });
+    return p;
+  };
+  return {
+    status,
+    check,
+    ensure(id2, host, secret, allowApi) {
+      const s = status(id2, host, secret, allowApi);
+      if (s === "pending") void check(id2, host, secret, allowApi);
+      return s;
+    },
+    forget(id2) {
+      done.delete(id2);
+      running.delete(id2);
+    }
+  };
+}
+
 // packages/server/src/domain/return-path.ts
 var MAX2 = 512;
 var SAFE = /^\/[A-Za-z0-9\-._~!$&'()*+,;=:@/?#%]*$/;
@@ -22373,7 +22498,7 @@ function localCloudCerts(lc) {
 }
 
 // packages/server/src/adapters/http/ws.ts
-import { createHash as createHash24 } from "node:crypto";
+import { createHash as createHash25 } from "node:crypto";
 var GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 var MAX_FRAME2 = 1024 * 1024;
 var WsConn = class {
@@ -22484,7 +22609,7 @@ function acceptUpgrade(headers, sock, head, protocol, extra = "") {
     refuseUpgrade(sock, 400);
     return void 0;
   }
-  const accept = createHash24("sha1").update(key3 + GUID).digest("base64");
+  const accept = createHash25("sha1").update(key3 + GUID).digest("base64");
   sock.write(`HTTP/1.1 101 Switching Protocols\r
 Upgrade: websocket\r
 Connection: Upgrade\r
@@ -22981,6 +23106,7 @@ function openSqliteVault(opts) {
     if (!cols.has("exclude_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN exclude_prefixes TEXT NOT NULL DEFAULT '[]'");
     if (!cols.has("last_used_at")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_at TEXT");
     if (!cols.has("last_used_by")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_by TEXT");
+    if (!cols.has("allow_api")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_api INTEGER NOT NULL DEFAULT 0");
   } finally {
     process.umask(oldUmask);
   }
@@ -23048,13 +23174,13 @@ function openSqliteVault(opts) {
       updatedAt: r.updated_at,
       kind: code ? "code_host" : "login",
       ...code && r.host ? { host: r.host } : {},
-      ...code ? { access: r.access === "write" ? "write" : "read" } : {},
+      ...code ? { access: r.access === "write" ? "write" : "read", allowApi: Number(r.allow_api) === 1 } : {},
       grantPrefixes: code ? prefixList(r.grant_prefixes) : [],
       excludePrefixes: code ? prefixList(r.exclude_prefixes) : [],
       ...r.last_used_at && r.last_used_by ? { lastUsedAt: r.last_used_at, lastUsedBy: r.last_used_by } : {}
     };
   };
-  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by";
+  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by, allow_api";
   const row = (id2) => q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND id=?`).get(workspaceId2, id2);
   const must = (id2) => {
     const r = row(id2);
@@ -23075,15 +23201,16 @@ function openSqliteVault(opts) {
       const code = e?.kind === "code_host";
       if (e && e.kind !== void 0 && e.kind !== "login" && !code) throw new VaultRefused("bad_request");
       if (e && code && (!isCodeHost(e.host) || e.url !== void 0 || e.access !== void 0 && e.access !== "read" && e.access !== "write")) throw new VaultRefused("bad_request");
-      if (e && !code && (e.host !== void 0 || e.access !== void 0)) throw new VaultRefused("bad_request");
-      if (e && code && (e.account === void 0 || e.account === "")) e = { ...e, account: CODE_HOST_DEFAULT_ACCOUNT };
+      if (e && !code && (e.host !== void 0 || e.access !== void 0 || e.allowApi !== void 0)) throw new VaultRefused("bad_request");
+      if (e && e.allowApi !== void 0 && typeof e.allowApi !== "boolean") throw new VaultRefused("bad_request");
+      if (e && code && (e.account === void 0 || e.account === "")) e = { ...e, account: codeHostDefaultAccount(typeof e.secret === "string" ? e.secret : "") };
       if (e && code && typeof e.secret === "string" && e.secret.length > 0 && !codeHostSecretOk(e.host, e.secret)) throw new VaultRefused("not_a_token");
       if (!e || !SERVICE.test(e.service ?? "") || !text4(e.account) || typeof e.secret !== "string" || e.secret.length === 0 || e.secret.length > VAULT_SECRET_MAX || e.url !== void 0 && !URL_RE.test(e.url)) throw new VaultRefused("bad_request");
       const k = key3();
       return tx(() => {
         if (q("SELECT 1 FROM vault_entries WHERE workspace_id=? AND service_lc=?").get(workspaceId2, serviceKey(e.service))) throw new VaultRefused("duplicate_service");
         const id2 = newEntryId(), at2 = now();
-        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access, allow_api) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
           id2,
           workspaceId2,
           e.service,
@@ -23096,7 +23223,8 @@ function openSqliteVault(opts) {
           at2,
           code ? "code_host" : "login",
           code ? e.host : null,
-          code ? e.access ?? "read" : null
+          code ? e.access ?? "read" : null,
+          code && e.allowApi === true ? 1 : 0
         );
         lockDown(dataDir2);
         return view(must(id2));
@@ -23105,10 +23233,11 @@ function openSqliteVault(opts) {
     update(id2, p) {
       if (!p || p.account !== void 0 && !text4(p.account) || p.secret !== void 0 && (typeof p.secret !== "string" || p.secret.length === 0 || p.secret.length > VAULT_SECRET_MAX) || p.url !== void 0 && p.url !== "" && !URL_RE.test(p.url)) throw new VaultRefused("bad_request");
       if (p.access !== void 0 && p.access !== "read" && p.access !== "write") throw new VaultRefused("bad_request");
+      if (p.allowApi !== void 0 && typeof p.allowApi !== "boolean") throw new VaultRefused("bad_request");
       const k = p.secret !== void 0 ? key3() : void 0;
       return tx(() => {
         const r = must(id2);
-        if (p.access !== void 0 && r.kind !== "code_host") throw new VaultRefused("bad_request");
+        if ((p.access !== void 0 || p.allowApi !== void 0) && r.kind !== "code_host") throw new VaultRefused("bad_request");
         if (p.url !== void 0 && p.url !== "" && r.kind === "code_host") throw new VaultRefused("bad_request");
         if (p.secret !== void 0 && r.kind === "code_host" && !codeHostSecretOk(r.host ?? "", p.secret)) throw new VaultRefused("not_a_token");
         if (p.secret !== void 0 && p.secret.length < VAULT_MIN_GRANTABLE && (grantsOf(id2).length > 0 || prefixList(r.grant_prefixes).length > 0)) throw new VaultRefused("secret_too_short");
@@ -23116,6 +23245,7 @@ function openSqliteVault(opts) {
         if (p.account !== void 0) q("UPDATE vault_entries SET account=? WHERE id=?").run(p.account, id2);
         if (p.url !== void 0) q("UPDATE vault_entries SET url=? WHERE id=?").run(p.url === "" ? null : p.url, id2);
         if (p.access !== void 0) q("UPDATE vault_entries SET access=? WHERE id=?").run(p.access, id2);
+        if (p.allowApi !== void 0) q("UPDATE vault_entries SET allow_api=? WHERE id=?").run(p.allowApi ? 1 : 0, id2);
         if (p.secret !== void 0) q("UPDATE vault_entries SET secret_enc=?, short=? WHERE id=?").run(sealSecret(k, vaultId, id2, p.secret), p.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0, id2);
         q("UPDATE vault_entries SET updated_at=? WHERE id=?").run(at2, r.id);
         return view(must(id2));
@@ -23205,33 +23335,36 @@ function vaultUrlOk(v) {
 }
 var accessOk = (v) => v === "read" || v === "write";
 function parseVaultCreate(raw) {
-  const b = closed(raw, ["service", "account", "secret", "url", "kind", "host", "access"]);
+  const b = closed(raw, ["service", "account", "secret", "url", "kind", "host", "access", "allowApi"]);
   if (!b || typeof b["service"] !== "string" || typeof b["secret"] !== "string") return { ok: false };
   if (b["kind"] === "code_host") {
-    if (!isCodeHost(b["host"]) || b["url"] !== void 0 || b["access"] !== void 0 && !accessOk(b["access"]) || b["account"] !== void 0 && typeof b["account"] !== "string") return { ok: false };
+    if (!isCodeHost(b["host"]) || b["url"] !== void 0 || b["access"] !== void 0 && !accessOk(b["access"]) || b["account"] !== void 0 && typeof b["account"] !== "string" || b["allowApi"] !== void 0 && typeof b["allowApi"] !== "boolean") return { ok: false };
     return { ok: true, value: {
       kind: "code_host",
       service: b["service"],
       secret: b["secret"],
       host: b["host"],
       account: b["account"] ?? "",
-      ...b["access"] !== void 0 ? { access: b["access"] } : {}
+      ...b["access"] !== void 0 ? { access: b["access"] } : {},
+      ...b["allowApi"] !== void 0 ? { allowApi: b["allowApi"] } : {}
     } };
   }
-  if (b["kind"] !== void 0 && b["kind"] !== "login" || b["host"] !== void 0 || b["access"] !== void 0) return { ok: false };
+  if (b["kind"] !== void 0 && b["kind"] !== "login" || b["host"] !== void 0 || b["access"] !== void 0 || b["allowApi"] !== void 0) return { ok: false };
   if (typeof b["account"] !== "string") return { ok: false };
   if (b["url"] === void 0 || b["url"] === "") return { ok: false, code: "site_required" };
   if (!vaultUrlOk(b["url"])) return { ok: false };
   return { ok: true, value: { service: b["service"], account: b["account"], secret: b["secret"], url: b["url"] } };
 }
 function parseVaultUpdate(raw) {
-  const b = closed(raw, ["account", "secret", "url", "access"]);
+  const b = closed(raw, ["account", "secret", "url", "access", "allowApi"]);
   if (!b || Object.keys(b).length === 0) return { ok: false };
   for (const k of ["account", "secret", "url"]) if (b[k] !== void 0 && typeof b[k] !== "string") return { ok: false };
   if (b["url"] === "") return { ok: false, code: "site_required" };
   if (typeof b["url"] === "string" && !vaultUrlOk(b["url"])) return { ok: false };
   if (b["access"] !== void 0 && !accessOk(b["access"])) return { ok: false };
+  if (b["allowApi"] !== void 0 && typeof b["allowApi"] !== "boolean") return { ok: false };
   const value = {};
+  if (b["allowApi"] !== void 0) value.allowApi = b["allowApi"];
   if (b["access"] !== void 0) value.access = b["access"];
   if (b["account"] !== void 0) value.account = b["account"];
   if (b["secret"] !== void 0) value.secret = b["secret"];
@@ -23490,11 +23623,11 @@ function createCodeHost(o) {
       const record = (detail) => o.audit.record({ kind: "codehost.use", agentId: ctx.agentId, conversationId: ctx.conversationId, detail }, o.clock.now());
       if (!isCodeHost(host)) {
         record("refused bad_host");
-        return void 0;
+        return { refused: "bad_host" };
       }
       const refuse3 = (why) => {
         record(`${host} refused ${why}`);
-        return void 0;
+        return { refused: why };
       };
       if (!o.enabled) return refuse3("vault_off");
       if (guarded(ctx)) return refuse3("tainted");
@@ -23514,7 +23647,14 @@ function createCodeHost(o) {
         return refuse3("unreadable");
       }
       const sudo = o.sudo?.(agent) === true;
-      if (sudo && !codeHostSudoScopeOk(host, password)) return refuse3("token_scope");
+      if (sudo) {
+        const kind = codeHostSudoTokenKind(host, password);
+        if (kind === void 0) return refuse3("token_scope:not_allowed");
+        if (kind === "gitlab") {
+          const check = o.gitlabCheck?.(e, password) ?? "pending";
+          if (check !== "ok") return refuse3(`token_scope:${check}`);
+        }
+      }
       record(`${e.id} ${host} given ${e.access ?? "read"}${sudo ? " (sudo)" : ""}`);
       return { username: e.account, password };
     }
@@ -23804,7 +23944,7 @@ function openSqliteMcpConnectors(dataDir2) {
 }
 
 // packages/server/src/domain/mcp-connectors.ts
-import { createHash as createHash25 } from "node:crypto";
+import { createHash as createHash26 } from "node:crypto";
 import { readFileSync as readFileSync15, lstatSync as lstatSync9 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { isAbsolute as isAbsolute4, join as join46 } from "node:path";
@@ -23854,7 +23994,7 @@ function stdioRefusal(command, args, envNames) {
   return void 0;
 }
 function stdioPin(command, args, envNames) {
-  return createHash25("sha256").update(JSON.stringify({ command, args: [...args], env: [...envNames].sort() })).digest("hex");
+  return createHash26("sha256").update(JSON.stringify({ command, args: [...args], env: [...envNames].sort() })).digest("hex");
 }
 function claudeJsonPath(env2 = process.env) {
   return env2["CLAUDE_CONFIG_DIR"] ? join46(env2["CLAUDE_CONFIG_DIR"], ".claude.json") : join46(homedir3(), ".claude.json");
@@ -24131,10 +24271,10 @@ function openStdioMcp(pipe, signal) {
 }
 
 // packages/server/src/domain/connector-sidecars.ts
-import { createHash as createHash26 } from "node:crypto";
+import { createHash as createHash27 } from "node:crypto";
 var CONNECTORS_IDLE_MS_DEFAULT = 10 * 6e4;
 var CONNECTORS_FAILED_NOTE = "Your local connectors are not available in this turn: their sidecar could not start. Their tools are left out; tell the owner if you need them.";
-var hashOf = (fp) => createHash26("sha256").update(JSON.stringify(Object.keys(fp).sort().map((k) => [k, fp[k]]))).digest("hex");
+var hashOf = (fp) => createHash27("sha256").update(JSON.stringify(Object.keys(fp).sort().map((k) => [k, fp[k]]))).digest("hex");
 function createConnectorSidecars(d) {
   const idleMs = d.idleMs ?? CONNECTORS_IDLE_MS_DEFAULT;
   const all = /* @__PURE__ */ new Map();
@@ -24239,7 +24379,7 @@ function createConnectorSidecars(d) {
 }
 
 // packages/server/src/domain/skills.ts
-import { createHash as createHash27, randomBytes as randomBytes31 } from "node:crypto";
+import { createHash as createHash28, randomBytes as randomBytes31 } from "node:crypto";
 import { chmodSync as chmodSync12, closeSync as closeSync4, constants as fsc, existsSync as existsSync16, fstatSync as fstatSync2, lstatSync as lstatSync10, mkdirSync as mkdirSync41, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync16, readSync, renameSync as renameSync6, rmSync as rmSync13, writeFileSync as writeFileSync14 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { isAbsolute as isAbsolute5, join as join47, relative as relative4, resolve as resolve3, sep as sep4 } from "node:path";
@@ -24430,7 +24570,7 @@ function buildSnapshot(dataDir2, agentId, picked) {
   }
   if (refused.length) throw new SkillsRefused(refused);
   walks.sort((a, b) => a.name < b.name ? -1 : 1);
-  const h = createHash27("sha256");
+  const h = createHash28("sha256");
   h.update(`.claude-plugin/plugin.json\0${PLUGIN_JSON.length}\0`).update(PLUGIN_JSON);
   const contents = [];
   for (const w of walks) {
@@ -24479,7 +24619,7 @@ function snapshotFiles(dir) {
       if (st.isDirectory()) stack.push(abs);
       else if (st.isFile()) {
         const data = readRegular(abs, Infinity);
-        if (data) out.set(relative4(skillsDir, abs).split(sep4).join("/"), createHash27("sha256").update(data).digest("hex"));
+        if (data) out.set(relative4(skillsDir, abs).split(sep4).join("/"), createHash28("sha256").update(data).digest("hex"));
       }
     }
   }
@@ -24493,7 +24633,7 @@ function pickFiles(picked) {
     if (w.over) continue;
     for (const f of w.files) {
       const data = readRegular(f.abs);
-      if (data) out.set(`${p.name}/${f.rel}`, createHash27("sha256").update(data).digest("hex"));
+      if (data) out.set(`${p.name}/${f.rel}`, createHash28("sha256").update(data).digest("hex"));
     }
   }
   return out;
@@ -24977,7 +25117,7 @@ import { mkdirSync as mkdirSync44 } from "node:fs";
 import { join as join50 } from "node:path";
 
 // packages/server/src/domain/requests.ts
-import { createHash as createHash28 } from "node:crypto";
+import { createHash as createHash29 } from "node:crypto";
 var APPROVAL_OPTIONS = ["approve", "deny"];
 var APPROVAL_TTL_MS = REQUEST_LIMITS.approvalHours * 36e5;
 var FYI_LIMITS = { perMinute: 1, kept: 20 };
@@ -25070,7 +25210,7 @@ function parseSnooze(v) {
   if (keys.length !== 1 || keys[0] !== "minutes" || typeof m !== "number" || !Number.isInteger(m)) return void 0;
   return m >= REQUEST_LIMITS.snoozeMinMinutes && m <= REQUEST_LIMITS.snoozeMaxMinutes ? m : void 0;
 }
-var actionHash = (action) => createHash28("sha256").update(action, "utf8").digest("hex");
+var actionHash = (action) => createHash29("sha256").update(action, "utf8").digest("hex");
 var urgencyRank = (u) => u === "high" ? 0 : u === "normal" ? 1 : 2;
 var openOrder = (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency) || a.id - b.id;
 function agentRequestView(r) {
@@ -26987,7 +27127,9 @@ async function startServer(given) {
       return r ? { dir: snapshotDir(opts.dataDir, id2, r.hash), hash: r.hash } : void 0;
     },
     linked: (id2) => control.hostLink?.(id2),
-    audit: (kind, agentId, detail) => audit.record({ kind, agentId, detail: detail ?? "" }, clock.now())
+    audit: (kind, agentId, detail) => audit.record({ kind, agentId, detail: detail ?? "" }, clock.now()),
+    ...opts.hostCooldown ? { cooldown: opts.hostCooldown } : {},
+    ...opts.hostModelAudit ? { modelAudit: opts.hostModelAudit } : {}
   }) : void 0;
   const hostTmux2 = opts.hostTmux ?? hostWiring?.tmux;
   if (hostWiring) providers.register(hostWiring.provider);
@@ -27105,7 +27247,7 @@ async function startServer(given) {
     }
     return { env: out, secrets };
   };
-  const stdioPrint = (def, env2) => createHash29("sha256").update(JSON.stringify([def.pin, Object.keys(env2).sort().map((k) => [k, env2[k]])])).digest("hex");
+  const stdioPrint = (def, env2) => createHash30("sha256").update(JSON.stringify([def.pin, Object.keys(env2).sort().map((k) => [k, env2[k]])])).digest("hex");
   const stdioRun = async (agentId, def, e, fn) => {
     let session;
     try {
@@ -27499,7 +27641,7 @@ async function startServer(given) {
     }
   });
   const lastRetry = /* @__PURE__ */ new Map();
-  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash29("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
+  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash30("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
   const roomFiles = createRoomFiles({
     peer: c4Peer,
     audit: c4Audit,
@@ -28734,6 +28876,32 @@ async function startServer(given) {
     for await (const c of f.stream) parts.push(c);
     return Buffer.concat(parts).toString("base64");
   };
+  const gitlabChecks = createGitlabChecks({
+    fetch: opts.gitlabFetch ?? ((u, init) => fetch(u, init)),
+    now: () => clock.now().getTime(),
+    onResult: (id2, host2, outcome) => audit.record({ kind: "codehost.check", detail: `${id2} ${host2} ${outcome}` }, clock.now())
+  });
+  const gitlabCheckOf = (e, start) => {
+    if (e.kind !== "code_host" || !e.host || !vault) return void 0;
+    let secret;
+    try {
+      secret = vault.secretFor(e.id);
+    } catch {
+      return void 0;
+    }
+    if (codeHostSudoTokenKind(e.host, secret) !== "gitlab") return void 0;
+    return start ? gitlabChecks.ensure(e.id, e.host, secret, e.allowApi === true) : gitlabChecks.status(e.id, e.host, secret, e.allowApi === true);
+  };
+  const withGitlabCheck = (e) => {
+    const c = gitlabCheckOf(e, false);
+    return c ? { ...e, sudoCheck: c } : e;
+  };
+  const recheckGitlab = () => {
+    if (vault) for (const e of vault.list()) gitlabCheckOf(e, true);
+  };
+  recheckGitlab();
+  const gitlabRecheck = setInterval(recheckGitlab, 30 * 6e4);
+  gitlabRecheck.unref();
   const codeHost = createCodeHost({
     enabled: VAULT_ENABLED,
     vault: () => vault,
@@ -28741,7 +28909,8 @@ async function startServer(given) {
     audit,
     clock,
     containerProviders: /* @__PURE__ */ new Set([...CODE_HOST_CONTAINER_PROVIDERS, ...defaultFake ? [defaultFake.id] : []]),
-    sudo: (a) => a.sudo === true
+    sudo: (a) => a.sudo === true,
+    gitlabCheck: (e, secret) => gitlabChecks.ensure(e.id, e.host ?? "", secret, e.allowApi === true)
   });
   const guestHook = guestRestricted({
     mirror: (cid) => {
@@ -28890,7 +29059,7 @@ async function startServer(given) {
   const sessions = openSqliteWebSessions(opts.dataDir, workspaceId2);
   sessions.purge(clock.now().getTime(), sessionIdleMs, sessionMaxMs);
   const touchEvery = Math.min(6e4, Math.floor(sessionIdleMs / 100));
-  const hash2 = (t) => createHash29("sha256").update(t).digest("hex");
+  const hash2 = (t) => createHash30("sha256").update(t).digest("hex");
   mkdirSync50(opts.dataDir, { recursive: true, mode: 448 });
   const serviceToken = randomBytes34(32).toString("base64url");
   let drainSkip = false;
@@ -29085,7 +29254,7 @@ async function startServer(given) {
   const SETUP_CODE_MS = 10 * 6e4, SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   let setupCode;
   let enrollingSession;
-  const setupHash = (c) => createHash29("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
+  const setupHash = (c) => createHash30("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
   const tsLocked = (res, until) => send(res, 429, {
     error: `Sign-in over Tailscale is locked until ${new Date(until).toISOString().slice(11, 16)} UTC after too many failed attempts. This computer and your cloud address still work.`,
     code: "tailscale_locked",
@@ -33884,7 +34053,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           try {
             switch (key3) {
               case "GET /api/vault":
-                return send(res, 200, { entries: v.list() });
+                return send(res, 200, { entries: v.list().map(withGitlabCheck) });
               case "POST /api/vault": {
                 const body = await readJson(req);
                 if (!body.ok) return send(res, body.status, { error: "bad_request" });
@@ -33893,7 +34062,8 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                 const e = v.create(p.value);
                 audit.record({ kind: "vault.created", detail: `${e.id} ${e.service}${e.short ? " (short: owner's own use)" : ""}` }, clock.now());
                 recordSensitive(session, "vault_used");
-                return send(res, 201, e);
+                gitlabCheckOf(e, true);
+                return send(res, 201, withGitlabCheck(e));
               }
               case "PATCH /api/vault/:id": {
                 const body = await readJson(req);
@@ -33904,11 +34074,13 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                 audit.record({ kind: "vault.updated", detail: `${e.id} ${Object.keys(p.value).sort().join(",")}` }, clock.now());
                 recordSensitive(session, "vault_used");
                 settlePasswordRequests(e, session.person);
-                return send(res, 200, e);
+                gitlabCheckOf(e, true);
+                return send(res, 200, withGitlabCheck(e));
               }
               case "DELETE /api/vault/:id": {
                 req.resume();
                 v.remove(vid);
+                gitlabChecks.forget(vid);
                 audit.record({ kind: "vault.removed", detail: vid }, clock.now());
                 recordSensitive(session, "vault_used");
                 res.writeHead(204).end();
@@ -33925,12 +34097,23 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                 if (ids.some((a) => noBox(active2.get(a)))) return send(res, 400, { error: "bad_request", code: "grant_not_container" });
                 const had = new Set(v.get(vid)?.grantedTo ?? []);
                 if (v.get(vid)?.kind === "code_host" && ids.some((a) => !had.has(a) && !codeHost.eligible(active2.get(a)).ok)) return send(res, 400, { error: "bad_request", code: "grant_not_eligible" });
-                if (v.get(vid)?.kind === "code_host" && ids.some((a) => !had.has(a) && active2.get(a).sudo) && !codeHostSudoScopeOk(v.get(vid).host ?? "", v.secretFor(vid))) return send(res, 400, { error: "bad_request", code: "token_scope" });
+                const ce = v.get(vid);
+                if (ce?.kind === "code_host" && ids.some((a) => !had.has(a) && active2.get(a).sudo)) {
+                  const secret = v.secretFor(vid);
+                  const kind = codeHostSudoTokenKind(ce.host ?? "", secret);
+                  let reason = kind === void 0 ? "not_allowed" : void 0;
+                  if (kind === "gitlab") {
+                    let c = gitlabChecks.status(vid, ce.host, secret, ce.allowApi === true);
+                    if (c === "pending") c = await gitlabChecks.check(vid, ce.host, secret, ce.allowApi === true);
+                    if (c !== "ok") reason = c;
+                  }
+                  if (reason) return send(res, 400, { error: "bad_request", code: "token_scope", reason });
+                }
                 const e = v.setGrants(vid, ids, { grantPrefixes: p.value.grantPrefixes, excludePrefixes: p.value.excludePrefixes });
                 audit.record({ kind: "vault.grants", detail: `${e.id} -> ${e.grantedTo.join(",") || "none"}${e.kind === "code_host" ? ` prefixes ${e.grantPrefixes.length} excluded ${e.excludePrefixes.length}` : ""}` }, clock.now());
                 recordSensitive(session, "vault_used");
                 settlePasswordRequests(e, session.person);
-                return send(res, 200, e);
+                return send(res, 200, withGitlabCheck(e));
               }
             }
           } catch (e) {
@@ -35185,6 +35368,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       clearInterval(sidecarSweep);
       clearInterval(connectorSweep);
       clearInterval(providerPoll);
+      clearInterval(gitlabRecheck);
       clearInterval(cloudRefresh);
       clearInterval(activitySweep);
       clearInterval(ownActivityBeat);
@@ -35748,7 +35932,8 @@ if (image) {
   const modelRows = collapsingAudit(modelAudit);
   const audited = (agentId, detail, repeatKey) => modelRows({ kind: "model.call", agentId, detail }, repeatKey);
   diskAudit = (e) => modelAudit.record({ kind: e.kind, agentId: e.agentId, detail: "" }, /* @__PURE__ */ new Date());
-  providers.register(createClaudeProvider({ runtime, credentials, accountOf: (id2) => containers.accountOf?.(id2), agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
+  const claudeCooldown = createProviderCooldown();
+  providers.register(createClaudeProvider({ runtime, credentials, accountOf: (id2) => containers.accountOf?.(id2), agentToken: containers.token, modelAudit: audited, cooldown: claudeCooldown, modelLog: (line3) => console.log(line3) }));
   const providerKeys = { claude: claudeProviderKeys(credentials) };
   providers.register(createOpenRouterProvider({ runtime, credentials, accountOf: (id2) => containers.accountOf?.(id2), agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) }));
   providerKeys["openrouter"] = openrouterProviderKeys(credentials);
@@ -35777,7 +35962,7 @@ if (image) {
     }
   });
   const localProvider = (d) => createLocalProvider({ runtime, credentials, accountOf: d.accountOf, endpointOf: d.endpointOf, resolve: d.resolve, allModels: d.allModels, agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) });
-  real = { providers, containers, providerKeys, localProvider, ...notSetUp.length ? { notSetUp, buildProviderImage } : {} };
+  real = { providers, containers, providerKeys, localProvider, hostCooldown: claudeCooldown, hostModelAudit: audited, ...notSetUp.length ? { notSetUp, buildProviderImage } : {} };
 }
 var testOpenAI = !real && openaiIssuer ? (() => {
   const credentials = openFileCredentials(dataDir, workspaceId);
@@ -35868,7 +36053,7 @@ var stopUpdateChecks = startUpdateChecks({
     return () => clearInterval(t);
   }
 });
-var hrStart = real ? hrProviderFor((id2) => openFileCredentials(dataDir, workspaceId).get("provider", id2) !== void 0, env["ORCIE_MODEL"] ?? "sonnet") : { providerId: "fake", model: "fake" };
+var hrStart = real ? hrProviderFor(registeredSignIn(real.providers.ids(), (id2) => openFileCredentials(dataDir, workspaceId).get("provider", id2) !== void 0), env["ORCIE_MODEL"] ?? "sonnet") : { providerId: "fake", model: "fake" };
 var server = await startServer({
   ...real ? { localProvider: real.localProvider } : {},
   onStopRequest: () => stop(),
