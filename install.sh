@@ -26,7 +26,7 @@ RELEASE_KEY_FP="SHA256:vYbibmD9o+3NTl1ZX0Hpi2PJNlYHL7R/XyOGpYx3mj0"
 # mirror, nothing older than it, or than the version already installed here (the lead's rule: the newer of the two), is
 # installed without --allow-downgrade: every old release's list stays validly signed, so a mirror could otherwise roll an
 # install back to a version with known holes (QA-2 on 23204e73). Empty in the source tree.
-RELEASE_FLOOR="0.1.262"
+RELEASE_FLOOR="0.1.263"
 VERSION="${ORCIE_VERSION_WANTED:-}"
 # #231: as root the defaults are system-wide, the layout `sudo orcie setup` (server mode) needs (root-owned, outside /home and /root);
 # a folder given with ORCIE_INSTALL_DIR, ORCIE_BIN_DIR or --dir still wins. Anyone else: their own home, as before.
@@ -174,10 +174,16 @@ if [ -z "${ORCIE_NO_BINARY:-}" ]; then
   if [ -n "$USE_MIRROR" ]; then bsum="$(signed "$bname")"; burl="$MIRROR/$VERSION/$bname"
   else burl="$RELEASES/download/v$VERSION/$bname"; if fetch "$burl.sha256" "$tmp/bsum" 2>/dev/null; then bsum="$(cut -d' ' -f1 < "$tmp/bsum")"; fi; fi
   case "$bsum" in *[!0-9a-f]*) bsum="" ;; esac
-  if [ "${#bsum}" -eq 64 ]; then KIND=binary; sum="$bsum"; url="$burl"; say "Using the single binary for $plat-$narch."; fi
+  if [ "${#bsum}" -eq 64 ]; then
+    # Listed but not downloadable (say a mirror that doesn't serve binaries yet): the package, checked as before. A binary that
+    # downloads but doesn't match its checksum still stops the install below. [automapal-orcie-be-4]
+    if fetch "$burl" "$tmp/download" 2>/dev/null; then KIND=binary; sum="$bsum"; url="$burl"
+    else rm -f "$tmp/download"; say "The single binary for $plat-$narch couldn't be downloaded; using the package instead."; fi
+  fi
 fi
-fetch "$url" "$tmp/download" || die "couldn't download $url"
+[ "$KIND" = binary ] || fetch "$url" "$tmp/download" || die "couldn't download $url"
 [ "$sum" = "$(sha256_of "$tmp/download")" ] || die "the download didn't match its checksum; nothing installed."
+if [ "$KIND" = binary ]; then say "Using the single binary for $plat-$narch."; fi
 mkdir -p "$DIR" "$BIN"
 
 # 2. Node.js
