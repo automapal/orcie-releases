@@ -556,6 +556,7 @@ ${ARG_HIDDEN}
 $3`)).replace(SCHEMELESS_LOGIN, `$1${ARG_HIDDEN}@`).replace(JSON_SECRET, `$1"${ARG_HIDDEN}"`).replace(JSON_SECRET_BARE, `$1"${ARG_HIDDEN}"`).replace(JSON_SECRET_SQ, `$1'${ARG_HIDDEN}'`).replace(JSON_SECRET_ARRAY, (_m, head, items) => `${head}${items.replace(JSON_STRING, `"${ARG_HIDDEN}"`)}]`).replace(INLINE_FLAG, `$1$2${ARG_HIDDEN}`).replace(INLINE_ASSIGN, `$1$2${ARG_HIDDEN}`).replace(KNOWN_TOKEN_IN, ARG_HIDDEN);
   });
 }
+var ARG_VALUE_MIN = 4;
 function argSecretValues(args, opts = {}) {
   const short = new Set(opts.secretShortFlags ?? []);
   const secretFlag = (f) => SECRET_FLAG.test(f) || short.has(f);
@@ -594,7 +595,7 @@ function argSecretValues(args, opts = {}) {
     const sl = SCHEMELESS_LOGIN.exec(a);
     if (sl) login(sl[0].slice(sl[1].length, -1));
     for (const m of a.matchAll(JSON_SECRET)) out.push(m[0].slice(m[1].length + 1, -1));
-    for (const m of a.matchAll(JSON_SECRET_BARE)) if (m[2].length >= 4 && !/^(?:true|false)$/i.test(m[2])) out.push(m[2]);
+    for (const m of a.matchAll(JSON_SECRET_BARE)) if (!/^(?:true|false)$/i.test(m[2])) out.push(m[2]);
     for (const m of a.matchAll(JSON_SECRET_SQ)) out.push(m[0].slice(m[1].length + 1, -1));
     for (const m of a.matchAll(JSON_SECRET_ARRAY)) for (const s of m[2].matchAll(JSON_STRING)) out.push(s[1]);
     for (const m of a.matchAll(PEM_KEY)) {
@@ -604,7 +605,7 @@ function argSecretValues(args, opts = {}) {
     for (const re of [INLINE_FLAG, INLINE_ASSIGN]) for (const m of a.matchAll(re)) out.push(m[3], unquote(m[3]));
     for (const m of a.matchAll(KNOWN_TOKEN_IN)) out.push(m[0]);
   });
-  return [...new Set(out.filter((v) => v && v !== ARG_HIDDEN))].sort((x, y) => y.length - x.length);
+  return [...new Set(out.filter((v) => v.length >= ARG_VALUE_MIN && v !== ARG_HIDDEN))].sort((x, y) => y.length - x.length);
 }
 
 // packages/contract/src/reminders.ts
@@ -26391,7 +26392,10 @@ function createRoomGuest(d) {
       if (!byId) return NOT_FOUND;
       if (byId.state !== "active") return refusal2("mirror_ended");
       const agent = d.ownAgent(agentId);
-      if (!agent) return NOT_FOUND;
+      if (!agent) {
+        d.audit("room.agent_add_refused", `mirror ${conversationId}: agent add refused: not_own_agent`);
+        return NOT_FOUND;
+      }
       if (d.store.hasAgent(conversationId, agentId)) return refusal2("already_added");
       if (d.store.hostRemoved(conversationId, agentId)) return refusal2("agent_removed");
       if (d.store.agents(conversationId).length >= ROOM_LIMITS.remoteAgentsPerRoom) return refusal2("limit");
