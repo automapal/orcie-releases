@@ -1038,7 +1038,7 @@ async function proxyModelCall(d, l, signal) {
     await d.fetch(`${d.base}/modelresponse/${l.id}`, { method: "POST", headers: { ...auth, "x-orcie-status": String(status2), "x-orcie-content-type": type }, body, signal, ...body && typeof body !== "string" ? { duplex: "half" } : {} }).then((r) => r.body?.cancel(), () => void 0);
   };
   const refuse = async (status2, message) => {
-    d.audit?.(d.agentId, `refused ${status2} ${l.method} ${l.path.slice(0, 120)}: ${message}`);
+    d.audit?.(d.agentId, `refused ${status2} ${l.method} ${l.path.split("?")[0]?.slice(0, 120)}: ${message}`);
     await reply(status2, "application/json", JSON.stringify({ type: "error", error: { type: status2 === 429 ? "rate_limit_error" : "permission_error", message } }));
   };
   if (!/^[0-9a-f]{24}$/.test(l.id)) {
@@ -7303,7 +7303,14 @@ async function diskLimitUnsupported(io) {
   if (!io.exists("/dev/loop-control")) return "this kernel has no loop device support (/dev/loop-control).";
   return void 0;
 }
-async function serverSetup(io, flags = {}) {
+function systemBin(cmd2, path, exists) {
+  if (cmd2.includes("/")) return cmd2;
+  for (const d of path.split(":")) if (d.startsWith("/") && exists(`${d}/${cmd2}`)) return `${d}/${cmd2}`;
+  return cmd2;
+}
+var onSystemPath = (io) => ({ ...io, run: (cmd2, args, opts) => io.run(systemBin(cmd2, io.path, io.exists), args, opts) });
+async function serverSetup(given, flags = {}) {
+  const io = onSystemPath(given);
   const say = io.log;
   if (io.platform === "darwin") {
     say("--server is for a Linux box. On a Mac, run `orcie setup`. Nothing changed.");
@@ -7460,7 +7467,8 @@ Home network access is not on (see above). Orcie runs on http://127.0.0.1:${port
   say("Next: sign in to an AI provider on the page (Settings \u2192 AI providers). `sudo orcie status` shows the service; run later commands with `sudo orcie <command>`.");
   return 0;
 }
-async function serverUninstall(io, flags = {}) {
+async function serverUninstall(given, flags = {}) {
+  const io = onSystemPath(given);
   const say = io.log;
   if (io.platform !== "linux") {
     say(io.platform === "win32" ? "--server is for a Linux box; there is no server install on Windows. Nothing changed." : "--server is for a Linux box. Nothing changed.");

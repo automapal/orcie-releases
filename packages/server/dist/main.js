@@ -3127,7 +3127,7 @@ async function proxyModelCall(d, l, signal) {
     await d.fetch(`${d.base}/modelresponse/${l.id}`, { method: "POST", headers: { ...auth, "x-orcie-status": String(status), "x-orcie-content-type": type }, body, signal, ...body && typeof body !== "string" ? { duplex: "half" } : {} }).then((r) => r.body?.cancel(), () => void 0);
   };
   const refuse3 = async (status, message) => {
-    d.audit?.(d.agentId, `refused ${status} ${l.method} ${l.path.slice(0, 120)}: ${message}`);
+    d.audit?.(d.agentId, `refused ${status} ${l.method} ${l.path.split("?")[0]?.slice(0, 120)}: ${message}`);
     await reply(status, "application/json", JSON.stringify({ type: "error", error: { type: status === 429 ? "rate_limit_error" : "permission_error", message } }));
   };
   if (!/^[0-9a-f]{24}$/.test(l.id)) {
@@ -13910,7 +13910,7 @@ async function hostModelCall(d, c, signal) {
   const agentId = d.keys.who(headers["x-api-key"]);
   if (!agentId) return error(401, "not a key of a running host agent");
   const refuse3 = (status, message) => {
-    d.audit(agentId, `refused ${status} ${c.method} ${c.path.slice(0, 120)}: ${message}`);
+    d.audit(agentId, `refused ${status} ${c.method} ${c.path.split("?")[0]?.slice(0, 120)}: ${message}`);
     return error(status, message);
   };
   if (!d.enabled()) return refuse3(403, "host agents are turned off in Settings");
