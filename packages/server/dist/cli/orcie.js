@@ -371,6 +371,7 @@ var SECRET_FLAG = new RegExp(`^-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]
 var SECRET_FLAG_EQ = new RegExp(`^(-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*=)[\\s\\S]+$`, "i");
 var SECRET_ASSIGN = new RegExp(`^([A-Za-z_][A-Za-z0-9_]*${SECRET_WORD}[A-Za-z0-9_]*=)[\\s\\S]+$`, "i");
 var SECRET_HEADER = new RegExp(`^((?:-{1,2}[A-Za-z0-9_.-]+=)?[A-Za-z0-9_-]*(?:${SECRET_WORD}|cookie)[A-Za-z0-9_-]*\\s*:(?!//)\\s*)\\S[\\s\\S]*$`, "i");
+var JSON_SECRET = new RegExp(`("[^"]*(?:${SECRET_WORD}|cookie)[^"]*"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`, "gi");
 
 // packages/contract/src/reminders.ts
 var REMINDER_LIMITS = {
@@ -1723,6 +1724,7 @@ var cleanOpenRouterKey = (raw) => {
 import { execFileSync as execFileSync2, spawn as spawn3 } from "node:child_process";
 import { accessSync, closeSync as closeSync2, constants as fsConstants, existsSync as existsSync17, mkdirSync as mkdirSync13, openSync as openSync2, readFileSync as readFileSync13 } from "node:fs";
 import { createServer as createServer2 } from "node:net";
+import { createRequire as createRequire4 } from "node:module";
 import { dirname as dirname8, join as join21, resolve as resolve3 } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -3786,7 +3788,7 @@ async function addMissingImages(d, s0) {
       d.log(`${x.name} agents are now available.`);
     } else {
       s = { ...s, triedImages: { ...s.triedImages ?? {}, [x.key]: d.buildId } };
-      d.log(`Building the ${x.name} agent image failed (see above). Other agents work; run \`${orcieCmd(d, "setup", "./orcie")}\` to try again.`);
+      d.log(`Building the ${x.name} agent image failed (see above). Other agents work; run \`${localCmd(d, "setup")}\` to try again.`);
     }
     writeSettings(d, s);
   }
@@ -3805,6 +3807,7 @@ var lockHolder = (d) => {
 };
 var logFile = (d) => join7(d.dataDir, "server.log");
 var orcieCmd = (d, args, bin = "orcie") => `${bin} ${args}${d.stack ? ` --stack=${d.stack.name}` : ""}`;
+var localCmd = (d, args) => orcieCmd(d, args, d.prebuilt ? "orcie" : "./orcie");
 var stoppedMark = (d) => join7(d.dataDir, "stopped");
 var buildingMark = (d) => join7(d.dataDir, "images-building");
 var BUILDING_MAX_MS = 30 * 6e4;
@@ -3848,7 +3851,7 @@ var validPort = (n) => Number.isInteger(n) && n >= 1024 && n <= 65535;
 async function checkPrerequisites(d, mode) {
   const major = Number(d.nodeVersion.replace(/^v/, "").split(".")[0]);
   const nodeFix = d.prebuilt && d.os === "linux" ? "Orcie's bundled Node.js is too old. Reinstall Orcie with its installer to restore the supported version." : "Install Node.js 22 or newer from nodejs.org (or your version manager) and open a new terminal.";
-  const out = [{ name: "Node.js 22 or newer", ok: major >= 22, detail: d.nodeVersion, fix: nodeFix, required: true }];
+  const out = d.ownNode ? [] : [{ name: "Node.js 22 or newer", ok: major >= 22, detail: d.nodeVersion, fix: nodeFix, required: true }];
   const probe2 = async (name2, cmd2, args, fix, required) => {
     const r = await d.run(cmd2, args).catch(() => ({ code: 127, stdout: "", stderr: "" }));
     out.push({ name: name2, ok: r.code === 0, detail: r.code === 0 ? r.stdout.trim().split("\n")[0] ?? "" : "not found or not running", fix, required });
@@ -3899,7 +3902,7 @@ var RELAY_TRUST_LINE = "Your public address goes through the Automapal cloud, wh
 async function printStatus(d) {
   const st = await status(d);
   if (!st.setUp) {
-    d.log(`Not set up yet in ${d.dataDir}. Run \`${orcieCmd(d, "setup", "./orcie")}\`.`);
+    d.log(`Not set up yet in ${d.dataDir}. Run \`${localCmd(d, "setup")}\`.`);
     return 1;
   }
   d.log(`Data:      ${d.dataDir}`);
@@ -3940,7 +3943,7 @@ var passthroughEnv = (env) => Object.fromEntries(SERVER_ENV_PASSTHROUGH.flatMap(
 async function up(d, o = {}) {
   const s0 = readSettings(d);
   if (!s0) {
-    d.log(`Not set up yet. Run \`${orcieCmd(d, "setup", "./orcie")}\` first.`);
+    d.log(`Not set up yet. Run \`${localCmd(d, "setup")}\` first.`);
     return 1;
   }
   if (s0.mode === "docker" && !d.buildId) {
@@ -3982,7 +3985,7 @@ async function up(d, o = {}) {
       return stopped;
     }
   }
-  if (s0.mode === "docker" && !o.fromSetup && await d.credentials.get("provider", "claude") === void 0) d.log(`Claude is not signed in: agents on Claude wait until you sign in (on the page under Settings \u2192 AI providers, or \`${orcieCmd(d, "provider signin claude", "./orcie")}\`).`);
+  if (s0.mode === "docker" && !o.fromSetup && await d.credentials.get("provider", "claude") === void 0) d.log(`Claude is not signed in: agents on Claude wait until you sign in (on the page under Settings \u2192 AI providers, or \`${localCmd(d, "provider signin claude")}\`).`);
   if (s0.mode === "docker") {
     const e = await ensureEngine(engineIo(d, false), "up");
     if (!e.ok) {
@@ -3992,11 +3995,11 @@ async function up(d, o = {}) {
     await hardenVm(engineIo(d, false), d.root, d.dataDir, { ask: true });
   }
   if (!await d.portFree(s0.port)) {
-    d.log(`Port ${s0.port} is in use by something else. Run \`${orcieCmd(d, "setup", "./orcie")}\` to choose another port.`);
+    d.log(`Port ${s0.port} is in use by something else. Run \`${localCmd(d, "setup")}\` to choose another port.`);
     return 1;
   }
   if (!existsSync7(join7(d.root, "packages/server/dist/main.js"))) {
-    d.log(`The server is not built. Run \`${orcieCmd(d, "setup", "./orcie")}\`.`);
+    d.log(`The server is not built. Run \`${localCmd(d, "setup")}\`.`);
     return 1;
   }
   let s = s0;
@@ -4016,7 +4019,7 @@ async function up(d, o = {}) {
           d.log(`The agent images are not from this Orcie (${d.buildId}): ${old.join(", ")}. Rebuilding them (this can take a few minutes)...`);
           const built = await buildImages(d, s.codexImage !== void 0, s.geminiImage !== void 0);
           if (!built.agent) {
-            d.log(`Agents can't start on an image from another build. Run \`${orcieCmd(d, "setup", "./orcie")}\`.`);
+            d.log(`Agents can't start on an image from another build. Run \`${localCmd(d, "setup")}\`.`);
             return 1;
           }
           if (s.codexImage && !built.codex) {
@@ -4319,7 +4322,7 @@ Orcie is running: ${url(port)}`);
   if (vmSize) d.log(`Docker VM: ${vmSize.cpus} CPUs, ${vmSize.memGiB} GB memory, ${vmSize.diskGiB} GB disk (change it in Settings \u2192 Docker VM).`);
   if (link) d.log(`Sign in with this one-time link (works once, within 10 minutes, on this machine only):
 ${link}`);
-  d.log(`Later: ${["status", "down", "up", "signin"].map((c) => `\`${orcieCmd(d, c, "./orcie")}\``).join(", ")}.`);
+  d.log(`Later: ${["status", "down", "up", "signin"].map((c) => `\`${localCmd(d, c)}\``).join(", ")}.`);
   if (mode === "docker") d.log(SETUP_PROVIDER_NEXT);
   return 0;
 }
@@ -7682,6 +7685,14 @@ var deps = {
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   serverMode: process.env["ORCIE_SERVER_MODE"] === "1",
   nodeVersion: process.version,
+  // Lead #200: the single binary (#643, Node's single executable application, or Bun) checks no Node.js version: it carries its own.
+  ownNode: typeof process.versions["bun"] === "string" || (() => {
+    try {
+      return createRequire4(import.meta.url)("node:sea").isSea();
+    } catch {
+      return false;
+    }
+  })(),
   npmBin: join21(dirname8(process.execPath), "npm"),
   now: () => Date.now(),
   engineEnv: {

@@ -512,40 +512,66 @@ var SECRET_FLAG = new RegExp(`^-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]
 var SECRET_FLAG_EQ = new RegExp(`^(-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*=)[\\s\\S]+$`, "i");
 var SECRET_ASSIGN = new RegExp(`^([A-Za-z_][A-Za-z0-9_]*${SECRET_WORD}[A-Za-z0-9_]*=)[\\s\\S]+$`, "i");
 var SECRET_HEADER = new RegExp(`^((?:-{1,2}[A-Za-z0-9_.-]+=)?[A-Za-z0-9_-]*(?:${SECRET_WORD}|cookie)[A-Za-z0-9_-]*\\s*:(?!//)\\s*)\\S[\\s\\S]*$`, "i");
+var FLAG_LIKE = /^(?:--[A-Za-z][A-Za-z-]*[A-Za-z]|-[A-Za-z])(?:=.*)?$/;
 var URL_IN_ARG = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#\s]*@)?([^?#\s]*)(\?[^#\s]*)?(#\S*)?/g;
-var hideUrls = (a) => a.replace(URL_IN_ARG, (_m, scheme, user, rest, q, frag) => `${scheme}${user ? `${ARG_HIDDEN}@` : ""}${rest}${q ? `?${ARG_HIDDEN}` : ""}${frag ? `#${ARG_HIDDEN}` : ""}`);
-function hideArgSecrets(args) {
+var PATH_TOKEN = /^(?=[^/]*[0-9])(?=[^/]*[A-Za-z])[A-Za-z0-9_\-:~%]{20,}$/;
+var hidePath = (rest) => rest.split("/").map((seg, i) => i > 0 && PATH_TOKEN.test(seg) ? ARG_HIDDEN : seg).join("/");
+var hideUrls = (a) => a.replace(URL_IN_ARG, (_m, scheme, user, rest, q, frag) => `${scheme}${user ? `${ARG_HIDDEN}@` : ""}${hidePath(rest)}${q ? `?${ARG_HIDDEN}` : ""}${frag ? `#${ARG_HIDDEN}` : ""}`);
+var SCHEMELESS_LOGIN = /(^|=)[^\s:/@=]+:[^\s/@]+@(?=[A-Za-z0-9[])/;
+var JSON_SECRET = new RegExp(`("[^"]*(?:${SECRET_WORD}|cookie)[^"]*"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`, "gi");
+var KNOWN_TOKEN = /^(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abposr]-[\w-]{10,}|sk-[\w-]{16,}|[sr]k_(?:live|test)_\w{10,}|glpat-[\w-]{20,}|AKIA[0-9A-Z]{16}|AIza[\w-]{35}|eyJ[\w-]+\.[\w-]+\.[\w-]+)$/;
+var ASSIGN = /^([A-Za-z_][A-Za-z0-9_.-]*=|-{1,2}[A-Za-z0-9_.-]+=)(.+)$/;
+function hideArgSecrets(args, opts = {}) {
+  const short = new Set(opts.secretShortFlags ?? []);
+  const secretFlag = (f) => SECRET_FLAG.test(f) || short.has(f);
   return args.map((a, i) => {
     const prev = i > 0 ? args[i - 1] : "";
-    if (SECRET_FLAG.test(prev) && !a.startsWith("-")) return ARG_HIDDEN;
+    if (secretFlag(prev) && !FLAG_LIKE.test(a)) return ARG_HIDDEN;
     const eq = SECRET_FLAG_EQ.exec(a) ?? SECRET_ASSIGN.exec(a) ?? SECRET_HEADER.exec(a);
     if (eq) return `${eq[1]}${ARG_HIDDEN}`;
-    return hideUrls(a);
+    const kv = ASSIGN.exec(a);
+    if (kv && short.has(kv[1].slice(0, -1))) return `${kv[1]}${ARG_HIDDEN}`;
+    if (KNOWN_TOKEN.test(a)) return ARG_HIDDEN;
+    if (kv && KNOWN_TOKEN.test(kv[2])) return `${kv[1]}${ARG_HIDDEN}`;
+    return hideUrls(a).replace(SCHEMELESS_LOGIN, `$1${ARG_HIDDEN}@`).replace(JSON_SECRET, `$1"${ARG_HIDDEN}"`);
   });
 }
-function argSecretValues(args) {
+function argSecretValues(args, opts = {}) {
+  const short = new Set(opts.secretShortFlags ?? []);
+  const secretFlag = (f) => SECRET_FLAG.test(f) || short.has(f);
   const out = [];
   const add = (v) => {
     out.push(v);
     const m = /^[A-Za-z]+\s+(\S[\s\S]*)$/.exec(v);
     if (m) out.push(m[1]);
   };
+  const login = (l) => {
+    out.push(l);
+    for (const p of l.split(":")) out.push(p);
+  };
   args.forEach((a, i) => {
     const prev = i > 0 ? args[i - 1] : "";
-    if (SECRET_FLAG.test(prev) && !a.startsWith("-")) return add(a);
+    if (secretFlag(prev) && !FLAG_LIKE.test(a)) return add(a);
     const eq = SECRET_FLAG_EQ.exec(a) ?? SECRET_ASSIGN.exec(a) ?? SECRET_HEADER.exec(a);
     if (eq) return add(a.slice(eq[1].length));
+    const kv = ASSIGN.exec(a);
+    if (kv && short.has(kv[1].slice(0, -1))) return add(kv[2]);
+    if (KNOWN_TOKEN.test(a)) return add(a);
+    if (kv && KNOWN_TOKEN.test(kv[2])) return add(kv[2]);
     for (const m of a.matchAll(URL_IN_ARG)) {
-      if (m[2]) {
-        out.push(m[2].slice(0, -1));
-        for (const p of m[2].slice(0, -1).split(":")) out.push(p);
-      }
+      if (m[2]) login(m[2].slice(0, -1));
+      m[3].split("/").forEach((seg, j) => {
+        if (j > 0 && PATH_TOKEN.test(seg)) out.push(seg);
+      });
       if (m[4]) {
         out.push(m[4].slice(1));
-        for (const kv of m[4].slice(1).split("&")) out.push(kv, kv.slice(kv.indexOf("=") + 1));
+        for (const kv2 of m[4].slice(1).split("&")) out.push(kv2, kv2.slice(kv2.indexOf("=") + 1));
       }
       if (m[5]) out.push(m[5].slice(1));
     }
+    const sl = SCHEMELESS_LOGIN.exec(a);
+    if (sl) login(sl[0].slice(sl[1].length, -1));
+    for (const m of a.matchAll(JSON_SECRET)) out.push(m[0].slice(m[1].length + 1, -1));
   });
   return [...new Set(out.filter((v) => v && v !== ARG_HIDDEN))].sort((x, y) => y.length - x.length);
 }
@@ -5025,7 +5051,7 @@ function createAgentContainers(opts) {
           browser = void 0;
         }
       }
-      const skills = image2 === opts.image ? skillsFor(agentId) : void 0;
+      const skills = skillsFor(agentId);
       const info = await opts.runtime.ensure({
         ...browser ? { browser } : {},
         agentId,
@@ -5037,7 +5063,8 @@ function createAgentContainers(opts) {
         ...opts.user ? { user: opts.user } : {},
         ...diskOf(dataGbOf(agentId)),
         ...sudoFor(agentId) ? { sudo: true } : {},
-        // #642 slice 1: skills load through Claude Code's --plugin-dir, so only agents on the Claude Code image get the snapshot.
+        // #642 slice 1: Claude Code loads the snapshot with --plugin-dir; #855: the Codex and Gemini runners copy it into their own
+        // home before every turn (agent/src/skills-copy.ts), so every image gets it.
         ...skills ? { skills } : {}
       });
       if (sudoFor(agentId)) {

@@ -26,7 +26,7 @@ RELEASE_KEY_FP="SHA256:vYbibmD9o+3NTl1ZX0Hpi2PJNlYHL7R/XyOGpYx3mj0"
 # mirror, nothing older than it, or than the version already installed here (the lead's rule: the newer of the two), is
 # installed without --allow-downgrade: every old release's list stays validly signed, so a mirror could otherwise roll an
 # install back to a version with known holes (QA-2 on 23204e73). Empty in the source tree.
-RELEASE_FLOOR="0.1.247"
+RELEASE_FLOOR="0.1.248"
 VERSION="${ORCIE_VERSION_WANTED:-}"
 # #231: as root the defaults are system-wide, the layout `sudo orcie setup` (server mode) needs (root-owned, outside /home and /root);
 # a folder given with ORCIE_INSTALL_DIR, ORCIE_BIN_DIR or --dir still wins. Anyone else: their own home, as before.
@@ -250,6 +250,8 @@ say ""
 say "Orcie $VERSION is installed: $BIN/orcie"
 case ":$PATH:" in *":$BIN:"*) ;; *) say "Add it to your PATH:  export PATH=\"$BIN:\$PATH\"   (and put that line in ~/.profile)" ;; esac
 if [ -n "$ROOT" ] && [ "$plat" = linux ]; then say "Next:  sudo orcie setup"; else say "Next:  orcie setup"; fi
+# Lead #201: this install is in the user's own ~/.local/bin, which sudo's PATH lacks (`sudo orcie setup`: command not found).
+if [ -z "$ROOT" ] && [ "$plat" = linux ]; then say "For a server on your network (https, cloud link): curl -fsSL https://orcie.automapal.com/releases/install.sh | sudo sh, then sudo orcie setup."; fi
 }
 
 main "$@"
