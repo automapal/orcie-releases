@@ -1732,10 +1732,9 @@ var cleanOpenRouterKey = (raw) => {
 
 // packages/server/src/cli/orcie.ts
 import { execFileSync as execFileSync2, spawn as spawn3 } from "node:child_process";
-import { accessSync, closeSync as closeSync2, constants as fsConstants, existsSync as existsSync17, mkdirSync as mkdirSync13, openSync as openSync2, readFileSync as readFileSync13 } from "node:fs";
+import { accessSync, closeSync as closeSync3, constants as fsConstants, existsSync as existsSync17, mkdirSync as mkdirSync13, openSync as openSync3, readFileSync as readFileSync14 } from "node:fs";
 import { createServer as createServer2 } from "node:net";
-import { createRequire as createRequire4 } from "node:module";
-import { dirname as dirname8, join as join21, resolve as resolve3 } from "node:path";
+import { dirname as dirname9, join as join22, resolve as resolve3 } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { Writable } from "node:stream";
@@ -4008,7 +4007,7 @@ async function up(d, o = {}) {
     d.log(`Port ${s0.port} is in use by something else. Run \`${localCmd(d, "setup")}\` to choose another port.`);
     return 1;
   }
-  if (!existsSync7(join7(d.root, "packages/server/dist/main.js"))) {
+  if (!d.bundled && !existsSync7(join7(d.root, "packages/server/dist/main.js"))) {
     d.log(`The server is not built. Run \`${localCmd(d, "setup")}\`.`);
     return 1;
   }
@@ -4281,7 +4280,7 @@ async function setup(d, flags = {}) {
   d.log("\nBuilding (this can take a few minutes the first time)...");
   let codexBuilt = false;
   let geminiBuilt = false;
-  for (const w of d.prebuilt ? [] : ["@orcie/contract", "@orcie/relay", "@orcie/web", "@orcie/server", ...mode === "docker" ? ["@orcie/agent"] : []]) {
+  for (const w of d.prebuilt || d.bundled ? [] : ["@orcie/contract", "@orcie/relay", "@orcie/web", "@orcie/server", ...mode === "docker" ? ["@orcie/agent"] : []]) {
     const r = await d.run("npm", ["run", "build", "-w", w], { cwd: d.root });
     if (r.code !== 0) {
       d.log(`Build failed for ${w}:
@@ -6671,21 +6670,33 @@ async function browserFix(d) {
   return "Agents still answer, with their browser off. The browser needs Colima; Docker Desktop and OrbStack can't run it safely.";
 }
 
-// packages/server/src/cli/safe-cwd.ts
-function leaveStartFolder(serverMode, home, chdir = process.chdir) {
-  for (const dir of serverMode || !home ? ["/"] : [home, "/"]) {
-    try {
-      chdir(dir);
-      return dir;
-    } catch {
-    }
-  }
-  return void 0;
-}
+// packages/server/src/cli/doctor-report.ts
+import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync12, readSync, statSync as statSync7 } from "node:fs";
+import { join as join18 } from "node:path";
 
 // packages/server/src/cli/autostart.ts
 import { chmodSync as chmodSync7, existsSync as existsSync15, mkdirSync as mkdirSync11, readFileSync as readFileSync11, rmSync as rmSync7, writeFileSync as writeFileSync10 } from "node:fs";
 import { join as join17 } from "node:path";
+
+// packages/server/src/cli/self-spawn.ts
+import { createRequire as createRequire4 } from "node:module";
+import { basename as basename2, dirname as dirname4 } from "node:path";
+function runningAsBinary() {
+  try {
+    return createRequire4(import.meta.url)("node:sea").isSea();
+  } catch {
+    return false;
+  }
+}
+function entryName(script) {
+  const name2 = basename2(script.replace(/\\/g, "/"), ".js");
+  return basename2(dirname4(script.replace(/\\/g, "/"))) === "cli" ? `cli/${name2}` : name2;
+}
+function selfArgs(script, args = [], binary = runningAsBinary()) {
+  return binary ? ["__entry", entryName(script), ...args] : ["--no-warnings", script, ...args];
+}
+
+// packages/server/src/cli/autostart.ts
 var labelFor = (d) => `com.automapal.orcie.${readSettings(d)?.dockerNamespace ?? namespaceFor(d.dataDir)}`;
 var plistFor = (a, label) => join17(a.home, "Library/LaunchAgents", `${label}.plist`);
 var watchLog = (d) => join17(d.dataDir, "watch.log");
@@ -6985,7 +6996,8 @@ async function watch(d, o = {}) {
   stamp("watchdog stopped");
   return 0;
 }
-function launcherFrom(env, root2, os = process.platform) {
+function launcherFrom(env, root2, os = process.platform, binary = runningAsBinary() ? process.execPath : void 0) {
+  if (binary) return binary;
   const l = env["ORCIE_LAUNCHER"];
   if (l && existsSync15(l)) {
     try {
@@ -6996,9 +7008,130 @@ function launcherFrom(env, root2, os = process.platform) {
   return os === "win32" ? join17(root2, "bin", "orcie.cjs") : join17(root2, "orcie");
 }
 
+// packages/server/src/cli/doctor-report.ts
+var REPORT_START = "----- Orcie report (redacted): copy from this line down to the end line -----";
+var REPORT_END = "----- end of Orcie report -----";
+var REPORT_HIDDEN = "\u2026(hidden)";
+var JOURNAL_LINES = 50;
+var LOG_TAIL_BYTES = 1024 * 1024;
+var TURN_FAILED = "agent turn failed:";
+var SHAPES = [
+  [/\b(authorization|cookie|set-cookie)(["']?\s*[:=]\s*)[^\n]+/gi, `$1$2${REPORT_HIDDEN}`],
+  [/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REPORT_HIDDEN}`],
+  [/\b(sk-(?!ant-)[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|ya29\.[0-9A-Za-z._-]{20,}|xox[abpr]-[0-9A-Za-z-]{10,})/g, REPORT_HIDDEN],
+  [/\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|apikey)["']?\s*[:=]\s*["']?)(?![0-9]+\b)[^\s"',;&]{6,}/gi, `$1${REPORT_HIDDEN}`],
+  [/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, REPORT_HIDDEN]
+  // a JWT
+];
+function redactReport(text, secrets) {
+  let t = redactTokens(text);
+  for (const s of [...new Set(secrets.map((x) => x.trim()))].filter((x) => x.length >= 8).sort((a, b) => b.length - a.length)) t = t.split(s).join(REPORT_HIDDEN);
+  for (const [re, by] of SHAPES) t = t.replace(re, by);
+  return t;
+}
+function knownSecrets(d) {
+  const out = [];
+  try {
+    out.push(readFileSync12(join18(d.dataDir, "service-token"), "utf8"));
+  } catch {
+  }
+  for (const kind2 of ["provider", "connector", "agent", "signin"]) {
+    try {
+      for (const name2 of d.credentials.list(kind2)) {
+        const v = d.credentials.get(kind2, name2);
+        if (v) out.push(v);
+      }
+    } catch {
+    }
+  }
+  return out.flatMap((v) => v.includes("\n") ? [v, ...v.split(/\r?\n/)] : [v]);
+}
+var JOURNAL_MARKER = /^-- .* --$/;
+function readTail(f) {
+  try {
+    const size = statSync7(f).size, n = Math.min(size, LOG_TAIL_BYTES), buf = Buffer.alloc(n);
+    const fd = openSync2(f, "r");
+    try {
+      readSync(fd, buf, 0, n, size - n);
+    } finally {
+      closeSync2(fd);
+    }
+    const text = buf.toString("utf8");
+    return n < size ? text.slice(text.indexOf("\n") + 1) : text;
+  } catch {
+    return void 0;
+  }
+}
+function lastTurnError(d) {
+  const text = readTail(logFile(d));
+  if (text === void 0) return `none (no server log in ${d.dataDir})`;
+  const line = text.split("\n").reverse().find((l) => l.includes(TURN_FAILED));
+  return line ? line.trim() : "none in the server log";
+}
+function fileTail(f, missing) {
+  const text = readTail(f);
+  if (text === void 0) return [missing];
+  const lines = text.split("\n").filter((l) => l.trim() !== "");
+  return lines.length === 0 ? ["none (the log is empty)"] : lines.slice(-JOURNAL_LINES);
+}
+function macLogs(d) {
+  return [
+    `== Server log (last ${JOURNAL_LINES} lines) ==`,
+    ...fileTail(logFile(d), `none (no server log in ${d.dataDir})`),
+    "",
+    `== Watchdog log, launchd (last ${JOURNAL_LINES} lines) ==`,
+    ...fileTail(watchLog(d), "none (no watch.log: autostart is off, see `orcie autostart status`)")
+  ];
+}
+async function journalTail(d) {
+  const os = d.os ?? process.platform;
+  if (os !== "linux") return ["none (orcie.service runs only on a Linux server install)"];
+  if (d.serverMode !== true) return ["none (this Orcie isn't the system service; see `orcie logs`)"];
+  const r = await d.run("journalctl", ["-u", "orcie.service", "-n", String(JOURNAL_LINES), "--no-pager", "-o", "short-iso"], { timeoutMs: 15e3 }).catch(() => ({ code: 127, stdout: "", stderr: "journalctl not found" }));
+  const lines = r.stdout.split("\n").filter((l) => l.trim() !== "");
+  if (r.code !== 0 || !lines.some((l) => !JOURNAL_MARKER.test(l.trim()))) {
+    const why = r.stderr.trim().split("\n")[0] || (r.code === 0 ? "no entries" : `journalctl exited ${r.code}`);
+    return [`unavailable (${why}). Run \`sudo orcie doctor --report\`, or \`sudo journalctl -u orcie.service -n ${JOURNAL_LINES} --no-pager\`.`];
+  }
+  return lines.slice(-JOURNAL_LINES);
+}
+async function doctorReport(d) {
+  const rows = [];
+  const rc = await doctor({ ...d, log: (l) => rows.push(l) });
+  const os = d.os ?? process.platform;
+  const lines = [
+    REPORT_START,
+    `Orcie ${d.buildId ?? "dev build"} on ${os}${d.serverMode === true ? " (system service)" : ""}, Node ${d.nodeVersion}`,
+    "",
+    "== orcie doctor ==",
+    ...rows,
+    "",
+    "== Last failed agent turn ==",
+    lastTurnError(d),
+    "",
+    ...os === "darwin" ? macLogs(d) : [`== orcie.service journal (last ${JOURNAL_LINES} lines) ==`, ...await journalTail(d)],
+    REPORT_END
+  ];
+  const secrets = knownSecrets(d);
+  for (const l of lines) d.log(redactReport(l, secrets));
+  return rc;
+}
+
+// packages/server/src/cli/safe-cwd.ts
+function leaveStartFolder(serverMode, home, chdir = process.chdir) {
+  for (const dir of serverMode || !home ? ["/"] : [home, "/"]) {
+    try {
+      chdir(dir);
+      return dir;
+    } catch {
+    }
+  }
+  return void 0;
+}
+
 // packages/server/src/cli/server-install.ts
 import { createHash as createHash9 } from "node:crypto";
-import { dirname as dirname4 } from "node:path";
+import { dirname as dirname5 } from "node:path";
 var SERVER_USER = "orcie";
 var SERVER_HOME = "/var/lib/orcie";
 var SERVER_DATA = `${SERVER_HOME}/data`;
@@ -7148,7 +7281,7 @@ async function serverSetup(io, flags = {}) {
   const env = serverEnvFile(port, "default", noDisk === void 0);
   if (!await step(`env file ${SERVER_ENV_FILE} (0600, ${SERVER_USER})`, async () => {
     if (io.read(SERVER_ENV_FILE) === env) return "kept  ";
-    io.mkdir(dirname4(SERVER_ENV_FILE), 493);
+    io.mkdir(dirname5(SERVER_ENV_FILE), 493);
     io.write(SERVER_ENV_FILE, env, 384);
     return await sh("chown", [`${SERVER_USER}:${SERVER_USER}`, SERVER_ENV_FILE]) && await sh("chmod", ["600", SERVER_ENV_FILE]);
   })) return 1;
@@ -7260,13 +7393,13 @@ async function serverUninstall(io, flags = {}) {
 }
 
 // packages/server/src/cli/orcie.ts
-import { chmodSync as chmodSync8, rmSync as rmSyncFs, statSync as statSync7, writeFileSync as writeFileSync12 } from "node:fs";
+import { chmodSync as chmodSync8, rmSync as rmSyncFs, statSync as statSync8, writeFileSync as writeFileSync12 } from "node:fs";
 import { cpus, homedir as homedir3, release, tmpdir as tmpdir2, totalmem, userInfo } from "node:os";
 import { delimiter as delimiter2 } from "node:path";
 
 // packages/server/src/cli/stack.ts
 import { createHash as createHash10 } from "node:crypto";
-import { dirname as dirname5, join as join18 } from "node:path";
+import { dirname as dirname6, join as join19 } from "node:path";
 var NAME = /^[a-z][a-z0-9-]{0,19}$/;
 function argStack(argv) {
   for (let i = 0; i < argv.length; i++) {
@@ -7304,7 +7437,7 @@ function stackOf(env, argv) {
 function stackLayout(name2, mainDataDir2) {
   const h = createHash10("sha256").update(name2).digest().readUInt16BE(0);
   const port = 18e3 + h % 1e3 * 2;
-  return { name: name2, dataDir: join18(dirname5(mainDataDir2), `stack-${name2}`), port, peerPort: port + 1 };
+  return { name: name2, dataDir: join19(dirname6(mainDataDir2), `stack-${name2}`), port, peerPort: port + 1 };
 }
 function stackRefusal(stack2, cmd2, flags) {
   if (!stack2) return void 0;
@@ -7313,7 +7446,7 @@ function stackRefusal(stack2, cmd2, flags) {
 }
 
 // packages/server/src/cli/update.ts
-import { basename as basename2, dirname as dirname6, join as join19 } from "node:path";
+import { basename as basename3, dirname as dirname7, join as join20 } from "node:path";
 var NPM_NAME = "@automapal/orcie";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
@@ -7324,23 +7457,23 @@ function newer(a, b) {
 }
 function installKind(p) {
   if (p.exists(p.serverEnv)) return "server";
-  if (!p.exists(join19(p.root, "RELEASE"))) return "clone";
+  if (!p.exists(join20(p.root, "RELEASE"))) return "clone";
   try {
-    if (JSON.parse(p.read(join19(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
+    if (JSON.parse(p.read(join20(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
   } catch {
   }
   if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
   return "release";
 }
 function npmPrefixOf(root2, platform2) {
-  const scope = dirname6(root2);
-  if (basename2(root2) !== "orcie" || basename2(scope) !== "@automapal" || basename2(dirname6(scope)) !== "node_modules") return void 0;
-  const above = dirname6(dirname6(scope));
+  const scope = dirname7(root2);
+  if (basename3(root2) !== "orcie" || basename3(scope) !== "@automapal" || basename3(dirname7(scope)) !== "node_modules") return void 0;
+  const above = dirname7(dirname7(scope));
   if (platform2 === "win32") return above;
-  return basename2(above) === "lib" ? dirname6(above) : void 0;
+  return basename3(above) === "lib" ? dirname7(above) : void 0;
 }
 function currentVersion(read, root2) {
-  const v = (read(join19(root2, "RELEASE")) ?? "").split("\n")[0]?.trim();
+  const v = (read(join20(root2, "RELEASE")) ?? "").split("\n")[0]?.trim();
   return validVersion(v) ? v : void 0;
 }
 var OTHER = {
@@ -7415,7 +7548,7 @@ async function update(d, o = {}) {
   return 1;
 }
 var CHECK_EVERY_MS = 24 * 36e5;
-var cacheFile = (dataDir2) => join19(dataDir2, "update-check.json");
+var cacheFile = (dataDir2) => join20(dataDir2, "update-check.json");
 function parseCache(text) {
   try {
     const j = JSON.parse(text ?? "");
@@ -7443,15 +7576,15 @@ async function waitHealthy(probe2, sleep, o = {}) {
 
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
-import { existsSync as existsSync16, mkdirSync as mkdirSync12, readFileSync as readFileSync12, writeFileSync as writeFileSync11 } from "node:fs";
-import { dirname as dirname7, join as join20 } from "node:path";
+import { existsSync as existsSync16, mkdirSync as mkdirSync12, readFileSync as readFileSync13, writeFileSync as writeFileSync11 } from "node:fs";
+import { dirname as dirname8, join as join21 } from "node:path";
 import { fileURLToPath } from "node:url";
 function npmCommand(execPath = process.execPath, platform2 = process.platform, exists = existsSync16) {
   if (platform2 === "win32") {
-    const local2 = join20(dirname7(execPath), "npm.cmd");
+    const local2 = join21(dirname8(execPath), "npm.cmd");
     return { cmd: exists(local2) ? `"${local2}"` : "npm.cmd", shell: true };
   }
-  const local = join20(dirname7(execPath), "npm");
+  const local = join21(dirname8(execPath), "npm");
   return { cmd: exists(local) ? local : "npm", shell: false };
 }
 function npmLatest(timeoutMs = 15e3) {
@@ -7481,7 +7614,7 @@ function npmInstall(prefix, version2) {
 }
 function readCacheText(dataDir2) {
   try {
-    return readFileSync12(cacheFile(dataDir2), "utf8");
+    return readFileSync13(cacheFile(dataDir2), "utf8");
   } catch {
     return void 0;
   }
@@ -7495,9 +7628,9 @@ function writeCache(dataDir2, c) {
   } catch {
   }
 }
-function refreshInBackground(dataDir2, script = join20(dirname7(fileURLToPath(import.meta.url)), "update-check.js")) {
+function refreshInBackground(dataDir2, script = join21(dirname8(fileURLToPath(import.meta.url)), "update-check.js")) {
   try {
-    const p = spawn2(process.execPath, ["--no-warnings", script, dataDir2], { detached: true, stdio: "ignore", windowsHide: true });
+    const p = spawn2(process.execPath, selfArgs(script, [dataDir2]), { detached: true, stdio: "ignore", windowsHide: true });
     p.on("error", () => {
     });
     p.unref();
@@ -7506,13 +7639,13 @@ function refreshInBackground(dataDir2, script = join20(dirname7(fileURLToPath(im
 }
 
 // packages/server/src/cli/orcie.ts
-var root = resolve3(dirname8(fileURLToPath2(import.meta.url)), "../../../..");
+var root = resolve3(dirname9(fileURLToPath2(import.meta.url)), "../../../..");
 if (process.platform === "darwin") {
   const have = (process.env["PATH"] ?? "").split(delimiter2);
   process.env["PATH"] = [...have, ...BREW_BIN_DIRS.filter((d) => !have.includes(d))].filter(Boolean).join(delimiter2);
 }
 var workspaceId = process.env["ORCIE_WORKSPACE"] ?? "default";
-var mainDataDir = resolve3(process.env["ORCIE_DATA_DIR"] ?? join21(root, ".data/local"));
+var mainDataDir = resolve3(process.env["ORCIE_DATA_DIR"] ?? join22(root, ".data/local"));
 var stack = (() => {
   try {
     const n = stackOf(process.env, process.argv.slice(2));
@@ -7527,7 +7660,7 @@ if (stack) process.env["ORCIE_DATA_DIR"] = dataDir;
 var credentials = openFileCredentials(dataDir, workspaceId);
 var dockerNamespace = (() => {
   try {
-    const j = JSON.parse(readFileSync13(join21(dataDir, "settings.json"), "utf8"));
+    const j = JSON.parse(readFileSync14(join22(dataDir, "settings.json"), "utf8"));
     if (typeof j.dockerNamespace === "string" && /^[a-z0-9]{1,40}$/.test(j.dockerNamespace)) return j.dockerNamespace;
   } catch {
   }
@@ -7558,9 +7691,9 @@ async function askHidden(prompt = "Paste the token printed by the Claude tool, t
   }
 }
 function buildIdOf(dir) {
-  const rel = join21(dir, "RELEASE");
+  const rel = join22(dir, "RELEASE");
   if (existsSync17(rel)) {
-    const [v, c] = readFileSync13(rel, "utf8").split("\n").map((x) => x.trim());
+    const [v, c] = readFileSync14(rel, "utf8").split("\n").map((x) => x.trim());
     return /^[0-9A-Za-z.-]{1,40}$/.test(v ?? "") && /^[0-9a-f]{7,40}$/.test(c ?? "") ? `${v}+${c}` : void 0;
   }
   try {
@@ -7584,10 +7717,10 @@ var deps = {
   ...stack ? { stack: { name: stack.name, port: stack.port, peerPort: stack.peerPort } } : {},
   mirrors: mirrorsFromEnv(process.env),
   // Owner #581: a release pulls its prebuilt images; ORCIE_IMAGE_REGISTRY moves it, `off` (or any mirror setting) builds here.
-  ...imageRegistryOf(process.env, existsSync17(join21(root, "RELEASE")) && !existsSync17(join21(root, "TEST-BUILD"))),
+  ...imageRegistryOf(process.env, existsSync17(join22(root, "RELEASE")) && !existsSync17(join22(root, "TEST-BUILD"))),
   root,
-  prebuilt: existsSync17(join21(root, "RELEASE")),
-  testBuild: existsSync17(join21(root, "TEST-BUILD")),
+  prebuilt: existsSync17(join22(root, "RELEASE")),
+  testBuild: existsSync17(join22(root, "TEST-BUILD")),
   dataDir,
   workspaceId,
   credentials,
@@ -7651,8 +7784,8 @@ var deps = {
   mayNotStart: () => serverStartRefusal(process.env),
   spawnServer: (env) => {
     mkdirSync13(dataDir, { recursive: true, mode: 448 });
-    const fd = openSync2(logFile(deps), "a", 384);
-    const child = spawn3(process.execPath, ["--no-warnings", join21(root, "packages/server/dist/main.js")], {
+    const fd = openSync3(logFile(deps), "a", 384);
+    const child = spawn3(process.execPath, selfArgs(join22(root, "packages/server/dist/main.js")), {
       // windowsHide: a detached child gets its own console window on Windows otherwise (Windows audit B4).
       cwd: root,
       detached: true,
@@ -7670,7 +7803,7 @@ var deps = {
       }
     });
     child.unref();
-    closeSync2(fd);
+    closeSync3(fd);
     return child.pid ?? -1;
   },
   alive: (pid) => {
@@ -7680,7 +7813,7 @@ var deps = {
       return false;
     }
     try {
-      return !/^\d+ \(.*\) Z/.test(readFileSync13(`/proc/${pid}/stat`, "utf8"));
+      return !/^\d+ \(.*\) Z/.test(readFileSync14(`/proc/${pid}/stat`, "utf8"));
     } catch {
       return true;
     }
@@ -7696,14 +7829,9 @@ var deps = {
   serverMode: process.env["ORCIE_SERVER_MODE"] === "1",
   nodeVersion: process.version,
   // Lead #200: the single binary (#643, Node's single executable application, or Bun) checks no Node.js version: it carries its own.
-  ownNode: typeof process.versions["bun"] === "string" || (() => {
-    try {
-      return createRequire4(import.meta.url)("node:sea").isSea();
-    } catch {
-      return false;
-    }
-  })(),
-  npmBin: join21(dirname8(process.execPath), "npm"),
+  ownNode: typeof process.versions["bun"] === "string" || runningAsBinary(),
+  bundled: runningAsBinary(),
+  npmBin: join22(dirname9(process.execPath), "npm"),
   now: () => Date.now(),
   engineEnv: {
     platform: process.platform,
@@ -7714,7 +7842,7 @@ var deps = {
     exists: existsSync17,
     ...process.platform === "linux" ? { osRelease: (() => {
       try {
-        return readFileSync13("/etc/os-release", "utf8");
+        return readFileSync14("/etc/os-release", "utf8");
       } catch {
         return "";
       }
@@ -7787,7 +7915,7 @@ Google then shows a code. Paste it here.`);
     credentials.put("provider", "deepseek", key);
   },
   signInClaude: (paste) => {
-    const found = { env: process.env, nodeDir: dirname8(process.execPath), exists: (f) => {
+    const found = { env: process.env, nodeDir: dirname9(process.execPath), exists: (f) => {
       try {
         accessSync(f, fsConstants.X_OK);
         return true;
@@ -7827,11 +7955,11 @@ var serverIo = () => ({
   interactive: process.stdin.isTTY === true,
   launcher: launcherFrom(process.env, root),
   root,
-  path: [.../* @__PURE__ */ new Set(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", dirname8(process.execPath)])].join(":"),
+  path: [.../* @__PURE__ */ new Set(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", dirname9(process.execPath)])].join(":"),
   exists: (p) => existsSync17(p),
   stat: (p) => {
     try {
-      const st = statSync7(p);
+      const st = statSync8(p);
       return { uid: st.uid, mode: st.mode };
     } catch {
       return void 0;
@@ -7839,7 +7967,7 @@ var serverIo = () => ({
   },
   read: (p) => {
     try {
-      return readFileSync13(p, "utf8");
+      return readFileSync14(p, "utf8");
     } catch {
       return void 0;
     }
@@ -7869,7 +7997,7 @@ var serverFlags = () => {
 };
 var readText = (p) => {
   try {
-    return readFileSync13(p, "utf8");
+    return readFileSync14(p, "utf8");
   } catch {
     return void 0;
   }
@@ -7971,7 +8099,7 @@ var run = async () => {
       return logs(deps, { ...n !== void 0 ? { lines: n } : {}, follow: flag("-f") || flag("--follow") });
     }
     case "doctor":
-      return flag("--vault-leaks") ? vaultLeaks(deps) : doctor(deps);
+      return flag("--vault-leaks") ? vaultLeaks(deps) : flag("--report") ? doctorReport(deps) : doctor(deps);
     case "watch": {
       {
         const no2 = serverStartRefusal(process.env);
@@ -7984,10 +8112,10 @@ var run = async () => {
       for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => {
         stop = true;
       });
-      return watch(deps, { stopped: () => stop, ownFile: join21(root, "packages/server/dist/cli/orcie.js") });
+      return watch(deps, { stopped: () => stop, ownFile: runningAsBinary() ? process.execPath : join22(root, "packages/server/dist/cli/orcie.js") });
     }
     case "autostart": {
-      const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname8(process.execPath)];
+      const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname9(process.execPath)];
       return autostart(deps, {
         platform: process.platform,
         home: homedir3(),
@@ -8019,12 +8147,12 @@ var run = async () => {
       return browserProfileCommand(deps, rest);
     // ORCIE_SERVER_KEY given: there is no key file of ours to offer.
     case "reset": {
-      const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname8(process.execPath)];
+      const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname9(process.execPath)];
       return reset(deps, {
         // The cloud release, signed with this Orcie's own key, as Disconnect does (C1). Only reads what is there: never makes a
         // database or a key.
         deregister: async () => {
-          if (!existsSync17(join21(dataDir, "orcie.db")) || !existsSync17(join21(dataDir, "peer-key.pem"))) return "none";
+          if (!existsSync17(join22(dataDir, "orcie.db")) || !existsSync17(join22(dataDir, "peer-key.pem"))) return "none";
           const store = openSqliteCloud(dataDir);
           try {
             const id = store.registration()?.instanceId ?? store.pendingDelete();
@@ -8047,7 +8175,7 @@ var run = async () => {
           }
         },
         autostartOff: async () => {
-          if (process.platform !== "darwin" && process.platform !== "linux" || !existsSync17(join21(dataDir, "settings.json"))) return;
+          if (process.platform !== "darwin" && process.platform !== "linux" || !existsSync17(join22(dataDir, "settings.json"))) return;
           await autostart(deps, {
             platform: process.platform,
             home: homedir3(),
@@ -8079,7 +8207,7 @@ var run = async () => {
       if (flag("--server")) return serverUninstall(serverIo(), serverFlags());
       return uninstall(deps, process.env["ORCIE_SERVER_KEY"] ? {} : { keyPath: defaultKeyPath() });
     default:
-      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N] [--wait]|off|status|link | owner-password reset | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|signin deepseek|remove claude|openai|openrouter|deepseek | images [list|prune] | uninstall | reset [--offline]");
+      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor [--report] | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N] [--wait]|off|status|link | owner-password reset | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|signin deepseek|remove claude|openai|openrouter|deepseek | images [list|prune] | uninstall | reset [--offline]");
       return cmd === void 0 || cmd === "help" ? 0 : 1;
   }
 };

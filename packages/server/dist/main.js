@@ -374,6 +374,7 @@ var M1_ROUTES = [
   { method: "GET", pattern: "/api/agents/:id/browser", access: "owner" },
   { method: "POST", pattern: "/api/agents/:id/browser/take", access: "owner" },
   { method: "POST", pattern: "/api/agents/:id/browser/release", access: "owner" },
+  { method: "POST", pattern: "/api/agents/:id/browser/decline", access: "owner" },
   { method: "POST", pattern: "/api/agents/:id/browser/type", access: "owner" },
   { method: "POST", pattern: "/api/agents/:id/browser/restart", access: "owner" },
   { method: "GET", pattern: "/api/agents/:id/browser/screenshot", access: "owner" },
@@ -2323,7 +2324,7 @@ function openSqliteAudit(dataDir2, workspaceId2) {
 
 // packages/server/src/main.ts
 import { accessSync, constants as fsConstants, existsSync as existsSync20, mkdirSync as mkdirSync52, readFileSync as readFileSync20 } from "node:fs";
-import { dirname as dirname8, join as join61, resolve as resolve5 } from "node:path";
+import { dirname as dirname9, join as join61, resolve as resolve5 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/server/src/domain/memory-block.ts
@@ -7867,13 +7868,16 @@ function thumbnailOf(raw) {
   const buf = Buffer.from(b642, "base64");
   return buf.length > 3 && buf[0] === 255 && buf[1] === 216 && buf[2] === 255 ? buf : void 0;
 }
+var DECLINED = "The owner declined your request for help in your browser";
 function createHelpResume(d) {
   const open2 = /* @__PURE__ */ new Map();
   const waiting = /* @__PURE__ */ new Map();
   const releasing = /* @__PURE__ */ new Set();
+  const declined = /* @__PURE__ */ new Set();
   return {
     opened(agentId, e) {
       open2.set(agentId, e);
+      declined.delete(agentId);
     },
     waitStart(agentId) {
       waiting.set(agentId, (waiting.get(agentId) ?? 0) + 1);
@@ -7898,6 +7902,27 @@ function createHelpResume(d) {
       const task = e.why ? `: ${e.why}` : " what you were doing";
       d.resume(agentId, e.conversationId, `The owner handed your browser back; carry on with${task}${n ? `
 Their note: ${n}` : ""}`, e.tainted);
+    },
+    /** #955: the owner's Dismiss is about to clear the pending state: a wait it wakes reads "declined", not "handed back". */
+    declining(agentId) {
+      declined.add(agentId);
+    },
+    /** #955: the owner dismissed and the sidecar confirmed (`ok`), or the sidecar didn't answer (the mark is dropped). The turn
+     * that asked has ended (no wait in flight): the agent is woken and told the owner declined, never that the work is done. */
+    ownerDeclined(agentId, ok3) {
+      if (!ok3 || (waiting.get(agentId) ?? 0) === 0) declined.delete(agentId);
+      const e = open2.get(agentId);
+      if (!ok3 || !e) return;
+      open2.delete(agentId);
+      if ((waiting.get(agentId) ?? 0) > 0) return;
+      const task = e.why ? ` with: ${e.why}` : "";
+      d.resume(agentId, e.conversationId, `${DECLINED}${task}. They did not do it. Don't ask again for this; carry on without it, or tell them what you couldn't finish.`, e.tainted);
+    },
+    /** #955: read once by the wait the Dismiss woke; that call tells the agent, so the request is no longer open (no wake). */
+    takeDeclined(agentId) {
+      if (!declined.delete(agentId)) return false;
+      open2.delete(agentId);
+      return true;
     },
     /** A poll saw the pending state gone with no owner release under way (a crash, a timeout, a restart). */
     clearedBySidecar(agentId) {
@@ -7933,6 +7958,9 @@ Open its browser and take control, then hand it back when you're done.`);
     d.track?.waitStart(ctx.agentId);
     const w = await d.control(ctx.agentId, { cmd: "wait", timeout: BROWSER_HELP_WAIT_S }, (BROWSER_HELP_WAIT_S + 5) * 1e3).finally(() => d.track?.waitEnd(ctx.agentId));
     const holder = w?.["holder"], pending = w?.["pending"];
+    if (w && holder === "agent" && pending !== true && d.track?.takeDeclined?.(ctx.agentId)) {
+      return `${DECLINED}. They did not do it. Don't ask again for this; carry on without it, or tell them what you couldn't finish.`;
+    }
     if (!w || holder !== "agent" || pending === true) {
       return holder === "human" ? "The owner has taken control of your browser and isn't done yet. Call request_browser_help again to keep waiting, and don't use the browser until then." : "The owner hasn't answered yet. Call request_browser_help again (same reason) to keep waiting; they are not told twice.";
     }
@@ -12441,6 +12469,7 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/peers/rooms/pending",
   "GET /api/agents/:id/browser",
   "POST /api/agents/:id/browser/release",
+  "POST /api/agents/:id/browser/decline",
   "POST /api/agents/:id/browser/restart",
   "GET /api/agents/:id/browser/screenshot",
   "GET /api/agents/:id/browser/live",
@@ -13536,11 +13565,12 @@ function createHostSessions(d) {
 function hostSettings(o) {
   const clean3 = "/usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u LD_PRELOAD -u LD_LIBRARY_PATH -u DYLD_INSERT_LIBRARIES";
   const q = (p) => `'${p.replace(/'/g, `'\\''`)}'`;
+  const run = [o.node, ...o.nodeArgs ?? []].map(q).join(" ");
   return {
     env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
     hooks: {
-      PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `${clean3} ${q(o.node)} ${q(o.preHook)} || exit 2`, timeout: 30 }] }],
-      PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `${clean3} ${q(o.node)} ${q(o.postHook)}`, timeout: 10 }] }]
+      PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `${clean3} ${run} ${q(o.preHook)} || exit 2`, timeout: 30 }] }],
+      PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `${clean3} ${run} ${q(o.postHook)}`, timeout: 10 }] }]
     }
   };
 }
@@ -14851,7 +14881,7 @@ function createHostWiring(d) {
   const tmpFor = (agentId) => privateTempFiles(join26(hostAgentDir(d.dataDir, agentId), "tmp"));
   const bridgeFor = (agentId) => createTmuxBridge({ runner, tempFile: tmpFor(agentId), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...d.cfg.tmux ? { tmux: d.cfg.tmux } : {}, ...d.linked ? { sessionOf: d.linked } : {} });
   const bridge = new Proxy({}, { get: (_t, prop) => (agentId, ...rest) => bridgeFor(agentId)[prop](agentId, ...rest) });
-  const settings = (agentId) => writeHostSettings(hostAgentDir(d.dataDir, agentId), { node: d.cfg.node, preHook: hooks.pre, postHook: hooks.post });
+  const settings = (agentId) => writeHostSettings(hostAgentDir(d.dataDir, agentId), { node: d.cfg.node, ...d.cfg.nodeArgs ? { nodeArgs: d.cfg.nodeArgs } : {}, preHook: hooks.pre, postHook: hooks.post });
   const inner = createHostSessions({
     bridge,
     launch(agentId) {
@@ -33194,6 +33224,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
         case "GET /api/agents/:id/browser":
         case "POST /api/agents/:id/browser/take":
         case "POST /api/agents/:id/browser/release":
+        case "POST /api/agents/:id/browser/decline":
         case "POST /api/agents/:id/browser/type":
         case "POST /api/agents/:id/browser/restart":
         case "GET /api/agents/:id/browser/screenshot": {
@@ -33295,6 +33326,21 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
               sidecars.touch(a.id);
               helpResume.ownerReleased(a.id, note || void 0);
               audit.record({ kind: "browser.release", agentId: a.id, detail: note ? "with a note" : "" }, clock.now());
+              const v = await viewNow();
+              return v ? send(res, 200, v) : down();
+            }
+            case "POST /api/agents/:id/browser/decline": {
+              if (!only([])) return send(res, 400, { error: "the body must be {}", code: "bad_body" });
+              const st = browserStateOf(await ctl({ cmd: "state" }));
+              if (!st) return down();
+              noteBrowserState(a.id, st);
+              if (!st.helpPending) return send(res, 200, { agentId: a.id, ...st });
+              helpResume.declining(a.id);
+              helpResume.releasing(a.id, true);
+              const cancelled = await ctl({ cmd: "cancel" }).finally(() => helpResume.releasing(a.id, false));
+              helpResume.ownerDeclined(a.id, cancelled !== void 0);
+              if (!cancelled) return down();
+              audit.record({ kind: "browser.decline", agentId: a.id, detail: "" }, clock.now());
               const v = await viewNow();
               return v ? send(res, 200, v) : down();
             }
@@ -35397,8 +35443,28 @@ function startUpdateChecks(d) {
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile7, spawn as spawn2 } from "node:child_process";
 import { existsSync as existsSync19, mkdirSync as mkdirSync51, readFileSync as readFileSync19, writeFileSync as writeFileSync16 } from "node:fs";
-import { dirname as dirname7, join as join60 } from "node:path";
+import { dirname as dirname8, join as join60 } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// packages/server/src/cli/self-spawn.ts
+import { createRequire as createRequire33 } from "node:module";
+import { basename as basename3, dirname as dirname7 } from "node:path";
+function runningAsBinary() {
+  try {
+    return createRequire33(import.meta.url)("node:sea").isSea();
+  } catch {
+    return false;
+  }
+}
+function entryName(script2) {
+  const name2 = basename3(script2.replace(/\\/g, "/"), ".js");
+  return basename3(dirname7(script2.replace(/\\/g, "/"))) === "cli" ? `cli/${name2}` : name2;
+}
+function selfArgs(script2, args = [], binary = runningAsBinary()) {
+  return binary ? ["__entry", entryName(script2), ...args] : ["--no-warnings", script2, ...args];
+}
+
+// packages/server/src/cli/update-npm.ts
 function readCacheText(dataDir2) {
   try {
     return readFileSync19(cacheFile(dataDir2), "utf8");
@@ -35406,9 +35472,9 @@ function readCacheText(dataDir2) {
     return void 0;
   }
 }
-function refreshInBackground(dataDir2, script2 = join60(dirname7(fileURLToPath(import.meta.url)), "update-check.js")) {
+function refreshInBackground(dataDir2, script2 = join60(dirname8(fileURLToPath(import.meta.url)), "update-check.js")) {
   try {
-    const p = spawn2(process.execPath, ["--no-warnings", script2, dataDir2], { detached: true, stdio: "ignore", windowsHide: true });
+    const p = spawn2(process.execPath, selfArgs(script2, [dataDir2]), { detached: true, stdio: "ignore", windowsHide: true });
     p.on("error", () => {
     });
     p.unref();
@@ -35418,7 +35484,7 @@ function refreshInBackground(dataDir2, script2 = join60(dirname7(fileURLToPath(i
 
 // packages/server/src/main.ts
 var env = process.env;
-var releaseRoot = resolve5(dirname8(fileURLToPath2(import.meta.url)), "../../..");
+var releaseRoot = resolve5(dirname9(fileURLToPath2(import.meta.url)), "../../..");
 var testSwitches = Object.keys(env).filter((k) => k.startsWith("ORCIE_TEST_")).sort();
 if (testSwitches.length > 0 && existsSync20(join61(releaseRoot, "RELEASE"))) {
   console.error(`orcie: not starting: ${testSwitches.join(", ")} ${testSwitches.length === 1 ? "is a test-only setting" : "are test-only settings"}, and this is a release build. Unset ${testSwitches.length === 1 ? "it" : "them"} and start again.`);
@@ -35547,7 +35613,7 @@ if (image) {
   if (geminiImage) addGemini();
   const notSetUp = [...codexImage ? [] : ["openai"], ...geminiImage ? [] : ["gemini"]];
   const buildProviderImage = createImageBuilder({
-    root: resolve5(dirname8(fileURLToPath2(import.meta.url)), "../../.."),
+    root: resolve5(dirname9(fileURLToPath2(import.meta.url)), "../../.."),
     dataDir,
     ...env["ORCIE_BUILD"] ? { buildId: env["ORCIE_BUILD"] } : {},
     onBuilt: (pid, img) => {
@@ -35621,7 +35687,7 @@ var onPath = (name2) => findOnPath(name2, {
 });
 var hostTmux = env["ORCIE_TMUX"] ?? onPath("tmux");
 var hostClaude = env["ORCIE_CLAUDE_BIN"] ?? onPath("claude");
-var hostAgents = real && process.platform === "darwin" && env["ORCIE_SERVER_MODE"] !== "1" && hostTmux && hostClaude ? { tmux: hostTmux, claude: hostClaude, node: process.execPath } : void 0;
+var hostAgents = real && process.platform === "darwin" && env["ORCIE_SERVER_MODE"] !== "1" && hostTmux && hostClaude ? { tmux: hostTmux, claude: hostClaude, node: process.execPath, ...runningAsBinary() ? { nodeArgs: ["__hook"] } : {} } : void 0;
 var updateKind = installKind({ root: releaseRoot, exists: existsSync20, read: (p) => {
   try {
     return readFileSync20(p, "utf8");
@@ -35699,7 +35765,7 @@ var server = await startServer({
   // Optional pre-seed for setups without a screen: the first Google sign-in with this verified email becomes the owner (L2.2).
   ...env["ORCIE_OWNER_EMAIL"] ? { ownerEmail: env["ORCIE_OWNER_EMAIL"] } : {},
   ...env["ORCIE_SERVER_KEY"] ? { serverKey: env["ORCIE_SERVER_KEY"] } : {},
-  repoDir: resolve5(dirname8(fileURLToPath2(import.meta.url)), "../../.."),
+  repoDir: resolve5(dirname9(fileURLToPath2(import.meta.url)), "../../.."),
   // External agents' listener (spec 07.5): loopback by default; a private-network address to reach it from other machines. "off" disables it.
   // Peer listener for direct pairing (C2, D44): same rules; "off" disables it. It opens only while a code waits or a pairing exists.
   ...env["ORCIE_PEER_HOST"] === "off" ? {} : { peer: { host: defaultPeerHost(env, networkInterfaces2()), port: Number(env["ORCIE_PEER_PORT"] ?? 7792) } },
