@@ -1448,16 +1448,26 @@ var cleanPastedToken = (raw) => {
   const t = normalizeClaudeToken(raw);
   return isClaudeToken(t) ? t : void 0;
 };
-var ANSI = String.raw`(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_])`;
+var ANSI = String.raw`(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[(-+][ -~]|\x1b[@-Z\\-_])`;
 var WRAP = String.raw`(?:${ANSI}*[ \t]*\r*\n[ \t]*${ANSI}*[A-Za-z0-9_-]+(?=${ANSI}*[ \t]*(?:\r|\n|$)))*`;
 var REDACT = new RegExp(String.raw`sk-ant-[A-Za-z0-9_-]{20,}${WRAP}`, "g");
 var redactTokens = (text) => text.replace(REDACT, "sk-ant-\u2026(hidden)");
+var CLI_WORDS = /* @__PURE__ */ new Set(["Done", "Success"]);
 var extractToken = (output) => {
   const m = new RegExp(String.raw`sk-ant-[A-Za-z0-9_-]+${WRAP}`).exec(output.replace(new RegExp(ANSI, "g"), ""));
-  const t = m && normalizeClaudeToken(m[0]);
-  return t && isClaudeToken(t) ? t : void 0;
+  if (!m) return void 0;
+  const t = normalizeClaudeToken(m[0]);
+  const lines = m[0].split("\n"), last = lines[lines.length - 1].trim(), before = normalizeClaudeToken(lines.slice(0, -1).join(""));
+  if (lines.length > 1 && CLI_WORDS.has(last) && isClaudeToken(before)) return before;
+  return isClaudeToken(t) ? t : void 0;
 };
-var mayContinueToken = (tail) => /^sk-ant[A-Za-z0-9_-]*[\sA-Za-z0-9_\-\x1b\[\];?]*$/.test(tail);
+var ANSI_ALL = new RegExp(ANSI, "g");
+var ANSI_CUT = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?|[(-+])?$/;
+var mayContinueToken = (tail) => {
+  const lines = tail.replace(ANSI_ALL, "").replace(ANSI_CUT, "").replace(/\r/g, "").split("\n").map((l) => l.replace(/^[ \t]+|[ \t]+$/g, ""));
+  if (!/^sk-ant[A-Za-z0-9_-]*$/.test(lines[0])) return false;
+  return lines.every((l, i) => i === 0 || (i === lines.length - 1 ? /^[A-Za-z0-9_-]*$/ : /^[A-Za-z0-9_-]+$/).test(l));
+};
 function signInCommand(o) {
   if (o.claudeBin) return { cmd: o.claudeBin, args: ["setup-token"] };
   if (o.image) return { cmd: o.dockerBin ?? "docker", args: ["run", "--rm", "-it", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--log-driver=none", "--entrypoint", "claude", o.image, "setup-token"] };
