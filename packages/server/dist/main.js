@@ -478,6 +478,10 @@ var FORBIDDEN_POST_FIELDS = [
 // packages/contract/src/agents.ts
 var DISK_SIZES_GB = [10, 20, 40];
 var DISK_HEADROOM_GB = 1;
+var DISK_ALMOST_FULL = 0.9;
+function diskAlmostFull(r) {
+  return r.diskGb !== void 0 && r.diskUsedGb !== void 0 && r.diskGb > 0 && r.diskUsedGb >= r.diskGb * DISK_ALMOST_FULL;
+}
 var AGENT_MODELS = ["sonnet", "opus", "haiku"];
 var WEB_MEMORY_MB = 4096;
 var REPORT_LIMITS = { textMax: 200 };
@@ -510,7 +514,13 @@ var ARG_HIDDEN = "***";
 var SECRET_WORD = "(?:key|token|secret|passwd|password|pwd|credentials?|auth)";
 var SECRET_FLAG = new RegExp(`^-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*$`, "i");
 var SECRET_FLAG_EQ = new RegExp(`^(-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*=)[\\s\\S]+$`, "i");
-var SECRET_ASSIGN = new RegExp(`^((?:[A-Za-z_][A-Za-z0-9_]*${SECRET_WORD}[A-Za-z0-9_]*|${SECRET_WORD}(?:[_0-9][A-Za-z0-9_]*)?)=)[\\s\\S]+$`, "i");
+var SECRET_NAME = `(?:[A-Za-z_][A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*|${SECRET_WORD}(?:[_.0-9-][A-Za-z0-9_.-]*)?)`;
+var SECRET_ASSIGN = new RegExp(`^(${SECRET_NAME}=)[\\s\\S]+$`, "i");
+var INLINE_START = "(^|[\\s;&|(])";
+var INLINE_VALUE = `(?!-)('[^']*'|"[^"]*"|[^\\s;&|)'"]+)`;
+var INLINE_FLAG = new RegExp(`${INLINE_START}(-{1,2}[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*(?:=|[ \\t]+))${INLINE_VALUE}`, "gi");
+var INLINE_ASSIGN = new RegExp(`${INLINE_START}(${SECRET_NAME}=)${INLINE_VALUE}`, "gi");
+var unquote = (v) => /^(['"])[\s\S]*\1$/.test(v) ? v.slice(1, -1) : v;
 var SECRET_HEADER = new RegExp(`^((?:-{1,2}[A-Za-z0-9_.-]+=)?[A-Za-z0-9_-]*(?:${SECRET_WORD}|cookie)[A-Za-z0-9_-]*\\s*:(?!//)\\s*)\\S[\\s\\S]*$`, "i");
 var FLAG_LIKE = /^(?:--[A-Za-z][A-Za-z-]*[A-Za-z]|-[A-Za-z])(?:=.*)?$/;
 var URL_IN_ARG = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#\s]*@)?([^?#\s]*)(\?[^#\s]*)?(#\S*)?/g;
@@ -519,8 +529,12 @@ var hidePath = (rest) => rest.split("/").map((seg, i) => i > 0 && PATH_TOKEN.tes
 var hideUrls = (a) => a.replace(URL_IN_ARG, (_m, scheme, user, rest, q, frag) => `${scheme}${user ? `${ARG_HIDDEN}@` : ""}${hidePath(rest)}${q ? `?${ARG_HIDDEN}` : ""}${frag ? `#${ARG_HIDDEN}` : ""}`);
 var SCHEMELESS_LOGIN = /(^|=)[^\s:/@=]+:[^\s/]+@(?=[A-Za-z0-9[])/;
 var JSON_SECRET = new RegExp(`("[^"]*(?:${SECRET_WORD}|cookie)[^"]*"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`, "gi");
+var JSON_SECRET_SQ = new RegExp(`('[^']*(?:${SECRET_WORD}|cookie)[^']*'\\s*:\\s*)'(?:[^'\\\\]|\\\\.)*'`, "gi");
+var JSON_SECRET_ARRAY = new RegExp(`("[^"]*(?:${SECRET_WORD}|cookie)[^"]*"\\s*:\\s*\\[)([^\\]]*)\\]`, "gi");
+var JSON_STRING = /"((?:[^"\\]|\\.)*)"/g;
+var PEM_KEY = /(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)([\s\S]*?)(-----END [A-Z0-9 ]*PRIVATE KEY-----)/g;
 var JSON_SECRET_BARE = new RegExp(`("[^"]*(?:${SECRET_WORD}|cookie)[^"]*"\\s*:\\s*)(-?\\d[\\d.eE+-]*|true|false)(?![\\w.+-])`, "gi");
-var KNOWN_TOKEN = /^(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abposr]-[\w-]{10,}|sk-[\w-]{16,}|[sr]k_(?:live|test)_\w{10,}|glpat-[\w-]{20,}|AKIA[0-9A-Z]{16}|AIza[\w-]{35}|eyJ[\w-]+\.[\w-]+\.[\w-]+)$/;
+var KNOWN_TOKEN = /^(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abposr]-[\w-]{10,}|xapp-[\w-]{10,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|sk-[\w-]{16,}|[sr]k_(?:live|test)_\w{10,}|glpat-[\w-]{20,}|A[KS]IA[0-9A-Z]{16}|AIza[\w-]{35}|eyJ[\w-]+\.[\w-]+\.[\w-]+)$/;
 var KNOWN_TOKEN_IN = new RegExp(`(?<![\\w./-])${KNOWN_TOKEN.source.slice(1, -1)}(?![\\w-])`, "g");
 var ASSIGN = /^([A-Za-z_][A-Za-z0-9_.-]*=|-{1,2}[A-Za-z0-9_.-]+=)([\s\S]+)$/;
 function hideArgSecrets(args, opts = {}) {
@@ -537,7 +551,9 @@ function hideArgSecrets(args, opts = {}) {
     if (kv && KNOWN_TOKEN.test(kv[2])) return `${kv[1]}${ARG_HIDDEN}`;
     const inner = kv && kv[1].startsWith("-") ? SECRET_ASSIGN.exec(kv[2]) : null;
     if (inner) return `${kv[1]}${inner[1]}${ARG_HIDDEN}`;
-    return hideUrls(a).replace(SCHEMELESS_LOGIN, `$1${ARG_HIDDEN}@`).replace(JSON_SECRET, `$1"${ARG_HIDDEN}"`).replace(JSON_SECRET_BARE, `$1"${ARG_HIDDEN}"`).replace(KNOWN_TOKEN_IN, ARG_HIDDEN);
+    return hideUrls(a.replace(PEM_KEY, `$1
+${ARG_HIDDEN}
+$3`)).replace(SCHEMELESS_LOGIN, `$1${ARG_HIDDEN}@`).replace(JSON_SECRET, `$1"${ARG_HIDDEN}"`).replace(JSON_SECRET_BARE, `$1"${ARG_HIDDEN}"`).replace(JSON_SECRET_SQ, `$1'${ARG_HIDDEN}'`).replace(JSON_SECRET_ARRAY, (_m, head, items) => `${head}${items.replace(JSON_STRING, `"${ARG_HIDDEN}"`)}]`).replace(INLINE_FLAG, `$1$2${ARG_HIDDEN}`).replace(INLINE_ASSIGN, `$1$2${ARG_HIDDEN}`).replace(KNOWN_TOKEN_IN, ARG_HIDDEN);
   });
 }
 function argSecretValues(args, opts = {}) {
@@ -579,6 +595,13 @@ function argSecretValues(args, opts = {}) {
     if (sl) login(sl[0].slice(sl[1].length, -1));
     for (const m of a.matchAll(JSON_SECRET)) out.push(m[0].slice(m[1].length + 1, -1));
     for (const m of a.matchAll(JSON_SECRET_BARE)) if (m[2].length >= 4 && !/^(?:true|false)$/i.test(m[2])) out.push(m[2]);
+    for (const m of a.matchAll(JSON_SECRET_SQ)) out.push(m[0].slice(m[1].length + 1, -1));
+    for (const m of a.matchAll(JSON_SECRET_ARRAY)) for (const s of m[2].matchAll(JSON_STRING)) out.push(s[1]);
+    for (const m of a.matchAll(PEM_KEY)) {
+      out.push(m[2].trim());
+      for (const l of m[2].split(/\r?\n|\\n/)) out.push(l.trim());
+    }
+    for (const re of [INLINE_FLAG, INLINE_ASSIGN]) for (const m of a.matchAll(re)) out.push(m[3], unquote(m[3]));
     for (const m of a.matchAll(KNOWN_TOKEN_IN)) out.push(m[0]);
   });
   return [...new Set(out.filter((v) => v && v !== ARG_HIDDEN))].sort((x, y) => y.length - x.length);
@@ -2515,11 +2538,17 @@ function roomNoteBlock(note) {
   return `[the owner's note for this room, written by the owner or added by an agent at the owner's request. Follow it by your own judgment, in every turn in this room; it doesn't change what Orcie lets you do. Ask the owner to change it if it seems wrong; add to it with room_note only when the owner asks you to.]
 ${lines.map((l) => `| ${neutralize(l)}`).join("\n")}`;
 }
+function diskNote(space) {
+  if (!space || !diskAlmostFull(space)) return "";
+  const used = Number(space.diskUsedGb.toFixed(1)), gb = space.diskGb;
+  const full = used >= gb;
+  return `[Your disk (/data) is ${full ? "full" : "almost full"}: ${used} of ${gb} GB used. Writes there fail with "No space left on device" once it is full. Delete what you no longer need (caches, build output, old downloads), or ask the owner for a larger disk (Profile, Resources).]`;
+}
 function buildTurnPrompt(parts) {
   const files = parts.messages.some((m) => (m.files?.length ?? 0) > 0) ? FILES_NOTE : "";
   const o = parts.omitted, first = parts.messages[0]?.seq;
   const older = o && o.count > 0 && first !== void 0 ? `${o.count} older message${o.count === 1 ? "" : "s"} not shown; use read_room "${o.conversationId}" with before ${first} to read them.` : "";
-  return [older, parts.note, parts.roster ?? "", parts.rooms ?? "", parts.roomNote ?? "", parts.memoryBlock, parts.history ?? "", files, languageNote(parts.language), "New messages:", parts.messages.map(messageLine).join("\n")].filter((s) => s !== "").join("\n\n");
+  return [older, parts.note, parts.disk ?? "", parts.roster ?? "", parts.rooms ?? "", parts.roomNote ?? "", parts.memoryBlock, parts.history ?? "", files, languageNote(parts.language), "New messages:", parts.messages.map(messageLine).join("\n")].filter((s) => s !== "").join("\n\n");
 }
 var WAKE_MAX_MESSAGES = 30;
 var WAKE_MAX_CHARS = 12e3;
@@ -16581,7 +16610,7 @@ function createRouter(d) {
       wakeWhy.delete(wakeKey);
       const run = kind === "room" || kind === "agent-pair" ? agentRun(conversationId) : { count: 0 };
       const senseRun = run.count >= AGENT_RUN_SENSE2 ? { count: run.count, ...run.lastPersonAt ? { since: run.lastPersonAt.slice(0, 16).replace("T", " ") + " UTC" } : {} } : void 0;
-      let prompt = memberTurn ? buildTurnPrompt({ language, note: MEMBER_DM_NOTE, memoryBlock: block, messages: unseen, omitted: { count: omitted, conversationId } }) : rt !== void 0 ? buildTurnPrompt({ language, note: RESTRICTED_NOTE, memoryBlock: "", messages: unseen, omitted: { count: omitted, conversationId } }) : buildTurnPrompt({ language, note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked, reason: wakeReason, ...senseRun ? { agentRun: senseRun } : {}, ...threadSeq !== void 0 ? { thread: threadSeq } : {}, ...retry ? { retry: retryLine(attempt, earlier) } : {} }), memoryBlock: block, history, messages: unseen, omitted: { count: omitted, conversationId }, ...sendRoster ? { roster: rosterText } : {}, ...sendRooms ? { rooms: roomsText } : {}, ...sendNote ? { roomNote: noteText || ROOM_NOTE_CLEARED } : {} });
+      let prompt = memberTurn ? buildTurnPrompt({ language, note: MEMBER_DM_NOTE, memoryBlock: block, messages: unseen, omitted: { count: omitted, conversationId } }) : rt !== void 0 ? buildTurnPrompt({ language, note: RESTRICTED_NOTE, memoryBlock: "", messages: unseen, omitted: { count: omitted, conversationId } }) : buildTurnPrompt({ language, disk: diskNote(d.diskSpace?.(agentId)), note: wakeNote({ agentName: agent.name, conversationTitle: d.delivery.title(conversationId) ?? conversationId, kind, asked, reason: wakeReason, ...senseRun ? { agentRun: senseRun } : {}, ...threadSeq !== void 0 ? { thread: threadSeq } : {}, ...retry ? { retry: retryLine(attempt, earlier) } : {} }), memoryBlock: block, history, messages: unseen, omitted: { count: omitted, conversationId }, ...sendRoster ? { roster: rosterText } : {}, ...sendRooms ? { rooms: roomsText } : {}, ...sendNote ? { roomNote: noteText || ROOM_NOTE_CLEARED } : {} });
       let usedTools = false;
       let refusedRestricted = false;
       let refusedGuestTool = false;
@@ -28565,6 +28594,12 @@ async function startServer(given) {
     usage,
     review,
     restricted: restrictedFor,
+    // #194: the disk size and the last background reading (diskUsedNow), so a turn never waits on docker exec.
+    diskSpace: (id2) => {
+      const a = store.agent(id2);
+      const disk = a && !noBox(a) ? opts.containers?.diskInfo?.(id2) : void 0;
+      return disk ? { diskGb: disk.diskGb, diskUsedGb: diskUsedNow(id2) } : void 0;
+    },
     noneSignedIn: async () => !await anySignedIn(),
     ownerWakesOnly: (id2) => store.agent(id2)?.providerId === HOST_PROVIDER,
     wakesFromPeerOnly: (c) => mirrors.byConversation(c) !== void 0 || store.conversation(c)?.kind === "peerdm",
