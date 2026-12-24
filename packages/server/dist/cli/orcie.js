@@ -1445,12 +1445,19 @@ var cleanPastedToken = (raw) => {
   const t = normalizeClaudeToken(raw);
   return isClaudeToken(t) ? t : void 0;
 };
-var TOKEN_PATTERN = /sk-ant-[A-Za-z0-9_-]{20,}/;
-var redactTokens = (text) => text.replace(new RegExp(TOKEN_PATTERN.source, "g"), "sk-ant-\u2026(hidden)");
-var extractToken = (output) => TOKEN_PATTERN.exec(output)?.[0];
+var ANSI = String.raw`(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_])`;
+var WRAP = String.raw`(?:${ANSI}*[ \t]*\r*\n[ \t]*${ANSI}*[A-Za-z0-9_-]+(?=${ANSI}*[ \t]*(?:\r|\n|$)))*`;
+var REDACT = new RegExp(String.raw`sk-ant-[A-Za-z0-9_-]{20,}${WRAP}`, "g");
+var redactTokens = (text) => text.replace(REDACT, "sk-ant-\u2026(hidden)");
+var extractToken = (output) => {
+  const m = new RegExp(String.raw`sk-ant-[A-Za-z0-9_-]+${WRAP}`).exec(output.replace(new RegExp(ANSI, "g"), ""));
+  const t = m && normalizeClaudeToken(m[0]);
+  return t && isClaudeToken(t) ? t : void 0;
+};
+var mayContinueToken = (tail) => /^sk-ant[A-Za-z0-9_-]*[\sA-Za-z0-9_\-\x1b\[\];?]*$/.test(tail);
 function signInCommand(o) {
   if (o.claudeBin) return { cmd: o.claudeBin, args: ["setup-token"] };
-  if (o.image) return { cmd: o.dockerBin ?? "docker", args: ["run", "--rm", "-it", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint", "claude", o.image, "setup-token"] };
+  if (o.image) return { cmd: o.dockerBin ?? "docker", args: ["run", "--rm", "-it", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--log-driver=none", "--entrypoint", "claude", o.image, "setup-token"] };
   return void 0;
 }
 var signInImage = (st, buildAgentImage) => st && st.mode === "docker" ? st.image.startsWith("orcie-agent:") ? buildAgentImage : st.image : void 0;
@@ -1492,8 +1499,7 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
     const at = pending.lastIndexOf("sk-ant");
     let keep = "";
     if (at >= 0) {
-      const run2 = /^sk-ant[A-Za-z0-9_-]*/.exec(pending.slice(at))[0];
-      if (at + run2.length === pending.length) {
+      if (mayContinueToken(pending.slice(at))) {
         keep = pending.slice(at);
         pending = pending.slice(0, at);
       }

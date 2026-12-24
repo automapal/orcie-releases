@@ -3250,9 +3250,16 @@ function claudeProviderKeys(credentials) {
     kind: () => void 0
   };
 }
-var TOKEN_PATTERN = /sk-ant-[A-Za-z0-9_-]{20,}/;
-var redactTokens = (text4) => text4.replace(new RegExp(TOKEN_PATTERN.source, "g"), "sk-ant-\u2026(hidden)");
-var extractToken = (output) => TOKEN_PATTERN.exec(output)?.[0];
+var ANSI = String.raw`(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_])`;
+var WRAP = String.raw`(?:${ANSI}*[ \t]*\r*\n[ \t]*${ANSI}*[A-Za-z0-9_-]+(?=${ANSI}*[ \t]*(?:\r|\n|$)))*`;
+var REDACT = new RegExp(String.raw`sk-ant-[A-Za-z0-9_-]{20,}${WRAP}`, "g");
+var redactTokens = (text4) => text4.replace(REDACT, "sk-ant-\u2026(hidden)");
+var extractToken = (output) => {
+  const m = new RegExp(String.raw`sk-ant-[A-Za-z0-9_-]+${WRAP}`).exec(output.replace(new RegExp(ANSI, "g"), ""));
+  const t = m && normalizeClaudeToken(m[0]);
+  return t && isClaudeToken(t) ? t : void 0;
+};
+var mayContinueToken = (tail) => /^sk-ant[A-Za-z0-9_-]*[\sA-Za-z0-9_\-\x1b\[\];?]*$/.test(tail);
 var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve6, reject) => {
   const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
   let out = "";
@@ -3267,8 +3274,7 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
     const at2 = pending.lastIndexOf("sk-ant");
     let keep = "";
     if (at2 >= 0) {
-      const run = /^sk-ant[A-Za-z0-9_-]*/.exec(pending.slice(at2))[0];
-      if (at2 + run.length === pending.length) {
+      if (mayContinueToken(pending.slice(at2))) {
         keep = pending.slice(at2);
         pending = pending.slice(0, at2);
       }
