@@ -26,7 +26,7 @@ RELEASE_KEY_FP="SHA256:vYbibmD9o+3NTl1ZX0Hpi2PJNlYHL7R/XyOGpYx3mj0"
 # mirror, nothing older than it, or than the version already installed here (the lead's rule: the newer of the two), is
 # installed without --allow-downgrade: every old release's list stays validly signed, so a mirror could otherwise roll an
 # install back to a version with known holes (QA-2 on 23204e73). Empty in the source tree.
-RELEASE_FLOOR="0.1.270"
+RELEASE_FLOOR="0.1.271"
 VERSION="${ORCIE_VERSION_WANTED:-}"
 # #231: as root the defaults are system-wide, the layout `sudo orcie setup` (server mode) needs (root-owned, outside /home and /root);
 # a folder given with ORCIE_INSTALL_DIR, ORCIE_BIN_DIR or --dir still wins. Anyone else: their own home, as before.
@@ -284,9 +284,19 @@ else say "Docker isn't running. Install Docker Engine (https://docs.docker.com/e
 dest="$DIR/releases/$VERSION"; rm -rf "$dest.new"; mkdir -p "$dest.new"
 if [ "$KIND" = binary ]; then
   # The same layout as the package (RELEASE names the version, orcie runs it), so the launcher, upgrade and orcie.ts don't care which.
-  cp "$tmp/download" "$dest.new/orcie"; chmod 755 "$dest.new/orcie"; printf '%s\n' "$VERSION" > "$dest.new/RELEASE"
+  cp "$tmp/download" "$dest.new/orcie"; chmod 755 "$dest.new/orcie"
   # Run here (not in $tmp, which may be noexec) before it replaces anything: a binary that can't start is never installed.
   runs_here "$dest.new/orcie" "Orcie's single binary" || { why="$(cant_run "$dest.new/orcie")"; rm -rf "$dest.new"; die "the single binary doesn't run here: $why Nothing installed."; }
+  # RELEASE as the package has it: the version, then the commit the binary was built from. Orcie's buildId is both, and labels the
+  # agent images; with no commit `orcie setup` refuses the install as damaged (commander's #1106 run). The binary carries its own
+  # (`orcie --release`); one built before it did gives its short commit in --version. [automapal-orcie-be-4]
+  rel="$("$dest.new/orcie" --release 2>/dev/null || true)"
+  rc="$(printf '%s\n' "$rel" | sed -n 2p)"
+  if [ "$(printf '%s\n' "$rel" | sed -n 1p)" != "$VERSION" ] || ! printf '%s\n' "$rc" | grep -Eqx '[0-9a-f]{7,40}'; then
+    rc="$("$dest.new/orcie" --version 2>/dev/null | sed -n 's/.*(built from \([0-9a-f]\{7,40\}\)).*/\1/p' | head -1)"
+  fi
+  [ -n "$rc" ] || { rm -rf "$dest.new"; die "the single binary doesn't say which commit it was built from. Nothing installed."; }
+  printf '%s\n%s\n' "$VERSION" "$rc" > "$dest.new/RELEASE"
 else tar -xzf "$tmp/download" -C "$dest.new" --strip-components=1; fi
 [ -f "$dest.new/RELEASE" ] && [ -x "$dest.new/orcie" ] || die "that download isn't an Orcie release package."
 rm -rf "$dest"; mv "$dest.new" "$dest"

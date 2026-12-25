@@ -193,6 +193,8 @@ var M1_ROUTES = [
   /** #388: the switch for the cloud address (Settings). Owner; home network only. */
   { method: "PUT", pattern: "/api/cloud/access", access: "owner" },
   { method: "DELETE", pattern: "/api/cloud", access: "owner" },
+  /** D84 step 3: the owner saw the one-time "Linked to {full email}" notice (GET /api/session's cloud.linkNotice). Owner. */
+  { method: "POST", pattern: "/api/cloud/link-notice/seen", access: "owner" },
   /** Link the owner's Google account: starts the flow for this session only; unlink removes it. Owner, 2FA. */
   { method: "GET", pattern: "/api/auth/google/link", access: "owner" },
   { method: "POST", pattern: "/api/auth/google/link/complete", access: "owner" },
@@ -2362,8 +2364,8 @@ function openSqliteAudit(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/main.ts
-import { accessSync, constants as fsConstants, existsSync as existsSync20, mkdirSync as mkdirSync52, readFileSync as readFileSync20 } from "node:fs";
-import { dirname as dirname9, join as join61, resolve as resolve5 } from "node:path";
+import { accessSync, constants as fsConstants, existsSync as existsSync21, mkdirSync as mkdirSync53, readFileSync as readFileSync21 } from "node:fs";
+import { dirname as dirname9, join as join62, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/server/src/domain/memory-block.ts
@@ -3284,7 +3286,7 @@ var mayContinueToken = (tail) => {
   if (!/^sk-ant[A-Za-z0-9_-]*$/.test(lines[0])) return false;
   return lines.every((l, i) => i === 0 || (i === lines.length - 1 ? /^[A-Za-z0-9_-]*$/ : /^[A-Za-z0-9_-]+$/).test(l));
 };
-var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve6, reject) => {
+var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve7, reject) => {
   const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
   let out = "";
   let pending = "";
@@ -3314,7 +3316,7 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
   child.on("close", (code) => {
     if (pending) echo(pending);
     pending = "";
-    return code === 0 ? resolve6(out) : reject(new Error(`claude sign-in exited with code ${code}`));
+    return code === 0 ? resolve7(out) : reject(new Error(`claude sign-in exited with code ${code}`));
   });
 });
 function createClaudeProvider(opts) {
@@ -3661,7 +3663,7 @@ function isReservedIp(ip) {
   const e = embedded(g);
   return e ? isReservedIp(e) : false;
 }
-async function checkLocalAddress(baseUrl, resolve6) {
+async function checkLocalAddress(baseUrl, resolve7) {
   let u;
   try {
     u = new URL(baseUrl);
@@ -3676,7 +3678,7 @@ async function checkLocalAddress(baseUrl, resolve6) {
   if (isIP2(host)) ips = [host];
   else {
     try {
-      ips = await resolve6(host);
+      ips = await resolve7(host);
     } catch {
       return BAD;
     }
@@ -3689,10 +3691,10 @@ async function checkLocalAddress(baseUrl, resolve6) {
 }
 
 // packages/server/src/adapters/local-fetch.ts
-function createLocalFetch(resolve6) {
+function createLocalFetch(resolve7) {
   return async (url, init = {}) => {
     const u = new URL(url);
-    const a = await checkLocalAddress(`${u.protocol}//${u.host}`, resolve6);
+    const a = await checkLocalAddress(`${u.protocol}//${u.host}`, resolve7);
     if (!a.ok) throw new Error("local_bad_url");
     return pinnedRequest(a, u, init);
   };
@@ -4977,8 +4979,8 @@ function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
 
 // packages/server/src/provider-image-builder.ts
 import { execFile as execFile2 } from "node:child_process";
-import { readFileSync as readFileSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join5 } from "node:path";
+import { readFileSync as readFileSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join6 } from "node:path";
 
 // packages/server/src/domain/relaxed.ts
 var RELAXED_VAULT_ALL_PROVIDERS = true;
@@ -4994,6 +4996,12 @@ import { mkdirSync as mkdirSync4 } from "node:fs";
 import { join as join3 } from "node:path";
 var IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
 var DiskBusy = class extends Error {
+};
+var ProviderUnknown = class extends Error {
+  code = "provider_unknown";
+  constructor(agentId) {
+    super(`the agent ${agentId.slice(0, 40)} has no known AI provider (provider_unknown)`);
+  }
 };
 function createAgentContainers(opts) {
   const disksDir = join3(opts.dataDir, "disks");
@@ -5016,10 +5024,15 @@ function createAgentContainers(opts) {
   let relaxedOn = () => false;
   const tamperedIds = /* @__PURE__ */ new Set();
   const providerBrowser = (providerId) => BROWSER_PROVIDERS.includes(providerId) || relaxedOn() && RELAXED_BROWSER_PROVIDERS.includes(providerId);
+  const providerBrowserOf = (agentId) => {
+    const p = providerFor(agentId);
+    return !!p && providerBrowser(p);
+  };
   let downloadMaxMbFor = () => 100;
   let browserOffFor;
   let providerFor = () => void 0;
   let accountFor = () => void 0;
+  const providerOf = (agentId) => providerFor(agentId) || void 0;
   const imageFor = (providerId) => {
     if (providerId === "claude" || providerId === "openrouter" || providerId === "deepseek" || providerId === "local") return opts.image;
     const img = opts.images?.[providerId];
@@ -5049,7 +5062,7 @@ function createAgentContainers(opts) {
     },
     diskInfo(agentId) {
       if (!opts.disks) return void 0;
-      const browserOn = !!opts.browser && providerBrowser(providerFor(agentId) ?? "claude") && browserFor(agentId);
+      const browserOn = !!opts.browser && providerBrowserOf(agentId) && browserFor(agentId);
       return { diskGb: dataGbOf(agentId), ...browserOn ? { browserDiskGb: opts.disks.browserGb } : {} };
     },
     async diskUsedGb(agentId) {
@@ -5066,11 +5079,19 @@ function createAgentContainers(opts) {
     resizeDisk(agentId, gb, saved) {
       if (!opts.disks || !opts.runtime.resizeDisk) return Promise.reject(new Error("the disk limit is off"));
       if (shrinking.has(agentId)) return Promise.reject(new DiskBusy("a disk change for this agent is already running"));
+      const providerId = providerOf(agentId);
+      if (!providerId) return Promise.reject(new ProviderUnknown(agentId));
+      let image2;
+      try {
+        image2 = imageFor(providerId);
+      } catch (e) {
+        return Promise.reject(e);
+      }
+      const user = opts.user ?? "1000:1000";
       let open2;
       shrinking.set(agentId, new Promise((r) => {
         open2 = r;
       }));
-      const user = opts.user ?? "1000:1000", image2 = imageFor(providerFor(agentId) ?? "claude");
       const unlock = () => {
         shrinking.delete(agentId);
         open2();
@@ -5112,8 +5133,7 @@ function createAgentContainers(opts) {
     accountOf: (agentId) => accountFor(agentId),
     canRun: (providerId) => providerId === "claude" || providerId === "openrouter" || providerId === "deepseek" || providerId === "local" || !!opts.images?.[providerId],
     async startBrowser(agentId) {
-      const providerId = providerFor(agentId) ?? "claude";
-      if (!opts.browser || !providerBrowser(providerId) || !browserFor(agentId)) throw new Error("this agent has no browser");
+      if (!opts.browser || !providerBrowserOf(agentId) || !browserFor(agentId)) throw new Error("this agent has no browser");
       if (!opts.runtime.startBrowser) throw new Error("this runtime has no browser");
       await requireBuild(opts.browser.image);
       const storageDir = join3(opts.dataDir, "browser", agentId);
@@ -5123,7 +5143,7 @@ function createAgentContainers(opts) {
     async removeBrowser(agentId) {
       await opts.runtime.removeBrowser?.(agentId);
     },
-    hasBrowser: (agentId) => !!opts.browser && providerBrowser(providerFor(agentId) ?? "claude"),
+    hasBrowser: (agentId) => !!opts.browser && providerBrowserOf(agentId),
     async freeMemoryMb() {
       try {
         return await opts.runtime.freeMemoryMb?.();
@@ -5169,7 +5189,9 @@ function createAgentContainers(opts) {
     storageDir: (agentId) => join3(opts.dataDir, "agents", agentId),
     async archive(agentId, outDir, name2) {
       if (!opts.disks || !opts.runtime.archiveDisk) return false;
-      return opts.runtime.archiveDisk(agentId, disksDir, outDir, name2, opts.user ?? "1000:1000", imageFor(providerFor(agentId) ?? "claude"));
+      const providerId = providerOf(agentId);
+      if (!providerId) throw new ProviderUnknown(agentId);
+      return opts.runtime.archiveDisk(agentId, disksDir, outDir, name2, opts.user ?? "1000:1000", imageFor(providerId));
     },
     async recreate(agentId) {
       await opts.runtime.remove(agentId);
@@ -5212,9 +5234,11 @@ function createAgentContainers(opts) {
     async retire(agentId) {
       await opts.runtime.remove(agentId);
       opts.credentials.remove("agent", agentId);
-      if (opts.disks && opts.runtime.releaseDisks) {
+      const providerId = providerOf(agentId);
+      if (opts.disks && opts.runtime.releaseDisks && !providerId) console.error("disk release skipped: provider_unknown");
+      else if (opts.disks && opts.runtime.releaseDisks && providerId) {
         try {
-          await opts.runtime.releaseDisks(agentId, disksDir, { data: imageFor(providerFor(agentId) ?? "claude"), ...opts.browser ? { browser: opts.browser.image } : {} });
+          await opts.runtime.releaseDisks(agentId, disksDir, { data: imageFor(providerId), ...opts.browser ? { browser: opts.browser.image } : {} });
         } catch (e) {
           console.error("disk release failed:", e instanceof Error ? e.message : "unknown error");
         }
@@ -5222,7 +5246,8 @@ function createAgentContainers(opts) {
     },
     async ensure(agentId) {
       await shrinking.get(agentId);
-      const providerId = providerFor(agentId) ?? "claude";
+      const providerId = providerOf(agentId);
+      if (!providerId) throw new ProviderUnknown(agentId);
       if (!accountCredentials(opts.credentials, accountFor(agentId)).get("provider", providerId)) throw new Error(`${providerId.slice(0, 40)} is not signed in`);
       const image2 = imageFor(providerId);
       await requireBuild(image2);
@@ -5416,6 +5441,10 @@ function defaultPeerHost(env2, ifaces) {
 var NODE_IMAGE_TAG = "node:24.22.3-slim";
 var IMAGE_OK = new RegExp(`^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?(?:/[a-z0-9._-]+)*/${NODE_IMAGE_TAG.replace(/[.]/g, "\\.")}$`);
 
+// packages/server/src/cli/ops.ts
+import { existsSync as existsSync3, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync3, realpathSync, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { basename, join as join5, relative, isAbsolute, resolve } from "node:path";
+
 // packages/server/src/cli/engine.ts
 var COLIMA_PROFILE = "orcie";
 var DOCKER_CONTEXT = `colima-${COLIMA_PROFILE}`;
@@ -5463,10 +5492,10 @@ function findTailscale(env2 = process.env, platform2 = process.platform, exists 
   return void 0;
 }
 function runTailscale(bin, args, timeoutMs = 5e3) {
-  return new Promise((resolve6) => {
+  return new Promise((resolve7) => {
     execFile(bin, [...args], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, encoding: "utf8" }, (err2, stdout, stderr) => {
-      if (err2) resolve6({ ok: false, code: err2.code, stderr: String(stderr ?? "") });
-      else resolve6({ ok: true, stdout: String(stdout) });
+      if (err2) resolve7({ ok: false, code: err2.code, stderr: String(stderr ?? "") });
+      else resolve7({ ok: true, stdout: String(stdout) });
     });
   });
 }
@@ -5563,6 +5592,12 @@ function createSigninCap(o = {}) {
   };
 }
 
+// packages/server/src/cli/server-install.ts
+var SERVER_HOME = "/var/lib/orcie";
+var SERVER_DATA = `${SERVER_HOME}/data`;
+var SERVER_CONFIG = `${SERVER_HOME}/config`;
+var HARDENING = ["NoNewPrivileges=yes", "ProtectSystem=strict", `ReadWritePaths=${SERVER_HOME}`, "ProtectHome=yes", "PrivateTmp=yes"];
+
 // packages/server/src/cli/ops.ts
 var CODEX_IMAGE = "orcie-agent-codex:1";
 var GEMINI_IMAGE = "orcie-agent-gemini:1";
@@ -5575,6 +5610,10 @@ var imagesFor = (buildId) => {
   const t = imageTag(buildId);
   return { agent: `orcie-agent:${t}`, browser: `orcie-browser:${t}`, codex: `orcie-agent-codex:${t}`, gemini: `orcie-agent-gemini:${t}`, connectors: `orcie-connectors:${t}` };
 };
+function imageContextOf(env2, root, exists = existsSync3) {
+  const c = env2["ORCIE_IMAGE_CONTEXT"];
+  return c && exists(join5(c, "packages/agent/Dockerfile")) ? c : root;
+}
 var BUILDING_MAX_MS = 30 * 6e4;
 var SETUP_HELP = [
   "Usage: orcie setup [--fake|--docker] [--yes] [--port=N]",
@@ -5656,8 +5695,8 @@ var PROVIDERS2 = {
   openai: { file: "packages/agent/Dockerfile.codex", key: "codex" },
   gemini: { file: "packages/agent/Dockerfile.gemini", key: "gemini" }
 };
-var docker = (args, cwd, timeoutMs) => new Promise((resolve6) => {
-  execFile2("docker", args, { cwd, timeout: timeoutMs, maxBuffer: 1 << 20 }, (e) => resolve6(!e ? "ok" : e.killed ? "killed" : "failed"));
+var docker = (args, cwd, timeoutMs) => new Promise((resolve7) => {
+  execFile2("docker", args, { cwd, timeout: timeoutMs, maxBuffer: 1 << 20 }, (e) => resolve7(!e ? "ok" : e.killed ? "killed" : "failed"));
 });
 function createImageBuilder(o) {
   return async (id2, report) => {
@@ -5673,9 +5712,9 @@ function createImageBuilder(o) {
     if (built !== "ok") throw new SetupError(built === "killed" ? "The image build was stopped before it finished. Try again." : "The image build failed. Check the internet connection and free disk space, then try again.", built === "killed" ? "interrupted" : "build_failed");
     report(2);
     try {
-      const f = join5(o.dataDir, "settings.json");
-      const s = JSON.parse(readFileSync3(f, "utf8"));
-      writeFileSync3(f, JSON.stringify({ ...s, ...p.key === "codex" ? { codexImage: CODEX_IMAGE } : { geminiImage: GEMINI_IMAGE } }, null, 2) + "\n", { mode: 384 });
+      const f = join6(o.dataDir, "settings.json");
+      const s = JSON.parse(readFileSync4(f, "utf8"));
+      writeFileSync4(f, JSON.stringify({ ...s, ...p.key === "codex" ? { codexImage: CODEX_IMAGE } : { geminiImage: GEMINI_IMAGE } }, null, 2) + "\n", { mode: 384 });
     } catch {
       throw new SetupError("The image was built but Orcie couldn't save it in its settings. Run setup on the computer that runs Orcie.", "verify_failed");
     }
@@ -5686,20 +5725,20 @@ function createImageBuilder(o) {
 }
 
 // packages/server/src/adapters/docker-runtime.ts
-import { realpathSync } from "node:fs";
+import { realpathSync as realpathSync2 } from "node:fs";
 import { execFile as execFile3, spawn as nodeSpawn } from "node:child_process";
 import { createHash as createHash4, createHmac, randomBytes as randomBytes5 } from "node:crypto";
-import { chmodSync as chmodSync3, existsSync as existsSync4, statSync as statSync3, mkdirSync as mkdirSync6, mkdtempSync, readFileSync as readFileSync4, rmSync as rmSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync5, statSync as statSync4, mkdirSync as mkdirSync7, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync4, writeFileSync as writeFileSync6 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 
 // packages/server/src/adapters/sudo-policy.ts
 var SUDO_LABEL = "com.automapal.orcie.sudo";
 var SUDO_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"];
 
 // packages/server/src/adapters/agent-disks.ts
-import { closeSync, existsSync as existsSync3, ftruncateSync, mkdirSync as mkdirSync5, openSync, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join6 } from "node:path";
+import { closeSync, existsSync as existsSync4, ftruncateSync, mkdirSync as mkdirSync6, openSync, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join7 } from "node:path";
 
 // packages/server/src/adapters/docker-probe.ts
 import { randomBytes as randomBytes4 } from "node:crypto";
@@ -5756,7 +5795,7 @@ function createDisks(opts) {
     return d;
   };
   const fileName = (agentId, kind) => `${id2(agentId)}-${kind}.disk`;
-  const file = (agentId, kind, dir) => join6(dirOk(dir), fileName(agentId, kind));
+  const file = (agentId, kind, dir) => join7(dirOk(dir), fileName(agentId, kind));
   const volume = (agentId, kind) => `${opts.containerName(id2(agentId))}-${kind}-disk`;
   const fail2 = (r, what) => new Error(`${what} failed (${r.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""})`);
   const must = async (argv, what) => {
@@ -5827,13 +5866,13 @@ function createDisks(opts) {
       if (!USER.test(s.user) || s.user.split(":").some((n) => Number(n) === 0)) throw new Error("invalid user");
       if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB) throw new Error("invalid disk size");
       const img = await imageId(s.image);
-      mkdirSync5(s.dir, { recursive: true, mode: 448 });
-      const name2 = fileName(s.agentId, s.kind), path = join6(s.dir, name2), bytes = s.gb * 1024 ** 3;
-      const fresh = !existsSync3(path);
-      const pendingDir = `${s.dir}-pending`, pending = join6(pendingDir, name2);
-      if (fresh && s.migrateFrom && existsSync3(s.migrateFrom)) {
-        mkdirSync5(pendingDir, { recursive: true, mode: 448 });
-        writeFileSync4(pending, "", { mode: 384 });
+      mkdirSync6(s.dir, { recursive: true, mode: 448 });
+      const name2 = fileName(s.agentId, s.kind), path = join7(s.dir, name2), bytes = s.gb * 1024 ** 3;
+      const fresh = !existsSync4(path);
+      const pendingDir = `${s.dir}-pending`, pending = join7(pendingDir, name2);
+      if (fresh && s.migrateFrom && existsSync4(s.migrateFrom)) {
+        mkdirSync6(pendingDir, { recursive: true, mode: 448 });
+        writeFileSync5(pending, "", { mode: 384 });
       }
       if (fresh) {
         const fd = openSync(path, "wx", 384);
@@ -5845,7 +5884,7 @@ function createDisks(opts) {
         const [uid, gid] = s.user.split(":");
         const r = await oneShot(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["mkfs.ext4", "-q", "-m", "0", "-E", `root_owner=${uid}:${gid}`, "-L", `orcie-${s.kind}`, "-F", `/disks/${name2}`]), 6e5);
         if (r.code !== 0) {
-          rmSync2(path, { force: true });
+          rmSync3(path, { force: true });
           throw new Error("formatting the disk failed");
         }
       }
@@ -5858,7 +5897,7 @@ function createDisks(opts) {
         if (a.code !== 0 || !LOOP.test(dev)) throw new Error("attaching the agent's disk failed");
         opts.onEvent?.({ kind: "disk.attach", agentId: s.agentId });
       }
-      if (!fresh && statSync2(path).size < bytes) {
+      if (!fresh && statSync3(path).size < bytes) {
         const t = await oneShot(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), 12e4);
         if (t.code !== 0) throw new Error("growing the agent's disk failed: the file could not be resized");
         const c = await helper(img, s.dir, ["losetup", "-c", dev]);
@@ -5881,7 +5920,7 @@ function createDisks(opts) {
       if (vi.code !== 0 || vi.stdout.trim().split(" ")[0] !== dev) {
         await must(["volume", "create", "--driver", "local", "--label", opts.label, "--opt", "type=ext4", "--opt", "o=nosuid,nodev", "--opt", `device=${dev}`, vol], "creating the disk's volume");
       }
-      if (existsSync3(pending) && s.migrateFrom && existsSync3(s.migrateFrom)) {
+      if (existsSync4(pending) && s.migrateFrom && existsSync4(s.migrateFrom)) {
         dirOk(s.migrateFrom);
         const mounts = [`type=bind,src=${s.migrateFrom},dst=/from,readonly`, `type=volume,src=${vol},dst=/to`];
         await mustShot(plain2(img, s.user, mounts, ["cp", "-a", "--no-dereference", "/from/.", "/to/"]), "copying the agent's files onto its disk");
@@ -5893,7 +5932,7 @@ function createDisks(opts) {
           ["find", d, "-mindepth", "1", "-path", `${d}/lost+found`, "-prune", "-o", "-type", "f", "-printf", "f %s %P\\n", "-o", "-printf", "%y %P\\n"]
         ), "checking the copy")).stdout.split("\n").filter(Boolean).sort().join("\n");
         if (await manifest("/from") !== await manifest("/to")) throw new Error("the copy onto the agent's disk did not match; the old folder is untouched");
-        rmSync2(pending, { force: true });
+        rmSync3(pending, { force: true });
         opts.onEvent?.({ kind: "disk.migrate", agentId: s.agentId });
       }
       return vol;
@@ -5903,9 +5942,9 @@ function createDisks(opts) {
       dirOk(s.dir);
       if (!USER.test(s.user) || s.user.split(":").some((n) => Number(n) === 0)) throw new Error("invalid user");
       if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB) throw new Error("invalid disk size");
-      const name2 = fileName(s.agentId, s.kind), path = join6(s.dir, name2), bytes = s.gb * 1024 ** 3;
-      if (!existsSync3(path)) throw new Error("the agent has no disk yet");
-      if (statSync2(path).size <= bytes) return;
+      const name2 = fileName(s.agentId, s.kind), path = join7(s.dir, name2), bytes = s.gb * 1024 ** 3;
+      if (!existsSync4(path)) throw new Error("the agent has no disk yet");
+      if (statSync3(path).size <= bytes) return;
       const img = await imageId(s.image);
       const using = await exec(["ps", "--quiet", "--filter", `volume=${volume(s.agentId, s.kind)}`, "--filter", "status=running"]);
       if (using.code !== 0 || using.stdout.trim() !== "") throw new Error("the agent's disk is in use; stop its container first");
@@ -5936,7 +5975,7 @@ function createDisks(opts) {
       const vol = volume(agentId, kind);
       const vi = await exec(["volume", "inspect", "--format", `{{index .Labels "${opts.label.split("=")[0]}"}}`, vol]);
       if (vi.code === 0 && vi.stdout.trim() === opts.label.split("=")[1]) await exec(["volume", "rm", vol]);
-      if (!existsSync3(file(agentId, kind, dir))) return;
+      if (!existsSync4(file(agentId, kind, dir))) return;
       const img = await imageId(image2);
       const dev = await loopOf(img, dir, fileName(agentId, kind));
       if (dev) await helper(img, dir, ["losetup", "-d", dev]);
@@ -5959,10 +5998,10 @@ function createDisks(opts) {
 // packages/server/src/adapters/docker-runtime.ts
 var LOG_LIMIT = ["--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"];
 var cliSpawn = (argv) => nodeSpawn("docker", [...argv], { stdio: ["pipe", "pipe", "ignore"] });
-var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resolve6) => {
+var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resolve7) => {
   const child = execFile3(bin, [...argv], { maxBuffer: 32 * 1024 * 1024, ...timeoutMs ? { timeout: timeoutMs } : {} }, (err2, stdout, stderr) => {
     const code = err2 ? typeof err2.code === "number" ? err2.code : 1 : 0;
-    resolve6({ code, stdout: String(stdout), stderr: String(stderr) });
+    resolve7({ code, stdout: String(stdout), stderr: String(stderr) });
   });
   if (input !== void 0) child.stdin?.end(input);
   else child.stdin?.end();
@@ -5987,15 +6026,15 @@ function agentSecurityFlags(sudo) {
 var DISK_LABEL = "com.automapal.orcie.disk";
 var ENV_LABEL = "com.automapal.orcie.env-hmac";
 function loadEnvLabelKey(dataDir2) {
-  mkdirSync6(dataDir2, { recursive: true, mode: 448 });
-  const file = join7(dataDir2, "env-label.key");
+  mkdirSync7(dataDir2, { recursive: true, mode: 448 });
+  const file = join8(dataDir2, "env-label.key");
   try {
-    const k2 = readFileSync4(file);
+    const k2 = readFileSync5(file);
     if (k2.length === 32) return k2;
   } catch {
   }
   const k = randomBytes5(32);
-  writeFileSync5(file, k, { mode: 384 });
+  writeFileSync6(file, k, { mode: 384 });
   chmodSync3(file, 384);
   return k;
 }
@@ -6882,7 +6921,7 @@ function createDockerRuntime(opts) {
       const slash = (p) => dockerMountKey(p, platform2.os).replace(/\/?$/, "/");
       const roots = [.../* @__PURE__ */ new Set([slash(dataDir2), (() => {
         try {
-          return slash(realpathSync(dataDir2));
+          return slash(realpathSync2(dataDir2));
         } catch {
           return slash(dataDir2);
         }
@@ -6968,10 +7007,10 @@ function createDockerRuntime(opts) {
         if (current.state !== "missing") await must(["rm", "--force", name2]);
         const dataMount = spec.disk ? `type=volume,src=${await disks.ensure({ agentId: spec.agentId, kind: "data", dir: spec.disk.dir, gb: spec.disk.gb, user, image: spec.image, migrateFrom: spec.storageDir })},dst=/data` : `type=bind,src=${spec.storageDir},dst=/data`;
         const runId = randomBytes5(16).toString("hex");
-        const dir = mkdtempSync(join7(tmpdir(), "orcie-env-"));
-        const envFile = join7(dir, "env");
+        const dir = mkdtempSync(join8(tmpdir(), "orcie-env-"));
+        const envFile = join8(dir, "env");
         try {
-          writeFileSync5(envFile, Object.entries({ ...spec.env, ORCIE_RUN_ID: runId }).map(([k, v]) => `${k}=${v}
+          writeFileSync6(envFile, Object.entries({ ...spec.env, ORCIE_RUN_ID: runId }).map(([k, v]) => `${k}=${v}
 `).join(""), { mode: 384 });
           chmodSync3(envFile, 384);
           await must([
@@ -7030,7 +7069,7 @@ function createDockerRuntime(opts) {
             spec.image
           ]);
         } finally {
-          rmSync3(dir, { recursive: true, force: true });
+          rmSync4(dir, { recursive: true, force: true });
         }
         if (spec.sudo === true) {
           const m = /^(\d{1,10}):(\d{1,10})$/.exec(user);
@@ -7090,9 +7129,9 @@ function createDockerRuntime(opts) {
     },
     async resizeDisk(agentId, dir, gb, user, image2) {
       const f = disks.file(agentId, "data", dir);
-      if (!existsSync4(f)) return;
+      if (!existsSync5(f)) return;
       const spec = { agentId, kind: "data", dir, gb, user, image: image2 };
-      if (statSync3(f).size < gb * 1024 ** 3) await disks.ensure(spec);
+      if (statSync4(f).size < gb * 1024 ** 3) await disks.ensure(spec);
       else await disks.shrink(spec);
     },
     async releaseDisks(agentId, dir, images) {
@@ -7100,7 +7139,7 @@ function createDockerRuntime(opts) {
       if (images.browser) await disks.release(agentId, "browser", dir, images.browser);
     },
     async archiveDisk(agentId, dir, outDir, name2, user, image2) {
-      if (!existsSync4(disks.file(agentId, "data", dir))) return false;
+      if (!existsSync5(disks.file(agentId, "data", dir))) return false;
       await disks.archive(agentId, "data", outDir, name2, user, image2);
       return true;
     },
@@ -8139,13 +8178,13 @@ function openPeerRelay(relay, name2, auth, nameDomain = NAME_DOMAIN) {
   }
   const host = `${name2}.${nameDomain}`;
   const tlsOuter = base.protocol === "https:";
-  return new Promise((resolve6) => {
+  return new Promise((resolve7) => {
     let done = false;
     const finish = (v) => {
       if (!done) {
         done = true;
         clearTimeout(timer);
-        resolve6(v);
+        resolve7(v);
       } else v?.destroy();
     };
     const headers = { host, connection: "Upgrade", upgrade: PEER_RELAY_UPGRADE, [PEER_RELAY_AUTH_HEADER]: auth };
@@ -8189,7 +8228,7 @@ function keepAlive(server2) {
 }
 
 // packages/server/src/adapters/http/static-files.ts
-import { existsSync as existsSync5, realpathSync as realpathSync2, statSync as statSync4 } from "node:fs";
+import { existsSync as existsSync6, realpathSync as realpathSync3, statSync as statSync5 } from "node:fs";
 import { sep } from "node:path";
 var SUFFIX = { br: ".br", gzip: ".gz" };
 function pickEncoding(header) {
@@ -8216,8 +8255,8 @@ var staticCacheControl = (path) => isHashedAsset(path) ? "public, max-age=315360
 function precompressed(webRoot, file, enc) {
   const candidate = file + SUFFIX[enc];
   try {
-    if (!existsSync5(candidate) || !statSync4(candidate).isFile()) return void 0;
-    const real2 = realpathSync2.native(candidate);
+    if (!existsSync6(candidate) || !statSync5(candidate).isFile()) return void 0;
+    const real2 = realpathSync3.native(candidate);
     return real2.startsWith(webRoot + sep) ? real2 : void 0;
   } catch {
     return void 0;
@@ -8226,20 +8265,20 @@ function precompressed(webRoot, file, enc) {
 
 // packages/server/src/adapters/http/server.ts
 import { createHash as createHash30, createPrivateKey as createPrivateKey7, randomBytes as randomBytes34, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey14, randomUUID as randomUUID6 } from "node:crypto";
-import { chmodSync as chmodSync13, createReadStream as createReadStream4, existsSync as existsSync17, mkdirSync as mkdirSync50, readFileSync as readFileSync17, realpathSync as realpathSync5, rmSync as rmSync14, statSync as statSync8, statfsSync as statfsSync2, writeFileSync as writeFileSync15 } from "node:fs";
-import { extname, isAbsolute as isAbsolute6, join as join56, resolve as resolve4, sep as sep5 } from "node:path";
+import { chmodSync as chmodSync13, createReadStream as createReadStream4, existsSync as existsSync18, mkdirSync as mkdirSync51, readFileSync as readFileSync18, realpathSync as realpathSync6, rmSync as rmSync15, statSync as statSync9, statfsSync as statfsSync2, writeFileSync as writeFileSync16 } from "node:fs";
+import { extname, isAbsolute as isAbsolute7, join as join57, resolve as resolve5, sep as sep5 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
 
 // packages/server/src/adapters/bundle-export.ts
 import { createHash as createHash7 } from "node:crypto";
-import { closeSync as closeSync3, constants as constants2, createReadStream, createWriteStream, existsSync as existsSync6, fstatSync, lstatSync as lstatSync3, openSync as openSync3, readdirSync as readdirSync2, realpathSync as realpathSync3, renameSync as renameSync2, rmSync as rmSync4 } from "node:fs";
-import { join as join9 } from "node:path";
+import { closeSync as closeSync3, constants as constants2, createReadStream, createWriteStream, existsSync as existsSync7, fstatSync, lstatSync as lstatSync4, openSync as openSync3, readdirSync as readdirSync2, realpathSync as realpathSync4, renameSync as renameSync2, rmSync as rmSync5 } from "node:fs";
+import { join as join10 } from "node:path";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 
 // packages/server/src/domain/bundle-archive.ts
 import { createHash as createHash6 } from "node:crypto";
-import { chmodSync as chmodSync4, closeSync as closeSync2, constants, lstatSync as lstatSync2, mkdirSync as mkdirSync7, openSync as openSync2, writeSync } from "node:fs";
-import { join as join8 } from "node:path";
+import { chmodSync as chmodSync4, closeSync as closeSync2, constants, lstatSync as lstatSync3, mkdirSync as mkdirSync8, openSync as openSync2, writeSync } from "node:fs";
+import { join as join9 } from "node:path";
 
 // packages/server/src/domain/bundle-format.ts
 import { createCipheriv, createDecipheriv, createHash as createHash5, hkdfSync, randomBytes as randomBytes6, scrypt as scryptCb } from "node:crypto";
@@ -8266,7 +8305,7 @@ function kdfOk(k) {
   const n = o["N"], r = o["r"], p = o["p"], salt = o["salt"];
   return o["name"] === "scrypt" && Object.keys(o).length === 5 && typeof n === "number" && Number.isInteger(n) && n >= KDF_LIMITS.minN && n <= KDF_LIMITS.maxN && (n & n - 1) === 0 && r === KDF_LIMITS.r && typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= KDF_LIMITS.maxP && typeof salt === "string" && /^[A-Za-z0-9_-]{22}$/.test(salt) && Buffer.from(salt, "base64url").length === KDF.saltBytes;
 }
-var scrypt = (pass, salt, k) => new Promise((resolve6, reject) => scryptCb(pass.normalize("NFC"), salt, 32, { N: k.N, r: k.r, p: k.p, maxmem: KDF_LIMITS.maxmemBytes }, (e, key3) => e ? reject(e) : resolve6(key3)));
+var scrypt = (pass, salt, k) => new Promise((resolve7, reject) => scryptCb(pass.normalize("NFC"), salt, 32, { N: k.N, r: k.r, p: k.p, maxmem: KDF_LIMITS.maxmemBytes }, (e, key3) => e ? reject(e) : resolve7(key3)));
 async function deriveKeys(passphrase, kdf) {
   if (!kdfOk(kdf)) throw new BundleError("kdf_out_of_bounds");
   const salt = Buffer.from(kdf.salt, "base64url");
@@ -8533,25 +8572,25 @@ async function unpack(src, root, o) {
     const segs = path.split("/");
     let dir = root;
     for (const s of segs.slice(0, -1)) {
-      dir = join8(dir, s);
+      dir = join9(dir, s);
       const st = (() => {
         try {
-          return lstatSync2(dir);
+          return lstatSync3(dir);
         } catch {
           return void 0;
         }
       })();
       if (!st) {
-        mkdirSync7(dir, { mode: 493 });
+        mkdirSync8(dir, { mode: 493 });
         chmodSync4(dir, 493);
       } else if (!st.isDirectory() || st.isSymbolicLink()) return bad();
     }
-    const target = join8(root, ...segs);
+    const target = join9(root, ...segs);
     if (type === "dir") {
       try {
-        mkdirSync7(target, { mode: 493 });
+        mkdirSync8(target, { mode: 493 });
       } catch {
-        if (!lstatSync2(target).isDirectory()) return bad();
+        if (!lstatSync3(target).isDirectory()) return bad();
       }
       chmodSync4(target, 493);
       seen.set(path, { path, type: "dir", size: 0 });
@@ -8598,9 +8637,9 @@ function rowJson(r) {
 function walk(root, rel = "") {
   const out = [];
   let skipped = 0;
-  for (const name2 of readdirSync2(join9(root, rel)).sort()) {
+  for (const name2 of readdirSync2(join10(root, rel)).sort()) {
     const r = rel ? `${rel}/${name2}` : name2;
-    const st = lstatSync3(join9(root, r));
+    const st = lstatSync4(join10(root, r));
     if (st.isSymbolicLink() || !st.isFile() && !st.isDirectory()) {
       skipped++;
       continue;
@@ -8633,7 +8672,7 @@ function openUnder(root, rel) {
   const { O_RDONLY, O_NOFOLLOW, O_DIRECTORY } = constants2;
   try {
     if (process.platform === "linux") {
-      let dir = openSync3(realpathSync3(root), O_RDONLY | O_DIRECTORY);
+      let dir = openSync3(realpathSync4(root), O_RDONLY | O_DIRECTORY);
       try {
         for (const p of parts.slice(0, -1)) {
           const next = openSync3(`/proc/self/fd/${dir}/${p}`, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
@@ -8645,7 +8684,7 @@ function openUnder(root, rel) {
         closeSync3(dir);
       }
     }
-    if (process.platform === "darwin") return openSync3(join9(realpathSync3(root), rel), O_RDONLY | O_NOFOLLOW_ANY);
+    if (process.platform === "darwin") return openSync3(join10(realpathSync4(root), rel), O_RDONLY | O_NOFOLLOW_ANY);
   } catch (e) {
     const code = e.code;
     if (code === "ELOOP" || code === "ENOTDIR" || code === "ENOENT" || code === "EMLINK") throw new ExportRace(`${code} on a listed file`);
@@ -8669,7 +8708,7 @@ async function* dataBytes(root, rel, size) {
   for await (const c of createReadStream("", { fd, autoClose: true })) yield c;
 }
 async function exportAgents(i) {
-  const db = new DatabaseSync2(join9(i.dataDir, "orcie.db"), { readOnly: true });
+  const db = new DatabaseSync2(join10(i.dataDir, "orcie.db"), { readOnly: true });
   const rows = {};
   const counts = { agents: 0, rows: {}, files: 0, dataFiles: 0, dataBytes: 0, skippedLinks: 0, leftBehind: 0 };
   let dmIds = [];
@@ -8707,14 +8746,14 @@ async function exportAgents(i) {
   for (const [t, r] of Object.entries(rows)) members.push({ path: `rows/${t}.jsonl`, type: "file", data: Buffer.from(r.map((l) => `${l}
 `).join(""), "utf8") });
   for (const f of fileIds) {
-    const p = join9(i.dataDir, "files", f);
-    if (!existsSync6(p) || !lstatSync3(p).isFile()) continue;
-    members.push({ path: `files/${f}`, type: "file", size: lstatSync3(p).size, data: fileBytes(p) });
+    const p = join10(i.dataDir, "files", f);
+    if (!existsSync7(p) || !lstatSync4(p).isFile()) continue;
+    members.push({ path: `files/${f}`, type: "file", size: lstatSync4(p).size, data: fileBytes(p) });
     counts.files++;
   }
   for (const id2 of i.agentIds) {
-    const root = join9(i.dataDir, "agents", id2);
-    if (!existsSync6(root) || !lstatSync3(root).isDirectory()) continue;
+    const root = join10(i.dataDir, "agents", id2);
+    if (!existsSync7(root) || !lstatSync4(root).isDirectory()) continue;
     members.push({ path: `agents/${id2}`, type: "dir" });
     const w2 = walk(root);
     counts.skippedLinks += w2.skipped;
@@ -8753,7 +8792,7 @@ async function exportAgents(i) {
       bytes += b.length;
       if (!w.write(b)) await new Promise((r) => w.once("drain", () => r()));
     });
-    await new Promise((resolve6, reject) => w.end((e) => e ? reject(e) : resolve6()));
+    await new Promise((resolve7, reject) => w.end((e) => e ? reject(e) : resolve7()));
     renameSync2(part3, i.out);
   } catch (e) {
     await new Promise((r) => {
@@ -8761,7 +8800,7 @@ async function exportAgents(i) {
       w.once("close", () => r());
       w.destroy();
     });
-    rmSync4(part3, { force: true });
+    rmSync5(part3, { force: true });
     throw e;
   }
   return { bytes, sha256: hash2.digest("hex"), counts };
@@ -8769,12 +8808,12 @@ async function exportAgents(i) {
 
 // packages/server/src/adapters/bundle-imports.ts
 import { createHash as createHash9, randomBytes as randomBytes7 } from "node:crypto";
-import { createReadStream as createReadStream2, createWriteStream as createWriteStream2, lstatSync as lstatSync5, mkdirSync as mkdirSync9, readdirSync as readdirSync4, rmSync as rmSync6, statfsSync } from "node:fs";
-import { join as join11 } from "node:path";
+import { createReadStream as createReadStream2, createWriteStream as createWriteStream2, lstatSync as lstatSync6, mkdirSync as mkdirSync10, readdirSync as readdirSync4, rmSync as rmSync7, statfsSync } from "node:fs";
+import { join as join12 } from "node:path";
 
 // packages/server/src/adapters/bundle-import.ts
-import { existsSync as existsSync7, lstatSync as lstatSync4, mkdirSync as mkdirSync8, readFileSync as readFileSync5, readdirSync as readdirSync3, renameSync as renameSync3, rmSync as rmSync5 } from "node:fs";
-import { join as join10 } from "node:path";
+import { existsSync as existsSync8, lstatSync as lstatSync5, mkdirSync as mkdirSync9, readFileSync as readFileSync6, readdirSync as readdirSync3, renameSync as renameSync3, rmSync as rmSync6 } from "node:fs";
+import { join as join11 } from "node:path";
 import { DatabaseSync as DatabaseSync3 } from "node:sqlite";
 
 // packages/server/src/domain/profile.ts
@@ -9137,16 +9176,16 @@ function freeId(base, taken) {
 }
 function planImport(dataDir2, workspaceId2, unpacked, h) {
   for (const top of readdirSync3(unpacked)) if (!["rows", "files", "agents"].includes(top)) refuse(`unknown part ${top}`);
-  const rowFiles = existsSync7(join10(unpacked, "rows")) ? readdirSync3(join10(unpacked, "rows")) : [];
+  const rowFiles = existsSync8(join11(unpacked, "rows")) ? readdirSync3(join11(unpacked, "rows")) : [];
   for (const f of rowFiles) if (f !== "manifest-counts.json" && !TABLES.some((t) => f === `${t}.jsonl`)) refuse(`unknown table file ${f}`);
-  const db = new DatabaseSync3(join10(dataDir2, "orcie.db"), { readOnly: true });
+  const db = new DatabaseSync3(join11(dataDir2, "orcie.db"), { readOnly: true });
   try {
     const cols = Object.fromEntries(TABLES.map((t) => [t, columnsOf(db, t)]));
     const read = (t) => {
-      const p = join10(unpacked, "rows", `${t}.jsonl`);
-      if (!existsSync7(p)) return [];
+      const p = join11(unpacked, "rows", `${t}.jsonl`);
+      if (!existsSync8(p)) return [];
       if (cols[t].length === 0) refuse(`${t}: no such table here`);
-      return readFileSync5(p, "utf8").split("\n").filter((l) => l !== "").map((l) => {
+      return readFileSync6(p, "utf8").split("\n").filter((l) => l !== "").map((l) => {
         let v;
         try {
           v = JSON.parse(l);
@@ -9319,15 +9358,15 @@ function planImport(dataDir2, workspaceId2, unpacked, h) {
       fileMap.set(fid, nid);
       const conv = convOf(t, f);
       if (f["message_seq"] != null && !seen.has(`${conv}/${f["message_seq"]}`)) refuse("files.message_seq names no message in the bundle");
-      const bytes = join10(unpacked, "files", fid);
-      if (existsSync7(bytes)) {
-        if (lstatSync4(bytes).size !== f["size"]) refuse("files: the bytes and the row disagree on the size");
-        moves.push({ from: bytes, to: join10(dataDir2, "files", nid) });
+      const bytes = join11(unpacked, "files", fid);
+      if (existsSync8(bytes)) {
+        if (lstatSync5(bytes).size !== f["size"]) refuse("files: the bytes and the row disagree on the size");
+        moves.push({ from: bytes, to: join11(dataDir2, "files", nid) });
       }
       outFiles.push({ ...f, id: nid, conversation_id: conv });
     }
-    if (existsSync7(join10(unpacked, "files"))) {
-      for (const n of readdirSync3(join10(unpacked, "files"))) if (!fileMap.has(n)) refuse("files: bytes with no row");
+    if (existsSync8(join11(unpacked, "files"))) {
+      for (const n of readdirSync3(join11(unpacked, "files"))) if (!fileMap.has(n)) refuse("files: bytes with no row");
     }
     const one = (t) => {
       const s = /* @__PURE__ */ new Set();
@@ -9391,12 +9430,12 @@ function planImport(dataDir2, workspaceId2, unpacked, h) {
         ...r["state"] === "open" || r["state"] === "snoozed" ? { state: "expired" } : {}
       };
     });
-    if (existsSync7(join10(unpacked, "agents"))) for (const n of readdirSync3(join10(unpacked, "agents"))) {
+    if (existsSync8(join11(unpacked, "agents"))) for (const n of readdirSync3(join11(unpacked, "agents"))) {
       if (!agentMap.has(n)) refuse("agents/: a folder for an agent not in the bundle");
       const to = agentMap.get(n);
-      if (existsSync7(join10(dataDir2, "agents", to))) refuse("agents/: the new agent's folder already exists here");
-      moves.push({ from: join10(unpacked, "agents", n), to: join10(dataDir2, "agents", to) });
-      preview[idxOf.get(to)].dataBytes = treeBytes(join10(unpacked, "agents", n));
+      if (existsSync8(join11(dataDir2, "agents", to))) refuse("agents/: the new agent's folder already exists here");
+      moves.push({ from: join11(unpacked, "agents", n), to: join11(dataDir2, "agents", to) });
+      preview[idxOf.get(to)].dataBytes = treeBytes(join11(unpacked, "agents", n));
     }
     const sessions = result.map((r) => ({ agentId: r.id, conversationId: str(outAgents[idxOf.get(r.id)], "dm_id"), providerId: str(outAgents[idxOf.get(r.id)], "provider_id") }));
     return {
@@ -9425,13 +9464,13 @@ function planImport(dataDir2, workspaceId2, unpacked, h) {
   }
 }
 function treeBytes(p) {
-  const st = lstatSync4(p);
+  const st = lstatSync5(p);
   if (st.isFile()) return st.size;
   if (!st.isDirectory()) return 0;
-  return readdirSync3(p).reduce((n, c) => n + treeBytes(join10(p, c)), 0);
+  return readdirSync3(p).reduce((n, c) => n + treeBytes(join11(p, c)), 0);
 }
 function applyImport(dataDir2, workspaceId2, plan, now) {
-  const db = new DatabaseSync3(join10(dataDir2, "orcie.db"));
+  const db = new DatabaseSync3(join11(dataDir2, "orcie.db"));
   try {
     db.exec("PRAGMA busy_timeout = 5000");
     const insert = (t, r) => {
@@ -9456,12 +9495,12 @@ function applyImport(dataDir2, workspaceId2, plan, now) {
     const moved = [];
     try {
       for (const m of plan.moves) {
-        mkdirSync8(join10(m.to, ".."), { recursive: true });
+        mkdirSync9(join11(m.to, ".."), { recursive: true });
         renameSync3(m.from, m.to);
         moved.push(m.to);
       }
     } catch (e) {
-      for (const p of moved) rmSync5(p, { recursive: true, force: true });
+      for (const p of moved) rmSync6(p, { recursive: true, force: true });
       undoRows(db, workspaceId2, plan);
       throw e;
     }
@@ -9495,8 +9534,8 @@ var IMPORT_ATTEMPTS = { max: 5, windowMs: 10 * 6e4 };
 function folderHash(root) {
   const h = createHash9("sha256");
   const go = (rel) => {
-    for (const n of readdirSync4(join11(root, rel)).sort()) {
-      const r = rel ? `${rel}/${n}` : n, st = lstatSync5(join11(root, r), { bigint: true });
+    for (const n of readdirSync4(join12(root, rel)).sort()) {
+      const r = rel ? `${rel}/${n}` : n, st = lstatSync6(join12(root, r), { bigint: true });
       h.update(`${r}\0${st.mode}\0${st.size}\0${st.mtimeNs}\0${st.ctimeNs}\0${st.ino}
 `);
       if (st.isDirectory()) go(r);
@@ -9506,13 +9545,13 @@ function folderHash(root) {
   return h.digest("hex");
 }
 function createImports(o) {
-  const root = join11(o.dataDir, "imports");
-  rmSync6(root, { recursive: true, force: true });
-  mkdirSync9(root, { recursive: true, mode: 448 });
+  const root = join12(o.dataDir, "imports");
+  rmSync7(root, { recursive: true, force: true });
+  mkdirSync10(root, { recursive: true, mode: 448 });
   const recs = /* @__PURE__ */ new Map();
   const drop = (r) => {
     r.previewed?.vaultKey.fill(0);
-    rmSync6(r.dir, { recursive: true, force: true });
+    rmSync7(r.dir, { recursive: true, force: true });
     recs.delete(r.id);
   };
   const sweep = () => {
@@ -9527,16 +9566,16 @@ function createImports(o) {
     /** The request body, streamed to disk, at most BUNDLE_MAX_BYTES (or `max`, for tests). */
     async receive(req, max = BUNDLE_MAX_BYTES) {
       sweep();
-      const id2 = randomBytes7(16).toString("base64url"), dir = join11(root, id2);
-      mkdirSync9(dir, { mode: 448 });
-      const w = createWriteStream2(join11(dir, "bundle"), { flags: "wx", mode: 384 });
+      const id2 = randomBytes7(16).toString("base64url"), dir = join12(root, id2);
+      mkdirSync10(dir, { mode: 448 });
+      const w = createWriteStream2(join12(dir, "bundle"), { flags: "wx", mode: 384 });
       let n = 0;
-      const ok3 = await new Promise((resolve6) => {
+      const ok3 = await new Promise((resolve7) => {
         req.on("data", (c) => {
           n += c.length;
           if (n > max) {
             req.removeAllListeners("data");
-            resolve6("too_large");
+            resolve7("too_large");
             return;
           }
           if (!w.write(c)) {
@@ -9544,13 +9583,13 @@ function createImports(o) {
             w.once("drain", () => req.resume());
           }
         });
-        req.on("end", () => resolve6(true));
-        req.on("error", () => resolve6(false));
-        req.on("aborted", () => resolve6(false));
+        req.on("end", () => resolve7(true));
+        req.on("error", () => resolve7(false));
+        req.on("aborted", () => resolve7(false));
       });
       await new Promise((r) => w.end(() => r()));
       if (ok3 !== true) {
-        rmSync6(dir, { recursive: true, force: true });
+        rmSync7(dir, { recursive: true, force: true });
         return { ok: false, status: ok3 === "too_large" ? 413 : 400, code: ok3 === "too_large" ? "too_large" : "not_a_bundle" };
       }
       recs.set(id2, { id: id2, dir, uploadedAt: o.now(), attempts: [], busy: false });
@@ -9565,16 +9604,16 @@ function createImports(o) {
       r.attempts = r.attempts.filter((t) => now - t < IMPORT_ATTEMPTS.windowMs);
       if (r.attempts.length >= IMPORT_ATTEMPTS.max) return { ok: false, status: 429, code: "too_many_attempts" };
       r.busy = true;
-      const out = join11(r.dir, "x");
+      const out = join12(r.dir, "x");
       try {
         r.previewed?.vaultKey.fill(0);
         delete r.previewed;
-        rmSync6(out, { recursive: true, force: true });
-        mkdirSync9(out, { mode: 448 });
+        rmSync7(out, { recursive: true, force: true });
+        mkdirSync10(out, { mode: 448 });
         const fs = statfsSync(r.dir), free = Number(fs.bavail) * Number(fs.bsize), cap = Math.floor(free / 1.1);
         let b;
         try {
-          b = await readBundle(passphrase, createReadStream2(join11(r.dir, "bundle")));
+          b = await readBundle(passphrase, createReadStream2(join12(r.dir, "bundle")));
         } catch (e) {
           if (e instanceof BundleError && e.code === "wrong_passphrase_or_damaged") r.attempts.push(now);
           throw e;
@@ -9605,7 +9644,7 @@ function createImports(o) {
         r.previewed = { sessionKey, folderHash: folderHash(out), vaultKey: b.keys.vault, preview };
         return { ok: true, value: preview };
       } catch (e) {
-        rmSync6(out, { recursive: true, force: true });
+        rmSync7(out, { recursive: true, force: true });
         const code = e instanceof BundleError ? e.code : e instanceof ImportRefused ? e.code : void 0;
         if (code) return { ok: false, status: code === "disk_full" ? 507 : code === "too_large" ? 413 : 400, code };
         throw e;
@@ -9620,7 +9659,7 @@ function createImports(o) {
       if (r.busy) return { ok: false, status: 409, code: "busy" };
       if (!r.previewed) return { ok: false, status: 409, code: "not_previewed" };
       if (r.previewed.sessionKey !== sessionKey) return { ok: false, status: 403, code: "other_session" };
-      const out = join11(r.dir, "x");
+      const out = join12(r.dir, "x");
       if (folderHash(out) !== r.previewed.folderHash) {
         drop(r);
         return { ok: false, status: 409, code: "changed" };
@@ -10039,8 +10078,8 @@ function isLocalRequest(req) {
 // packages/server/src/adapters/sqlite-store.ts
 import { createHash as createHash10, randomBytes as randomBytes8 } from "node:crypto";
 import { createRequire as createRequire2 } from "node:module";
-import { mkdirSync as mkdirSync10 } from "node:fs";
-import { join as join12 } from "node:path";
+import { mkdirSync as mkdirSync11 } from "node:fs";
+import { join as join13 } from "node:path";
 
 // packages/server/src/adapters/sqlite-visible.ts
 function ensureVisibleMessages(db) {
@@ -10089,8 +10128,8 @@ function snippetOf(text4, words) {
   return { snippet, marks };
 }
 function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
-  mkdirSync10(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync4(join12(dataDir2, "orcie.db"));
+  mkdirSync11(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync4(join13(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -11120,12 +11159,12 @@ var FakeProvider = class _FakeProvider {
 
 // packages/server/src/adapters/sqlite-sessions.ts
 import { createRequire as createRequire3 } from "node:module";
-import { mkdirSync as mkdirSync11 } from "node:fs";
-import { join as join13 } from "node:path";
+import { mkdirSync as mkdirSync12 } from "node:fs";
+import { join as join14 } from "node:path";
 var { DatabaseSync: DatabaseSync5 } = createRequire3(import.meta.url)("node:sqlite");
 function openSqliteSessions(dataDir2, workspaceId2) {
-  mkdirSync11(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync5(join13(dataDir2, "orcie.db"));
+  mkdirSync12(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync5(join14(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -11213,12 +11252,12 @@ function openSqliteSessions(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/sqlite-turns.ts
-import { mkdirSync as mkdirSync12 } from "node:fs";
-import { join as join14 } from "node:path";
+import { mkdirSync as mkdirSync13 } from "node:fs";
+import { join as join15 } from "node:path";
 import { DatabaseSync as DatabaseSync6 } from "node:sqlite";
 function openSqliteTurns(dataDir2, workspaceId2) {
-  mkdirSync12(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync6(join14(dataDir2, "orcie.db"));
+  mkdirSync13(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync6(join15(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -11285,13 +11324,13 @@ function openSqliteTurns(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-web-sessions.ts
 import { createRequire as createRequire4 } from "node:module";
-import { mkdirSync as mkdirSync13 } from "node:fs";
-import { join as join15 } from "node:path";
+import { mkdirSync as mkdirSync14 } from "node:fs";
+import { join as join16 } from "node:path";
 import { randomBytes as randomBytes9 } from "node:crypto";
 var { DatabaseSync: DatabaseSync7 } = createRequire4(import.meta.url)("node:sqlite");
 function openSqliteWebSessions(dataDir2, workspaceId2) {
-  mkdirSync13(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync7(join15(dataDir2, "orcie.db"));
+  mkdirSync14(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync7(join16(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -11393,12 +11432,12 @@ function openSqliteWebSessions(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-twofa.ts
 import { createRequire as createRequire5 } from "node:module";
-import { mkdirSync as mkdirSync14 } from "node:fs";
-import { join as join16 } from "node:path";
+import { mkdirSync as mkdirSync15 } from "node:fs";
+import { join as join17 } from "node:path";
 var { DatabaseSync: DatabaseSync8 } = createRequire5(import.meta.url)("node:sqlite");
 function openSqliteTwoFactor(dataDir2, workspaceId2) {
-  mkdirSync14(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync8(join16(dataDir2, "orcie.db"));
+  mkdirSync15(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync8(join17(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -11475,8 +11514,8 @@ function openSqliteTwoFactor(dataDir2, workspaceId2) {
   };
 }
 function dropMemberTwoFactor(dataDir2, workspaceId2) {
-  mkdirSync14(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync8(join16(dataDir2, "orcie.db"));
+  mkdirSync15(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync8(join17(dataDir2, "orcie.db"));
   try {
     db.exec("PRAGMA busy_timeout = 5000;");
     const like = `${workspaceId2.replace(/[\\%_]/g, "\\$&")}:member:%`;
@@ -11492,20 +11531,20 @@ function dropMemberTwoFactor(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/server-key.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync15, readFileSync as readFileSync6, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync9, mkdirSync as mkdirSync16, readFileSync as readFileSync7, writeFileSync as writeFileSync7 } from "node:fs";
 import { homedir, platform } from "node:os";
-import { dirname as dirname2, join as join17, relative, resolve, isAbsolute, win32 as win322 } from "node:path";
+import { dirname as dirname2, join as join18, relative as relative2, resolve as resolve2, isAbsolute as isAbsolute2, win32 as win322 } from "node:path";
 import { createHash as createHash11, createHmac as createHmac2, randomBytes as randomBytes10 } from "node:crypto";
 function defaultKeyPath(env2 = process.env, os = platform()) {
   const local = env2["LOCALAPPDATA"];
   if (os === "win32" && !env2["XDG_CONFIG_HOME"] && local && win322.isAbsolute(local)) return win322.join(local, "Orcie", "config", "server.key");
   const xdg = env2["XDG_CONFIG_HOME"];
-  const base = xdg && isAbsolute(xdg) ? xdg : os === "darwin" ? join17(homedir(), "Library", "Application Support") : join17(homedir(), ".config");
-  return join17(base, "automapal-orcie", "server.key");
+  const base = xdg && isAbsolute2(xdg) ? xdg : os === "darwin" ? join18(homedir(), "Library", "Application Support") : join18(homedir(), ".config");
+  return join18(base, "automapal-orcie", "server.key");
 }
 var inside = (child, parent) => {
-  const r = relative(resolve(parent), resolve(child));
-  return r === "" || !r.startsWith("..") && !isAbsolute(r);
+  const r = relative2(resolve2(parent), resolve2(child));
+  return r === "" || !r.startsWith("..") && !isAbsolute2(r);
 };
 function openServerKey(opts) {
   const path = opts.path ?? defaultKeyPath();
@@ -11521,17 +11560,17 @@ function openServerKey(opts) {
         if (k2.length !== 32) throw new Error("ORCIE_SERVER_KEY must be 32 bytes, base64");
         return cached = k2;
       }
-      if (existsSync8(path)) {
+      if (existsSync9(path)) {
         if (!isPrivate(path)) makePrivate(path);
-        const k2 = Buffer.from(readFileSync6(path, "utf8").trim(), "base64");
+        const k2 = Buffer.from(readFileSync7(path, "utf8").trim(), "base64");
         if (k2.length !== 32) return void 0;
         return cached = k2;
       }
       if (!create) return void 0;
-      mkdirSync15(dirname2(path), { recursive: true, mode: 448 });
+      mkdirSync16(dirname2(path), { recursive: true, mode: 448 });
       makePrivate(dirname2(path), void 0, { dir: true });
       const k = randomBytes10(32);
-      writeFileSync6(path, k.toString("base64") + "\n", { mode: 384, flag: "wx" });
+      writeFileSync7(path, k.toString("base64") + "\n", { mode: 384, flag: "wx" });
       makePrivate(path);
       return cached = k;
     }
@@ -11721,15 +11760,15 @@ function createTwoFactor(d) {
 
 // packages/server/src/adapters/sqlite-people.ts
 import { createRequire as createRequire6 } from "node:module";
-import { mkdirSync as mkdirSync16 } from "node:fs";
-import { join as join18 } from "node:path";
+import { mkdirSync as mkdirSync17 } from "node:fs";
+import { join as join19 } from "node:path";
 import { randomBytes as randomBytes13 } from "node:crypto";
 var { DatabaseSync: DatabaseSync9 } = createRequire6(import.meta.url)("node:sqlite");
 var LOCALES = ["en", "zh-CN"];
 var OWNER_ID = "owner";
 function openSqlitePeople(dataDir2, workspaceId2, now) {
-  mkdirSync16(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync9(join18(dataDir2, "orcie.db"));
+  mkdirSync17(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync9(join19(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -11991,16 +12030,16 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
 
 // packages/server/src/adapters/sqlite-invites.ts
 import { createRequire as createRequire7 } from "node:module";
-import { mkdirSync as mkdirSync17 } from "node:fs";
-import { join as join19 } from "node:path";
+import { mkdirSync as mkdirSync18 } from "node:fs";
+import { join as join20 } from "node:path";
 import { createHash as createHash12, randomBytes as randomBytes14, randomUUID } from "node:crypto";
 var { DatabaseSync: DatabaseSync10 } = createRequire7(import.meta.url)("node:sqlite");
 var INVITE_TTL_MS = 14 * 24 * 60 * 6e4;
 var hashInviteToken = (t) => createHash12("sha256").update(t).digest("hex");
 var normalizeEmail = (e) => e.trim().toLowerCase();
 function openSqliteInvites(dataDir2, workspaceId2) {
-  mkdirSync17(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync10(join19(dataDir2, "orcie.db"));
+  mkdirSync18(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync10(join20(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -12126,8 +12165,8 @@ var dummyHash = (logN = SCRYPT.logN) => {
 
 // packages/server/src/adapters/sqlite-passwords.ts
 import { createRequire as createRequire8 } from "node:module";
-import { mkdirSync as mkdirSync18 } from "node:fs";
-import { join as join20 } from "node:path";
+import { mkdirSync as mkdirSync19 } from "node:fs";
+import { join as join21 } from "node:path";
 import { createHash as createHash13, randomBytes as randomBytes16, randomUUID as randomUUID2 } from "node:crypto";
 var { DatabaseSync: DatabaseSync11 } = createRequire8(import.meta.url)("node:sqlite");
 var RESET_TTL_MS = 24 * 36e5;
@@ -12140,8 +12179,8 @@ var normalizeLogin = (e) => e.trim().toLowerCase();
 var hashToken = (t) => createHash13("sha256").update(t).digest("hex");
 var RESET_TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 function openSqlitePasswords(dataDir2, workspaceId2) {
-  mkdirSync18(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync11(join20(dataDir2, "orcie.db"));
+  mkdirSync19(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync11(join21(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -12221,8 +12260,8 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-invite-links.ts
 import { createRequire as createRequire9 } from "node:module";
-import { mkdirSync as mkdirSync19 } from "node:fs";
-import { join as join21 } from "node:path";
+import { mkdirSync as mkdirSync20 } from "node:fs";
+import { join as join22 } from "node:path";
 import { createHash as createHash14, randomBytes as randomBytes17, randomUUID as randomUUID3 } from "node:crypto";
 var { DatabaseSync: DatabaseSync12 } = createRequire9(import.meta.url)("node:sqlite");
 var LINK_USES_MAX = 25;
@@ -12232,8 +12271,8 @@ var LINK_KEEP_MS = 30 * 864e5;
 var hashToken2 = (token) => createHash14("sha256").update(token).digest("hex");
 var TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 function openSqliteInviteLinks(dataDir2, workspaceId2) {
-  mkdirSync19(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync12(join21(dataDir2, "orcie.db"));
+  mkdirSync20(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync12(join22(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -12537,6 +12576,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
 ]);
 var LAN_OK = /* @__PURE__ */ new Set([
   "PUT /api/cloud/access",
+  "POST /api/cloud/link-notice/seen",
   "GET /api/lan",
   "GET /api/tailscale",
   "GET /api/lan-signin",
@@ -12669,11 +12709,11 @@ function lanRefusal(method, pattern, person) {
 
 // packages/server/src/domain/lan-tls-creds.ts
 import { createPrivateKey, X509Certificate as X509Certificate2 } from "node:crypto";
-import { lstatSync as lstatSync6, readFileSync as readFileSync7 } from "node:fs";
+import { lstatSync as lstatSync7, readFileSync as readFileSync8 } from "node:fs";
 function loadLanTls(o) {
   let st;
   try {
-    st = lstatSync6(o.keyFile);
+    st = lstatSync7(o.keyFile);
   } catch {
     return { ok: false, why: "key_missing" };
   }
@@ -12683,7 +12723,7 @@ function loadLanTls(o) {
   if (uid !== void 0 && st.uid !== uid) return { ok: false, why: "key_owner" };
   let key3;
   try {
-    key3 = readFileSync7(o.keyFile, "utf8");
+    key3 = readFileSync8(o.keyFile, "utf8");
   } catch {
     return { ok: false, why: "key_unreadable" };
   }
@@ -12695,7 +12735,7 @@ function loadLanTls(o) {
   }
   let cert;
   try {
-    cert = readFileSync7(o.certFile, "utf8");
+    cert = readFileSync8(o.certFile, "utf8");
   } catch {
     return { ok: false, why: "cert_missing" };
   }
@@ -12849,12 +12889,12 @@ function deviceCookie(o) {
 
 // packages/server/src/adapters/sqlite-notices.ts
 import { createRequire as createRequire10 } from "node:module";
-import { mkdirSync as mkdirSync20 } from "node:fs";
-import { join as join22 } from "node:path";
+import { mkdirSync as mkdirSync21 } from "node:fs";
+import { join as join23 } from "node:path";
 var { DatabaseSync: DatabaseSync13 } = createRequire10(import.meta.url)("node:sqlite");
 function openSqliteNotices(dataDir2, workspaceId2) {
-  mkdirSync20(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync13(join22(dataDir2, "orcie.db"));
+  mkdirSync21(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync13(join23(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -13356,20 +13396,20 @@ function createHirePlans(publish) {
 }
 
 // packages/server/src/adapters/file-disk.ts
-import { createReadStream as createReadStream3, createWriteStream as createWriteStream3, mkdirSync as mkdirSync21, readdirSync as readdirSync5, rmSync as rmSync7, statSync as statSync5 } from "node:fs";
+import { createReadStream as createReadStream3, createWriteStream as createWriteStream3, mkdirSync as mkdirSync22, readdirSync as readdirSync5, rmSync as rmSync8, statSync as statSync6 } from "node:fs";
 import { randomBytes as randomBytes20 } from "node:crypto";
-import { join as join23 } from "node:path";
+import { join as join24 } from "node:path";
 var HEAD_BYTES = 4096;
 var TEMP = /^\.up-[0-9a-f]{16}$/;
 function openFileDisk(dataDir2) {
-  const dir = join23(dataDir2, "files");
-  mkdirSync21(dir, { recursive: true, mode: 448 });
-  for (const n of readdirSync5(dir)) if (TEMP.test(n)) rmSync7(join23(dir, n), { force: true });
-  const pathOf = (id2) => FILE_ID_PATTERN.test(id2) ? join23(dir, id2) : void 0;
+  const dir = join24(dataDir2, "files");
+  mkdirSync22(dir, { recursive: true, mode: 448 });
+  for (const n of readdirSync5(dir)) if (TEMP.test(n)) rmSync8(join24(dir, n), { force: true });
+  const pathOf = (id2) => FILE_ID_PATTERN.test(id2) ? join24(dir, id2) : void 0;
   return {
     receive(body, { maxBytes, take }) {
       return new Promise((done) => {
-        const tmp = join23(dir, `.up-${randomBytes20(8).toString("hex")}`);
+        const tmp = join24(dir, `.up-${randomBytes20(8).toString("hex")}`);
         const out = createWriteStream3(tmp, { flags: "wx", mode: 384 });
         const head = [];
         let headLen = 0;
@@ -13382,9 +13422,9 @@ function openFileDisk(dataDir2) {
           body.unpipe?.(out);
           body.removeAllListeners("data");
           body.pause();
-          out.once("close", () => rmSync7(tmp, { force: true }));
+          out.once("close", () => rmSync8(tmp, { force: true }));
           out.destroy();
-          rmSync7(tmp, { force: true });
+          rmSync8(tmp, { force: true });
           done({ ok: false, code });
         };
         body.on("data", (c) => {
@@ -13424,13 +13464,13 @@ function openFileDisk(dataDir2) {
       renameWithRetry(tmp, p);
     },
     discard(tmp) {
-      if (TEMP.test(tmp.slice(dir.length + 1))) rmSync7(tmp, { force: true });
+      if (TEMP.test(tmp.slice(dir.length + 1))) rmSync8(tmp, { force: true });
     },
     open(id2) {
       const p = pathOf(id2);
       if (!p) return void 0;
       try {
-        const st = statSync5(p);
+        const st = statSync6(p);
         if (!st.isFile()) return void 0;
         return { stream: createReadStream3(p), size: st.size };
       } catch {
@@ -13439,14 +13479,14 @@ function openFileDisk(dataDir2) {
     },
     remove(id2) {
       const p = pathOf(id2);
-      if (p) rmSync7(p, { force: true });
+      if (p) rmSync8(p, { force: true });
     },
     idsOlderThan(before) {
       const out = [];
       for (const n of readdirSync5(dir)) {
         if (!FILE_ID_PATTERN.test(n)) continue;
         try {
-          const st = statSync5(join23(dir, n));
+          const st = statSync6(join24(dir, n));
           if (st.isFile() && st.mtimeMs < before.getTime()) out.push(n);
         } catch {
         }
@@ -13460,25 +13500,25 @@ function openFileDisk(dataDir2) {
 import { cpus, homedir as homedir5, totalmem } from "node:os";
 
 // packages/server/src/domain/host-agents.ts
-import { isAbsolute as isAbsolute2, relative as relative2, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute3, relative as relative3, sep as sep2 } from "node:path";
 function expandHome(folder, home) {
   const f = folder.trim();
   if (f === "~") return home;
   return f.startsWith("~/") ? `${home.replace(/\/+$/, "")}/${f.slice(2)}` : f;
 }
 function hostFolderRefusal(folder, o) {
-  if (!isAbsolute2(folder)) return "folder_not_absolute";
+  if (!isAbsolute3(folder)) return "folder_not_absolute";
   const real2 = o.realpath(folder);
   if (real2 === void 0) return "folder_missing";
   const home = o.realpath(o.home) ?? o.home, data = o.realpath(o.dataDir) ?? o.dataDir;
   const inside3 = (child, parent) => {
-    const r = relative2(parent, child);
-    return r === "" || !r.startsWith("..") && !isAbsolute2(r) && r.split(sep2)[0] !== "..";
+    const r = relative3(parent, child);
+    return r === "" || !r.startsWith("..") && !isAbsolute3(r) && r.split(sep2)[0] !== "..";
   };
   if (real2 === home) return "folder_is_home";
   if (!inside3(real2, home)) return "folder_outside_home";
   if (inside3(real2, data) || inside3(data, real2)) return "folder_in_data";
-  const parts = relative2(home, real2).split(sep2).map((x) => x.toLowerCase());
+  const parts = relative3(home, real2).split(sep2).map((x) => x.toLowerCase());
   if (parts.some((x) => x.startsWith(".")) || parts[0] === "library" || parts[0] === "applications") return "folder_unsafe";
   return void 0;
 }
@@ -13980,8 +14020,8 @@ async function hostModelCall(d, c, signal) {
 }
 
 // packages/server/src/adapters/host-hook.ts
-import { existsSync as existsSync9, lstatSync as lstatSync7, readdirSync as readdirSync6, realpathSync as realpathSync4, statSync as statSync6 } from "node:fs";
-import { dirname as dirname3, isAbsolute as isAbsolute3, join as join24, relative as relative3, resolve as resolve2, sep as sep3 } from "node:path";
+import { existsSync as existsSync10, lstatSync as lstatSync8, readdirSync as readdirSync6, realpathSync as realpathSync5, statSync as statSync7 } from "node:fs";
+import { dirname as dirname3, isAbsolute as isAbsolute4, join as join25, relative as relative4, resolve as resolve3, sep as sep3 } from "node:path";
 var HOST_FILE_TOOLS = ["Read", "Write", "Edit", "MultiEdit", "NotebookEdit"];
 var HOST_WRITE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 var HOST_SEARCH_TOOLS = ["Glob", "Grep"];
@@ -14040,12 +14080,12 @@ function createHostTurns() {
   };
 }
 var inside2 = (child, parent) => {
-  const r = relative3(parent, child);
-  return r === "" || !r.startsWith("..") && !isAbsolute3(r);
+  const r = relative4(parent, child);
+  return r === "" || !r.startsWith("..") && !isAbsolute4(r);
 };
 var realOr = (p) => {
   try {
-    return realpathSync4.native(p);
+    return realpathSync5.native(p);
   } catch {
     return void 0;
   }
@@ -14054,11 +14094,11 @@ function hostFileRefusal(path, o) {
   if (typeof path !== "string" || path.length === 0 || path.length > 4096 || path.includes("\0")) return "the file path could not be read";
   const folder = realOr(o.folder);
   if (!folder) return "this agent's folder is missing";
-  const data = realOr(o.dataDir) ?? resolve2(o.dataDir);
-  const want = resolve2(folder, path);
+  const data = realOr(o.dataDir) ?? resolve3(o.dataDir);
+  const want = resolve3(folder, path);
   let at2 = want;
   const rest = [];
-  while (!existsSync9(at2) && !isLink(at2)) {
+  while (!existsSync10(at2) && !isLink(at2)) {
     const up = dirname3(at2);
     if (up === at2) return "the file path could not be read";
     rest.unshift(at2.slice(up.length + (up.endsWith(sep3) ? 0 : 1)));
@@ -14066,12 +14106,12 @@ function hostFileRefusal(path, o) {
   }
   const base = realOr(at2);
   if (!base) return "the file path leads nowhere";
-  const real2 = rest.length ? join24(base, ...rest) : base;
+  const real2 = rest.length ? join25(base, ...rest) : base;
   if (!inside2(real2, folder)) return "files outside this agent's folder are not available to it";
   if (inside2(real2, data)) return "Orcie's data folder is not available to agents";
   if (rest.length === 0) {
     try {
-      const st = statSync6(real2);
+      const st = statSync7(real2);
       if (st.isFile() && st.nlink > 1) return "a file with another name elsewhere (a hard link) is not available";
     } catch {
       return "the file could not be checked";
@@ -14080,7 +14120,7 @@ function hostFileRefusal(path, o) {
   return void 0;
 }
 function hostProtectedWrite(path, folder) {
-  const parts = relative3(realOr(folder) ?? folder, path).split(sep3).map((x) => x.toLowerCase());
+  const parts = relative4(realOr(folder) ?? folder, path).split(sep3).map((x) => x.toLowerCase());
   if (parts.slice(0, -1).some((x) => x === ".git" || x === ".claude") || parts.at(-1) === ".git" || parts.at(-1) === ".claude") return "files under .git or .claude are not available to agents on this Mac";
   if (parts.at(-1) === ".mcp.json") return ".mcp.json is not available to agents on this Mac";
   return void 0;
@@ -14088,7 +14128,7 @@ function hostProtectedWrite(path, folder) {
 function patternRefusal(p) {
   if (p === void 0) return void 0;
   if (typeof p !== "string" || p.length > 2e3 || p.includes("\0")) return "the search pattern could not be read";
-  if (isAbsolute3(p) || p.startsWith("~") || p.split(/[\\/]/).includes("..")) return "a search pattern must stay inside this agent's folder";
+  if (isAbsolute4(p) || p.startsWith("~") || p.split(/[\\/]/).includes("..")) return "a search pattern must stay inside this agent's folder";
   return void 0;
 }
 function hostSearchRefusal(input, tool, o, max = HOST_SEARCH_MAX) {
@@ -14098,8 +14138,8 @@ function hostSearchRefusal(input, tool, o, max = HOST_SEARCH_MAX) {
   const why = hostFileRefusal(dir, o);
   if (why) return why;
   const folder = realOr(o.folder);
-  const data = realOr(o.dataDir) ?? resolve2(o.dataDir);
-  const start = realOr(resolve2(folder, dir));
+  const data = realOr(o.dataDir) ?? resolve3(o.dataDir);
+  const start = realOr(resolve3(folder, dir));
   let seen = 0;
   const todo = [start];
   while (todo.length) {
@@ -14112,10 +14152,10 @@ function hostSearchRefusal(input, tool, o, max = HOST_SEARCH_MAX) {
     }
     for (const n of names2) {
       if (++seen > max) return `the search folder has more than ${max} entries; search a smaller folder`;
-      const p = join24(at2, n);
+      const p = join25(at2, n);
       let st;
       try {
-        st = lstatSync7(p);
+        st = lstatSync8(p);
       } catch {
         continue;
       }
@@ -14129,19 +14169,19 @@ function hostSearchRefusal(input, tool, o, max = HOST_SEARCH_MAX) {
   return void 0;
 }
 function resolvedTarget(path, folder) {
-  let at2 = resolve2(realOr(folder) ?? folder, path);
+  let at2 = resolve3(realOr(folder) ?? folder, path);
   const rest = [];
-  while (!existsSync9(at2)) {
+  while (!existsSync10(at2)) {
     const up = dirname3(at2);
     if (up === at2) break;
     rest.unshift(at2.slice(up.length + (up.endsWith(sep3) ? 0 : 1)));
     at2 = up;
   }
-  return join24(realOr(at2) ?? at2, ...rest);
+  return join25(realOr(at2) ?? at2, ...rest);
 }
 var isLink = (p) => {
   try {
-    return lstatSync7(p).isSymbolicLink();
+    return lstatSync8(p).isSymbolicLink();
   } catch {
     return false;
   }
@@ -14852,15 +14892,15 @@ async function connectorCall(d, agentId, server2, id2, params) {
 }
 
 // packages/server/src/adapters/host-wiring.ts
-import { chmodSync as chmodSync6, mkdirSync as mkdirSync23, rmSync as rmSync9, writeFileSync as writeFileSync8 } from "node:fs";
+import { chmodSync as chmodSync6, mkdirSync as mkdirSync24, rmSync as rmSync10, writeFileSync as writeFileSync9 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { join as join26 } from "node:path";
+import { join as join27 } from "node:path";
 
 // packages/server/src/adapters/host-tmux.ts
 import { execFile as execFile4 } from "node:child_process";
-import { chmodSync as chmodSync5, existsSync as existsSync10, lstatSync as lstatSync8, mkdirSync as mkdirSync22, readdirSync as readdirSync7, readFileSync as readFileSync8, renameSync as renameSync4, rmSync as rmSync8, statSync as statSync7, writeFileSync as writeFileSync7 } from "node:fs";
+import { chmodSync as chmodSync5, existsSync as existsSync11, lstatSync as lstatSync9, mkdirSync as mkdirSync23, readdirSync as readdirSync7, readFileSync as readFileSync9, renameSync as renameSync4, rmSync as rmSync9, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
 import { randomBytes as randomBytes22 } from "node:crypto";
-import { basename, join as join25 } from "node:path";
+import { basename as basename2, join as join26 } from "node:path";
 var TMUX_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "SHELL"];
 function bareEnv(from) {
   const out = {};
@@ -14884,10 +14924,10 @@ function execRunner(o = {}) {
 }
 function hostAgentDir(dataDir2, agentId) {
   sessionName(agentId);
-  const root = join25(dataDir2, "host-agents");
-  const dir = join25(root, agentId);
-  for (const p of [root, dir, join25(dir, "config"), join25(dir, "tmp")]) {
-    mkdirSync22(p, { recursive: true, mode: 448 });
+  const root = join26(dataDir2, "host-agents");
+  const dir = join26(root, agentId);
+  for (const p of [root, dir, join26(dir, "config"), join26(dir, "tmp")]) {
+    mkdirSync23(p, { recursive: true, mode: 448 });
     chmodSync5(p, 448);
   }
   return dir;
@@ -14895,92 +14935,92 @@ function hostAgentDir(dataDir2, agentId) {
 function privateTempFiles(dir) {
   return {
     write(text4) {
-      const p = join25(dir, `in-${randomBytes22(12).toString("hex")}`);
-      writeFileSync7(p, text4, { mode: 384, flag: "wx" });
+      const p = join26(dir, `in-${randomBytes22(12).toString("hex")}`);
+      writeFileSync8(p, text4, { mode: 384, flag: "wx" });
       return p;
     },
     remove(p) {
-      rmSync8(p, { force: true });
+      rmSync9(p, { force: true });
     }
   };
 }
 function writeHostSettings(dir, o) {
-  const p = join25(dir, "settings.json");
-  rmSync8(p, { force: true });
-  writeFileSync7(p, JSON.stringify(hostSettings(o), null, 2), { mode: 256, flag: "wx" });
+  const p = join26(dir, "settings.json");
+  rmSync9(p, { force: true });
+  writeFileSync8(p, JSON.stringify(hostSettings(o), null, 2), { mode: 256, flag: "wx" });
   return p;
 }
 function writeHostMcpConfig(dir, o) {
-  const p = join25(dir, "mcp.json");
+  const p = join26(dir, "mcp.json");
   const entry = (url) => ({ type: "http", url, headers: { Authorization: `Bearer ${o.sessionKey}` } });
   const servers = { orcie: entry(o.url) };
   for (const s of o.connectors ?? []) {
     if (!hostConnectorServer(s) || Object.hasOwn(servers, s)) throw new Error("invalid connector name");
     servers[s] = entry(`${o.url}/c/${s}`);
   }
-  rmSync8(p, { force: true });
-  writeFileSync7(p, JSON.stringify({ mcpServers: servers }, null, 2), { mode: 256, flag: "wx" });
+  rmSync9(p, { force: true });
+  writeFileSync8(p, JSON.stringify({ mcpServers: servers }, null, 2), { mode: 256, flag: "wx" });
   return p;
 }
 function readTranscript(configDir, onlyFolder) {
-  const projects = join25(configDir, "projects");
+  const projects = join26(configDir, "projects");
   const dash = (f) => f.replace(/[^A-Za-z0-9]/g, "-");
   const only = onlyFolder === void 0 ? void 0 : /* @__PURE__ */ new Set([dash(onlyFolder), dash(onlyFolder.replace(/^\/private(?=\/)/, "")), dash(`/private${onlyFolder.replace(/^\/private(?=\/)/, "")}`)]);
-  if (!existsSync10(projects)) return { path: "", text: "" };
+  if (!existsSync11(projects)) return { path: "", text: "" };
   let best;
   for (const proj of readdirSync7(projects, { withFileTypes: true })) {
     if (!proj.isDirectory() || only !== void 0 && !only.has(proj.name)) continue;
-    const pd = join25(projects, proj.name);
+    const pd = join26(projects, proj.name);
     for (const f of readdirSync7(pd, { withFileTypes: true })) {
       if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
-      const path = join25(pd, f.name);
-      const at2 = statSync7(path).mtimeMs;
+      const path = join26(pd, f.name);
+      const at2 = statSync8(path).mtimeMs;
       if (!best || at2 > best.at) best = { path, at: at2 };
     }
   }
-  return best ? { path: best.path, text: readFileSync8(best.path, "utf8") } : { path: "", text: "" };
+  return best ? { path: best.path, text: readFileSync9(best.path, "utf8") } : { path: "", text: "" };
 }
 var SNAPSHOT_HASH = /^[0-9a-f]{64}$/;
 function removeTree(p) {
   let st;
   try {
-    st = lstatSync8(p);
+    st = lstatSync9(p);
   } catch {
     return;
   }
   if (st.isDirectory()) {
     chmodSync5(p, 448);
-    for (const n of readdirSync7(p)) removeTree(join25(p, n));
+    for (const n of readdirSync7(p)) removeTree(join26(p, n));
   }
-  rmSync8(p, { recursive: true, force: true });
+  rmSync9(p, { recursive: true, force: true });
 }
 function copyReadOnly(from, to) {
-  mkdirSync22(to, { mode: 448 });
+  mkdirSync23(to, { mode: 448 });
   for (const n of readdirSync7(from)) {
-    const src = join25(from, n), dst = join25(to, n), st = lstatSync8(src);
+    const src = join26(from, n), dst = join26(to, n), st = lstatSync9(src);
     if (st.isDirectory()) copyReadOnly(src, dst);
-    else if (st.isFile()) writeFileSync7(dst, readFileSync8(src), { mode: 256, flag: "wx" });
+    else if (st.isFile()) writeFileSync8(dst, readFileSync9(src), { mode: 256, flag: "wx" });
     else throw new Error("a skills snapshot holds only files and folders");
   }
   chmodSync5(to, 320);
 }
 function writeHostSkills(dir, snap) {
-  const root = join25(dir, "skills");
+  const root = join26(dir, "skills");
   if (!snap) {
     removeTree(root);
     return void 0;
   }
   if (!SNAPSHOT_HASH.test(snap.hash)) throw new Error("invalid skills snapshot");
-  mkdirSync22(root, { recursive: true, mode: 448 });
-  const target = join25(root, snap.hash);
-  const tmp = join25(root, `.tmp-${randomBytes22(6).toString("hex")}`);
+  mkdirSync23(root, { recursive: true, mode: 448 });
+  const target = join26(root, snap.hash);
+  const tmp = join26(root, `.tmp-${randomBytes22(6).toString("hex")}`);
   try {
     copyReadOnly(snap.dir, tmp);
   } catch (e) {
     removeTree(tmp);
     throw e;
   }
-  for (const n of readdirSync7(root)) if (n !== basename(tmp)) removeTree(join25(root, n));
+  for (const n of readdirSync7(root)) if (n !== basename2(tmp)) removeTree(join26(root, n));
   renameSync4(tmp, target);
   return target;
 }
@@ -14992,7 +15032,7 @@ function hostLaunch(o) {
     // own classifier calls). dontAsk: no prompts, and anything not allowed is denied.
     command: [o.claude, "--settings", o.settingsPath, "--setting-sources", "user", "--strict-mcp-config", ...o.mcpConfigPath ? ["--mcp-config", o.mcpConfigPath] : [], ...o.pluginDir ? ["--plugin-dir", o.pluginDir] : [], "--permission-mode", "dontAsk", ...o.model ? ["--model", o.model] : []],
     env: {
-      CLAUDE_CONFIG_DIR: join25(o.dir, "config"),
+      CLAUDE_CONFIG_DIR: join26(o.dir, "config"),
       ANTHROPIC_BASE_URL: o.baseUrl,
       ANTHROPIC_API_KEY: o.sessionKey,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -15002,10 +15042,10 @@ function hostLaunch(o) {
   };
 }
 function seedClaudeConfig(configDir, folder, sessionKey) {
-  const p = join25(configDir, ".claude.json");
+  const p = join26(configDir, ".claude.json");
   let cur = {};
   try {
-    const v = JSON.parse(readFileSync8(p, "utf8"));
+    const v = JSON.parse(readFileSync9(p, "utf8"));
     if (v && typeof v === "object" && !Array.isArray(v)) cur = v;
   } catch {
   }
@@ -15016,7 +15056,7 @@ function seedClaudeConfig(configDir, folder, sessionKey) {
     customApiKeyResponses: { approved: [sessionKey.slice(-20)], rejected: [] },
     projects: { ...projects, [folder]: { ...projects[folder] ?? {}, hasTrustDialogAccepted: true } }
   };
-  writeFileSync7(p, JSON.stringify(next, null, 2), { mode: 384 });
+  writeFileSync8(p, JSON.stringify(next, null, 2), { mode: 384 });
   chmodSync5(p, 384);
   return p;
 }
@@ -15024,13 +15064,13 @@ function seedClaudeConfig(configDir, folder, sessionKey) {
 // packages/server/src/adapters/host-wiring.ts
 var NO_OP_POST_HOOK = "process.exit(0);\n";
 function writeHookScripts(dataDir2) {
-  const dir = join26(dataDir2, "host-agents", "hooks");
-  mkdirSync23(dir, { recursive: true, mode: 448 });
+  const dir = join27(dataDir2, "host-agents", "hooks");
+  mkdirSync24(dir, { recursive: true, mode: 448 });
   chmodSync6(dir, 448);
   const put = (name2, text4) => {
-    const p = join26(dir, name2);
-    rmSync9(p, { force: true });
-    writeFileSync8(p, text4, { mode: 256, flag: "wx" });
+    const p = join27(dir, name2);
+    rmSync10(p, { force: true });
+    writeFileSync9(p, text4, { mode: 256, flag: "wx" });
     return p;
   };
   return { pre: put("pre-tool.cjs", HOST_PRE_HOOK), post: put("post-tool.cjs", NO_OP_POST_HOOK) };
@@ -15040,7 +15080,7 @@ function createHostWiring(d) {
   const hooks = writeHookScripts(d.dataDir);
   const issued = /* @__PURE__ */ new Set();
   const runner = d.cfg.runner ?? execRunner();
-  const tmpFor = (agentId) => privateTempFiles(join26(hostAgentDir(d.dataDir, agentId), "tmp"));
+  const tmpFor = (agentId) => privateTempFiles(join27(hostAgentDir(d.dataDir, agentId), "tmp"));
   const bridgeFor = (agentId) => createTmuxBridge({ runner, tempFile: tmpFor(agentId), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...d.cfg.tmux ? { tmux: d.cfg.tmux } : {}, ...d.linked ? { sessionOf: d.linked } : {} });
   const bridge = new Proxy({}, { get: (_t, prop) => (agentId, ...rest) => bridgeFor(agentId)[prop](agentId, ...rest) });
   const settings = (agentId) => writeHostSettings(hostAgentDir(d.dataDir, agentId), { node: d.cfg.node, ...d.cfg.nodeArgs ? { nodeArgs: d.cfg.nodeArgs } : {}, preHook: hooks.pre, postHook: hooks.post });
@@ -15056,7 +15096,7 @@ function createHostWiring(d) {
       const dir = hostAgentDir(d.dataDir, agentId);
       const key3 = keys.issue(agentId);
       issued.add(agentId);
-      seedClaudeConfig(join26(dir, "config"), a.folder, key3);
+      seedClaudeConfig(join27(dir, "config"), a.folder, key3);
       const mcpConfigPath = d.mcpUrl ? writeHostMcpConfig(dir, { url: d.mcpUrl(), sessionKey: key3, connectors: (d.connectors?.(agentId) ?? []).map((c) => c.server).filter(hostConnectorServer) }) : void 0;
       const pluginDir = writeHostSkills(dir, d.skills?.(agentId));
       const l = hostLaunch({ claude: d.cfg.claude, dir, settingsPath: settings(agentId), baseUrl: d.baseUrl(), sessionKey: key3, model: a.model, hookUrl: d.hookUrl(), ...mcpConfigPath ? { mcpConfigPath } : {}, ...pluginDir ? { pluginDir } : {} });
@@ -15085,7 +15125,7 @@ function createHostWiring(d) {
   };
   const turn = {
     bridge,
-    transcript: (agentId) => d.linked?.(agentId) ? readTranscript(d.claudeHome ?? join26(homedir2(), ".claude"), d.agent(agentId)?.folder) : readTranscript(join26(hostAgentDir(d.dataDir, agentId), "config")),
+    transcript: (agentId) => d.linked?.(agentId) ? readTranscript(d.claudeHome ?? join27(homedir2(), ".claude"), d.agent(agentId)?.folder) : readTranscript(join27(hostAgentDir(d.dataDir, agentId), "config")),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: () => Date.now()
   };
@@ -15183,15 +15223,15 @@ import { Readable as Readable2 } from "node:stream";
 // packages/server/src/adapters/sqlite-external.ts
 import { createRequire as createRequire11 } from "node:module";
 import { createHash as createHash17, randomBytes as randomBytes23 } from "node:crypto";
-import { mkdirSync as mkdirSync24 } from "node:fs";
-import { join as join27 } from "node:path";
+import { mkdirSync as mkdirSync25 } from "node:fs";
+import { join as join28 } from "node:path";
 var { DatabaseSync: DatabaseSync14 } = createRequire11(import.meta.url)("node:sqlite");
 var CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 var normCode = (c) => c.toUpperCase().replace(/[\s-]/g, "");
 var hash = (t) => createHash17("sha256").update(t, "utf8").digest("hex");
 function openSqliteExternal(dataDir2, workspaceId2) {
-  mkdirSync24(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync14(join27(dataDir2, "orcie.db"));
+  mkdirSync25(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync14(join28(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -15282,15 +15322,15 @@ function openSqliteExternal(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-connectors.ts
 import { createRequire as createRequire12 } from "node:module";
-import { chmodSync as chmodSync7, mkdirSync as mkdirSync25, readFileSync as readFileSync9, rmSync as rmSync10, writeFileSync as writeFileSync9 } from "node:fs";
-import { join as join28 } from "node:path";
+import { chmodSync as chmodSync7, mkdirSync as mkdirSync26, readFileSync as readFileSync10, rmSync as rmSync11, writeFileSync as writeFileSync10 } from "node:fs";
+import { join as join29 } from "node:path";
 import { randomBytes as randomBytes24 } from "node:crypto";
 var { DatabaseSync: DatabaseSync15 } = createRequire12(import.meta.url)("node:sqlite");
 function openSqliteConnectors(dataDir2, workspaceId2) {
-  mkdirSync25(dataDir2, { recursive: true, mode: 448 });
-  const dir = join28(dataDir2, "connectors");
-  mkdirSync25(dir, { recursive: true, mode: 448 });
-  const db = new DatabaseSync15(join28(dataDir2, "orcie.db"));
+  mkdirSync26(dataDir2, { recursive: true, mode: 448 });
+  const dir = join29(dataDir2, "connectors");
+  mkdirSync26(dir, { recursive: true, mode: 448 });
+  const db = new DatabaseSync15(join29(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -15304,7 +15344,7 @@ function openSqliteConnectors(dataDir2, workspaceId2) {
     const r = q("SELECT * FROM connectors WHERE workspace_id=? AND agent_id=?").get(workspaceId2, a);
     return r ? { agentId: r["agent_id"], service: r["service"], url: r["url"], host: r["host"], credentialRef: r["credential_ref"], status: r["status"], createdBy: r["created_by"], createdAt: r["created_at"] } : void 0;
   };
-  const file = (ref) => join28(dir, ref);
+  const file = (ref) => join29(dir, ref);
   setupDone();
   return {
     add(r, now) {
@@ -15319,14 +15359,14 @@ function openSqliteConnectors(dataDir2, workspaceId2) {
     setCredential(a, secret) {
       const r = row(a);
       if (!r) return;
-      writeFileSync9(file(r.credentialRef), secret, { mode: 384 });
+      writeFileSync10(file(r.credentialRef), secret, { mode: 384 });
       chmodSync7(file(r.credentialRef), 384);
     },
     credential(a) {
       const r = row(a);
       if (!r) return void 0;
       try {
-        const s = readFileSync9(file(r.credentialRef), "utf8");
+        const s = readFileSync10(file(r.credentialRef), "utf8");
         return s === "" ? void 0 : s;
       } catch {
         return void 0;
@@ -15334,7 +15374,7 @@ function openSqliteConnectors(dataDir2, workspaceId2) {
     },
     remove(a) {
       const r = row(a);
-      if (r) rmSync10(file(r.credentialRef), { force: true });
+      if (r) rmSync11(file(r.credentialRef), { force: true });
       for (const t of ["connectors", "connector_sessions", "connector_consents"]) q(`DELETE FROM ${t} WHERE workspace_id=? AND agent_id=?`).run(workspaceId2, a);
     },
     session(a, c) {
@@ -15381,13 +15421,13 @@ function parseConnectorUrl(raw) {
   if (u.protocol !== "https:" || u.username || u.password || u.search || u.hash || !u.hostname) return void 0;
   return { url: u, host: u.host.toLowerCase() };
 }
-async function resolvePublic(host, resolve6) {
+async function resolvePublic(host, resolve7) {
   const bare = host.replace(/^\[|\]$/g, "");
   let ips;
   if (isIP3(bare)) ips = [bare];
   else {
     try {
-      ips = await resolve6(bare);
+      ips = await resolve7(bare);
     } catch {
       throw new ConnectorError("unreachable");
     }
@@ -15694,12 +15734,12 @@ ${neutralize(text4)}
 
 // packages/server/src/adapters/sqlite-peers.ts
 import { createRequire as createRequire13 } from "node:module";
-import { mkdirSync as mkdirSync26 } from "node:fs";
-import { join as join29 } from "node:path";
+import { mkdirSync as mkdirSync27 } from "node:fs";
+import { join as join30 } from "node:path";
 var { DatabaseSync: DatabaseSync16 } = createRequire13(import.meta.url)("node:sqlite");
 function openSqlitePeers(dataDir2, workspaceId2) {
-  mkdirSync26(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync16(join29(dataDir2, "orcie.db"));
+  mkdirSync27(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync16(join30(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -15799,12 +15839,12 @@ function openSqlitePeers(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-remote-dms.ts
 import { createRequire as createRequire14 } from "node:module";
-import { mkdirSync as mkdirSync27 } from "node:fs";
-import { join as join30 } from "node:path";
+import { mkdirSync as mkdirSync28 } from "node:fs";
+import { join as join31 } from "node:path";
 var { DatabaseSync: DatabaseSync17 } = createRequire14(import.meta.url)("node:sqlite");
 function openSqliteRemoteDms(dataDir2, workspaceId2) {
-  mkdirSync27(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync17(join30(dataDir2, "orcie.db"));
+  mkdirSync28(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync17(join31(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -15856,8 +15896,8 @@ import { randomUUID as randomUUID5 } from "node:crypto";
 
 // packages/server/src/adapters/peer-identity.ts
 import { createHash as createHash18, createPrivateKey as createPrivateKey2, createPublicKey as createPublicKey3, generateKeyPairSync as generateKeyPairSync2, sign as sign3 } from "node:crypto";
-import { chmodSync as chmodSync8, existsSync as existsSync11, mkdirSync as mkdirSync28, readFileSync as readFileSync10, writeFileSync as writeFileSync10 } from "node:fs";
-import { join as join31 } from "node:path";
+import { chmodSync as chmodSync8, existsSync as existsSync12, mkdirSync as mkdirSync29, readFileSync as readFileSync11, writeFileSync as writeFileSync11 } from "node:fs";
+import { join as join32 } from "node:path";
 var len = (n) => n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([129, n]) : Buffer.from([130, n >> 8, n & 255]);
 var tlv = (tag, ...parts) => {
   const b = Buffer.concat(parts);
@@ -15887,14 +15927,14 @@ ${der2.toString("base64").match(/.{1,64}/g).join("\n")}
 var rawEd25519 = (k) => k.export({ type: "spki", format: "der" }).subarray(12);
 var instanceIdOf = (raw) => createHash18("sha256").update(raw).digest().subarray(0, 16).toString("hex");
 function loadPeerIdentity(dataDir2) {
-  mkdirSync28(dataDir2, { recursive: true, mode: 448 });
-  const file = join31(dataDir2, "peer-key.pem");
-  if (!existsSync11(file)) {
+  mkdirSync29(dataDir2, { recursive: true, mode: 448 });
+  const file = join32(dataDir2, "peer-key.pem");
+  if (!existsSync12(file)) {
     const { privateKey } = generateKeyPairSync2("ed25519");
-    writeFileSync10(file, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
+    writeFileSync11(file, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
   }
   chmodSync8(file, 384);
-  const keyPem = readFileSync10(file, "utf8");
+  const keyPem = readFileSync11(file, "utf8");
   const priv = createPrivateKey2(keyPem), pub = createPublicKey3(priv);
   const raw = rawEd25519(pub);
   return { instanceId: instanceIdOf(raw), publicKey: raw, keyPem, certPem: selfSignedCert(priv, pub) };
@@ -18078,14 +18118,14 @@ function createPeerLink(d) {
     socket.on("error", () => void 0);
     return c;
   }
-  const firstFrame = (c, ms = PEER_LIMITS.handshakeMs, keepOnTimeout = false) => new Promise((resolve6) => {
+  const firstFrame = (c, ms = PEER_LIMITS.handshakeMs, keepOnTimeout = false) => new Promise((resolve7) => {
     const t = setTimeout(() => {
-      resolve6(void 0);
+      resolve7(void 0);
       if (!keepOnTimeout) c.socket.destroy();
     }, ms);
     c.onFrame = (f) => {
       clearTimeout(t);
-      resolve6(f);
+      resolve7(f);
       c.onFrame = (g) => {
         if ((c.early ??= []).length < 16) c.early.push(g);
         else c.socket.destroy();
@@ -18093,7 +18133,7 @@ function createPeerLink(d) {
     };
     c.socket.once("close", () => {
       clearTimeout(t);
-      resolve6(void 0);
+      resolve7(void 0);
     });
   });
   function establish(c, p, first) {
@@ -18485,13 +18525,13 @@ orcie-auth: session\r
     const at2 = name2 ? void 0 : parsePeerAddress(address);
     if (!name2 && !at2) return Promise.resolve(void 0);
     if (name2 && (!d.relay || !auth)) return Promise.resolve(void 0);
-    return new Promise((resolve6) => {
+    return new Promise((resolve7) => {
       let done = false;
       const finish = (v) => {
         if (!done) {
           done = true;
           clearTimeout(timer);
-          resolve6(v);
+          resolve7(v);
         }
       };
       const timer = setTimeout(() => {
@@ -18836,15 +18876,15 @@ function addPairedPeer(s, p, at2) {
 
 // packages/server/src/adapters/sqlite-pairing.ts
 import { createRequire as createRequire15 } from "node:module";
-import { mkdirSync as mkdirSync29 } from "node:fs";
-import { join as join32 } from "node:path";
+import { mkdirSync as mkdirSync30 } from "node:fs";
+import { join as join33 } from "node:path";
 var { DatabaseSync: DatabaseSync18 } = createRequire15(import.meta.url)("node:sqlite");
 var OUT_STATES = ["waiting", "code", "paired", "not_accepted", "failed", "cancelled"];
 var IN_STATES = ["code", "confirming", "paired", "failed", "declined"];
 var allowed = (direction, state) => (direction === "out" ? OUT_STATES : direction === "in" ? IN_STATES : []).includes(state);
 function openSqlitePairing(dataDir2, workspaceId2) {
-  mkdirSync29(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync18(join32(dataDir2, "orcie.db"));
+  mkdirSync30(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync18(join33(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -19926,23 +19966,23 @@ ${iat}`), o.instanceKey).toString("base64url")
 
 // packages/server/src/adapters/instance-tls-cert.ts
 import { X509Certificate as X509Certificate3, createPrivateKey as createPrivateKey4 } from "node:crypto";
-import { readFileSync as readFileSync12 } from "node:fs";
-import { dirname as dirname5, join as join34 } from "node:path";
+import { readFileSync as readFileSync13 } from "node:fs";
+import { dirname as dirname5, join as join35 } from "node:path";
 
 // packages/server/src/adapters/instance-tls-key.ts
 import { createPrivateKey as createPrivateKey3, generateKeyPairSync as generateKeyPairSync3 } from "node:crypto";
-import { existsSync as existsSync12, mkdirSync as mkdirSync30, readFileSync as readFileSync11, writeFileSync as writeFileSync11 } from "node:fs";
-import { dirname as dirname4, join as join33 } from "node:path";
+import { existsSync as existsSync13, mkdirSync as mkdirSync31, readFileSync as readFileSync12, writeFileSync as writeFileSync12 } from "node:fs";
+import { dirname as dirname4, join as join34 } from "node:path";
 var TLS_KEY_FILE = "instance-tls.key";
-var defaultTlsKeyPath = (env2 = process.env) => join33(dirname4(defaultKeyPath(env2)), TLS_KEY_FILE);
+var defaultTlsKeyPath = (env2 = process.env) => join34(dirname4(defaultKeyPath(env2)), TLS_KEY_FILE);
 function ensureInstanceTlsKey(opts) {
   const path = opts.path ?? defaultTlsKeyPath();
   for (const [dir, what] of [[opts.dataDir, "data"], [opts.repoDir, "repository"]]) {
     if (dir && inside(path, dir)) throw new Error(`refusing: the instance TLS key file must be outside the ${what} folder`);
   }
-  if (existsSync12(path)) {
+  if (existsSync13(path)) {
     if (!isPrivate(path)) makePrivate(path);
-    const pem2 = readFileSync11(path, "utf8");
+    const pem2 = readFileSync12(path, "utf8");
     let key3;
     try {
       key3 = createPrivateKey3(pem2);
@@ -19953,10 +19993,10 @@ function ensureInstanceTlsKey(opts) {
     if (key3.asymmetricKeyType !== "ec" || d?.namedCurve !== "prime256v1") throw new Error(`${TLS_KEY_FILE} is not an ECDSA P-256 key`);
     return { key: key3, pem: pem2, created: false };
   }
-  mkdirSync30(dirname4(path), { recursive: true, mode: 448 });
+  mkdirSync31(dirname4(path), { recursive: true, mode: 448 });
   const { privateKey } = generateKeyPairSync3("ec", { namedCurve: "prime256v1" });
   const pem = privateKey.export({ type: "pkcs8", format: "pem" });
-  writeFileSync11(path, pem, { mode: 384, flag: "wx" });
+  writeFileSync12(path, pem, { mode: 384, flag: "wx" });
   makePrivate(path);
   return { key: privateKey, pem, created: true };
 }
@@ -19967,8 +20007,8 @@ var defaultTlsDir = (env2 = process.env) => dirname5(defaultKeyPath(env2));
 function instanceCertSource(dir = defaultTlsDir(), now = () => /* @__PURE__ */ new Date()) {
   return () => {
     try {
-      const cert = readFileSync12(join34(dir, TLS_CERT_FILE), "utf8");
-      const key3 = readFileSync12(join34(dir, TLS_KEY_FILE), "utf8");
+      const cert = readFileSync13(join35(dir, TLS_CERT_FILE), "utf8");
+      const key3 = readFileSync13(join35(dir, TLS_KEY_FILE), "utf8");
       const x = new X509Certificate3(cert);
       if (!x.checkPrivateKey(createPrivateKey4(key3))) return void 0;
       const t = now().getTime();
@@ -19982,8 +20022,8 @@ function instanceCertSource(dir = defaultTlsDir(), now = () => /* @__PURE__ */ n
 
 // packages/server/src/adapters/instance-tls-order.ts
 import { X509Certificate as X509Certificate4, createHash as createHash22, createPrivateKey as createPrivateKey5, createPublicKey as createPublicKey8 } from "node:crypto";
-import { chmodSync as chmodSync9, existsSync as existsSync13, readFileSync as readFileSync13, rmSync as rmSync11, writeFileSync as writeFileSync12 } from "node:fs";
-import { join as join35 } from "node:path";
+import { chmodSync as chmodSync9, existsSync as existsSync14, readFileSync as readFileSync14, rmSync as rmSync12, writeFileSync as writeFileSync13 } from "node:fs";
+import { join as join36 } from "node:path";
 
 // packages/server/src/adapters/instance-tls-csr.ts
 import { createPublicKey as createPublicKey7, sign as sign6 } from "node:crypto";
@@ -20021,13 +20061,13 @@ var spkiFingerprint = (certPem) => createHash22("sha256").update(new X509Certifi
 function createCertOrderer(o) {
   const now = o.now ?? Date.now, pollMs = o.pollMs ?? 5e3;
   const sleep2 = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms).unref()));
-  const certPath = join35(o.dir, TLS_CERT_FILE), keyPath = join35(o.dir, TLS_KEY_FILE);
+  const certPath = join36(o.dir, TLS_CERT_FILE), keyPath = join36(o.dir, TLS_KEY_FILE);
   let running = false, failures = 0, retryAt = 0, last = { state: "none" };
   const fqdn = (n) => `${n}.${o.nameDomain}`;
   const current = (n) => {
     try {
-      const pem = readFileSync13(certPath, "utf8"), x = new X509Certificate4(pem);
-      if (!x.checkHost(fqdn(n)) || !x.checkPrivateKey(createPrivateKey5(readFileSync13(keyPath, "utf8")))) return void 0;
+      const pem = readFileSync14(certPath, "utf8"), x = new X509Certificate4(pem);
+      if (!x.checkHost(fqdn(n)) || !x.checkPrivateKey(createPrivateKey5(readFileSync14(keyPath, "utf8")))) return void 0;
       return { x, pem };
     } catch {
       return void 0;
@@ -20058,7 +20098,7 @@ function createCertOrderer(o) {
     running = true;
     try {
       last = { state: have ? "renewing" : "ordering", ...have ? describe(have) : {} };
-      const key3 = createPrivateKey5(readFileSync13(keyPath, "utf8"));
+      const key3 = createPrivateKey5(readFileSync14(keyPath, "utf8"));
       const r = await o.cloud.orderCert(n, buildCsr(key3, fqdn(n)));
       if (r.kind === "cloud_unreachable") return fail2("cloud_unreachable");
       if (r.kind === "rate_limited") return fail2("rate_limited", r.retryAfterS * 1e3);
@@ -20070,11 +20110,11 @@ function createCertOrderer(o) {
         const p = await o.cloud.pollCert(r.orderId);
         if (p.kind === "done") {
           const x = new X509Certificate4(p.chainPem);
-          const mine = createPublicKey8(createPrivateKey5(readFileSync13(keyPath, "utf8"))).export({ type: "spki", format: "der" });
+          const mine = createPublicKey8(createPrivateKey5(readFileSync14(keyPath, "utf8"))).export({ type: "spki", format: "der" });
           const t = now();
           if (!x.checkHost(fqdn(n)) || x.subjectAltName?.split(",").length !== 1 || !x.publicKey.export({ type: "spki", format: "der" }).equals(mine) || t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return fail2("cert_mismatch");
           const tmp = `${certPath}.${process.pid}.tmp`;
-          writeFileSync12(tmp, p.chainPem, { mode: 384 });
+          writeFileSync13(tmp, p.chainPem, { mode: 384 });
           chmodSync9(tmp, 384);
           renameWithRetry(tmp, certPath);
           failures = 0;
@@ -20095,7 +20135,7 @@ function createCertOrderer(o) {
   function forget() {
     for (const f of [certPath, keyPath]) {
       try {
-        if (existsSync13(f)) rmSync11(f);
+        if (existsSync14(f)) rmSync12(f);
       } catch {
       }
     }
@@ -20108,8 +20148,8 @@ function createCertOrderer(o) {
 
 // packages/server/src/adapters/lan-tls-order.ts
 import { X509Certificate as X509Certificate5, createPrivateKey as createPrivateKey6, createPublicKey as createPublicKey9, generateKeyPairSync as generateKeyPairSync4 } from "node:crypto";
-import { chmodSync as chmodSync10, mkdirSync as mkdirSync31, readFileSync as readFileSync14, renameSync as renameSync5, rmSync as rmSync12, writeFileSync as writeFileSync13 } from "node:fs";
-import { join as join36 } from "node:path";
+import { chmodSync as chmodSync10, mkdirSync as mkdirSync32, readFileSync as readFileSync15, renameSync as renameSync5, rmSync as rmSync13, writeFileSync as writeFileSync14 } from "node:fs";
+import { join as join37 } from "node:path";
 var LAN_KEY_FILE = "key.pem";
 var LAN_CHAIN_FILE = "chain.pem";
 var LAN_RENEW_BEFORE_MS = 30 * 864e5;
@@ -20120,14 +20160,14 @@ var LAN_ORDER_FILE = "order.json";
 function createLanTlsOrderer(o) {
   const now = o.now ?? Date.now, pollMs = o.pollMs ?? 3e3, firstWaitMs = o.firstWaitMs ?? 9e4;
   const sleep2 = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms).unref()));
-  const keyPath = join36(o.dir, LAN_KEY_FILE), chainPath = join36(o.dir, LAN_CHAIN_FILE), orderPath = join36(o.dir, LAN_ORDER_FILE);
+  const keyPath = join37(o.dir, LAN_KEY_FILE), chainPath = join37(o.dir, LAN_CHAIN_FILE), orderPath = join37(o.dir, LAN_ORDER_FILE);
   const fqdn = (n) => `${n}.${o.lanDomain}`;
   let running = false, failures = 0, retryAt = 0, last = { state: "none" };
   let reported;
   let pending;
   const readSaved = (n) => {
     try {
-      const j = JSON.parse(readFileSync14(orderPath, "utf8"));
+      const j = JSON.parse(readFileSync15(orderPath, "utf8"));
       return j.name === n && Number.isFinite(j.lastOrderAt) ? j : void 0;
     } catch {
       return void 0;
@@ -20135,9 +20175,9 @@ function createLanTlsOrderer(o) {
   };
   const writeSaved = (v) => {
     try {
-      mkdirSync31(o.dir, { recursive: true, mode: 448 });
+      mkdirSync32(o.dir, { recursive: true, mode: 448 });
       const t = `${orderPath}.${process.pid}.tmp`;
-      writeFileSync13(t, JSON.stringify(v), { mode: 384 });
+      writeFileSync14(t, JSON.stringify(v), { mode: 384 });
       chmodSync10(t, 384);
       renameSync5(t, orderPath);
     } catch {
@@ -20146,8 +20186,8 @@ function createLanTlsOrderer(o) {
   let lastOrderMem;
   const current = (n) => {
     try {
-      const x = new X509Certificate5(readFileSync14(chainPath, "utf8"));
-      return x.checkHost(fqdn(n)) && x.checkPrivateKey(createPrivateKey6(readFileSync14(keyPath, "utf8"))) ? x : void 0;
+      const x = new X509Certificate5(readFileSync15(chainPath, "utf8"));
+      return x.checkHost(fqdn(n)) && x.checkPrivateKey(createPrivateKey6(readFileSync15(keyPath, "utf8"))) ? x : void 0;
     } catch {
       return void 0;
     }
@@ -20164,11 +20204,11 @@ function createLanTlsOrderer(o) {
     const mine = createPublicKey9(key3).export({ type: "spki", format: "der" });
     const t = now();
     if (!x.checkHost(fqdn(n)) || x.subjectAltName?.split(",").length !== 1 || !x.publicKey.export({ type: "spki", format: "der" }).equals(mine) || t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return void 0;
-    mkdirSync31(o.dir, { recursive: true, mode: 448 });
+    mkdirSync32(o.dir, { recursive: true, mode: 448 });
     const kt = `${keyPath}.${process.pid}.tmp`, ct = `${chainPath}.${process.pid}.tmp`;
-    writeFileSync13(kt, key3.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
+    writeFileSync14(kt, key3.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
     chmodSync10(kt, 384);
-    writeFileSync13(ct, chainPem, { mode: 384 });
+    writeFileSync14(ct, chainPem, { mode: 384 });
     chmodSync10(ct, 384);
     renameSync5(kt, keyPath);
     renameSync5(ct, chainPath);
@@ -20268,7 +20308,7 @@ function createLanTlsOrderer(o) {
   function forget() {
     for (const f of [chainPath, keyPath]) {
       try {
-        rmSync12(f, { force: true });
+        rmSync13(f, { force: true });
       } catch {
       }
     }
@@ -20283,12 +20323,12 @@ function createLanTlsOrderer(o) {
 
 // packages/server/src/adapters/sqlite-cloud.ts
 import { createRequire as createRequire16 } from "node:module";
-import { existsSync as existsSync14, mkdirSync as mkdirSync32 } from "node:fs";
-import { join as join37 } from "node:path";
+import { existsSync as existsSync15, mkdirSync as mkdirSync33 } from "node:fs";
+import { join as join38 } from "node:path";
 var { DatabaseSync: DatabaseSync19 } = createRequire16(import.meta.url)("node:sqlite");
 function openSqliteCloud(dataDir2) {
-  mkdirSync32(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync19(join37(dataDir2, "orcie.db"));
+  mkdirSync33(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync19(join38(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -20359,6 +20399,11 @@ function openSqliteCloud(dataDir2) {
     setAccountEmail(e) {
       if (e === void 0) del("account_email");
       else put("account_email", e);
+    },
+    linkNotice: () => get("link_notice") === "1",
+    setLinkNotice(on) {
+      if (on) put("link_notice", "1");
+      else del("link_notice");
     },
     cloudAccess: () => get("cloud_access") === "1",
     setCloudAccess(on) {
@@ -21016,13 +21061,13 @@ ${iat}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
 
 // packages/server/src/adapters/sqlite-netrooms.ts
 import { createRequire as createRequire17 } from "node:module";
-import { mkdirSync as mkdirSync33 } from "node:fs";
-import { join as join38 } from "node:path";
+import { mkdirSync as mkdirSync34 } from "node:fs";
+import { join as join39 } from "node:path";
 var { DatabaseSync: DatabaseSync20 } = createRequire17(import.meta.url)("node:sqlite");
 var ORG_REF = "*";
 function openSqliteNetRooms(dataDir2, workspaceId2) {
-  mkdirSync33(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync20(join38(dataDir2, "orcie.db"));
+  mkdirSync34(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync20(join39(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -21231,13 +21276,13 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
 // packages/server/src/adapters/sqlite-shared-agents.ts
 import { createRequire as createRequire18 } from "node:module";
 import { randomBytes as randomBytes28 } from "node:crypto";
-import { mkdirSync as mkdirSync34 } from "node:fs";
-import { join as join39 } from "node:path";
+import { mkdirSync as mkdirSync35 } from "node:fs";
+import { join as join40 } from "node:path";
 var { DatabaseSync: DatabaseSync21 } = createRequire18(import.meta.url)("node:sqlite");
 var newRef = () => randomBytes28(12).toString("base64url");
 function openSqliteSharedAgents(dataDir2, workspaceId2) {
-  mkdirSync34(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync21(join39(dataDir2, "orcie.db"));
+  mkdirSync35(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync21(join40(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -22523,6 +22568,7 @@ var WsConn = class {
   constructor(sock, head) {
     this.sock = sock;
     sock.on("data", (d) => this.feed(d));
+    sock.on("end", () => this.end());
     sock.on("close", () => this.end());
     sock.on("error", () => this.end());
     if (head?.length) this.feed(head);
@@ -22807,12 +22853,12 @@ var RfbClientFilter = class {
 
 // packages/server/src/adapters/sqlite-usage.ts
 import { createRequire as createRequire19 } from "node:module";
-import { mkdirSync as mkdirSync35 } from "node:fs";
-import { join as join40 } from "node:path";
+import { mkdirSync as mkdirSync36 } from "node:fs";
+import { join as join41 } from "node:path";
 var { DatabaseSync: DatabaseSync22 } = createRequire19(import.meta.url)("node:sqlite");
 function openSqliteUsage(dataDir2, workspaceId2) {
-  mkdirSync35(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync22(join40(dataDir2, "orcie.db"));
+  mkdirSync36(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync22(join41(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -23020,8 +23066,8 @@ function createHiring(d) {
 
 // packages/server/src/adapters/sqlite-vault.ts
 import { createRequire as createRequire20 } from "node:module";
-import { chmodSync as chmodSync11, existsSync as existsSync15, mkdirSync as mkdirSync36 } from "node:fs";
-import { join as join41 } from "node:path";
+import { chmodSync as chmodSync11, existsSync as existsSync16, mkdirSync as mkdirSync37 } from "node:fs";
+import { join as join42 } from "node:path";
 import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, randomBytes as randomBytes29 } from "node:crypto";
 var { DatabaseSync: DatabaseSync23 } = createRequire20(import.meta.url)("node:sqlite");
 var VaultRefused = class extends Error {
@@ -23073,10 +23119,10 @@ function plusTagBase(requested) {
   const m = /^([^@+\s]+)\+([^@+\s]+)@([^@\s]+)$/.exec(requested);
   return m ? `${m[1]}@${m[3]}` : void 0;
 }
-var vaultDbPath = (dataDir2) => join41(dataDir2, "vault.db");
+var vaultDbPath = (dataDir2) => join42(dataDir2, "vault.db");
 function lockDown(dataDir2) {
   for (const f of [vaultDbPath(dataDir2), `${vaultDbPath(dataDir2)}-wal`, `${vaultDbPath(dataDir2)}-shm`, `${vaultDbPath(dataDir2)}-journal`]) {
-    if (existsSync15(f)) chmodSync11(f, 384);
+    if (existsSync16(f)) chmodSync11(f, 384);
   }
 }
 var prefixList = (raw) => {
@@ -23095,7 +23141,7 @@ var cleanPrefixes = (v) => {
 function openSqliteVault(opts) {
   const { dataDir: dataDir2, workspaceId: workspaceId2 } = opts;
   const now = () => (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString();
-  mkdirSync36(dataDir2, { recursive: true, mode: 448 });
+  mkdirSync37(dataDir2, { recursive: true, mode: 448 });
   const path = vaultDbPath(dataDir2);
   const oldUmask = process.umask(63);
   let db;
@@ -23681,13 +23727,13 @@ function createCodeHost(o) {
 
 // packages/server/src/adapters/sqlite-reminders.ts
 import { createRequire as createRequire21 } from "node:module";
-import { mkdirSync as mkdirSync37 } from "node:fs";
-import { join as join42 } from "node:path";
+import { mkdirSync as mkdirSync38 } from "node:fs";
+import { join as join43 } from "node:path";
 import { randomBytes as randomBytes30 } from "node:crypto";
 var { DatabaseSync: DatabaseSync24 } = createRequire21(import.meta.url)("node:sqlite");
 function openSqliteReminders(dataDir2, workspaceId2) {
-  mkdirSync37(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync24(join42(dataDir2, "orcie.db"));
+  mkdirSync38(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync24(join43(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -23764,13 +23810,13 @@ function openSqliteReminders(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-downloads.ts
 import { createRequire as createRequire22 } from "node:module";
-import { mkdirSync as mkdirSync38 } from "node:fs";
-import { join as join43 } from "node:path";
+import { mkdirSync as mkdirSync39 } from "node:fs";
+import { join as join44 } from "node:path";
 var { DatabaseSync: DatabaseSync25 } = createRequire22(import.meta.url)("node:sqlite");
 var DEFAULT_DOWNLOAD_MAX_MB = 100;
 function openSqliteDownloads(dataDir2) {
-  mkdirSync38(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync25(join43(dataDir2, "orcie.db"));
+  mkdirSync39(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync25(join44(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -23819,8 +23865,8 @@ function openSqliteDownloads(dataDir2) {
 
 // packages/server/src/adapters/sqlite-skills.ts
 import { createRequire as createRequire23 } from "node:module";
-import { mkdirSync as mkdirSync39 } from "node:fs";
-import { join as join44 } from "node:path";
+import { mkdirSync as mkdirSync40 } from "node:fs";
+import { join as join45 } from "node:path";
 var { DatabaseSync: DatabaseSync26 } = createRequire23(import.meta.url)("node:sqlite");
 var strings = (t) => {
   try {
@@ -23834,8 +23880,8 @@ var toRow = (r) => {
   return { names: strings(r.names), folders: strings(r.folders), hash: r.hash, ...r.prev_hash ? { prevHash: r.prev_hash } : {}, updatedAt: r.updated_at };
 };
 function openSqliteSkills(dataDir2) {
-  mkdirSync39(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync26(join44(dataDir2, "orcie.db"));
+  mkdirSync40(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync26(join45(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -23865,8 +23911,8 @@ function openSqliteSkills(dataDir2) {
 
 // packages/server/src/adapters/sqlite-mcp-connectors.ts
 import { createRequire as createRequire24 } from "node:module";
-import { mkdirSync as mkdirSync40 } from "node:fs";
-import { join as join45 } from "node:path";
+import { mkdirSync as mkdirSync41 } from "node:fs";
+import { join as join46 } from "node:path";
 var { DatabaseSync: DatabaseSync27 } = createRequire24(import.meta.url)("node:sqlite");
 var json2 = (t, fallback) => {
   try {
@@ -23896,8 +23942,8 @@ var toRow2 = (r) => {
   };
 };
 function openSqliteMcpConnectors(dataDir2) {
-  mkdirSync40(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync27(join45(dataDir2, "orcie.db"));
+  mkdirSync41(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync27(join46(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -23963,9 +24009,9 @@ function openSqliteMcpConnectors(dataDir2) {
 
 // packages/server/src/domain/mcp-connectors.ts
 import { createHash as createHash26 } from "node:crypto";
-import { readFileSync as readFileSync15, lstatSync as lstatSync9 } from "node:fs";
+import { readFileSync as readFileSync16, lstatSync as lstatSync10 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { isAbsolute as isAbsolute4, join as join46 } from "node:path";
+import { isAbsolute as isAbsolute5, join as join47 } from "node:path";
 var MCP_LIMITS = { configBytes: 4 * 1024 * 1024, answerBytes: 4 * 1024 * 1024, tools: 500, pages: 10, schemaBytes: 32 * 1024, descriptionMax: 1024, outputChars: 1e5, headers: 8 };
 var MCP_PROTOCOL = "2025-06-18";
 var STDIO_COMMANDS = /* @__PURE__ */ new Set(["npx", "uvx", "uv", "node", "python3", "python"]);
@@ -24015,14 +24061,14 @@ function stdioPin(command, args, envNames) {
   return createHash26("sha256").update(JSON.stringify({ command, args: [...args], env: [...envNames].sort() })).digest("hex");
 }
 function claudeJsonPath(env2 = process.env) {
-  return env2["CLAUDE_CONFIG_DIR"] ? join46(env2["CLAUDE_CONFIG_DIR"], ".claude.json") : join46(homedir3(), ".claude.json");
+  return env2["CLAUDE_CONFIG_DIR"] ? join47(env2["CLAUDE_CONFIG_DIR"], ".claude.json") : join47(homedir3(), ".claude.json");
 }
 var obj3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
 function readJsonFile(path) {
   try {
-    const st = lstatSync9(path);
+    const st = lstatSync10(path);
     if (!st.isFile() || st.size > MCP_LIMITS.configBytes) return void 0;
-    return obj3(JSON.parse(readFileSync15(path, "utf8")));
+    return obj3(JSON.parse(readFileSync16(path, "utf8")));
   } catch {
     return void 0;
   }
@@ -24080,9 +24126,9 @@ function discoverMcp(src = {}) {
   };
   add(cj?.["mcpServers"], { kind: "user" });
   for (const folder of src.folders ?? []) {
-    if (!isAbsolute4(folder)) continue;
+    if (!isAbsolute5(folder)) continue;
     add(obj3(obj3(cj?.["projects"])?.[folder])?.["mcpServers"], { kind: "folder", folder });
-    add(readJsonFile(join46(folder, ".mcp.json"))?.["mcpServers"], { kind: "folder", folder });
+    add(readJsonFile(join47(folder, ".mcp.json"))?.["mcpServers"], { kind: "folder", folder });
   }
   return out;
 }
@@ -24398,19 +24444,19 @@ function createConnectorSidecars(d) {
 
 // packages/server/src/domain/skills.ts
 import { createHash as createHash28, randomBytes as randomBytes31 } from "node:crypto";
-import { chmodSync as chmodSync12, closeSync as closeSync4, constants as fsc, existsSync as existsSync16, fstatSync as fstatSync2, lstatSync as lstatSync10, mkdirSync as mkdirSync41, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync16, readSync, renameSync as renameSync6, rmSync as rmSync13, writeFileSync as writeFileSync14 } from "node:fs";
+import { chmodSync as chmodSync12, closeSync as closeSync4, constants as fsc, existsSync as existsSync17, fstatSync as fstatSync2, lstatSync as lstatSync11, mkdirSync as mkdirSync42, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync17, readSync, renameSync as renameSync6, rmSync as rmSync14, writeFileSync as writeFileSync15 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { isAbsolute as isAbsolute5, join as join47, relative as relative4, resolve as resolve3, sep as sep4 } from "node:path";
+import { isAbsolute as isAbsolute6, join as join48, relative as relative5, resolve as resolve4, sep as sep4 } from "node:path";
 var SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 var SKILL_LIMITS = { filesPerSkill: 200, bytesPerSkill: 5 * 1024 * 1024, skillsPerAgent: 50, descriptionMax: 300 };
 var SNAPSHOT_HASH2 = /^[0-9a-f]{64}$/;
 function claudeConfigDir(env2 = process.env) {
   const d = env2.CLAUDE_CONFIG_DIR;
-  return d && isAbsolute5(d) ? d : join47(homedir4(), ".claude");
+  return d && isAbsolute6(d) ? d : join48(homedir4(), ".claude");
 }
 var lstatOrUndefined = (p) => {
   try {
-    return lstatSync10(p);
+    return lstatSync11(p);
   } catch {
     return void 0;
   }
@@ -24423,7 +24469,7 @@ function walk2(dir) {
   while (stack.length) {
     const d = stack.pop();
     for (const e of readdirSync8(d).sort()) {
-      const abs = join47(d, e), st = lstatOrUndefined(abs);
+      const abs = join48(d, e), st = lstatOrUndefined(abs);
       if (!st) {
         dropped2++;
         continue;
@@ -24436,7 +24482,7 @@ function walk2(dir) {
         dropped2++;
         continue;
       }
-      files.push({ rel: relative4(dir, abs).split(sep4).join("/"), abs, size: st.size });
+      files.push({ rel: relative5(dir, abs).split(sep4).join("/"), abs, size: st.size });
       bytes += st.size;
       if (files.length > SKILL_LIMITS.filesPerSkill) return { files, dropped: dropped2, over: `more than ${SKILL_LIMITS.filesPerSkill} files`, overCode: "too_many_files" };
       if (bytes > SKILL_LIMITS.bytesPerSkill) return { files, dropped: dropped2, over: `more than ${SKILL_LIMITS.bytesPerSkill / 1024 / 1024} MB`, overCode: "too_large" };
@@ -24461,13 +24507,13 @@ function readSkill(dir, name2, source) {
   const base = { name: name2, source, dir };
   if (st.isSymbolicLink()) return { ...base, description: "", files: 0, bytes: 0, refused: "the folder is a symlink (symlinks are never followed)", refusedCode: "symlink" };
   if (!st.isDirectory()) return void 0;
-  const md = lstatOrUndefined(join47(dir, "SKILL.md"));
+  const md = lstatOrUndefined(join48(dir, "SKILL.md"));
   if (!md?.isFile()) return void 0;
   const w = walk2(dir);
   const bytes = w.files.reduce((n, f) => n + f.size, 0);
   let description = "";
   try {
-    description = skillDescription(readRegular(join47(dir, "SKILL.md"))?.toString("utf8") ?? "");
+    description = skillDescription(readRegular(join48(dir, "SKILL.md"))?.toString("utf8") ?? "");
   } catch {
   }
   const refused = !SKILL_NAME.test(name2) ? { refused: "the name is not lower-case letters, digits and dashes (at most 64)", refusedCode: "bad_name" } : w.over ? { refused: w.over, refusedCode: w.overCode } : {};
@@ -24484,7 +24530,7 @@ function skillsIn(skillsDir, source) {
   }
   return names2.flatMap((n) => {
     try {
-      const s = readSkill(join47(skillsDir, n), n, source);
+      const s = readSkill(join48(skillsDir, n), n, source);
       return s ? [s] : [];
     } catch {
       return [];
@@ -24492,17 +24538,17 @@ function skillsIn(skillsDir, source) {
   });
 }
 function pluginRoots(configDir) {
-  const pluginsDir = resolve3(configDir, "plugins");
+  const pluginsDir = resolve4(configDir, "plugins");
   let installed = {};
   try {
-    const j = JSON.parse(readFileSync16(join47(pluginsDir, "installed_plugins.json"), "utf8"));
+    const j = JSON.parse(readFileSync17(join48(pluginsDir, "installed_plugins.json"), "utf8"));
     installed = j && typeof j.plugins === "object" && j.plugins ? j.plugins : j;
   } catch {
     return [];
   }
   let enabled = {};
   try {
-    enabled = JSON.parse(readFileSync16(join47(configDir, "settings.json"), "utf8")).enabledPlugins ?? {};
+    enabled = JSON.parse(readFileSync17(join48(configDir, "settings.json"), "utf8")).enabledPlugins ?? {};
   } catch {
   }
   const out = [];
@@ -24511,8 +24557,8 @@ function pluginRoots(configDir) {
     const entries = Array.isArray(v) ? v : [v];
     for (const e of entries) {
       const p = e && typeof e === "object" ? e.installPath : void 0;
-      if (typeof p !== "string" || !isAbsolute5(p)) continue;
-      const root = resolve3(p);
+      if (typeof p !== "string" || !isAbsolute6(p)) continue;
+      const root = resolve4(p);
       if (root !== pluginsDir && !root.startsWith(pluginsDir + sep4)) continue;
       out.push({ plugin: id2.split("@")[0].slice(0, 64), root });
     }
@@ -24521,9 +24567,9 @@ function pluginRoots(configDir) {
 }
 function discoverSkills(src = {}) {
   const configDir = src.configDir ?? claudeConfigDir();
-  const out = skillsIn(join47(configDir, "skills"), { kind: "user" });
-  for (const p of pluginRoots(configDir)) out.push(...skillsIn(join47(p.root, "skills"), { kind: "plugin", plugin: p.plugin }));
-  for (const f of src.folders ?? []) if (isAbsolute5(f)) out.push(...skillsIn(join47(f, ".claude", "skills"), { kind: "folder", folder: f }));
+  const out = skillsIn(join48(configDir, "skills"), { kind: "user" });
+  for (const p of pluginRoots(configDir)) out.push(...skillsIn(join48(p.root, "skills"), { kind: "plugin", plugin: p.plugin }));
+  for (const f of src.folders ?? []) if (isAbsolute6(f)) out.push(...skillsIn(join48(f, ".claude", "skills"), { kind: "folder", folder: f }));
   return out;
 }
 var SkillsRefused = class extends Error {
@@ -24552,8 +24598,8 @@ function readRegular(abs, max = SKILL_LIMITS.bytesPerSkill) {
     closeSync4(fd);
   }
 }
-var skillsRoot = (dataDir2, agentId) => join47(dataDir2, "skills", agentId);
-var snapshotDir = (dataDir2, agentId, hash2) => join47(skillsRoot(dataDir2, agentId), hash2);
+var skillsRoot = (dataDir2, agentId) => join48(dataDir2, "skills", agentId);
+var snapshotDir = (dataDir2, agentId, hash2) => join48(skillsRoot(dataDir2, agentId), hash2);
 function buildSnapshot(dataDir2, agentId, picked) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(agentId)) throw new Error("bad agent id");
   const refused = [];
@@ -24603,41 +24649,41 @@ function buildSnapshot(dataDir2, agentId, picked) {
     }
   }
   const hash2 = h.digest("hex");
-  const root = skillsRoot(dataDir2, agentId), dir = join47(root, hash2);
+  const root = skillsRoot(dataDir2, agentId), dir = join48(root, hash2);
   const result = { hash: hash2, dir, files: contents.length, names: walks.map((w) => w.name) };
-  if (existsSync16(join47(dir, ".claude-plugin", "plugin.json"))) return result;
-  mkdirSync41(root, { recursive: true, mode: 493 });
-  const tmp = join47(root, `.tmp-${randomBytes31(6).toString("hex")}`);
+  if (existsSync17(join48(dir, ".claude-plugin", "plugin.json"))) return result;
+  mkdirSync42(root, { recursive: true, mode: 493 });
+  const tmp = join48(root, `.tmp-${randomBytes31(6).toString("hex")}`);
   try {
-    mkdirSync41(join47(tmp, ".claude-plugin"), { recursive: true, mode: 493 });
-    writeFileSync14(join47(tmp, ".claude-plugin", "plugin.json"), PLUGIN_JSON, { mode: 420 });
+    mkdirSync42(join48(tmp, ".claude-plugin"), { recursive: true, mode: 493 });
+    writeFileSync15(join48(tmp, ".claude-plugin", "plugin.json"), PLUGIN_JSON, { mode: 420 });
     for (const c of contents) {
-      const dest = join47(tmp, ...c.rel.split("/"));
-      mkdirSync41(join47(dest, ".."), { recursive: true, mode: 493 });
-      writeFileSync14(dest, c.data, { mode: 420, flag: "wx" });
+      const dest = join48(tmp, ...c.rel.split("/"));
+      mkdirSync42(join48(dest, ".."), { recursive: true, mode: 493 });
+      writeFileSync15(dest, c.data, { mode: 420, flag: "wx" });
       chmodSync12(dest, 420);
     }
     renameSync6(tmp, dir);
   } catch (e) {
-    rmSync13(tmp, { recursive: true, force: true });
-    if (existsSync16(join47(dir, ".claude-plugin", "plugin.json"))) return result;
+    rmSync14(tmp, { recursive: true, force: true });
+    if (existsSync17(join48(dir, ".claude-plugin", "plugin.json"))) return result;
     throw e;
   }
   return result;
 }
 function snapshotFiles(dir) {
   const out = /* @__PURE__ */ new Map();
-  const skillsDir = join47(dir, "skills");
+  const skillsDir = join48(dir, "skills");
   if (!lstatOrUndefined(skillsDir)?.isDirectory()) return out;
   const stack = [skillsDir];
   while (stack.length) {
     const d = stack.pop();
     for (const e of readdirSync8(d)) {
-      const abs = join47(d, e), st = lstatSync10(abs);
+      const abs = join48(d, e), st = lstatSync11(abs);
       if (st.isDirectory()) stack.push(abs);
       else if (st.isFile()) {
         const data = readRegular(abs, Infinity);
-        if (data) out.set(relative4(skillsDir, abs).split(sep4).join("/"), createHash28("sha256").update(data).digest("hex"));
+        if (data) out.set(relative5(skillsDir, abs).split(sep4).join("/"), createHash28("sha256").update(data).digest("hex"));
       }
     }
   }
@@ -24673,7 +24719,7 @@ function pruneSnapshots(dataDir2, agentId, keep) {
   for (const e of readdirSync8(root)) {
     if (e === keep) continue;
     if (!SNAPSHOT_HASH2.test(e) && !e.startsWith(".tmp-")) continue;
-    rmSync13(join47(root, e), { recursive: true, force: true });
+    rmSync14(join48(root, e), { recursive: true, force: true });
     n++;
   }
   return n;
@@ -24681,13 +24727,13 @@ function pruneSnapshots(dataDir2, agentId, keep) {
 
 // packages/server/src/adapters/sqlite-tasks.ts
 import { createRequire as createRequire25 } from "node:module";
-import { mkdirSync as mkdirSync42 } from "node:fs";
-import { join as join48 } from "node:path";
+import { mkdirSync as mkdirSync43 } from "node:fs";
+import { join as join49 } from "node:path";
 import { randomBytes as randomBytes32 } from "node:crypto";
 var { DatabaseSync: DatabaseSync28 } = createRequire25(import.meta.url)("node:sqlite");
 function openSqliteTasks(dataDir2, workspaceId2) {
-  mkdirSync42(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync28(join48(dataDir2, "orcie.db"));
+  mkdirSync43(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync28(join49(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -24876,13 +24922,13 @@ function createTaskTools(d) {
 
 // packages/server/src/adapters/sqlite-self-edit.ts
 import { createRequire as createRequire26 } from "node:module";
-import { mkdirSync as mkdirSync43 } from "node:fs";
-import { join as join49 } from "node:path";
+import { mkdirSync as mkdirSync44 } from "node:fs";
+import { join as join50 } from "node:path";
 import { randomBytes as randomBytes33 } from "node:crypto";
 var { DatabaseSync: DatabaseSync29 } = createRequire26(import.meta.url)("node:sqlite");
 function openSqliteSelfEdit(dataDir2, workspaceId2) {
-  mkdirSync43(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync29(join49(dataDir2, "orcie.db"));
+  mkdirSync44(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync29(join50(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -25131,8 +25177,8 @@ function createSelfEdit(d) {
 
 // packages/server/src/adapters/sqlite-requests.ts
 import { createRequire as createRequire27 } from "node:module";
-import { mkdirSync as mkdirSync44 } from "node:fs";
-import { join as join50 } from "node:path";
+import { mkdirSync as mkdirSync45 } from "node:fs";
+import { join as join51 } from "node:path";
 
 // packages/server/src/domain/requests.ts
 import { createHash as createHash29 } from "node:crypto";
@@ -25251,8 +25297,8 @@ var PASSWORD_SAVED_ANSWER = "login saved in Passwords";
 var HOUR = 36e5;
 var PLATFORM = "platform";
 function openSqliteRequests(dataDir2, workspaceId2) {
-  mkdirSync44(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync30(join50(dataDir2, "orcie.db"));
+  mkdirSync45(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync30(join51(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -25452,12 +25498,12 @@ function openSqliteRequests(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-control.ts
 import { createRequire as createRequire28 } from "node:module";
-import { mkdirSync as mkdirSync45 } from "node:fs";
-import { join as join51 } from "node:path";
+import { mkdirSync as mkdirSync46 } from "node:fs";
+import { join as join52 } from "node:path";
 var { DatabaseSync: DatabaseSync31 } = createRequire28(import.meta.url)("node:sqlite");
 function openSqliteControl(dataDir2, workspaceId2) {
-  mkdirSync45(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync31(join51(dataDir2, "orcie.db"));
+  mkdirSync46(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync31(join52(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -25585,12 +25631,12 @@ function openSqliteControl(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-activity.ts
 import { createRequire as createRequire29 } from "node:module";
-import { mkdirSync as mkdirSync46 } from "node:fs";
-import { join as join52 } from "node:path";
+import { mkdirSync as mkdirSync47 } from "node:fs";
+import { join as join53 } from "node:path";
 var { DatabaseSync: DatabaseSync32 } = createRequire29(import.meta.url)("node:sqlite");
 function openSqliteActivity(dataDir2, workspaceId2) {
-  mkdirSync46(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync32(join52(dataDir2, "orcie.db"));
+  mkdirSync47(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync32(join53(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -25723,12 +25769,12 @@ function openSqliteActivity(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-delivery.ts
 import { createRequire as createRequire30 } from "node:module";
-import { mkdirSync as mkdirSync47 } from "node:fs";
-import { join as join53 } from "node:path";
+import { mkdirSync as mkdirSync48 } from "node:fs";
+import { join as join54 } from "node:path";
 var { DatabaseSync: DatabaseSync33 } = createRequire30(import.meta.url)("node:sqlite");
 function openSqliteDelivery(dataDir2, workspaceId2) {
-  mkdirSync47(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync33(join53(dataDir2, "orcie.db"));
+  mkdirSync48(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync33(join54(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -25908,14 +25954,14 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-memory.ts
 import { createRequire as createRequire31 } from "node:module";
-import { mkdirSync as mkdirSync48 } from "node:fs";
-import { join as join54 } from "node:path";
+import { mkdirSync as mkdirSync49 } from "node:fs";
+import { join as join55 } from "node:path";
 var { DatabaseSync: DatabaseSync34 } = createRequire31(import.meta.url)("node:sqlite");
 var MAX_NOTES = 2e4;
 var keywords = (text4, minLength = 4) => [...new Set(text4.toLowerCase().match(new RegExp(`[\\p{L}\\p{N}]{${minLength},}`, "gu")) ?? [])].slice(0, 30);
 function openSqliteMemory(dataDir2, workspaceId2) {
-  mkdirSync48(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync34(join54(dataDir2, "orcie.db"));
+  mkdirSync49(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync34(join55(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -26380,12 +26426,12 @@ function inviteRefusal(e) {
 
 // packages/server/src/adapters/sqlite-mirrors.ts
 import { createRequire as createRequire32 } from "node:module";
-import { mkdirSync as mkdirSync49 } from "node:fs";
-import { join as join55 } from "node:path";
+import { mkdirSync as mkdirSync50 } from "node:fs";
+import { join as join56 } from "node:path";
 var { DatabaseSync: DatabaseSync35 } = createRequire32(import.meta.url)("node:sqlite");
 function openSqliteMirrors(dataDir2, workspaceId2) {
-  mkdirSync49(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync35(join55(dataDir2, "orcie.db"));
+  mkdirSync50(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync35(join56(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`CREATE TABLE IF NOT EXISTS net_mirrors (
     workspace_id TEXT NOT NULL, conversation_id TEXT NOT NULL, peer_id TEXT NOT NULL, room_id TEXT NOT NULL, room_name TEXT NOT NULL,
@@ -26927,25 +26973,25 @@ var REPLAY_WINDOW = 1e3;
 var noBox = (a) => a.providerId === EXTERNAL_PROVIDER || a.providerId === CONNECTED_PROVIDER;
 var agentViewOf = (a, browserOn, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: a.providerId === CONNECTED_PROVIDER ? "connected" : a.providerId === EXTERNAL_PROVIDER ? "external" : a.providerId === HOST_PROVIDER ? "host" : "container", providerId: a.providerId, ...a.providerAccountId && !noBox(a) && a.providerId !== HOST_PROVIDER ? { providerAccountId: a.providerAccountId } : {}, model: a.model, status, workingIn, ...lastReplyAt ? { lastReplyAt } : {}, role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web, browser: a.browser && browserOn, ...a.sudo ? { sudo: true } : {}, ...a.noSharedRooms ? { sharedRooms: false } : {}, org: a.org, ...a.profileBy ? { profileBy: a.profileBy } : {} });
 function packArchive(dir, out) {
-  return new Promise((resolve6) => {
+  return new Promise((resolve7) => {
     const tar = tarCommand();
     if (!tar) {
-      resolve6(false);
+      resolve7(false);
       return;
     }
     execFile5(tar, ["-czf", out, "--exclude=./.cache", "--exclude=.cache", "--exclude=*/.cache", "-C", dir, "."], { timeout: 12e4, windowsHide: true }, (err2) => {
       if (err2) {
-        resolve6(false);
+        resolve7(false);
         return;
       }
-      execFile5(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e2) => resolve6(!e2));
+      execFile5(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e2) => resolve7(!e2));
     });
   });
 }
 function listsBack(out) {
   const tar = tarCommand();
   if (!tar) return Promise.resolve(false);
-  return new Promise((resolve6) => execFile5(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e) => resolve6(!e)));
+  return new Promise((resolve7) => execFile5(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e) => resolve7(!e)));
 }
 var refusal4 = (p) => ({ error: p.error, ...p.code ? { code: p.code } : {}, ...p.field ? { field: p.field } : {} });
 var LOCAL_SIGNIN = { method: "GET", pattern: "/api/local-signin", access: "local" };
@@ -27002,7 +27048,7 @@ async function hostTunnelRequest(req, res, d, path) {
 }
 var hostRealDir = (p) => {
   try {
-    return statSync8(p).isDirectory() ? realpathSync5.native(p) : void 0;
+    return statSync9(p).isDirectory() ? realpathSync6.native(p) : void 0;
   } catch {
     return void 0;
   }
@@ -27086,16 +27132,16 @@ async function startServer(given) {
   const tsCookieAttrs = `Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.floor(sessionMaxMs / 1e3)}`;
   const cookieAttrsOf = (req) => isTs(req) ? tsCookieAttrs : isLanTls(req) ? lanTlsCookieAttrs : isLan(req) ? lanCookieAttrs : isPub(req) ? publicCookieAttrs : localCookieAttrs;
   const workspaceId2 = opts.workspaceId ?? "default";
-  const exportsDir = join56(opts.dataDir, "exports");
-  rmSync14(exportsDir, { recursive: true, force: true });
-  mkdirSync50(exportsDir, { recursive: true, mode: 448 });
+  const exportsDir = join57(opts.dataDir, "exports");
+  rmSync15(exportsDir, { recursive: true, force: true });
+  mkdirSync51(exportsDir, { recursive: true, mode: 448 });
   const exportsById = /* @__PURE__ */ new Map();
   const exportNeeds2fa = (res) => {
     audit.record({ kind: "export.refused", detail: "two-step sign-in not set up or not passed" }, clock.now());
     return send(res, 403, { error: "export and import need two-step sign-in set up and passed", code: "2fa_setup_required" });
   };
   const SKILL_FOLDERS_MAX = 20;
-  const skillFolderOk = (f) => isAbsolute6(f) && f.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(f);
+  const skillFolderOk = (f) => isAbsolute7(f) && f.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(f);
   const skillPick = (found, names2) => {
     const ok3 = [], refused = [];
     for (const n of names2) {
@@ -27114,7 +27160,7 @@ async function startServer(given) {
   const sweepExports = () => {
     const now = clock.now().getTime();
     for (const [k, e] of exportsById) if (e.view.expiresAt && Date.parse(e.view.expiresAt) <= now) {
-      rmSync14(e.file, { force: true });
+      rmSync15(e.file, { force: true });
       exportsById.delete(k);
     }
   };
@@ -27925,6 +27971,7 @@ async function startServer(given) {
     void cloud.refreshKeys();
     if (owner.googleSub && owner.googleSub !== sub) audit.record({ kind: "owner.rebound", detail: "from a cloud pairwise sub to Google's sub" }, clock.now());
     cloudStore.setAccountEmail(email);
+    cloudStore.setLinkNotice(true);
     audit.record({ kind: "owner.linked", detail: email }, clock.now());
     audit.record({ kind: "cloud.registered", detail: instanceId }, clock.now());
     connectFlow = void 0;
@@ -28014,7 +28061,7 @@ async function startServer(given) {
     hits.set(key3, list2);
     return count2 ? list2.length > max : list2.length >= max;
   };
-  const twoStepSkipFile = join56(opts.dataDir, "twofa-skipped");
+  const twoStepSkipFile = join57(opts.dataDir, "twofa-skipped");
   const twofa = createTwoFactor({
     store: twofaStore,
     clock,
@@ -28363,7 +28410,7 @@ async function startServer(given) {
       }
       let logBytes2;
       try {
-        logBytes2 = (await stat(join56(opts.dataDir, "server.log"))).size;
+        logBytes2 = (await stat(join57(opts.dataDir, "server.log"))).size;
       } catch {
       }
       diskCache = { at: now, diskFreeBytes: diskFreeBytes2, logBytes: logBytes2 };
@@ -29036,7 +29083,7 @@ async function startServer(given) {
     onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error"),
     imagesBuilding: () => {
       try {
-        return Date.now() - Date.parse(readFileSync17(join56(opts.dataDir, "images-building"), "utf8").trim()) < 30 * 6e4;
+        return Date.now() - Date.parse(readFileSync18(join57(opts.dataDir, "images-building"), "utf8").trim()) < 30 * 6e4;
       } catch {
         return false;
       }
@@ -29080,12 +29127,12 @@ async function startServer(given) {
   sessions.purge(clock.now().getTime(), sessionIdleMs, sessionMaxMs);
   const touchEvery = Math.min(6e4, Math.floor(sessionIdleMs / 100));
   const hash2 = (t) => createHash30("sha256").update(t).digest("hex");
-  mkdirSync50(opts.dataDir, { recursive: true, mode: 448 });
+  mkdirSync51(opts.dataDir, { recursive: true, mode: 448 });
   const serviceToken = randomBytes34(32).toString("base64url");
   let drainSkip = false;
   let drainTimer;
-  writeFileSync15(join56(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
-  chmodSync13(join56(opts.dataDir, "service-token"), 384);
+  writeFileSync16(join57(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
+  chmodSync13(join57(opts.dataDir, "service-token"), 384);
   const signInTokens = /* @__PURE__ */ new Map();
   const streams = /* @__PURE__ */ new Set();
   const streamsByKey = /* @__PURE__ */ new Map();
@@ -29110,7 +29157,15 @@ async function startServer(given) {
     const ns = linked ? c1View().nameState : "none";
     return {
       ...o?.email ? { owner: { email: o.email } } : {},
-      cloud: { name: active2 ? `${active2}.${nameDomain}` : null, email: account ?? null, linked, ...account ? { account } : {}, ...ns === "active" || ns === "pending" || ns === "refused" ? { nameState: ns } : {} }
+      cloud: {
+        name: active2 ? `${active2}.${nameDomain}` : null,
+        email: account ?? null,
+        linked,
+        ...account ? { account } : {},
+        ...ns === "active" || ns === "pending" || ns === "refused" ? { nameState: ns } : {},
+        // D84 step 3: the page shows "Linked to {full account}" once, until the owner dismisses it (POST /api/cloud/link-notice/seen).
+        ...account && cloudStore.linkNotice() ? { linkNotice: true } : {}
+      }
     };
   };
   const setHolder = (agentId, holder) => {
@@ -29210,7 +29265,7 @@ async function startServer(given) {
     });
   }, 2e3);
   browserPoll.unref();
-  const webRoot = opts.webDir && existsSync17(opts.webDir) ? realpathSync5.native(opts.webDir) : void 0;
+  const webRoot = opts.webDir && existsSync18(opts.webDir) ? realpathSync6.native(opts.webDir) : void 0;
   const baseHeaders = (res) => {
     res.setHeader("Content-Security-Policy", CSP);
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -29358,18 +29413,18 @@ async function startServer(given) {
     if (!webRoot || req.method !== "GET" && req.method !== "HEAD") return notFound(res);
     let file;
     if (isSafeStaticPath(path)) {
-      const candidate = resolve4(join56(webRoot, decodeURIComponent(path)));
-      if (candidate.startsWith(webRoot + sep5) && existsSync17(candidate) && statSync8(candidate).isFile()) {
-        const real2 = realpathSync5.native(candidate);
+      const candidate = resolve5(join57(webRoot, decodeURIComponent(path)));
+      if (candidate.startsWith(webRoot + sep5) && existsSync18(candidate) && statSync9(candidate).isFile()) {
+        const real2 = realpathSync6.native(candidate);
         if (real2.startsWith(webRoot + sep5)) file = real2;
       }
     }
     const hashed = file !== void 0 && isHashedAsset(path);
-    file ??= join56(webRoot, "index.html");
-    if (!existsSync17(file)) return notFound(res);
+    file ??= join57(webRoot, "index.html");
+    if (!existsSync18(file)) return notFound(res);
     const enc = hashed ? pickEncoding(req.headers["accept-encoding"]) : void 0;
     const packed = enc ? precompressed(webRoot, file, enc) : void 0;
-    const data = readFileSync17(packed ?? file);
+    const data = readFileSync18(packed ?? file);
     res.writeHead(200, {
       "Content-Type": MIME[extname(file)] ?? "application/octet-stream",
       "Content-Length": data.length,
@@ -29885,8 +29940,8 @@ data: ${json3}
         }
       }
       if ((pub || lan || ts) && session && session.person.id === OWNER_ID) {
-        if (twofa.enrolled() && existsSync17(twoStepSkipFile)) rmSync14(twoStepSkipFile, { force: true });
-        const cloudNoTwoStep = pub && !twofa.enrolled() && existsSync17(twoStepSkipFile);
+        if (twofa.enrolled() && existsSync18(twoStepSkipFile)) rmSync15(twoStepSkipFile, { force: true });
+        const cloudNoTwoStep = pub && !twofa.enrolled() && existsSync18(twoStepSkipFile);
         const pat = hit?.policy.pattern ?? "";
         const before2fa = pat === "/api/session" || pat === "/api/session/logout" || pat === "/api/auth/methods";
         const setupRoute = pat === "/api/2fa" || pat === "/api/2fa/enroll" || pat === "/api/2fa/confirm";
@@ -31077,6 +31132,11 @@ data: ${json3}
           void c1Connect();
           return send(res, 200, { access: b["on"] });
         }
+        case "POST /api/cloud/link-notice/seen": {
+          req.resume();
+          cloudStore.setLinkNotice(false);
+          return send(res, 200, { ok: true });
+        }
         case "DELETE /api/cloud": {
           req.resume();
           const r = await cloudDisconnect();
@@ -31563,12 +31623,12 @@ data: ${json3}
           const cb = await readJson(req);
           const skip = cb.ok && typeof cb.value === "object" && cb.value !== null && cb.value["twoStep"] === "skip" && !twofa.enrolled();
           if (skip) {
-            writeFileSync15(twoStepSkipFile, "skip\n", { mode: 384 });
+            writeFileSync16(twoStepSkipFile, "skip\n", { mode: 384 });
             audit.record({ kind: "2fa.skipped_at_connect", detail: "owner chose cloud sign-in without two-step" }, clock.now());
           }
           await bindConnected(flow, cf.instanceId, cf.name, cf.sub, cf.email);
           if (flow.failed) {
-            if (skip) rmSync14(twoStepSkipFile, { force: true });
+            if (skip) rmSync15(twoStepSkipFile, { force: true });
             return send(res, 409, { error: flow.failed, code: flow.failed });
           }
           return send(res, 200, { state: "done", name: cf.name });
@@ -31604,7 +31664,7 @@ data: ${json3}
           const r = twofa.confirm(code, { session: "local-enroll", client: "local" });
           if (!r.ok) return twofaRefuse(res, r.refusal);
           sessions.deleteOthers("", false);
-          rmSync14(twoStepSkipFile, { force: true });
+          rmSync15(twoStepSkipFile, { force: true });
           audit.record({ kind: "2fa.local_enrolled", detail: "orcie 2fa enroll" }, clock.now());
           return send(res, 200, { recoveryCodes: r.recoveryCodes });
         }
@@ -33756,10 +33816,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             }
             let archive;
             if (b["archive"] === true && !noBox(a) && a.providerId !== HOST_PROVIDER) {
-              const dir = opts.containers?.storageDir(a.id) ?? join56(opts.dataDir, "agents", a.id);
-              const outDir = join56(opts.dataDir, "archives");
-              mkdirSync50(outDir, { recursive: true, mode: 448 });
-              mkdirSync50(dir, { recursive: true, mode: 448 });
+              const dir = opts.containers?.storageDir(a.id) ?? join57(opts.dataDir, "agents", a.id);
+              const outDir = join57(opts.dataDir, "archives");
+              mkdirSync51(outDir, { recursive: true, mode: 448 });
+              mkdirSync51(dir, { recursive: true, mode: 448 });
               const name2 = `${a.id}-${clock.now().toISOString().replace(/[:.]/g, "-")}.tar.gz`;
               if (opts.containers && !noBox(a)) {
                 try {
@@ -33771,12 +33831,12 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
               let ok3;
               try {
                 const packed = await opts.containers?.archive?.(a.id, outDir, name2) ?? false;
-                ok3 = packed ? await listsBack(join56(outDir, name2)) : await packArchive(dir, join56(outDir, name2));
+                ok3 = packed ? await listsBack(join57(outDir, name2)) : await packArchive(dir, join57(outDir, name2));
               } catch {
                 ok3 = false;
               }
               if (!ok3) {
-                rmSync14(join56(outDir, name2), { force: true });
+                rmSync15(join57(outDir, name2), { force: true });
                 if (opts.containers && !noBox(a)) {
                   try {
                     await opts.containers.ensure(a.id);
@@ -33792,7 +33852,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             mcpStore.removeAgent(a.id);
             void connectorSidecars.remove(a.id);
             skillStore.remove(a.id);
-            rmSync14(skillsRoot(opts.dataDir, a.id), { recursive: true, force: true });
+            rmSync15(skillsRoot(opts.dataDir, a.id), { recursive: true, force: true });
             downloads.clear(a.id);
             if (notices.dismissDownloads(a.id) > 0) store.publishEvent({ type: "notices", open: notices.open().length });
             control.clearReport(a.id);
@@ -34210,7 +34270,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const id3 = randomBytes34(16).toString("base64url");
           const createdAt = clock.now().toISOString();
           const view = { id: id3, state: "running", scope: "agents", agents: ids.length, createdAt, progress: { done: 0, total: 0 } };
-          const file = join56(exportsDir, `${id3}.orcie-bundle`);
+          const file = join57(exportsDir, `${id3}.orcie-bundle`);
           exportsById.set(id3, { view, file });
           const passphrase = parsed.value.passphrase;
           void exportAgents({
@@ -34297,12 +34357,12 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           if (!secondStepPassed(session)) return exportNeeds2fa(res);
           sweepExports();
           const e = exportsById.get(id2);
-          if (!e || e.view.state !== "ready" || !existsSync17(e.file)) return notFound(res);
+          if (!e || e.view.state !== "ready" || !existsSync18(e.file)) return notFound(res);
           audit.record({ kind: "export.downloaded", detail: e.view.sha256 ?? "" }, clock.now());
           res.setHeader("Cache-Control", "private, no-store");
           res.writeHead(200, {
             "Content-Type": "application/octet-stream",
-            "Content-Length": e.view.bytes ?? statSync8(e.file).size,
+            "Content-Length": e.view.bytes ?? statSync9(e.file).size,
             "Content-Disposition": contentDisposition("attachment", `orcie-export-${e.view.createdAt.slice(0, 10)}.orcie-bundle`)
           });
           const st = createReadStream4(e.file);
@@ -34315,7 +34375,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const e = exportsById.get(id2);
           if (!e) return notFound(res);
           if (e.view.state === "running") return send(res, 409, { error: "export_running" });
-          rmSync14(e.file, { force: true });
+          rmSync15(e.file, { force: true });
           exportsById.delete(id2);
           return send(res, 200, { ok: true });
         }
@@ -34481,7 +34541,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
   let lanPort;
   let lanTlsTimer;
   let lanTlsWhy;
-  const lanTlsDir = tlsCfg?.dir ?? join56(opts.dataDir, "lan-tls");
+  const lanTlsDir = tlsCfg?.dir ?? join57(opts.dataDir, "lan-tls");
   const lanDomain = tlsCfg?.domain ?? "lan.orcie.automapal.com";
   const lanTlsName = () => {
     const t = tlsCfg;
@@ -34499,7 +34559,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     const t = tlsCfg;
     const name2 = lanTlsName();
     if (!t || !name2) return void 0;
-    const r = loadLanTls({ keyFile: t.keyFile ?? join56(lanTlsDir, "key.pem"), certFile: t.certFile ?? join56(lanTlsDir, "chain.pem"), name: name2, now: clock.now().getTime() });
+    const r = loadLanTls({ keyFile: t.keyFile ?? join57(lanTlsDir, "key.pem"), certFile: t.certFile ?? join57(lanTlsDir, "chain.pem"), name: name2, now: clock.now().getTime() });
     const why = r.ok ? void 0 : r.why;
     if (why !== lanTlsWhy) {
       lanTlsWhy = why;
@@ -34631,7 +34691,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     return publicPortBound;
   };
   const c1Cert = instanceCertSource(opts.instanceTlsDir);
-  const c1Limits = new InstanceLimits({ file: join56(opts.dataDir, "unauth-budget.json") });
+  const c1Limits = new InstanceLimits({ file: join57(opts.dataDir, "unauth-budget.json") });
   const certsOn = opts.instanceCerts ?? process.env["ORCIE_INSTANCE_CERTS"] === "1";
   const certDir = opts.instanceTlsDir ?? defaultTlsDir();
   const c1Orderer = certsOn && cloud ? createCertOrderer({ dir: certDir, cloud, nameDomain, name: () => cloud?.instanceId() ? cloudStore.nameState().active : void 0 }) : void 0;
@@ -34653,7 +34713,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     lanTlsEnsure();
     if (!c1Orderer || c1Stopped) return;
     try {
-      ensureInstanceTlsKey({ dataDir: opts.dataDir, ...opts.repoDir ? { repoDir: opts.repoDir } : {}, path: join56(certDir, TLS_KEY_FILE) });
+      ensureInstanceTlsKey({ dataDir: opts.dataDir, ...opts.repoDir ? { repoDir: opts.repoDir } : {}, path: join57(certDir, TLS_KEY_FILE) });
     } catch {
       return;
     }
@@ -34757,6 +34817,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       cloudStore.setRegistration(void 0);
       cloudStore.setNameState({});
       cloudStore.setAccountEmail(void 0);
+      cloudStore.setLinkNotice(false);
       cloudPending = void 0;
       publicHost = void 0;
       const ended = sessions.deletePublic();
@@ -35471,14 +35532,14 @@ function isSafeStaticPath(path) {
 
 // packages/server/src/adapters/colima-vm.ts
 import { execFile as execFile6 } from "node:child_process";
-import { existsSync as existsSync18 } from "node:fs";
+import { existsSync as existsSync19 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import { join as join57 } from "node:path";
+import { join as join58 } from "node:path";
 var COLIMA_PROFILE2 = "orcie";
 var COLIMA_CONTEXT = `colima-${COLIMA_PROFILE2}`;
 var BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
 var GiB = 1024 ** 3;
-var COLIMA_LIMA_HOME = join57(".colima", "_lima");
+var COLIMA_LIMA_HOME = join58(".colima", "_lima");
 var OWN_INSTANCE = `colima-${COLIMA_PROFILE2}`;
 var SAFE_NAME2 = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function stopCommand(instance) {
@@ -35515,11 +35576,11 @@ var round1 = (n) => Math.round(n * 10) / 10;
 function openColimaVm(o = {}) {
   const platform2 = o.platform ?? process.platform;
   const exec = o.exec ?? realExec;
-  const exists = o.exists ?? existsSync18;
+  const exists = o.exists ?? existsSync19;
   const restartMs = o.restartMs ?? 10 * 6e4;
-  const colima = BIN_DIRS.map((d) => join57(d, "colima")).find((p) => exists(p));
-  const docker2 = BIN_DIRS.map((d) => join57(d, "docker")).find((p) => exists(p)) ?? "docker";
-  const limactl = BIN_DIRS.map((d) => join57(d, "limactl")).find((p) => exists(p));
+  const colima = BIN_DIRS.map((d) => join58(d, "colima")).find((p) => exists(p));
+  const docker2 = BIN_DIRS.map((d) => join58(d, "docker")).find((p) => exists(p)) ?? "docker";
+  const limactl = BIN_DIRS.map((d) => join58(d, "limactl")).find((p) => exists(p));
   const home = o.home ?? homedir6();
   const profile = async () => {
     if (!colima) return void 0;
@@ -35573,7 +35634,7 @@ function openColimaVm(o = {}) {
     },
     async others() {
       if (platform2 !== "darwin" || !limactl) return [];
-      const lists = await Promise.all([exec(limactl, ["list", "--json"], 15e3), exec(limactl, ["list", "--json"], 15e3, { LIMA_HOME: join57(home, COLIMA_LIMA_HOME) })]);
+      const lists = await Promise.all([exec(limactl, ["list", "--json"], 15e3), exec(limactl, ["list", "--json"], 15e3, { LIMA_HOME: join58(home, COLIMA_LIMA_HOME) })]);
       const seen = /* @__PURE__ */ new Map();
       for (const r of lists) if (r.code === 0) {
         for (const v of parseLimaList(r.stdout)) if (!seen.has(v.name)) seen.set(v.name, v);
@@ -35587,9 +35648,9 @@ function pick(k, v) {
 }
 
 // packages/server/src/adapters/data-dir-lock.ts
-import { closeSync as closeSync5, linkSync, openSync as openSync5, readFileSync as readFileSync18, rmSync as rmSync15, statSync as statSync9, writeSync as writeSync2 } from "node:fs";
+import { closeSync as closeSync5, linkSync, openSync as openSync5, readFileSync as readFileSync19, rmSync as rmSync16, statSync as statSync10, writeSync as writeSync2 } from "node:fs";
 import { uptime } from "node:os";
-import { join as join58 } from "node:path";
+import { join as join59 } from "node:path";
 var DataDirLockedError = class extends Error {
   constructor(pid, dataDir2) {
     super(`another Orcie server (pid ${pid}) is already using ${dataDir2}. Stop it first (orcie down), or point this one at its own data directory.`);
@@ -35599,7 +35660,7 @@ var DataDirLockedError = class extends Error {
   pid;
   dataDir;
 };
-var lockPath = (dataDir2) => join58(dataDir2, "server.lock");
+var lockPath = (dataDir2) => join59(dataDir2, "server.lock");
 var pidAlive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -35650,24 +35711,24 @@ function acquireDataDirLock(dataDir2, opts = {}) {
       }
       place(tmp, `${pid}
 `);
-      rmSync15(tmp, { force: true });
+      rmSync16(tmp, { force: true });
       return { release: () => {
         try {
-          if (Number(readFileSync18(path, "utf8").trim()) === pid) rmSync15(path, { force: true });
+          if (Number(readFileSync19(path, "utf8").trim()) === pid) rmSync16(path, { force: true });
         } catch {
         }
       } };
     } catch (e) {
-      rmSync15(tmp, { force: true });
+      rmSync16(tmp, { force: true });
       if (e.code !== "EEXIST") throw e;
     }
     let other = NaN;
     let mtime = 0;
     let text4 = "";
     try {
-      text4 = readFileSync18(path, "utf8").trim();
+      text4 = readFileSync19(path, "utf8").trim();
       other = Number(text4);
-      mtime = statSync9(path).mtimeMs;
+      mtime = statSync10(path).mtimeMs;
     } catch {
       continue;
     }
@@ -35689,18 +35750,18 @@ function acquireDataDirLock(dataDir2, opts = {}) {
     }
     let got = "";
     try {
-      got = readFileSync18(mine, "utf8").trim();
+      got = readFileSync19(mine, "utf8").trim();
     } catch {
     }
     if (got === "") {
       sleep2(100);
       try {
-        got = readFileSync18(mine, "utf8").trim();
+        got = readFileSync19(mine, "utf8").trim();
       } catch {
       }
     }
     if (got === String(other) || got === "") {
-      rmSync15(mine, { force: true });
+      rmSync16(mine, { force: true });
       continue;
     }
     try {
@@ -35708,7 +35769,7 @@ function acquireDataDirLock(dataDir2, opts = {}) {
 `);
     } catch {
     }
-    rmSync15(mine, { force: true });
+    rmSync16(mine, { force: true });
   }
   throw new Error(`could not take the lock on ${dataDir2}`);
 }
@@ -35745,7 +35806,7 @@ function parseCloudProfile(env2) {
 }
 
 // packages/server/src/cli/update.ts
-import { basename as basename2, dirname as dirname6, join as join59 } from "node:path";
+import { basename as basename3, dirname as dirname6, join as join60 } from "node:path";
 var NPM_NAME = "@automapal/orcie";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
@@ -35756,20 +35817,20 @@ function newer(a, b) {
 }
 function installKind(p) {
   if (p.exists(p.serverEnv)) return "server";
-  if (!p.exists(join59(p.root, "RELEASE"))) return "clone";
+  if (!p.exists(join60(p.root, "RELEASE"))) return "clone";
   try {
-    if (JSON.parse(p.read(join59(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
+    if (JSON.parse(p.read(join60(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
   } catch {
   }
   if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
   return "release";
 }
 function currentVersion(read, root) {
-  const v = (read(join59(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
+  const v = (read(join60(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
   return validVersion(v) ? v : void 0;
 }
 var CHECK_EVERY_MS = 24 * 36e5;
-var cacheFile = (dataDir2) => join59(dataDir2, "update-check.json");
+var cacheFile = (dataDir2) => join60(dataDir2, "update-check.json");
 function parseCache(text4) {
   try {
     const j = JSON.parse(text4 ?? "");
@@ -35798,13 +35859,13 @@ function startUpdateChecks(d) {
 
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile7, spawn as spawn2 } from "node:child_process";
-import { existsSync as existsSync19, mkdirSync as mkdirSync51, readFileSync as readFileSync19, writeFileSync as writeFileSync16 } from "node:fs";
-import { dirname as dirname8, join as join60 } from "node:path";
+import { existsSync as existsSync20, mkdirSync as mkdirSync52, readFileSync as readFileSync20, writeFileSync as writeFileSync17 } from "node:fs";
+import { dirname as dirname8, join as join61 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // packages/server/src/cli/self-spawn.ts
 import { createRequire as createRequire33 } from "node:module";
-import { basename as basename3, dirname as dirname7 } from "node:path";
+import { basename as basename4, dirname as dirname7 } from "node:path";
 function runningAsBinary() {
   try {
     return createRequire33(import.meta.url)("node:sea").isSea();
@@ -35813,8 +35874,8 @@ function runningAsBinary() {
   }
 }
 function entryName(script2) {
-  const name2 = basename3(script2.replace(/\\/g, "/"), ".js");
-  return basename3(dirname7(script2.replace(/\\/g, "/"))) === "cli" ? `cli/${name2}` : name2;
+  const name2 = basename4(script2.replace(/\\/g, "/"), ".js");
+  return basename4(dirname7(script2.replace(/\\/g, "/"))) === "cli" ? `cli/${name2}` : name2;
 }
 function selfArgs(script2, args = [], binary = runningAsBinary()) {
   return binary ? ["__entry", entryName(script2), ...args] : ["--no-warnings", script2, ...args];
@@ -35823,12 +35884,12 @@ function selfArgs(script2, args = [], binary = runningAsBinary()) {
 // packages/server/src/cli/update-npm.ts
 function readCacheText(dataDir2) {
   try {
-    return readFileSync19(cacheFile(dataDir2), "utf8");
+    return readFileSync20(cacheFile(dataDir2), "utf8");
   } catch {
     return void 0;
   }
 }
-function refreshInBackground(dataDir2, script2 = join60(dirname8(fileURLToPath(import.meta.url)), "update-check.js")) {
+function refreshInBackground(dataDir2, script2 = join61(dirname8(fileURLToPath(import.meta.url)), "update-check.js")) {
   try {
     const p = spawn2(process.execPath, selfArgs(script2, [dataDir2]), { detached: true, stdio: "ignore", windowsHide: true });
     p.on("error", () => {
@@ -35840,15 +35901,15 @@ function refreshInBackground(dataDir2, script2 = join60(dirname8(fileURLToPath(i
 
 // packages/server/src/main.ts
 var env = process.env;
-var releaseRoot = resolve5(dirname9(fileURLToPath2(import.meta.url)), "../../..");
+var releaseRoot = resolve6(dirname9(fileURLToPath2(import.meta.url)), "../../..");
 var testSwitches = Object.keys(env).filter((k) => k.startsWith("ORCIE_TEST_")).sort();
-if (testSwitches.length > 0 && existsSync20(join61(releaseRoot, "RELEASE"))) {
+if (testSwitches.length > 0 && existsSync21(join62(releaseRoot, "RELEASE"))) {
   console.error(`orcie: not starting: ${testSwitches.join(", ")} ${testSwitches.length === 1 ? "is a test-only setting" : "are test-only settings"}, and this is a release build. Unset ${testSwitches.length === 1 ? "it" : "them"} and start again.`);
   process.exit(1);
 }
-var dataDir = resolve5(env["ORCIE_DATA_DIR"] ?? ".data/local");
+var dataDir = resolve6(env["ORCIE_DATA_DIR"] ?? ".data/local");
 var workspaceId = env["ORCIE_WORKSPACE"] ?? "default";
-mkdirSync52(dataDir, { recursive: true });
+mkdirSync53(dataDir, { recursive: true });
 var dataLock;
 try {
   dataLock = acquireDataDirLock(dataDir);
@@ -35890,7 +35951,7 @@ if (image) {
   let agentKnown = () => false;
   const plan = enginePlan(process.platform, process.platform === "darwin" ? await dockerOperatingSystem() : void 0);
   const vmBlock = process.platform === "darwin" ? createVmHostBlock({
-    env: { platform: "darwin", host: { cpus: cpus2().length, memGiB: totalmem2() / 1024 ** 3 }, home: homedir7(), path: env["PATH"] ?? "", exists: existsSync20 },
+    env: { platform: "darwin", host: { cpus: cpus2().length, memGiB: totalmem2() / 1024 ** 3 }, home: homedir7(), path: env["PATH"] ?? "", exists: existsSync21 },
     cask: false,
     interactive: false,
     yes: false,
@@ -35971,7 +36032,8 @@ if (image) {
   if (geminiImage) addGemini();
   const notSetUp = [...codexImage ? [] : ["openai"], ...geminiImage ? [] : ["gemini"]];
   const buildProviderImage = createImageBuilder({
-    root: resolve5(dirname9(fileURLToPath2(import.meta.url)), "../../.."),
+    // #643 [automapal-orcie-be-4]: the single binary builds from the files it carries (it has no checkout).
+    root: imageContextOf(env, resolve6(dirname9(fileURLToPath2(import.meta.url)), "../../..")),
     dataDir,
     ...env["ORCIE_BUILD"] ? { buildId: env["ORCIE_BUILD"] } : {},
     onBuilt: (pid, img) => {
@@ -36046,16 +36108,16 @@ var onPath = (name2) => findOnPath(name2, {
 var hostTmux = env["ORCIE_TMUX"] ?? onPath("tmux");
 var hostClaude = env["ORCIE_CLAUDE_BIN"] ?? onPath("claude");
 var hostAgents = real && process.platform === "darwin" && env["ORCIE_SERVER_MODE"] !== "1" && hostTmux && hostClaude ? { tmux: hostTmux, claude: hostClaude, node: process.execPath, ...runningAsBinary() ? { nodeArgs: ["__hook"] } : {} } : void 0;
-var updateKind = installKind({ root: releaseRoot, exists: existsSync20, read: (p) => {
+var updateKind = installKind({ root: releaseRoot, exists: existsSync21, read: (p) => {
   try {
-    return readFileSync20(p, "utf8");
+    return readFileSync21(p, "utf8");
   } catch {
     return void 0;
   }
 }, serverEnv: env["ORCIE_SERVER_ENV_FILE"] ?? "/etc/orcie/orcie.env" });
 var updateCurrent = currentVersion((p) => {
   try {
-    return readFileSync20(p, "utf8");
+    return readFileSync21(p, "utf8");
   } catch {
     return void 0;
   }
@@ -36066,7 +36128,7 @@ var stopUpdateChecks = startUpdateChecks({
   disabled: updateOff,
   cache: () => parseCache(readCacheText(dataDir)),
   now: Date.now,
-  refresh: () => refreshInBackground(dataDir, join61(releaseRoot, "packages/server/dist/cli/update-check.js")),
+  refresh: () => refreshInBackground(dataDir, join62(releaseRoot, "packages/server/dist/cli/update-check.js")),
   every: (fn, ms) => {
     const t = setInterval(fn, ms);
     t.unref();
@@ -36098,7 +36160,7 @@ var server = await startServer({
   // ORCIE_HR=1 (set by `orcie up`): the platform starts with its HR agent, on Claude in Docker mode and on the fake provider otherwise (D33).
   // Docker mode starts with HR only (lead's decision); the owner hires everyone else through HR or the form.
   ...env["ORCIE_HR"] === "1" ? { hrProviderId: hrStart.providerId, ...real ? { hrModel: hrStart.model } : {} } : {},
-  ...env["ORCIE_WEB_DIR"] ? { webDir: resolve5(env["ORCIE_WEB_DIR"]) } : {},
+  ...env["ORCIE_WEB_DIR"] ? { webDir: resolve6(env["ORCIE_WEB_DIR"]) } : {},
   testLogin: env["ORCIE_TEST_LOGIN"] === "1",
   ...localCloud ? { localCloud } : {},
   ...cloudProfile ? { cloudProfile } : {},
@@ -36114,7 +36176,7 @@ var server = await startServer({
   // D136: home-network access, only with the port `orcie lan on` saved.
   ...env["ORCIE_LAN_PORT"] && Number.isInteger(Number(env["ORCIE_LAN_PORT"])) ? { lan: { on: true, port: Number(env["ORCIE_LAN_PORT"]) } } : {},
   // D144: TLS on the home network's port once the cloud has issued the certificate for `<cloud name>.lan.…`; the server's own key and the chain live in <data>/lan-tls.
-  lanTls: { dir: join61(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
+  lanTls: { dir: join62(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
   // D107: the Tailscale listener, only with the port and tailnet name `orcie public tailscale on` saved (the server refuses a bad name).
   ...env["ORCIE_TAILSCALE_PORT"] && Number.isInteger(Number(env["ORCIE_TAILSCALE_PORT"])) && env["ORCIE_TAILSCALE_NAME"] ? { tailscale: { on: true, port: Number(env["ORCIE_TAILSCALE_PORT"]), name: env["ORCIE_TAILSCALE_NAME"] } } : {},
   // L2.3: member posting is off unless this is 1; each person also needs the owner's can-send grant.
@@ -36123,7 +36185,7 @@ var server = await startServer({
   // Optional pre-seed for setups without a screen: the first Google sign-in with this verified email becomes the owner (L2.2).
   ...env["ORCIE_OWNER_EMAIL"] ? { ownerEmail: env["ORCIE_OWNER_EMAIL"] } : {},
   ...env["ORCIE_SERVER_KEY"] ? { serverKey: env["ORCIE_SERVER_KEY"] } : {},
-  repoDir: resolve5(dirname9(fileURLToPath2(import.meta.url)), "../../.."),
+  repoDir: resolve6(dirname9(fileURLToPath2(import.meta.url)), "../../.."),
   // External agents' listener (spec 07.5): loopback by default; a private-network address to reach it from other machines. "off" disables it.
   // Peer listener for direct pairing (C2, D44): same rules; "off" disables it. It opens only while a code waits or a pairing exists.
   ...env["ORCIE_PEER_HOST"] === "off" ? {} : { peer: { host: defaultPeerHost(env, networkInterfaces2()), port: Number(env["ORCIE_PEER_PORT"] ?? 7792) } },

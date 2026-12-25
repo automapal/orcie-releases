@@ -3419,7 +3419,7 @@ var TAILNET = (() => {
 })();
 
 // packages/server/src/cli/ops.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { uptime } from "node:os";
 import { existsSync as existsSync7, lstatSync as lstatSync2, mkdirSync as mkdirSync6, readFileSync as readFileSync5, realpathSync as realpathSync3, rmSync as rmSync5, statSync as statSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir } from "node:os";
@@ -3787,7 +3787,343 @@ var TAILSCALE_NAME_RE = /^(?=.{8,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.
 // packages/server/src/domain/agent-containers.ts
 var IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
 
+// packages/server/src/cli/server-install.ts
+import { createHash as createHash5 } from "node:crypto";
+import { dirname as dirname2 } from "node:path";
+var SERVER_USER = "orcie";
+var SERVER_HOME = "/var/lib/orcie";
+var SERVER_DATA = `${SERVER_HOME}/data`;
+var SERVER_CONFIG = `${SERVER_HOME}/config`;
+var SERVER_ENV_FILE = "/etc/orcie/orcie.env";
+var SERVER_UNIT_FILE = "/etc/systemd/system/orcie.service";
+var DEFAULT_PORT = 8088;
+function serverStartRefusal(env) {
+  if (env["ORCIE_SERVER_MODE"] !== "1" || env["INVOCATION_ID"] || env["ORCIE_FIRST_RUN"] === "1") return void 0;
+  return "This Orcie runs as a system service, and only the service starts it: use `sudo orcie up` (or `sudo orcie restart`). Nothing was started.";
+}
+var HARDENING = ["NoNewPrivileges=yes", "ProtectSystem=strict", `ReadWritePaths=${SERVER_HOME}`, "ProtectHome=yes", "PrivateTmp=yes"];
+var unsafeForUnit = (v) => /["\\$%`\s]/.test(v);
+function unitPath(nodeDir) {
+  return [.../* @__PURE__ */ new Set(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", nodeDir])].join(":");
+}
+function isSnap(real2) {
+  return real2 !== void 0 && (real2.startsWith("/snap/") || /(^|\/)snap$/.test(real2));
+}
+function unitDocker(io) {
+  const docker = systemBin("docker", io.path, io.exists);
+  return docker.startsWith("/") ? docker : void 0;
+}
+function serverEnvFile(port, workspace = "default", diskLimit = true) {
+  return `ORCIE_DATA_DIR=${SERVER_DATA}
+ORCIE_WORKSPACE=${workspace}
+ORCIE_PORT=${port}
+ORCIE_SERVER_MODE=1
+${diskLimit ? "" : "ORCIE_DISK_LIMIT=0\n"}`;
+}
+var APPARMOR_FILE = "/etc/apparmor.d/orcie-browser";
+function serverUnit(launcher, path) {
+  return `[Unit]
+Description=Orcie (team server)
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+User=${SERVER_USER}
+Group=${SERVER_USER}
+EnvironmentFile=${SERVER_ENV_FILE}
+Environment="HOME=${SERVER_HOME}"
+Environment="XDG_CONFIG_HOME=${SERVER_CONFIG}"
+Environment="PATH=${path}"
+ExecStartPre=-+/usr/sbin/apparmor_parser -r ${APPARMOR_FILE}
+ExecStart="${launcher}" watch
+Restart=always
+RestartSec=10
+UMask=0077
+${HARDENING.join("\n")}
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+`;
+}
+function supportedOs(osRelease) {
+  const f = (k) => new RegExp(`^${k}="?([^"\\n]*)"?$`, "m").exec(osRelease)?.[1];
+  const id = f("ID"), v = f("VERSION_ID");
+  return id === "ubuntu" && (v === "22.04" || v === "24.04") || id === "debian" && v === "12";
+}
+function rootMeansServer(platform2, uid) {
+  return platform2 === "linux" && uid === 0;
+}
+async function diskLimitUnsupported(io) {
+  const info = await io.run("docker", ["info", "--format", "{{json .SecurityOptions}}"]);
+  if (info.code === 0 && /rootless/.test(info.stdout)) return "Docker runs rootless here, so it can't attach a loop device.";
+  if (!io.exists("/dev/loop-control")) await io.run("modprobe", ["loop"]);
+  if (!io.exists("/dev/loop-control")) return "this kernel has no loop device support (/dev/loop-control).";
+  return void 0;
+}
+function systemBin(cmd2, path, exists) {
+  if (cmd2.includes("/")) return cmd2;
+  for (const d of path.split(":")) if (d.startsWith("/") && exists(`${d}/${cmd2}`)) return `${d}/${cmd2}`;
+  return cmd2;
+}
+var onSystemPath = (io) => ({ ...io, run: (cmd2, args, opts) => io.run(systemBin(cmd2, io.path, io.exists), args, opts) });
+var REINSTALL = "curl -fsSL https://orcie.automapal.com/releases/install.sh | sudo sh";
+function unsafeParent(root2, stat) {
+  const above = [];
+  for (let d = dirname2(root2); ; d = dirname2(d)) {
+    above.unshift(d);
+    if (dirname2(d) === d) break;
+  }
+  return above.find((d) => {
+    const st = stat(d);
+    return st === void 0 || st.uid !== 0 || (st.mode & 18) !== 0;
+  });
+}
+async function serverSetup(given, flags = {}) {
+  const io = onSystemPath(given);
+  const say = io.log;
+  if (io.platform === "darwin") {
+    say("--server is for a Linux box. On a Mac, run `orcie setup`. Nothing changed.");
+    return 1;
+  }
+  if (io.platform === "win32") {
+    say("--server is for a Linux box (Ubuntu, Debian). On Windows, run `orcie setup`. Nothing changed.");
+    return 1;
+  }
+  if (io.platform !== "linux") {
+    say("--server works on Ubuntu 22.04/24.04 and Debian 12. Nothing changed.");
+    return 1;
+  }
+  if (io.uid !== 0) {
+    say("This installs a system service: run `sudo orcie setup`. Nothing changed.");
+    return 1;
+  }
+  if (!supportedOs(io.read("/etc/os-release") ?? "") || !["x64", "arm64"].includes(io.arch)) {
+    say("--server supports Ubuntu 22.04/24.04 and Debian 12 on x86_64 or arm64. Nothing changed.");
+    return 1;
+  }
+  if (!io.interactive && flags.yes !== true) {
+    say("There is no terminal to ask on: run it again with --yes to go ahead. Nothing changed.");
+    return 1;
+  }
+  if (!io.exists("/run/systemd/system")) {
+    say("This box does not run systemd, which the service needs. Nothing changed.");
+    return 1;
+  }
+  if (/^\/(home|root)(\/|$)/.test(io.root) || /^\/(home|root)(\/|$)/.test(io.launcher)) {
+    say(`Orcie is installed under ${io.root}, which the service can't read (it runs with home folders hidden). Install it system-wide and run setup again: ${REINSTALL}, which installs to /opt/orcie and /usr/local/bin as root. Nothing changed.`);
+    return 1;
+  }
+  const prog = io.stat(io.root);
+  if (prog === void 0 || prog.uid !== 0 || (prog.mode & 18) !== 0) {
+    say(`The program folder ${io.root} must be owned by root and not writable by anyone else, so the service user can't change the code it runs. Install it as root (${REINSTALL}, which installs to /opt/orcie and /usr/local/bin as root). Nothing changed.`);
+    return 1;
+  }
+  const parent = unsafeParent(io.root, io.stat);
+  if (parent !== void 0) {
+    say(`The folder ${parent}, above the program folder ${io.root}, must be owned by root and not writable by anyone else, or another user could swap in their own code. Make it root's (sudo chown root:root ${parent}; sudo chmod go-w ${parent}) or reinstall as root (${REINSTALL}). Nothing changed.`);
+    return 1;
+  }
+  const bad = [io.launcher, io.path].find(unsafeForUnit);
+  if (bad !== void 0) {
+    say(`A path has a character a systemd unit can't hold safely (${JSON.stringify(bad)}). Nothing changed.`);
+    return 1;
+  }
+  if (flags.port !== void 0 && !(Number.isInteger(flags.port) && flags.port >= 1024 && flags.port <= 65535)) {
+    say("--port must be 1024 to 65535. Nothing changed.");
+    return 1;
+  }
+  const docker = unitDocker(io);
+  const real2 = docker === void 0 ? void 0 : io.realpath?.(docker);
+  if (docker !== void 0 && real2 !== docker && isSnap(real2)) {
+    say(`Docker here is the snap (${docker} is a link to ${real2}). The service runs with NoNewPrivileges, which stops snap programs from starting, so Orcie could not use it. Remove the link and the snap (snap remove docker), install Docker from the distro's packages (apt install docker.io) or Docker's own (docker-ce), and run setup again. Nothing changed.`);
+    return 1;
+  }
+  if (docker === void 0 && io.exists("/snap/bin/docker")) {
+    say("Docker here is the snap (/snap/bin/docker). The service runs with NoNewPrivileges, which stops snap programs from starting, so Orcie could not use it. Remove it (snap remove docker), install Docker from the distro's packages (apt install docker.io) or Docker's own (docker-ce), and run setup again. Nothing changed.");
+    return 1;
+  }
+  if (docker === void 0 || (await io.run(docker, ["--version"])).code !== 0) {
+    say(`Docker is not installed where the service looks (${io.path}). Install it from the distro's packages (apt install docker.io) and run setup again. Nothing changed.`);
+    return 1;
+  }
+  const step = async (label, work) => {
+    const r = await work();
+    if (r === false) {
+      say(`FAILED ${label}`);
+      return false;
+    }
+    say(`${typeof r === "string" ? r : "done  "} ${label}`);
+    return true;
+  };
+  const sh = async (cmd2, args) => (await io.run(cmd2, args)).code === 0;
+  if (!await step(`system user ${SERVER_USER}`, async () => {
+    if ((await io.run("id", ["-u", SERVER_USER])).code === 0) return "kept  ";
+    return sh("useradd", ["--system", "--user-group", "--home-dir", SERVER_HOME, "--no-create-home", "--shell", "/usr/sbin/nologin", SERVER_USER]);
+  })) return 1;
+  if (!await step(`${SERVER_USER} in the docker group`, async () => {
+    if ((await io.run("getent", ["group", "docker"])).code !== 0) return false;
+    const groups = (await io.run("id", ["-nG", SERVER_USER])).stdout.split(/\s+/);
+    if (groups.includes("docker")) return "kept  ";
+    return sh("usermod", ["-aG", "docker", SERVER_USER]);
+  })) return 1;
+  say(`Note: the docker group is root-equivalent on this box, so ${SERVER_USER} can do anything root can through Docker. That is accepted for v1; rootless Docker is a later option.`);
+  const port = flags.port ?? Number(/^ORCIE_PORT=(\d+)$/m.exec(io.read(SERVER_ENV_FILE) ?? "")?.[1] ?? DEFAULT_PORT);
+  if (!await step(`data folder ${SERVER_DATA} and config folder ${SERVER_CONFIG} (0700, ${SERVER_USER})`, async () => {
+    for (const d of [SERVER_HOME, SERVER_DATA, SERVER_CONFIG]) {
+      io.mkdir(d, 448);
+      if (!await sh("chown", [`${SERVER_USER}:${SERVER_USER}`, d]) || !await sh("chmod", ["700", d])) return false;
+    }
+    return true;
+  })) return 1;
+  const noDisk = await diskLimitUnsupported(io);
+  if (noDisk !== void 0) say(`Note: per-agent disk limits are off: ${noDisk} Agents share the data folder's space. Fix it and run setup again to turn them on.`);
+  const env = serverEnvFile(port, "default", noDisk === void 0);
+  if (!await step(`env file ${SERVER_ENV_FILE} (0600, ${SERVER_USER})`, async () => {
+    if (io.read(SERVER_ENV_FILE) === env) return "kept  ";
+    io.mkdir(dirname2(SERVER_ENV_FILE), 493);
+    io.write(SERVER_ENV_FILE, env, 384);
+    return await sh("chown", [`${SERVER_USER}:${SERVER_USER}`, SERVER_ENV_FILE]) && await sh("chmod", ["600", SERVER_ENV_FILE]);
+  })) return 1;
+  const unitText = serverUnit(io.launcher, io.path);
+  const unitChanged = io.read(SERVER_UNIT_FILE) !== unitText;
+  if (!await step(`unit ${SERVER_UNIT_FILE}`, async () => {
+    if (!unitChanged) return "kept  ";
+    io.write(SERVER_UNIT_FILE, unitText, 420);
+    return sh("systemctl", ["daemon-reload"]);
+  })) return 1;
+  let loaded = false;
+  if (io.exists("/sys/kernel/security/apparmor") && await step(`browser AppArmor profile ${APPARMOR_FILE}`, async () => {
+    const src = `${io.root}/${BROWSER_PROFILE_FILE}`;
+    const bytes = io.read(src);
+    if (bytes === void 0) return "missing  (the browser stays off; reinstall Orcie)";
+    if (createHash5("sha256").update(bytes).digest("hex") !== BROWSER_PROFILE_SHA256) return "refused  (differs from the shipped profile; reinstall Orcie)";
+    if (io.read(APPARMOR_FILE) !== bytes) io.write(APPARMOR_FILE, bytes, 420);
+    loaded = await sh("apparmor_parser", ["-r", APPARMOR_FILE]);
+    return loaded ? "loaded  " : "failed  (the browser stays off; run `sudo apparmor_parser -r " + APPARMOR_FILE + "`)";
+  }) && !loaded) say("The browser profile was not loaded; agents answer with their browser off.");
+  const asUser = (args) => io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, ...args], { inherit: true });
+  await io.run("systemctl", ["stop", "orcie.service"]);
+  say("\nNow the first-run steps, as the orcie user (AI sign-in, then the name and two-step)...");
+  if ((await asUser(["setup", "--docker", `--port=${port}`, ...flags.yes ? ["--yes"] : []])).code !== 0) {
+    say("Setup as orcie did not finish. The service is not started; fix the message above and run this command again.");
+    return 1;
+  }
+  if (flags.name !== void 0 && (await asUser(["public", "on", flags.name])).code !== 0) {
+    say(`Could not set the name ${flags.name}. Run \`sudo orcie public on <name>\` later.`);
+  }
+  await asUser(["down"]);
+  io.remove(`${SERVER_DATA}/stopped`);
+  if (!await step("service enabled and started", async () => await sh("systemctl", ["enable", "--now", "orcie.service"]))) return 1;
+  say("\nWaiting for the Orcie service to answer (up to 60 s)...");
+  if ((await asUser(["wait", "--timeout=60"])).code !== 0) {
+    say("The Orcie service didn't answer within 60 s. See why with `sudo journalctl -u orcie.service -n 50 --no-pager`, then run `sudo orcie restart` and `sudo orcie lan link`.");
+    return 1;
+  }
+  let linked = false;
+  if (flags.yes !== true && io.interactive) {
+    say("\nOptional: link this server to your Automapal account (Google or email) for an encrypted https address on your home network.");
+    linked = (await asUser(["connect", "--from-setup", ...flags.name !== void 0 ? [`--name=${flags.name}`] : []])).code === 0;
+    if (!linked) say("Not linked to the cloud; setup goes on with a plain-http link.");
+  }
+  const on = (await asUser(["lan", "on", "--wait"])).code === 0;
+  const got = on ? await io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, "lan", "link", "--url"]) : void 0;
+  const urls = (got?.stdout ?? "").trim().split("\n").map((l) => l.trim()).filter((l) => /^https?:\/\/\S+$/.test(l));
+  const noLan = got !== void 0 && got.code !== 0 && got.stdout.includes(NO_LAN_INTERFACE);
+  const link = got?.code === 0 ? got.stdout.trim().split("\n").map((l) => l.trim()).filter((l) => /^https?:\/\/\S+$/.test(l)).at(-1) : void 0;
+  if (noLan && got?.code === 2 && urls.length) {
+    say(`
+${NO_LAN_INTERFACE}`);
+    say(`Open Orcie from anywhere: ${urls.at(-1)} (you sign in with your Automapal account).`);
+  } else if (noLan) {
+    say(`
+${NO_LAN_INTERFACE} Orcie runs on http://127.0.0.1:${port}; from another computer use an SSH tunnel (\`ssh -L ${port}:127.0.0.1:${port} <this box>\`), then open this link there:`);
+    await asUser(["signin"]);
+  } else if (link) {
+    say(`
+Open this on any device on your network: ${link}`);
+    say("It works once, within 10 minutes. `sudo orcie lan link` gives a new one.");
+  } else {
+    say(`
+Home network access is not on (see above). Orcie runs on http://127.0.0.1:${port}; from another computer use an SSH tunnel (\`ssh -L ${port}:127.0.0.1:${port} <this box>\`), then open this link there:`);
+    await asUser(["signin"]);
+  }
+  if (!linked && !link?.startsWith("https://") && !(noLan && got?.code === 2 && urls.length)) say("Not linked to the cloud, so the link is plain http: run `sudo orcie connect` to get the https link.");
+  say("Next: sign in to an AI provider on the page (Settings \u2192 AI providers). `sudo orcie status` shows the service; run later commands with `sudo orcie <command>`.");
+  return 0;
+}
+async function serverUninstall(given, flags = {}) {
+  const io = onSystemPath(given);
+  const say = io.log;
+  if (io.platform !== "linux") {
+    say(io.platform === "win32" ? "--server is for a Linux box; there is no server install on Windows. Nothing changed." : "--server is for a Linux box. Nothing changed.");
+    return 1;
+  }
+  if (io.uid !== 0) {
+    say("Run `sudo orcie uninstall --server`. Nothing changed.");
+    return 1;
+  }
+  if (!io.exists(SERVER_ENV_FILE) && !io.exists(SERVER_UNIT_FILE)) {
+    say("There is no server install here. Nothing changed.");
+    return 1;
+  }
+  if (flags.purge === true) {
+    if (!io.interactive) {
+      say("--purge asks you to type the user name, and there is no terminal. Nothing changed.");
+      return 1;
+    }
+    if ((await io.ask(`This deletes ${SERVER_HOME} (every agent, memory and key) and the ${SERVER_USER} user. Type ${SERVER_USER} to go on`)).trim() !== SERVER_USER) {
+      say("Not confirmed. Nothing changed.");
+      return 1;
+    }
+  }
+  if (io.exists(SERVER_UNIT_FILE)) {
+    await io.run("systemctl", ["disable", "--now", "orcie.service"]);
+    io.remove(SERVER_UNIT_FILE);
+    say(`removed ${SERVER_UNIT_FILE}`);
+    await io.run("systemctl", ["daemon-reload"]);
+  }
+  if (io.exists(SERVER_ENV_FILE)) {
+    io.remove(SERVER_ENV_FILE);
+    say(`removed ${SERVER_ENV_FILE}`);
+  }
+  if (flags.purge === true) {
+    io.remove(SERVER_HOME, true);
+    say(`removed ${SERVER_HOME}`);
+    if ((await io.run("userdel", [SERVER_USER])).code === 0) say(`removed user ${SERVER_USER}`);
+  } else say(`kept ${SERVER_HOME} and the ${SERVER_USER} user (add --purge to remove them).`);
+  return 0;
+}
+
 // packages/server/src/cli/ops.ts
+var MIRROR_VARS = ["ORCIE_NODE_IMAGE", "ORCIE_NPM_REGISTRY", "ORCIE_APT_MIRROR", "ORCIE_PROTOC_BASE", "ORCIE_FFMPEG_BASE", "ORCIE_WHISPER_SRC_BASE", "ORCIE_WHISPER_BASE"];
+function imageRegistryOf(env, release2, testBuild) {
+  const v = env.ORCIE_IMAGE_REGISTRY?.trim();
+  if (v === "off") return { noRegistry: { why: "off" } };
+  if (v) return /^[a-z0-9.-]+(:[0-9]+)?(\/[a-z0-9._-]+)*$/.test(v) ? { imageRegistry: v.replace(/\/+$/, "") } : { noRegistry: { why: "invalid", value: v } };
+  if (!release2) return {};
+  if (testBuild) return { noRegistry: { why: "test-build" } };
+  const vars = MIRROR_VARS.filter((k) => env[k]);
+  return vars.length > 0 ? { noRegistry: { why: "mirrors", vars } } : { imageRegistry: "ghcr.io/automapal" };
+}
+function noRegistryText(d, tag) {
+  const cant = "and this install (the single binary) can't build images itself.";
+  const n = d.noRegistry;
+  if (d.imageRegistry && !d.buildId) return `There's no prebuilt ${tag} for this package (it has no release build id), ${cant}`;
+  if (!n) return `Couldn't pull the prebuilt ${tag}: no image registry is set (ORCIE_IMAGE_REGISTRY), ${cant}`;
+  switch (n.why) {
+    case "off":
+      return `Couldn't pull the prebuilt ${tag}: ORCIE_IMAGE_REGISTRY=off turns pulling off, ${cant} Unset ORCIE_IMAGE_REGISTRY, then run setup again.`;
+    case "invalid":
+      return `Couldn't pull the prebuilt ${tag}: ORCIE_IMAGE_REGISTRY (${JSON.stringify(n.value)}) isn't a registry address like ghcr.io/automapal, ${cant} Fix or unset it, then run setup again.`;
+    case "test-build":
+      return `Couldn't pull the prebuilt ${tag}: this is a test build (TEST-BUILD), which has no published images, ${cant} Set ORCIE_IMAGE_REGISTRY to a registry that has this build's images, or use a clone.`;
+    case "mirrors":
+      return `Couldn't pull the prebuilt ${tag}: a mirror setting (${n.vars.join(", ")}) means build here instead of pulling, ${cant} Unset it (or set ORCIE_IMAGE_REGISTRY), then run setup again.`;
+  }
+}
 var NO_ENGINE_ENV = { platform: "other", host: { cpus: 4, memGiB: 16 }, home: "/nonexistent", path: "", exists: () => false };
 var engineIo = (d, yes) => ({
   env: d.engineEnv ?? NO_ENGINE_ENV,
@@ -3801,7 +4137,7 @@ var engineIo = (d, yes) => ({
   now: d.now ?? Date.now,
   ...d.startDetached ? { start: d.startDetached } : {}
 });
-var DEFAULT_PORT = 8088;
+var DEFAULT_PORT2 = 8088;
 var DEFAULT_IMAGE = "orcie-agent:1";
 var CODEX_IMAGE = "orcie-agent-codex:1";
 var GEMINI_IMAGE = "orcie-agent-gemini:1";
@@ -3810,6 +4146,10 @@ function imageTag(buildId) {
   const t = buildId.replace(/\+/g, "-").replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 128);
   return /^[A-Za-z0-9_]/.test(t) ? t : `b${t.slice(0, 127)}`;
 }
+function reinstallLine(d) {
+  if ((d.engineEnv?.platform ?? process.platform) === "darwin") return "Reinstall Orcie (brew reinstall --cask automapal/tap/orcie).";
+  return `Reinstall Orcie (${d.serverMode === true ? REINSTALL : REINSTALL.replace(" | sudo sh", " | sh")}).`;
+}
 var imagesFor = (buildId) => {
   const t = imageTag(buildId);
   return { agent: `orcie-agent:${t}`, browser: `orcie-browser:${t}`, codex: `orcie-agent-codex:${t}`, gemini: `orcie-agent-gemini:${t}`, connectors: `orcie-connectors:${t}` };
@@ -3817,7 +4157,7 @@ var imagesFor = (buildId) => {
 var agentImageOf = (s, img) => s.image.startsWith("orcie-agent:") ? img.agent : s.image;
 function namespaceFor(dataDir2, os = process.platform) {
   const p = canonicalPath(dataDir2);
-  return createHash5("sha256").update(os === "win32" ? p.toLowerCase() : p).digest("hex").slice(0, 12);
+  return createHash6("sha256").update(os === "win32" ? p.toLowerCase() : p).digest("hex").slice(0, 12);
 }
 function canonicalPath(p) {
   const rest2 = [];
@@ -3838,8 +4178,13 @@ async function imageBuild(d, image) {
   const v = r.code === 0 ? r.stdout.trim() : "";
   return v && v !== "<no value>" ? v : void 0;
 }
+function imageContextOf(env, root2, exists = existsSync7) {
+  const c = env["ORCIE_IMAGE_CONTEXT"];
+  return c && exists(join7(c, "packages/agent/Dockerfile")) ? c : root2;
+}
 async function obtainImage(d, file, tag, label) {
   if (d.buildId && await imageBuild(d, tag) === d.buildId) return { ok: true, how: "kept" };
+  const cantBuild = d.bundled === true && !existsSync7(join7(d.imageContext ?? d.root, file));
   if (d.buildId && d.imageRegistry) {
     const remote = `${d.imageRegistry}/${tag}`;
     d.log(`Downloading ${tag} (prebuilt for this release)...`);
@@ -3848,9 +4193,13 @@ async function obtainImage(d, file, tag, label) {
       await d.run("docker", ["image", "rm", remote]);
       return { ok: true, how: "pulled" };
     }
-    d.log(`The prebuilt ${tag} isn't available; building it here instead (this takes a few minutes).`);
+    if (!cantBuild) d.log(`The prebuilt ${tag} isn't available; building it here instead (this takes a few minutes).`);
   }
-  const r = await d.run("docker", ["build", "-f", file, "-t", tag, ...label, "."], { cwd: d.root, inherit: true });
+  if (cantBuild) {
+    d.log(d.buildId && d.imageRegistry ? `Couldn't pull the prebuilt ${tag} from ${d.imageRegistry}, and this install (the single binary) can't build images itself. Check that this machine can reach ${d.imageRegistry}, then run setup again.` : noRegistryText(d, tag));
+    return { ok: false, how: "failed" };
+  }
+  const r = await d.run("docker", ["build", "-f", file, "-t", tag, ...label, "."], { cwd: d.imageContext ?? d.root, inherit: true });
   return r.code === 0 ? { ok: true, how: "built" } : { ok: false, how: "failed" };
 }
 async function buildImages(d, hadCodex, hadGemini = false) {
@@ -4054,7 +4403,7 @@ async function up(d, o = {}) {
   }
   if (s0.mode === "docker" && !d.buildId) {
     if (d.prebuilt) {
-      d.log("This Orcie install is damaged: its RELEASE file doesn't name a valid version and commit, so the agent images can't be checked. Reinstall Orcie (brew reinstall --cask automapal/tap/orcie).");
+      d.log(`This Orcie install is damaged: its RELEASE file doesn't name a valid version and commit, so the agent images can't be checked. ${reinstallLine(d)}`);
       return 1;
     }
     d.log("Warning: can't tell which build this checkout is (no git?), so the agent images aren't checked against it.");
@@ -4355,7 +4704,7 @@ async function setup(d, flags = {}) {
   }
   const before = prior ? await status(d) : void 0;
   const current = before?.running ?? false;
-  let port = flags.port ?? prior?.port ?? d.stack?.port ?? DEFAULT_PORT;
+  let port = flags.port ?? prior?.port ?? d.stack?.port ?? DEFAULT_PORT2;
   if (d.stack && !current && !await d.portFree(d.stack.peerPort)) {
     d.log(`Port ${d.stack.peerPort}, the peer port for stack "${d.stack.name}", is already in use (another stack may hash to the same ports). Use a different stack name.`);
     return 1;
@@ -4377,7 +4726,7 @@ async function setup(d, flags = {}) {
     }
   }
   if (mode === "docker" && d.prebuilt && !d.buildId) {
-    d.log("This Orcie install is damaged: its RELEASE file doesn't name a valid version and commit. Reinstall Orcie (brew reinstall --cask automapal/tap/orcie).");
+    d.log(`This Orcie install is damaged: its RELEASE file doesn't name a valid version and commit. ${reinstallLine(d)}`);
     return 1;
   }
   d.log("\nBuilding (this can take a few minutes the first time)...");
@@ -5385,6 +5734,11 @@ function openSqliteCloud(dataDir2) {
       if (e === void 0) del("account_email");
       else put("account_email", e);
     },
+    linkNotice: () => get("link_notice") === "1",
+    setLinkNotice(on) {
+      if (on) put("link_notice", "1");
+      else del("link_notice");
+    },
     cloudAccess: () => get("cloud_access") === "1",
     setCloudAccess(on) {
       put("cloud_access", on ? "1" : "0");
@@ -5419,7 +5773,7 @@ function readCloudName(dataDir2) {
 }
 
 // packages/server/src/adapters/peer-identity.ts
-import { createHash as createHash6, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { createHash as createHash7, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { chmodSync as chmodSync4, existsSync as existsSync9, mkdirSync as mkdirSync8, readFileSync as readFileSync6, writeFileSync as writeFileSync7 } from "node:fs";
 import { join as join9 } from "node:path";
 var len = (n) => n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([129, n]) : Buffer.from([130, n >> 8, n & 255]);
@@ -5449,7 +5803,7 @@ ${der.toString("base64").match(/.{1,64}/g).join("\n")}
 `;
 }
 var rawEd25519 = (k) => k.export({ type: "spki", format: "der" }).subarray(12);
-var instanceIdOf = (raw) => createHash6("sha256").update(raw).digest().subarray(0, 16).toString("hex");
+var instanceIdOf = (raw) => createHash7("sha256").update(raw).digest().subarray(0, 16).toString("hex");
 function loadPeerIdentity(dataDir2) {
   mkdirSync8(dataDir2, { recursive: true, mode: 448 });
   const file = join9(dataDir2, "peer-key.pem");
@@ -5465,15 +5819,15 @@ function loadPeerIdentity(dataDir2) {
 }
 
 // packages/server/src/adapters/instance-tls-order.ts
-import { X509Certificate, createHash as createHash8, createPrivateKey as createPrivateKey2, createPublicKey as createPublicKey2 } from "node:crypto";
+import { X509Certificate, createHash as createHash9, createPrivateKey as createPrivateKey2, createPublicKey as createPublicKey2 } from "node:crypto";
 import { chmodSync as chmodSync5, existsSync as existsSync11, readFileSync as readFileSync8, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
 import { join as join12 } from "node:path";
 
 // packages/server/src/adapters/server-key.ts
 import { existsSync as existsSync10, mkdirSync as mkdirSync9, readFileSync as readFileSync7, writeFileSync as writeFileSync8 } from "node:fs";
 import { homedir as homedir2, platform } from "node:os";
-import { dirname as dirname2, join as join10, relative as relative2, resolve as resolve2, isAbsolute as isAbsolute2, win32 as win323 } from "node:path";
-import { createHash as createHash7, createHmac as createHmac2, randomBytes as randomBytes5 } from "node:crypto";
+import { dirname as dirname3, join as join10, relative as relative2, resolve as resolve2, isAbsolute as isAbsolute2, win32 as win323 } from "node:path";
+import { createHash as createHash8, createHmac as createHmac2, randomBytes as randomBytes5 } from "node:crypto";
 function defaultKeyPath(env = process.env, os = platform()) {
   const local = env["LOCALAPPDATA"];
   if (os === "win32" && !env["XDG_CONFIG_HOME"] && local && win323.isAbsolute(local)) return win323.join(local, "Orcie", "config", "server.key");
@@ -5506,8 +5860,8 @@ function openServerKey(opts) {
         return cached = k2;
       }
       if (!create) return void 0;
-      mkdirSync9(dirname2(path), { recursive: true, mode: 448 });
-      makePrivate(dirname2(path), void 0, { dir: true });
+      mkdirSync9(dirname3(path), { recursive: true, mode: 448 });
+      makePrivate(dirname3(path), void 0, { dir: true });
       const k = randomBytes5(32);
       writeFileSync8(path, k.toString("base64") + "\n", { mode: 384, flag: "wx" });
       makePrivate(path);
@@ -5516,16 +5870,16 @@ function openServerKey(opts) {
   };
 }
 var derive = (key, purpose) => createHmac2("sha256", key).update(`orcie/${purpose}`).digest();
-var keyFingerprint = (key) => createHash7("sha256").update(derive(key, "fingerprint")).digest("hex").slice(0, 32);
+var keyFingerprint = (key) => createHash8("sha256").update(derive(key, "fingerprint")).digest("hex").slice(0, 32);
 
 // packages/server/src/adapters/instance-tls-cert.ts
-import { dirname as dirname3, join as join11 } from "node:path";
+import { dirname as dirname4, join as join11 } from "node:path";
 var TLS_CERT_FILE = "instance-tls.crt";
-var defaultTlsDir = (env = process.env) => dirname3(defaultKeyPath(env));
+var defaultTlsDir = (env = process.env) => dirname4(defaultKeyPath(env));
 
 // packages/server/src/adapters/instance-tls-order.ts
 var GIVE_UP_MS = 20 * 6e4;
-var spkiFingerprint = (certPem) => createHash8("sha256").update(new X509Certificate(certPem).publicKey.export({ type: "spki", format: "der" })).digest("hex");
+var spkiFingerprint = (certPem) => createHash9("sha256").update(new X509Certificate(certPem).publicKey.export({ type: "spki", format: "der" })).digest("hex");
 function readInstanceCert(dir = defaultTlsDir()) {
   try {
     const pem = readFileSync8(join12(dir, TLS_CERT_FILE), "utf8");
@@ -6788,7 +7142,7 @@ import { join as join17 } from "node:path";
 
 // packages/server/src/cli/self-spawn.ts
 import { createRequire as createRequire4 } from "node:module";
-import { basename as basename2, dirname as dirname4 } from "node:path";
+import { basename as basename2, dirname as dirname5 } from "node:path";
 function runningAsBinary() {
   try {
     return createRequire4(import.meta.url)("node:sea").isSea();
@@ -6798,7 +7152,7 @@ function runningAsBinary() {
 }
 function entryName(script) {
   const name2 = basename2(script.replace(/\\/g, "/"), ".js");
-  return basename2(dirname4(script.replace(/\\/g, "/"))) === "cli" ? `cli/${name2}` : name2;
+  return basename2(dirname5(script.replace(/\\/g, "/"))) === "cli" ? `cli/${name2}` : name2;
 }
 function selfArgs(script, args = [], binary = runningAsBinary()) {
   return binary ? ["__entry", entryName(script), ...args] : ["--no-warnings", script, ...args];
@@ -6834,7 +7188,7 @@ ${Object.entries(env).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</str
 }
 var unitNameFor = (d) => `orcie-${readSettings(d)?.dockerNamespace ?? namespaceFor(d.dataDir)}.service`;
 var unitFileFor = (a, name2) => join17(a.home, ".config/systemd/user", name2);
-var unsafeForUnit = (v) => /["\\$%`\s]/.test(v);
+var unsafeForUnit2 = (v) => /["\\$%`\s]/.test(v);
 function unit(d, a) {
   const env = { ORCIE_DATA_DIR: d.dataDir, ORCIE_WORKSPACE: d.workspaceId, PATH: a.path, HOME: a.home };
   return `[Unit]
@@ -6859,7 +7213,7 @@ async function autostartLinux(d, a, sub) {
   const sc = (...args) => d.run("systemctl", ["--user", ...args]);
   switch (sub) {
     case "on": {
-      const bad = [d.dataDir, d.workspaceId, a.path, a.home, a.launcher, watchLog(d)].find(unsafeForUnit);
+      const bad = [d.dataDir, d.workspaceId, a.path, a.home, a.launcher, watchLog(d)].find(unsafeForUnit2);
       if (bad !== void 0) {
         d.log(`Not turning autostart on: a path has a character a systemd unit can't hold safely (${JSON.stringify(bad)}). Nothing changed.`);
         return 1;
@@ -7237,300 +7591,6 @@ function leaveStartFolder(serverMode, home, chdir = process.chdir) {
   return void 0;
 }
 
-// packages/server/src/cli/server-install.ts
-import { createHash as createHash9 } from "node:crypto";
-import { dirname as dirname5 } from "node:path";
-var SERVER_USER = "orcie";
-var SERVER_HOME = "/var/lib/orcie";
-var SERVER_DATA = `${SERVER_HOME}/data`;
-var SERVER_CONFIG = `${SERVER_HOME}/config`;
-var SERVER_ENV_FILE = "/etc/orcie/orcie.env";
-var SERVER_UNIT_FILE = "/etc/systemd/system/orcie.service";
-var DEFAULT_PORT2 = 8088;
-function serverStartRefusal(env) {
-  if (env["ORCIE_SERVER_MODE"] !== "1" || env["INVOCATION_ID"] || env["ORCIE_FIRST_RUN"] === "1") return void 0;
-  return "This Orcie runs as a system service, and only the service starts it: use `sudo orcie up` (or `sudo orcie restart`). Nothing was started.";
-}
-var HARDENING = ["NoNewPrivileges=yes", "ProtectSystem=strict", `ReadWritePaths=${SERVER_HOME}`, "ProtectHome=yes", "PrivateTmp=yes"];
-var unsafeForUnit2 = (v) => /["\\$%`\s]/.test(v);
-function unitPath(nodeDir) {
-  return [.../* @__PURE__ */ new Set(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", nodeDir])].join(":");
-}
-function isSnap(real2) {
-  return real2 !== void 0 && (real2.startsWith("/snap/") || /(^|\/)snap$/.test(real2));
-}
-function unitDocker(io) {
-  const docker = systemBin("docker", io.path, io.exists);
-  return docker.startsWith("/") ? docker : void 0;
-}
-function serverEnvFile(port, workspace = "default", diskLimit = true) {
-  return `ORCIE_DATA_DIR=${SERVER_DATA}
-ORCIE_WORKSPACE=${workspace}
-ORCIE_PORT=${port}
-ORCIE_SERVER_MODE=1
-${diskLimit ? "" : "ORCIE_DISK_LIMIT=0\n"}`;
-}
-var APPARMOR_FILE = "/etc/apparmor.d/orcie-browser";
-function serverUnit(launcher, path) {
-  return `[Unit]
-Description=Orcie (team server)
-After=network-online.target docker.service
-Wants=network-online.target docker.service
-
-[Service]
-Type=simple
-User=${SERVER_USER}
-Group=${SERVER_USER}
-EnvironmentFile=${SERVER_ENV_FILE}
-Environment="HOME=${SERVER_HOME}"
-Environment="XDG_CONFIG_HOME=${SERVER_CONFIG}"
-Environment="PATH=${path}"
-ExecStartPre=-+/usr/sbin/apparmor_parser -r ${APPARMOR_FILE}
-ExecStart="${launcher}" watch
-Restart=always
-RestartSec=10
-UMask=0077
-${HARDENING.join("\n")}
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target
-`;
-}
-function supportedOs(osRelease) {
-  const f = (k) => new RegExp(`^${k}="?([^"\\n]*)"?$`, "m").exec(osRelease)?.[1];
-  const id = f("ID"), v = f("VERSION_ID");
-  return id === "ubuntu" && (v === "22.04" || v === "24.04") || id === "debian" && v === "12";
-}
-function rootMeansServer(platform2, uid) {
-  return platform2 === "linux" && uid === 0;
-}
-async function diskLimitUnsupported(io) {
-  const info = await io.run("docker", ["info", "--format", "{{json .SecurityOptions}}"]);
-  if (info.code === 0 && /rootless/.test(info.stdout)) return "Docker runs rootless here, so it can't attach a loop device.";
-  if (!io.exists("/dev/loop-control")) await io.run("modprobe", ["loop"]);
-  if (!io.exists("/dev/loop-control")) return "this kernel has no loop device support (/dev/loop-control).";
-  return void 0;
-}
-function systemBin(cmd2, path, exists) {
-  if (cmd2.includes("/")) return cmd2;
-  for (const d of path.split(":")) if (d.startsWith("/") && exists(`${d}/${cmd2}`)) return `${d}/${cmd2}`;
-  return cmd2;
-}
-var onSystemPath = (io) => ({ ...io, run: (cmd2, args, opts) => io.run(systemBin(cmd2, io.path, io.exists), args, opts) });
-var REINSTALL = "curl -fsSL https://orcie.automapal.com/releases/install.sh | sudo sh";
-async function serverSetup(given, flags = {}) {
-  const io = onSystemPath(given);
-  const say = io.log;
-  if (io.platform === "darwin") {
-    say("--server is for a Linux box. On a Mac, run `orcie setup`. Nothing changed.");
-    return 1;
-  }
-  if (io.platform === "win32") {
-    say("--server is for a Linux box (Ubuntu, Debian). On Windows, run `orcie setup`. Nothing changed.");
-    return 1;
-  }
-  if (io.platform !== "linux") {
-    say("--server works on Ubuntu 22.04/24.04 and Debian 12. Nothing changed.");
-    return 1;
-  }
-  if (io.uid !== 0) {
-    say("This installs a system service: run `sudo orcie setup`. Nothing changed.");
-    return 1;
-  }
-  if (!supportedOs(io.read("/etc/os-release") ?? "") || !["x64", "arm64"].includes(io.arch)) {
-    say("--server supports Ubuntu 22.04/24.04 and Debian 12 on x86_64 or arm64. Nothing changed.");
-    return 1;
-  }
-  if (!io.interactive && flags.yes !== true) {
-    say("There is no terminal to ask on: run it again with --yes to go ahead. Nothing changed.");
-    return 1;
-  }
-  if (!io.exists("/run/systemd/system")) {
-    say("This box does not run systemd, which the service needs. Nothing changed.");
-    return 1;
-  }
-  if (/^\/(home|root)(\/|$)/.test(io.root) || /^\/(home|root)(\/|$)/.test(io.launcher)) {
-    say(`Orcie is installed under ${io.root}, which the service can't read (it runs with home folders hidden). Install it system-wide and run setup again: ${REINSTALL}, which installs to /opt/orcie and /usr/local/bin as root. Nothing changed.`);
-    return 1;
-  }
-  const prog = io.stat(io.root);
-  if (prog === void 0 || prog.uid !== 0 || (prog.mode & 18) !== 0) {
-    say(`The program folder ${io.root} must be owned by root and not writable by anyone else, so the service user can't change the code it runs. Install it as root (${REINSTALL}, which installs to /opt/orcie and /usr/local/bin as root). Nothing changed.`);
-    return 1;
-  }
-  const bad = [io.launcher, io.path].find(unsafeForUnit2);
-  if (bad !== void 0) {
-    say(`A path has a character a systemd unit can't hold safely (${JSON.stringify(bad)}). Nothing changed.`);
-    return 1;
-  }
-  if (flags.port !== void 0 && !(Number.isInteger(flags.port) && flags.port >= 1024 && flags.port <= 65535)) {
-    say("--port must be 1024 to 65535. Nothing changed.");
-    return 1;
-  }
-  const docker = unitDocker(io);
-  const real2 = docker === void 0 ? void 0 : io.realpath?.(docker);
-  if (docker !== void 0 && real2 !== docker && isSnap(real2)) {
-    say(`Docker here is the snap (${docker} is a link to ${real2}). The service runs with NoNewPrivileges, which stops snap programs from starting, so Orcie could not use it. Remove the link and the snap (snap remove docker), install Docker from the distro's packages (apt install docker.io) or Docker's own (docker-ce), and run setup again. Nothing changed.`);
-    return 1;
-  }
-  if (docker === void 0 && io.exists("/snap/bin/docker")) {
-    say("Docker here is the snap (/snap/bin/docker). The service runs with NoNewPrivileges, which stops snap programs from starting, so Orcie could not use it. Remove it (snap remove docker), install Docker from the distro's packages (apt install docker.io) or Docker's own (docker-ce), and run setup again. Nothing changed.");
-    return 1;
-  }
-  if (docker === void 0 || (await io.run(docker, ["--version"])).code !== 0) {
-    say(`Docker is not installed where the service looks (${io.path}). Install it from the distro's packages (apt install docker.io) and run setup again. Nothing changed.`);
-    return 1;
-  }
-  const step = async (label, work) => {
-    const r = await work();
-    if (r === false) {
-      say(`FAILED ${label}`);
-      return false;
-    }
-    say(`${typeof r === "string" ? r : "done  "} ${label}`);
-    return true;
-  };
-  const sh = async (cmd2, args) => (await io.run(cmd2, args)).code === 0;
-  if (!await step(`system user ${SERVER_USER}`, async () => {
-    if ((await io.run("id", ["-u", SERVER_USER])).code === 0) return "kept  ";
-    return sh("useradd", ["--system", "--user-group", "--home-dir", SERVER_HOME, "--no-create-home", "--shell", "/usr/sbin/nologin", SERVER_USER]);
-  })) return 1;
-  if (!await step(`${SERVER_USER} in the docker group`, async () => {
-    if ((await io.run("getent", ["group", "docker"])).code !== 0) return false;
-    const groups = (await io.run("id", ["-nG", SERVER_USER])).stdout.split(/\s+/);
-    if (groups.includes("docker")) return "kept  ";
-    return sh("usermod", ["-aG", "docker", SERVER_USER]);
-  })) return 1;
-  say(`Note: the docker group is root-equivalent on this box, so ${SERVER_USER} can do anything root can through Docker. That is accepted for v1; rootless Docker is a later option.`);
-  const port = flags.port ?? Number(/^ORCIE_PORT=(\d+)$/m.exec(io.read(SERVER_ENV_FILE) ?? "")?.[1] ?? DEFAULT_PORT2);
-  if (!await step(`data folder ${SERVER_DATA} and config folder ${SERVER_CONFIG} (0700, ${SERVER_USER})`, async () => {
-    for (const d of [SERVER_HOME, SERVER_DATA, SERVER_CONFIG]) {
-      io.mkdir(d, 448);
-      if (!await sh("chown", [`${SERVER_USER}:${SERVER_USER}`, d]) || !await sh("chmod", ["700", d])) return false;
-    }
-    return true;
-  })) return 1;
-  const noDisk = await diskLimitUnsupported(io);
-  if (noDisk !== void 0) say(`Note: per-agent disk limits are off: ${noDisk} Agents share the data folder's space. Fix it and run setup again to turn them on.`);
-  const env = serverEnvFile(port, "default", noDisk === void 0);
-  if (!await step(`env file ${SERVER_ENV_FILE} (0600, ${SERVER_USER})`, async () => {
-    if (io.read(SERVER_ENV_FILE) === env) return "kept  ";
-    io.mkdir(dirname5(SERVER_ENV_FILE), 493);
-    io.write(SERVER_ENV_FILE, env, 384);
-    return await sh("chown", [`${SERVER_USER}:${SERVER_USER}`, SERVER_ENV_FILE]) && await sh("chmod", ["600", SERVER_ENV_FILE]);
-  })) return 1;
-  const unitText = serverUnit(io.launcher, io.path);
-  const unitChanged = io.read(SERVER_UNIT_FILE) !== unitText;
-  if (!await step(`unit ${SERVER_UNIT_FILE}`, async () => {
-    if (!unitChanged) return "kept  ";
-    io.write(SERVER_UNIT_FILE, unitText, 420);
-    return sh("systemctl", ["daemon-reload"]);
-  })) return 1;
-  let loaded = false;
-  if (io.exists("/sys/kernel/security/apparmor") && await step(`browser AppArmor profile ${APPARMOR_FILE}`, async () => {
-    const src = `${io.root}/${BROWSER_PROFILE_FILE}`;
-    const bytes = io.read(src);
-    if (bytes === void 0) return "missing  (the browser stays off; reinstall Orcie)";
-    if (createHash9("sha256").update(bytes).digest("hex") !== BROWSER_PROFILE_SHA256) return "refused  (differs from the shipped profile; reinstall Orcie)";
-    if (io.read(APPARMOR_FILE) !== bytes) io.write(APPARMOR_FILE, bytes, 420);
-    loaded = await sh("apparmor_parser", ["-r", APPARMOR_FILE]);
-    return loaded ? "loaded  " : "failed  (the browser stays off; run `sudo apparmor_parser -r " + APPARMOR_FILE + "`)";
-  }) && !loaded) say("The browser profile was not loaded; agents answer with their browser off.");
-  const asUser = (args) => io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, ...args], { inherit: true });
-  await io.run("systemctl", ["stop", "orcie.service"]);
-  say("\nNow the first-run steps, as the orcie user (AI sign-in, then the name and two-step)...");
-  if ((await asUser(["setup", "--docker", `--port=${port}`, ...flags.yes ? ["--yes"] : []])).code !== 0) {
-    say("Setup as orcie did not finish. The service is not started; fix the message above and run this command again.");
-    return 1;
-  }
-  if (flags.name !== void 0 && (await asUser(["public", "on", flags.name])).code !== 0) {
-    say(`Could not set the name ${flags.name}. Run \`sudo orcie public on <name>\` later.`);
-  }
-  await asUser(["down"]);
-  io.remove(`${SERVER_DATA}/stopped`);
-  if (!await step("service enabled and started", async () => await sh("systemctl", ["enable", "--now", "orcie.service"]))) return 1;
-  say("\nWaiting for the Orcie service to answer (up to 60 s)...");
-  if ((await asUser(["wait", "--timeout=60"])).code !== 0) {
-    say("The Orcie service didn't answer within 60 s. See why with `sudo journalctl -u orcie.service -n 50 --no-pager`, then run `sudo orcie restart` and `sudo orcie lan link`.");
-    return 1;
-  }
-  let linked = false;
-  if (flags.yes !== true && io.interactive) {
-    say("\nOptional: link this server to your Automapal account (Google or email) for an encrypted https address on your home network.");
-    linked = (await asUser(["connect", "--from-setup", ...flags.name !== void 0 ? [`--name=${flags.name}`] : []])).code === 0;
-    if (!linked) say("Not linked to the cloud; setup goes on with a plain-http link.");
-  }
-  const on = (await asUser(["lan", "on", "--wait"])).code === 0;
-  const got = on ? await io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, "lan", "link", "--url"]) : void 0;
-  const urls = (got?.stdout ?? "").trim().split("\n").map((l) => l.trim()).filter((l) => /^https?:\/\/\S+$/.test(l));
-  const noLan = got !== void 0 && got.code !== 0 && got.stdout.includes(NO_LAN_INTERFACE);
-  const link = got?.code === 0 ? got.stdout.trim().split("\n").map((l) => l.trim()).filter((l) => /^https?:\/\/\S+$/.test(l)).at(-1) : void 0;
-  if (noLan && got?.code === 2 && urls.length) {
-    say(`
-${NO_LAN_INTERFACE}`);
-    say(`Open Orcie from anywhere: ${urls.at(-1)} (you sign in with your Automapal account).`);
-  } else if (noLan) {
-    say(`
-${NO_LAN_INTERFACE} Orcie runs on http://127.0.0.1:${port}; from another computer use an SSH tunnel (\`ssh -L ${port}:127.0.0.1:${port} <this box>\`), then open this link there:`);
-    await asUser(["signin"]);
-  } else if (link) {
-    say(`
-Open this on any device on your network: ${link}`);
-    say("It works once, within 10 minutes. `sudo orcie lan link` gives a new one.");
-  } else {
-    say(`
-Home network access is not on (see above). Orcie runs on http://127.0.0.1:${port}; from another computer use an SSH tunnel (\`ssh -L ${port}:127.0.0.1:${port} <this box>\`), then open this link there:`);
-    await asUser(["signin"]);
-  }
-  if (!linked && !link?.startsWith("https://") && !(noLan && got?.code === 2 && urls.length)) say("Not linked to the cloud, so the link is plain http: run `sudo orcie connect` to get the https link.");
-  say("Next: sign in to an AI provider on the page (Settings \u2192 AI providers). `sudo orcie status` shows the service; run later commands with `sudo orcie <command>`.");
-  return 0;
-}
-async function serverUninstall(given, flags = {}) {
-  const io = onSystemPath(given);
-  const say = io.log;
-  if (io.platform !== "linux") {
-    say(io.platform === "win32" ? "--server is for a Linux box; there is no server install on Windows. Nothing changed." : "--server is for a Linux box. Nothing changed.");
-    return 1;
-  }
-  if (io.uid !== 0) {
-    say("Run `sudo orcie uninstall --server`. Nothing changed.");
-    return 1;
-  }
-  if (!io.exists(SERVER_ENV_FILE) && !io.exists(SERVER_UNIT_FILE)) {
-    say("There is no server install here. Nothing changed.");
-    return 1;
-  }
-  if (flags.purge === true) {
-    if (!io.interactive) {
-      say("--purge asks you to type the user name, and there is no terminal. Nothing changed.");
-      return 1;
-    }
-    if ((await io.ask(`This deletes ${SERVER_HOME} (every agent, memory and key) and the ${SERVER_USER} user. Type ${SERVER_USER} to go on`)).trim() !== SERVER_USER) {
-      say("Not confirmed. Nothing changed.");
-      return 1;
-    }
-  }
-  if (io.exists(SERVER_UNIT_FILE)) {
-    await io.run("systemctl", ["disable", "--now", "orcie.service"]);
-    io.remove(SERVER_UNIT_FILE);
-    say(`removed ${SERVER_UNIT_FILE}`);
-    await io.run("systemctl", ["daemon-reload"]);
-  }
-  if (io.exists(SERVER_ENV_FILE)) {
-    io.remove(SERVER_ENV_FILE);
-    say(`removed ${SERVER_ENV_FILE}`);
-  }
-  if (flags.purge === true) {
-    io.remove(SERVER_HOME, true);
-    say(`removed ${SERVER_HOME}`);
-    if ((await io.run("userdel", [SERVER_USER])).code === 0) say(`removed user ${SERVER_USER}`);
-  } else say(`kept ${SERVER_HOME} and the ${SERVER_USER} user (add --purge to remove them).`);
-  return 0;
-}
-
 // packages/server/src/cli/orcie.ts
 import { chmodSync as chmodSync8, rmSync as rmSyncFs, realpathSync as realpathSync4, statSync as statSync8, writeFileSync as writeFileSync12 } from "node:fs";
 import { cpus, homedir as homedir3, release, tmpdir as tmpdir2, totalmem, userInfo } from "node:os";
@@ -7842,13 +7902,6 @@ function buildIdOf(dir) {
     return void 0;
   }
 }
-function imageRegistryOf(env, release2) {
-  const v = env.ORCIE_IMAGE_REGISTRY?.trim();
-  if (v === "off") return {};
-  if (v) return /^[a-z0-9.-]+(:[0-9]+)?(\/[a-z0-9._-]+)*$/.test(v) ? { imageRegistry: v.replace(/\/+$/, "") } : {};
-  const mirrored = Object.keys(env).some((k) => /^ORCIE_(NODE_IMAGE|NPM_REGISTRY|APT_MIRROR|PROTOC_BASE|FFMPEG_BASE|WHISPER_SRC_BASE|WHISPER_BASE)$/.test(k) && env[k]);
-  return release2 && !mirrored ? { imageRegistry: "ghcr.io/automapal" } : {};
-}
 var deps = {
   buildId: buildIdOf(root),
   // D139(c): ORCIE_NODE_IMAGE, ORCIE_NPM_REGISTRY, ORCIE_APT_MIRROR, ORCIE_PROTOC_BASE, ORCIE_FFMPEG_BASE, ORCIE_WHISPER_SRC_BASE,
@@ -7856,7 +7909,9 @@ var deps = {
   ...stack ? { stack: { name: stack.name, port: stack.port, peerPort: stack.peerPort } } : {},
   mirrors: mirrorsFromEnv(process.env),
   // Owner #581: a release pulls its prebuilt images; ORCIE_IMAGE_REGISTRY moves it, `off` (or any mirror setting) builds here.
-  ...imageRegistryOf(process.env, existsSync17(join22(root, "RELEASE")) && !existsSync17(join22(root, "TEST-BUILD"))),
+  ...imageRegistryOf(process.env, existsSync17(join22(root, "RELEASE")), existsSync17(join22(root, "TEST-BUILD"))),
+  // #643 [automapal-orcie-be-4]: the single binary's image build files (it has no checkout).
+  imageContext: imageContextOf(process.env, root),
   root,
   prebuilt: existsSync17(join22(root, "RELEASE")),
   testBuild: existsSync17(join22(root, "TEST-BUILD")),
