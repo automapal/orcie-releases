@@ -4004,7 +4004,7 @@ async function serverSetup(given, flags = {}) {
     loaded = await sh("apparmor_parser", ["-r", APPARMOR_FILE]);
     return loaded ? "loaded  " : "failed  (the browser stays off; run `sudo apparmor_parser -r " + APPARMOR_FILE + "`)";
   }) && !loaded) say("The browser profile was not loaded; agents answer with their browser off.");
-  const asUser = (args) => io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, ...args], { inherit: true });
+  const asUser = (args) => io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", ...noDisk === void 0 ? [] : ["ORCIE_DISK_LIMIT=0"], `PATH=${io.path}`, io.launcher, ...args], { inherit: true });
   await io.run("systemctl", ["stop", "orcie.service"]);
   say("\nNow the first-run steps, as the orcie user (AI sign-in, then the name and two-step)...");
   if ((await asUser(["setup", "--docker", `--port=${port}`, ...flags.yes ? ["--yes"] : []])).code !== 0) {
@@ -4196,6 +4196,9 @@ async function obtainImage(d, file, tag, label) {
     if (!cantBuild) d.log(`The prebuilt ${tag} isn't available; building it here instead (this takes a few minutes).`);
   }
   if (cantBuild) {
+    if (d.imageContextSet && !existsSync7(join7(d.imageContextSet, file))) {
+      d.log(`ORCIE_IMAGE_CONTEXT is ${d.imageContextSet}, which has no ${file}, so there are no image build files to build ${tag} from. Unset ORCIE_IMAGE_CONTEXT (the binary then writes its own) or point it at a folder that has ${file}.`);
+    }
     d.log(d.buildId && d.imageRegistry ? `Couldn't pull the prebuilt ${tag} from ${d.imageRegistry}, and this install (the single binary) can't build images itself. Check that this machine can reach ${d.imageRegistry}, then run setup again.` : noRegistryText(d, tag));
     return { ok: false, how: "failed" };
   }
@@ -4393,7 +4396,7 @@ async function printStatus(d) {
   if (vm?.shared && vm.consent === true && vm.profile !== "loaded") d.log(`Warning:   the agents' browser is off (its security profile isn't loaded in your Colima VM). Run \`${orcieCmd(d, "doctor", "orcie")}\`.`);
   return st.running ? 0 : 1;
 }
-var SERVER_ENV_PASSTHROUGH = ["XDG_CONFIG_HOME", "ORCIE_REQUIRE_2FA", "ORCIE_SERVER_KEY", "ORCIE_OWNER_EMAIL", "ORCIE_EXTERNAL_HOST", "ORCIE_EXTERNAL_PORT", "ORCIE_PEER_HOST", "ORCIE_PEER_PORT", "ORCIE_INSTANCE_NAME", "ORCIE_SERVER_MODE", "ORCIE_SHARED_AGENTS"];
+var SERVER_ENV_PASSTHROUGH = ["ORCIE_DISK_LIMIT", "ORCIE_DISK_GB", "ORCIE_BROWSER_DISK_GB", "XDG_CONFIG_HOME", "ORCIE_REQUIRE_2FA", "ORCIE_SERVER_KEY", "ORCIE_OWNER_EMAIL", "ORCIE_EXTERNAL_HOST", "ORCIE_EXTERNAL_PORT", "ORCIE_PEER_HOST", "ORCIE_PEER_PORT", "ORCIE_INSTANCE_NAME", "ORCIE_SERVER_MODE", "ORCIE_SHARED_AGENTS"];
 var passthroughEnv = (env) => Object.fromEntries(SERVER_ENV_PASSTHROUGH.flatMap((k) => env[k] ? [[k, env[k]]] : []));
 async function up(d, o = {}) {
   const s0 = readSettings(d);
@@ -7912,6 +7915,7 @@ var deps = {
   ...imageRegistryOf(process.env, existsSync17(join22(root, "RELEASE")), existsSync17(join22(root, "TEST-BUILD"))),
   // #643 [automapal-orcie-be-4]: the single binary's image build files (it has no checkout).
   imageContext: imageContextOf(process.env, root),
+  ...process.env["ORCIE_IMAGE_CONTEXT"] ? { imageContextSet: process.env["ORCIE_IMAGE_CONTEXT"] } : {},
   root,
   prebuilt: existsSync17(join22(root, "RELEASE")),
   testBuild: existsSync17(join22(root, "TEST-BUILD")),
