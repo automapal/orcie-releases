@@ -3794,7 +3794,8 @@ var SERVER_USER = "orcie";
 var SERVER_HOME = "/var/lib/orcie";
 var SERVER_DATA = `${SERVER_HOME}/data`;
 var SERVER_CONFIG = `${SERVER_HOME}/config`;
-var SERVER_ENV_FILE = "/etc/orcie/orcie.env";
+var SERVER_ETC = "/etc/orcie";
+var SERVER_ENV_FILE = `${SERVER_ETC}/orcie.env`;
 var SERVER_UNIT_FILE = "/etc/systemd/system/orcie.service";
 var DEFAULT_PORT = 8088;
 function serverStartRefusal(env) {
@@ -3870,6 +3871,7 @@ function systemBin(cmd2, path, exists) {
 }
 var onSystemPath = (io) => ({ ...io, run: (cmd2, args, opts) => io.run(systemBin(cmd2, io.path, io.exists), args, opts) });
 var REINSTALL = "curl -fsSL https://orcie.automapal.com/releases/install.sh | sudo sh";
+var DROP_ENV = ["-u", "ORCIE_IMAGE_CONTEXT", "-u", "ORCIE_WEB_DIR"];
 function unsafeParent(root2, stat) {
   const above = [];
   for (let d = dirname2(root2); ; d = dirname2(d)) {
@@ -4000,11 +4002,13 @@ async function serverSetup(given, flags = {}) {
     const bytes = io.read(src);
     if (bytes === void 0) return "missing  (the browser stays off; reinstall Orcie)";
     if (createHash5("sha256").update(bytes).digest("hex") !== BROWSER_PROFILE_SHA256) return "refused  (differs from the shipped profile; reinstall Orcie)";
+    if (!systemBin("apparmor_parser", io.path, io.exists).includes("/")) return "skipped  (apparmor_parser is not installed: install the apparmor package, then run this command again)";
+    io.mkdir(dirname2(APPARMOR_FILE), 493);
     if (io.read(APPARMOR_FILE) !== bytes) io.write(APPARMOR_FILE, bytes, 420);
     loaded = await sh("apparmor_parser", ["-r", APPARMOR_FILE]);
     return loaded ? "loaded  " : "failed  (the browser stays off; run `sudo apparmor_parser -r " + APPARMOR_FILE + "`)";
   }) && !loaded) say("The browser profile was not loaded; agents answer with their browser off.");
-  const asUser = (args) => io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", ...noDisk === void 0 ? [] : ["ORCIE_DISK_LIMIT=0"], `PATH=${io.path}`, io.launcher, ...args], { inherit: true });
+  const asUser = (args) => io.run("runuser", ["-u", SERVER_USER, "--", "env", ...DROP_ENV, `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", ...noDisk === void 0 ? [] : ["ORCIE_DISK_LIMIT=0"], `PATH=${io.path}`, io.launcher, ...args], { inherit: true });
   await io.run("systemctl", ["stop", "orcie.service"]);
   say("\nNow the first-run steps, as the orcie user (AI sign-in, then the name and two-step)...");
   if ((await asUser(["setup", "--docker", `--port=${port}`, ...flags.yes ? ["--yes"] : []])).code !== 0) {
@@ -4029,7 +4033,7 @@ async function serverSetup(given, flags = {}) {
     if (!linked) say("Not linked to the cloud; setup goes on with a plain-http link.");
   }
   const on = (await asUser(["lan", "on", "--wait"])).code === 0;
-  const got = on ? await io.run("runuser", ["-u", SERVER_USER, "--", "env", `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, "lan", "link", "--url"]) : void 0;
+  const got = on ? await io.run("runuser", ["-u", SERVER_USER, "--", "env", ...DROP_ENV, `HOME=${SERVER_HOME}`, `XDG_CONFIG_HOME=${SERVER_CONFIG}`, `ORCIE_DATA_DIR=${SERVER_DATA}`, "ORCIE_WORKSPACE=default", `ORCIE_PORT=${port}`, "ORCIE_SERVER_MODE=1", "ORCIE_FIRST_RUN=1", `PATH=${io.path}`, io.launcher, "lan", "link", "--url"]) : void 0;
   const urls = (got?.stdout ?? "").trim().split("\n").map((l) => l.trim()).filter((l) => /^https?:\/\/\S+$/.test(l));
   const noLan = got !== void 0 && got.code !== 0 && got.stdout.includes(NO_LAN_INTERFACE);
   const link = got?.code === 0 ? got.stdout.trim().split("\n").map((l) => l.trim()).filter((l) => /^https?:\/\/\S+$/.test(l)).at(-1) : void 0;
@@ -4089,12 +4093,37 @@ async function serverUninstall(given, flags = {}) {
     io.remove(SERVER_ENV_FILE);
     say(`removed ${SERVER_ENV_FILE}`);
   }
+  if (io.exists(APPARMOR_FILE)) {
+    await io.run("apparmor_parser", ["-R", APPARMOR_FILE]);
+    io.remove(APPARMOR_FILE);
+    say(`removed ${APPARMOR_FILE}`);
+  }
   if (flags.purge === true) {
     io.remove(SERVER_HOME, true);
     say(`removed ${SERVER_HOME}`);
     if ((await io.run("userdel", [SERVER_USER])).code === 0) say(`removed user ${SERVER_USER}`);
   } else say(`kept ${SERVER_HOME} and the ${SERVER_USER} user (add --purge to remove them).`);
+  if (io.exists(SERVER_ETC)) say((await io.run("rmdir", [SERVER_ETC])).code === 0 ? `removed ${SERVER_ETC}` : `kept ${SERVER_ETC} (it has other files in it)`);
+  if (flags.purge === true) {
+    const img = await removeOrcieImages(io);
+    say(img === void 0 ? "Docker didn't answer, so Orcie's images are left as they are." : img.kept ? `removed ${img.removed} Orcie image(s); kept ${img.kept} a container still uses` : `removed ${img.removed} Orcie image(s)`);
+  }
   return 0;
+}
+var ORCIE_IMAGE_NAME = /^orcie-(agent|agent-codex|agent-gemini|browser|connectors):[A-Za-z0-9_.-]+$/;
+async function removeOrcieImages(io) {
+  const ls = await io.run("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]).catch(() => void 0);
+  if (ls?.code !== 0) return void 0;
+  let removed = 0;
+  let kept = 0;
+  for (const n of ls.stdout.split("\n").map((x) => x.trim()).filter((x) => ORCIE_IMAGE_NAME.test(x))) {
+    const b = await io.run("docker", ["image", "inspect", "--format", `{{ index .Config.Labels "${IMAGE_BUILD_LABEL}" }}`, n]);
+    const build = b.code === 0 ? b.stdout.trim() : "";
+    if (!build || build === "<no value>") continue;
+    if ((await io.run("docker", ["image", "rm", n])).code === 0) removed++;
+    else kept++;
+  }
+  return { removed, kept };
 }
 
 // packages/server/src/cli/ops.ts
@@ -7131,7 +7160,7 @@ async function browserFix(d) {
   const vm = await currentVm(engineIo(d, false));
   if (vm.kind === "own") return "Agents still answer, with their browser off. Run `orcie up`: it loads the profile in Orcie's VM.";
   if (vm.kind === "shared") return readConsent(d.dataDir)[vm.profile] === true ? "Agents still answer, with their browser off. Run `orcie up`: it loads the profile in your Colima VM." : "Agents still answer, with their browser off. Run `orcie browser-profile on` to let Orcie load it into your Colima VM (it asks first).";
-  if ((d.os ?? process.platform) === "linux") return "Agents still answer, with their browser off. Load the profile with `sudo apparmor_parser -r /etc/apparmor.d/orcie-browser` (`sudo orcie setup` puts the file there; run it again if the file is missing).";
+  if ((d.os ?? process.platform) === "linux") return "Agents still answer, with their browser off. Load the profile with `sudo apparmor_parser -r /etc/apparmor.d/orcie-browser` (`sudo orcie setup --server` puts the file there; run it again if the file is missing).";
   return "Agents still answer, with their browser off. The browser needs Colima; Docker Desktop and OrbStack can't run it safely.";
 }
 

@@ -5596,6 +5596,8 @@ function createSigninCap(o = {}) {
 var SERVER_HOME = "/var/lib/orcie";
 var SERVER_DATA = `${SERVER_HOME}/data`;
 var SERVER_CONFIG = `${SERVER_HOME}/config`;
+var SERVER_ETC = "/etc/orcie";
+var SERVER_ENV_FILE = `${SERVER_ETC}/orcie.env`;
 var HARDENING = ["NoNewPrivileges=yes", "ProtectSystem=strict", `ReadWritePaths=${SERVER_HOME}`, "ProtectHome=yes", "PrivateTmp=yes"];
 
 // packages/server/src/cli/ops.ts
