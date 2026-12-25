@@ -26,7 +26,7 @@ RELEASE_KEY_FP="SHA256:vYbibmD9o+3NTl1ZX0Hpi2PJNlYHL7R/XyOGpYx3mj0"
 # mirror, nothing older than it, or than the version already installed here (the lead's rule: the newer of the two), is
 # installed without --allow-downgrade: every old release's list stays validly signed, so a mirror could otherwise roll an
 # install back to a version with known holes (QA-2 on 23204e73). Empty in the source tree.
-RELEASE_FLOOR="0.1.268"
+RELEASE_FLOOR="0.1.269"
 VERSION="${ORCIE_VERSION_WANTED:-}"
 # #231: as root the defaults are system-wide, the layout `sudo orcie setup` (server mode) needs (root-owned, outside /home and /root);
 # a folder given with ORCIE_INSTALL_DIR, ORCIE_BIN_DIR or --dir still wins. Anyone else: their own home, as before.
@@ -265,13 +265,19 @@ fi
 # 3. Docker
 if have docker && docker info >/dev/null 2>&1; then say "Docker: OK"
 elif [ "$plat" = linux ] && [ -r /etc/os-release ] && grep -qiE '^(ID|ID_LIKE)=.*(debian|ubuntu)' /etc/os-release; then
-  sudo=""; [ "$(id -u)" -eq 0 ] || { have sudo && sudo="sudo"; }
-  me=$(id -un 2>/dev/null || id -u)  # a uid with no passwd entry (containers) has no name
-  cmd="$sudo apt-get update && $sudo apt-get install -y docker.io && $sudo systemctl enable --now docker && $sudo usermod -aG docker $me"
+  sudo=""; grp=""
+  # #213 [automapal-orcie-be-2]: root needs no docker group, and usermod is in /usr/sbin, which a bare root PATH
+  # (`env -i PATH=/usr/bin:/bin`) lacks: it exited 127 there and the install died after Docker was in.
+  if [ "$(id -u)" -ne 0 ]; then
+    have sudo && sudo="sudo"
+    me=$(id -un 2>/dev/null || id -u)  # a uid with no passwd entry (containers) has no name
+    grp=" && $sudo usermod -aG docker $me"
+  fi
+  cmd="$sudo apt-get update && $sudo apt-get install -y docker.io && $sudo systemctl enable --now docker$grp"
   if [ -n "${ORCIE_SKIP_DOCKER:-}" ]; then say "Docker: skipped (ORCIE_SKIP_DOCKER)."
-  elif ask "Docker isn't running. Install the distro's docker.io now, and add $me to the docker group (members of the docker group can act as root)? This runs: $cmd"; then
+  elif ask "Docker isn't running. Install the distro's docker.io now${grp:+, and add $me to the docker group (members of the docker group can act as root)}? This runs: $cmd"; then
     sh -c "$cmd" || die "installing Docker failed; run the command above yourself, then this script again."
-    say "Docker installed. Log out and back in (or run 'newgrp docker') so your user can use it."
+    if [ -n "$grp" ]; then say "Docker installed. Log out and back in (or run 'newgrp docker') so your user can use it."; else say "Docker installed."; fi
   else say "Docker: not installed. Orcie needs it to run agents; install Docker, then run 'orcie setup'."; fi
 else say "Docker isn't running. Install Docker Engine (https://docs.docker.com/engine/install/), then run 'orcie setup'."; fi
 
