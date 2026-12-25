@@ -2498,10 +2498,13 @@ var IMITATION_PLACEHOLDER = "[line removed: it imitated a speaker tag]";
 var IMITATES = /^\s*(#\s*\d+\b|\[?\s*(user|owner|system|platform|assistant|human|you|me)\s*\]?\s*:|\[platform note)/i;
 function messageLine(m) {
   const reserved = RESERVED.includes(nameKey(m.senderName)) || RESERVED.includes(nameKey(m.senderName).replace(/ /g, ""));
-  const named = m.senderRole === "owner" && m.senderName !== "Owner" ? ` "${neutralize(flatten(m.senderName)).slice(0, 60).replace(/"/g, "'")}" [id ${flatten(m.senderId).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}]` : "";
-  const who = m.senderRole === "owner" ? `user${named}` : reserved ? `agent:${flatten(m.senderId).slice(0, 40)}` : neutralize(flatten(m.senderName)).slice(0, 60);
+  const owner = m.senderRole === "owner" && m.senderOrg === void 0;
+  const quoted = (s) => neutralize(flatten(s)).slice(0, 60).replace(/"/g, "'");
+  const named = owner && m.senderName !== "Owner" ? ` "${quoted(m.senderName)}" [id ${flatten(m.senderId).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}]` : "";
+  const remote = m.senderOrg !== void 0 ? `${m.senderRole === "agent" ? "agent" : "person"}:remote "${quoted(m.senderName) || "unknown"} (${quoted(m.senderOrg) || "peer"})"` : void 0;
+  const who = remote ?? (owner ? `user${named}` : reserved ? `agent:${flatten(m.senderId).slice(0, 40)}` : neutralize(flatten(m.senderName)).slice(0, 60));
   const text4 = normalizeText(m.text);
-  const lines = text4.split("\n").map((l) => m.senderRole === "owner" ? l : IMITATES.test(l) ? IMITATION_PLACEHOLDER : neutralize(l));
+  const lines = text4.split("\n").map((l) => owner ? l : IMITATES.test(l) ? IMITATION_PLACEHOLDER : neutralize(l));
   for (const f of m.files ?? []) {
     if (!FILE_ID_PATTERN.test(f.id)) continue;
     lines.push(`[file ${f.id}: ${neutralize(flatten(normalizeText(f.name))).slice(0, 120) || "file"}, ${sizeText(f.size)}]`);
@@ -10926,7 +10929,7 @@ ${line3}`;
 
 // packages/server/src/adapters/fake-provider.ts
 function lastMessageText(prompt) {
-  const ms = [...prompt.matchAll(/^#\d+ [^:\n]*: ([\s\S]*?)(?=\n#\d+ [^:\n]*: |$)/gm)];
+  const ms = [...prompt.matchAll(/^#\d+ (?:[a-z]+:)?[^:\n]*: ([\s\S]*?)(?=\n#\d+ (?:[a-z]+:)?[^:\n]*: |$)/gm)];
   const last = ms[ms.length - 1];
   return last ? last[1].replace(/\n {4}\| /g, "\n") : prompt;
 }
