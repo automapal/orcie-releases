@@ -7253,6 +7253,16 @@ function serverStartRefusal(env) {
 }
 var HARDENING = ["NoNewPrivileges=yes", "ProtectSystem=strict", `ReadWritePaths=${SERVER_HOME}`, "ProtectHome=yes", "PrivateTmp=yes"];
 var unsafeForUnit2 = (v) => /["\\$%`\s]/.test(v);
+function unitPath(nodeDir) {
+  return [.../* @__PURE__ */ new Set(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", nodeDir])].join(":");
+}
+function isSnap(real2) {
+  return real2 !== void 0 && (real2.startsWith("/snap/") || /(^|\/)snap$/.test(real2));
+}
+function unitDocker(io) {
+  const docker = systemBin("docker", io.path, io.exists);
+  return docker.startsWith("/") ? docker : void 0;
+}
 function serverEnvFile(port, workspace = "default", diskLimit = true) {
   return `ORCIE_DATA_DIR=${SERVER_DATA}
 ORCIE_WORKSPACE=${workspace}
@@ -7309,6 +7319,7 @@ function systemBin(cmd2, path, exists) {
   return cmd2;
 }
 var onSystemPath = (io) => ({ ...io, run: (cmd2, args, opts) => io.run(systemBin(cmd2, io.path, io.exists), args, opts) });
+var REINSTALL = "curl -fsSL https://orcie.automapal.com/releases/install.sh | sudo sh";
 async function serverSetup(given, flags = {}) {
   const io = onSystemPath(given);
   const say = io.log;
@@ -7341,12 +7352,12 @@ async function serverSetup(given, flags = {}) {
     return 1;
   }
   if (/^\/(home|root)(\/|$)/.test(io.root) || /^\/(home|root)(\/|$)/.test(io.launcher)) {
-    say(`Orcie is installed under ${io.root}, which the service can't read (it runs with home folders hidden). Install it system-wide and run setup again: sudo sh install.sh, which installs to /opt/orcie and /usr/local/bin as root. Nothing changed.`);
+    say(`Orcie is installed under ${io.root}, which the service can't read (it runs with home folders hidden). Install it system-wide and run setup again: ${REINSTALL}, which installs to /opt/orcie and /usr/local/bin as root. Nothing changed.`);
     return 1;
   }
   const prog = io.stat(io.root);
   if (prog === void 0 || prog.uid !== 0 || (prog.mode & 18) !== 0) {
-    say(`The program folder ${io.root} must be owned by root and not writable by anyone else, so the service user can't change the code it runs. Install it as root (sudo sh install.sh, which installs to /opt/orcie and /usr/local/bin as root). Nothing changed.`);
+    say(`The program folder ${io.root} must be owned by root and not writable by anyone else, so the service user can't change the code it runs. Install it as root (${REINSTALL}, which installs to /opt/orcie and /usr/local/bin as root). Nothing changed.`);
     return 1;
   }
   const bad = [io.launcher, io.path].find(unsafeForUnit2);
@@ -7358,8 +7369,18 @@ async function serverSetup(given, flags = {}) {
     say("--port must be 1024 to 65535. Nothing changed.");
     return 1;
   }
-  if ((await io.run("docker", ["--version"])).code !== 0) {
-    say("Docker is not installed. Install it from the distro's packages (apt install docker.io) and run setup again. Nothing changed.");
+  const docker = unitDocker(io);
+  const real2 = docker === void 0 ? void 0 : io.realpath?.(docker);
+  if (docker !== void 0 && real2 !== docker && isSnap(real2)) {
+    say(`Docker here is the snap (${docker} is a link to ${real2}). The service runs with NoNewPrivileges, which stops snap programs from starting, so Orcie could not use it. Remove the link and the snap (snap remove docker), install Docker from the distro's packages (apt install docker.io) or Docker's own (docker-ce), and run setup again. Nothing changed.`);
+    return 1;
+  }
+  if (docker === void 0 && io.exists("/snap/bin/docker")) {
+    say("Docker here is the snap (/snap/bin/docker). The service runs with NoNewPrivileges, which stops snap programs from starting, so Orcie could not use it. Remove it (snap remove docker), install Docker from the distro's packages (apt install docker.io) or Docker's own (docker-ce), and run setup again. Nothing changed.");
+    return 1;
+  }
+  if (docker === void 0 || (await io.run(docker, ["--version"])).code !== 0) {
+    say(`Docker is not installed where the service looks (${io.path}). Install it from the distro's packages (apt install docker.io) and run setup again. Nothing changed.`);
     return 1;
   }
   const step = async (label, work) => {
@@ -7511,7 +7532,7 @@ async function serverUninstall(given, flags = {}) {
 }
 
 // packages/server/src/cli/orcie.ts
-import { chmodSync as chmodSync8, rmSync as rmSyncFs, statSync as statSync8, writeFileSync as writeFileSync12 } from "node:fs";
+import { chmodSync as chmodSync8, rmSync as rmSyncFs, realpathSync as realpathSync4, statSync as statSync8, writeFileSync as writeFileSync12 } from "node:fs";
 import { cpus, homedir as homedir3, release, tmpdir as tmpdir2, totalmem, userInfo } from "node:os";
 import { delimiter as delimiter2 } from "node:path";
 
@@ -8073,12 +8094,19 @@ var serverIo = () => ({
   interactive: process.stdin.isTTY === true,
   launcher: launcherFrom(process.env, root),
   root,
-  path: [.../* @__PURE__ */ new Set(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", dirname9(process.execPath)])].join(":"),
+  path: unitPath(dirname9(process.execPath)),
   exists: (p) => existsSync17(p),
   stat: (p) => {
     try {
       const st = statSync8(p);
       return { uid: st.uid, mode: st.mode };
+    } catch {
+      return void 0;
+    }
+  },
+  realpath: (p) => {
+    try {
+      return realpathSync4(p);
     } catch {
       return void 0;
     }
