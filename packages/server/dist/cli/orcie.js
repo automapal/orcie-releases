@@ -725,6 +725,16 @@ var ProviderTurnError = class extends Error {
   reason;
   resumeAt;
 };
+var ContainersLeftRunning = class extends Error {
+  constructor(stopped, left) {
+    super(left === void 0 ? "Docker didn't list the agents' containers, so they may still be running" : `${left} agent container${left === 1 ? "" : "s"} didn't stop`);
+    this.stopped = stopped;
+    this.left = left;
+    this.name = "ContainersLeftRunning";
+  }
+  stopped;
+  left;
+};
 
 // packages/server/src/adapters/model-proxy.ts
 var ANTHROPIC_API = "https://api.anthropic.com";
@@ -3183,14 +3193,19 @@ function createDockerRuntime(opts) {
     },
     async stopAll() {
       const r = await exec(["ps", "--filter", `label=${label}`, "--format", "{{.ID}}"]);
-      if (r.code !== 0) return 0;
+      if (r.code !== 0) throw new ContainersLeftRunning(0, void 0);
       const ids = [...new Set(r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x)))];
+      const gone = (x) => /no such container/i.test(x.stderr);
       const done = await Promise.all(ids.map(async (id) => {
         const l = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}`, id]);
-        if (l.code !== 0 || l.stdout.trim() !== opts.workspaceId) return false;
-        return (await exec(["stop", id])).code === 0;
+        if (l.code !== 0) return gone(l) ? "gone" : "left";
+        if (l.stdout.trim() !== opts.workspaceId) return "foreign";
+        const st = await exec(["stop", id]);
+        return st.code === 0 ? "stopped" : gone(st) ? "gone" : "left";
       }));
-      return done.filter(Boolean).length;
+      const stopped = done.filter((x) => x === "stopped").length, left = done.filter((x) => x === "left").length;
+      if (left > 0) throw new ContainersLeftRunning(stopped, left);
+      return stopped;
     },
     async removeWorkspace(o) {
       const out = { containers: 0, networks: 0, volumes: 0 };
@@ -4477,7 +4492,7 @@ async function up(d, o = {}) {
       }
       d.log(`Restarting Orcie so it offers ${m.added.join(" and ")} agents. Running turns finish first; the agents and their storage are kept.`);
       await drainServer(d, o.drainTimeoutMs);
-      const stopped0 = await down(d).catch(async (e) => {
+      const stopped0 = await down(d, void 0, { restart: true }).catch(async (e) => {
         await endDrain(d);
         throw e;
       });
@@ -4489,7 +4504,7 @@ async function up(d, o = {}) {
     }
     d.log(`Restarting Orcie because this is a new build (${d.buildId}; running ${st.build ?? "an unknown build"}). Running turns finish first; the agents and their storage are kept.`);
     await drainServer(d, o.drainTimeoutMs);
-    const stopped = await down(d).catch(async (e) => {
+    const stopped = await down(d, void 0, { restart: true }).catch(async (e) => {
       await endDrain(d);
       throw e;
     });
@@ -4685,7 +4700,7 @@ async function endDrain(d) {
   if (!s || !token) return;
   await d.post(`${url(s.port)}/api/local/drain`, { authorization: `Bearer ${token}` }, { json: { on: false } }).catch(() => void 0);
 }
-async function down(d, graceMs = 15e3) {
+async function down(d, graceMs = 15e3, o = {}) {
   const s = readSettings(d);
   const where = `${d.dataDir}${s ? `, port ${s.port}` : ""}`;
   const pid = readPid(d);
@@ -4718,8 +4733,18 @@ async function down(d, graceMs = 15e3) {
     } catch {
     }
   }
-  let stopped = 0;
-  if (s?.mode === "docker") stopped = await d.runtime.stopAll().catch(() => 0);
+  const r = s?.mode === "docker" ? await d.runtime.stopAll().catch((e) => e instanceof ContainersLeftRunning ? e : new ContainersLeftRunning(0, void 0)) : 0;
+  const left = r instanceof ContainersLeftRunning ? r : void 0;
+  const stopped = left ? left.stopped : r;
+  if (left) {
+    const part = `Stopped (${where}) only in part: ${left.message}.${stopped ? ` ${stopped} agent container${stopped === 1 ? "" : "s"} stopped.` : ""}`;
+    if (o.restart) {
+      d.log(`${part} Starting Orcie again anyway; if agents misbehave, check that Docker is running, then run \`orcie restart\`.`);
+      return 0;
+    }
+    d.log(`${part} Check that Docker is running, then run \`orcie down\` again.`);
+    return 1;
+  }
   if (!serverRan && stopped === 0) {
     d.log(`Nothing was running for ${where}.`);
     return 1;
@@ -4825,7 +4850,7 @@ ${r.stderr.trim().split("\n").slice(-8).join("\n")}`);
     ].filter(Boolean).join("; ") || "the settings changed";
     d.log(`
 Restarting Orcie because ${why}. Any agent turn running now is stopped; the agents and their storage are kept.`);
-    const stopped = await down(d);
+    const stopped = await down(d, void 0, { restart: true });
     if (stopped !== 0) return stopped;
   }
   writeSettings(d, next);
@@ -6976,7 +7001,7 @@ async function restart(d, o = {}) {
     }
   }
   if (st.running) {
-    const r = await down(d);
+    const r = await down(d, void 0, { restart: true });
     if (r !== 0) return r;
   }
   return up(d);

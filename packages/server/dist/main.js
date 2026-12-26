@@ -2779,6 +2779,16 @@ var ProviderTurnError = class extends Error {
   reason;
   resumeAt;
 };
+var ContainersLeftRunning = class extends Error {
+  constructor(stopped, left) {
+    super(left === void 0 ? "Docker didn't list the agents' containers, so they may still be running" : `${left} agent container${left === 1 ? "" : "s"} didn't stop`);
+    this.stopped = stopped;
+    this.left = left;
+    this.name = "ContainersLeftRunning";
+  }
+  stopped;
+  left;
+};
 var InviteError = class extends Error {
   constructor(code) {
     super(code);
@@ -6972,14 +6982,19 @@ function createDockerRuntime(opts) {
     },
     async stopAll() {
       const r = await exec(["ps", "--filter", `label=${label3}`, "--format", "{{.ID}}"]);
-      if (r.code !== 0) return 0;
+      if (r.code !== 0) throw new ContainersLeftRunning(0, void 0);
       const ids = [...new Set(r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x)))];
+      const gone = (x) => /no such container/i.test(x.stderr);
       const done = await Promise.all(ids.map(async (id2) => {
         const l = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}`, id2]);
-        if (l.code !== 0 || l.stdout.trim() !== opts.workspaceId) return false;
-        return (await exec(["stop", id2])).code === 0;
+        if (l.code !== 0) return gone(l) ? "gone" : "left";
+        if (l.stdout.trim() !== opts.workspaceId) return "foreign";
+        const st = await exec(["stop", id2]);
+        return st.code === 0 ? "stopped" : gone(st) ? "gone" : "left";
       }));
-      return done.filter(Boolean).length;
+      const stopped = done.filter((x) => x === "stopped").length, left = done.filter((x) => x === "left").length;
+      if (left > 0) throw new ContainersLeftRunning(stopped, left);
+      return stopped;
     },
     async removeWorkspace(o) {
       const out = { containers: 0, networks: 0, volumes: 0 };
@@ -35873,10 +35888,13 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
         turns.close();
       } finally {
         let late;
-        await Promise.race([opts.containers?.stopAll?.().catch(() => 0), new Promise((ok4) => {
-          late = setTimeout(ok4, opts.containerStopDeadlineMs ?? CONTAINER_STOP_DEADLINE_MS);
+        const deadline = opts.containerStopDeadlineMs ?? CONTAINER_STOP_DEADLINE_MS;
+        const stopping = opts.containers?.stopAll?.().then(() => void 0, (e) => console.error(`shutdown: ${e instanceof ContainersLeftRunning ? e.message : "stopping the agents' containers failed"}; stop them with \`orcie down\``));
+        const timedOut = stopping && await Promise.race([stopping.then(() => false), new Promise((ok4) => {
+          late = setTimeout(() => ok4(true), deadline);
         })]);
         clearTimeout(late);
+        if (timedOut) console.error(`shutdown: the agents' containers didn't stop within ${deadline / 1e3} s and may still be running; stop them with \`orcie down\``);
       }
     }
   };
