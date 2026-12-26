@@ -3681,6 +3681,7 @@ function embedded(g) {
   if (z(4) && g[4] === 65535 && g[5] === 0) return q(g[6], g[7]);
   if (z(6) && (g[6] !== 0 || g[7] > 1)) return q(g[6], g[7]);
   if (g[0] === 100 && g[1] === 65435 && g.slice(2, 6).every((x) => x === 0)) return q(g[6], g[7]);
+  if (g[0] === 100 && g[1] === 65435 && g[2] === 1) return q(g[6], g[7]);
   if (g[0] === 8194) return q(g[1], g[2]);
   return void 0;
 }
@@ -3691,7 +3692,7 @@ function isForbiddenIp(ip) {
   if (!g) return true;
   const e = embedded(g);
   if (e && isForbiddenIp(e)) return true;
-  return g.every((x) => x === 0) || (g[0] & 65472) === 65152 || (g[0] & 65280) === 65280 || g[0] === 64768 && g[1] === 3778;
+  return g.every((x) => x === 0) || (g[0] & 65472) === 65152 || (g[0] & 65280) === 65280 || g[0] === 64768 && g[1] === 3778 || g[0] === 8193 && g[1] === 0 || (g[0] & 65472) === 65216;
 }
 function isPrivateIp(ip) {
   const a = v4(ip);
@@ -32175,7 +32176,9 @@ data: ${json3}
         case "GET /api/session": {
           if (session.person.role !== "owner") sweepAccessRequests();
           const me = people.get(session.person.id) ?? session.person;
+          const scoped = me.role === "owner" && scopeOf(me) !== void 0;
           const isOwner = me.role === "owner";
+          const fullOwner = isOwner && !scoped;
           const mine = twoOf(me);
           const required = me.id === OWNER_ID ? twofa.required() : me.role === "owner" ? true : !!mine && passwordNeedsSecondFactor(req, me);
           const deniedUntil = !isOwner && me.state === "pending" ? people.denial(me.id, clock.now()) : void 0;
@@ -32191,11 +32194,12 @@ data: ${json3}
             personState: me.state,
             ...me.locale ? { locale: me.locale } : {},
             ...me.id === OWNER_ID ? { firstOwner: true } : {},
+            ...scoped ? { scopedOwner: true } : {},
             ...status ? { status } : {},
             ...!isOwner && status === "approved" ? { canSend: me.role === "member" && me.canSend } : {},
             ...deniedUntil ? { retryAfter: Math.max(1, Math.ceil((deniedUntil - clock.now().getTime()) / 1e3)) } : {},
             // Route groups served here. The page calls one only when its flag is on (no 501s at start-up).
-            features: { requests: true, files: true, browser: browserAvailable && !!opts.containers, vault: VAULT_ENABLED, vm: isOwner && await vmRuntime() === "colima", invites: isOwner && !!pairingStore, exports: isOwner, ...isOwner ? { drain: true } : {}, ...isOwner && sharedAgentsOn ? { [SHARED_AGENTS_FEATURE]: true } : {}, ...isOwner && lanManager ? { lan: true } : {}, ...isOwner && tsName ? { tailscale: true } : {} },
+            features: { requests: true, files: true, browser: browserAvailable && !!opts.containers, vault: VAULT_ENABLED, vm: fullOwner && await vmRuntime() === "colima", invites: fullOwner && !!pairingStore, exports: fullOwner, ...fullOwner ? { drain: true } : {}, ...fullOwner && sharedAgentsOn ? { [SHARED_AGENTS_FEATURE]: true } : {}, ...fullOwner && lanManager ? { lan: true } : {}, ...fullOwner && tsName ? { tailscale: true } : {} },
             // the same pair the browser routes check; D98: invites only once the pairing record is wired
             // The page asks for a lighter live browser stream here (bundle ruling, 2026-12-06).
             publicAddress: isPub(req),
