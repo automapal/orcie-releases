@@ -581,6 +581,32 @@ var UNPACKED_MAX_BYTES = 100 * 1024 ** 3;
 // packages/contract/src/self-edit.ts
 var SELF_EDIT_FIELD_MAX = { instructions: PROFILE_LIMITS.instructions, skills: PROFILE_LIMITS.skills };
 
+// packages/contract/src/plugins.ts
+var PLUGIN_LIMITS = {
+  /** §7: the package's files together, unpacked. */
+  unpackedBytes: 20 * 1024 * 1024,
+  /** The uploaded file, gzipped or not: the unpacked cap plus room for tar headers and padding. */
+  packageBytes: 36 * 1024 * 1024,
+  entries: 1e4,
+  pathChars: 255,
+  manifestBytes: 64 * 1024,
+  signatureBytes: 4096,
+  nameChars: 64,
+  authorChars: 128,
+  labelChars: 64,
+  portsPerKind: 8,
+  netHosts: 32,
+  secrets: 16,
+  /** §4 hooks: the default and the most a manifest may ask for. */
+  hookBodyDefault: 64 * 1024,
+  hookBodyMax: 1024 * 1024,
+  /** §4 protocol. */
+  callTimeoutMs: 1e4,
+  readyTimeoutMs: 2e4,
+  messageBytes: 1024 * 1024,
+  kvBytes: 1024 * 1024
+};
+
 // packages/server/src/adapters/gemini-rules.ts
 var CODE_ASSIST = "https://cloudcode-pa.googleapis.com";
 var GEMINI_MODELS = PROVIDERS["gemini"]?.models ?? [];
@@ -2448,7 +2474,10 @@ function createDockerRuntime(opts) {
       if (r.stdout.trim() !== opts.workspaceId) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
       if (!fresh) return vol;
       await clearHostBlockHelpers(agentId, vol);
-      await must(["volume", "rm", vol]);
+      if ((await exec(["volume", "rm", vol])).code !== 0) {
+        await clearHostBlockHelpers(agentId, vol);
+        await must(["volume", "rm", vol]);
+      }
     }
     await must(["volume", "create", "--label", label, vol]);
     return vol;
@@ -2457,11 +2486,13 @@ function createDockerRuntime(opts) {
     const r = await exec(["ps", "--all", "--filter", `label=${label}`, "--format", "{{.ID}}"]);
     if (r.code !== 0) return;
     for (const id of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
-      const i = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}|{{index .Config.Labels "${HOST_BLOCK_HELPER_LABEL}"}}|{{range .Mounts}}{{.Name}}={{.Destination}}	{{end}}`, id]);
+      const i = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}|{{index .Config.Labels "${HOST_BLOCK_HELPER_LABEL}"}}|{{range .Mounts}}{{.Name}}={{.Destination}}	{{end}}|{{.State.Status}}`, id]);
       if (i.code !== 0) continue;
-      const [ws, helper, mounts = ""] = i.stdout.trim().split("|");
+      const [ws, helper, mounts = "", state = ""] = i.stdout.trim().split("|");
       if (ws !== opts.workspaceId) continue;
-      if (helper === agentId || mounts.split("	").includes(`${vol}=/out`)) await exec(["rm", "--force", id]);
+      const held = mounts.split("	");
+      const staleAgent = held.includes(`${vol}=${HOST_BLOCK_DIR}`) && ["created", "exited", "dead"].includes(state.trim());
+      if (helper === agentId || held.includes(`${vol}=/out`) || staleAgent) await exec(["rm", "--force", id]);
     }
   }
   const roVolumes = /* @__PURE__ */ new Map();

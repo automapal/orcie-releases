@@ -210,6 +210,32 @@ var UNPACKED_MAX_BYTES = 100 * 1024 ** 3;
 // packages/contract/src/self-edit.ts
 var SELF_EDIT_FIELD_MAX = { instructions: PROFILE_LIMITS.instructions, skills: PROFILE_LIMITS.skills };
 
+// packages/contract/src/plugins.ts
+var PLUGIN_LIMITS = {
+  /** §7: the package's files together, unpacked. */
+  unpackedBytes: 20 * 1024 * 1024,
+  /** The uploaded file, gzipped or not: the unpacked cap plus room for tar headers and padding. */
+  packageBytes: 36 * 1024 * 1024,
+  entries: 1e4,
+  pathChars: 255,
+  manifestBytes: 64 * 1024,
+  signatureBytes: 4096,
+  nameChars: 64,
+  authorChars: 128,
+  labelChars: 64,
+  portsPerKind: 8,
+  netHosts: 32,
+  secrets: 16,
+  /** §4 hooks: the default and the most a manifest may ask for. */
+  hookBodyDefault: 64 * 1024,
+  hookBodyMax: 1024 * 1024,
+  /** §4 protocol. */
+  callTimeoutMs: 1e4,
+  readyTimeoutMs: 2e4,
+  messageBytes: 1024 * 1024,
+  kvBytes: 1024 * 1024
+};
+
 // packages/relay/src/rename.ts
 import { renameSync } from "node:fs";
 var RETRY = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
