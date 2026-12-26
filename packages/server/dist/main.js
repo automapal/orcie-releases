@@ -433,6 +433,8 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/mcp-connectors", access: "owner" },
   // #1364 slice 3: add a connector by URL (workspace source)
   { method: "PATCH", pattern: "/api/mcp-connectors/:name", access: "owner" },
+  { method: "POST", pattern: "/api/mcp-connectors/openapi/parse", access: "owner" },
+  // #1364 slice 5 [automapal-orcie-be-4]: read a spec, store nothing
   { method: "GET", pattern: "/api/settings/mcp-allow-private", access: "owner" },
   // #1364: {allow}; PUT {allow}, second step, audited
   { method: "PUT", pattern: "/api/settings/mcp-allow-private", access: "owner" },
@@ -2499,7 +2501,7 @@ var when = (iso) => flatten(iso).slice(0, 16).replace("T", " ");
 function buildHistoryBlock(history, o) {
   const lines = [];
   let used = 0;
-  let cut2 = history.older;
+  let cut3 = history.older;
   const kept = [];
   for (let i = history.messages.length - 1; i >= 0; i--) {
     const m = history.messages[i];
@@ -2507,14 +2509,14 @@ function buildHistoryBlock(history, o) {
     const at2 = when(m.createdAt);
     const item = `${who} at ${at2}${m.parentSeq !== void 0 ? ` (in the thread of message ${m.parentSeq})` : ""}: ${neutralize(flatten(m.text).slice(0, HISTORY_ITEM_CHARS))}`;
     if (kept.length >= HISTORY_MAX_MESSAGES || used + item.length > HISTORY_MAX_CHARS) {
-      cut2 += i + 1;
+      cut3 += i + 1;
       break;
     }
     used += item.length;
     kept.unshift(item);
   }
   if (kept.length === 0) return "";
-  if (cut2 > 0) lines.push(`${cut2} older message${cut2 === 1 ? "" : "s"} not shown; use read_room to read further back.`);
+  if (cut3 > 0) lines.push(`${cut3} older message${cut3 === 1 ? "" : "s"} not shown; use read_room to read further back.`);
   lines.push(...kept);
   return `<history>
 ${HISTORY_HEADER}
@@ -2533,9 +2535,9 @@ var IMITATES = /^\s*(#\s*\d+\b|\[?\s*(user|owner|system|platform|assistant|human
 function messageLine(m) {
   const reserved = RESERVED.includes(nameKey(m.senderName)) || RESERVED.includes(nameKey(m.senderName).replace(/ /g, ""));
   const owner = m.senderRole === "owner" && m.senderOrg === void 0;
-  const quoted = (s) => neutralize(flatten(s)).slice(0, 60).replace(/"/g, "'");
-  const named = owner && m.senderName !== "Owner" ? ` "${quoted(m.senderName)}" [id ${flatten(m.senderId).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}]` : "";
-  const remote = m.senderOrg !== void 0 ? `${m.senderRole === "agent" ? "agent" : "person"}:remote "${quoted(m.senderName) || "unknown"} (${quoted(m.senderOrg) || "peer"})"` : void 0;
+  const quoted2 = (s) => neutralize(flatten(s)).slice(0, 60).replace(/"/g, "'");
+  const named = owner && m.senderName !== "Owner" ? ` "${quoted2(m.senderName)}" [id ${flatten(m.senderId).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}]` : "";
+  const remote = m.senderOrg !== void 0 ? `${m.senderRole === "agent" ? "agent" : "person"}:remote "${quoted2(m.senderName) || "unknown"} (${quoted2(m.senderOrg) || "peer"})"` : void 0;
   const who = remote ?? (owner ? `user${named}` : reserved ? `agent:${flatten(m.senderId).slice(0, 40)}` : neutralize(flatten(m.senderName)).slice(0, 60));
   const text4 = normalizeText(m.text);
   const lines = text4.split("\n").map((l) => owner ? l : IMITATES.test(l) ? IMITATION_PLACEHOLDER : neutralize(l));
@@ -3329,17 +3331,17 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
   const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
   let out = "";
   let pending = "";
-  let cut2 = "";
+  let cut3 = "";
   const echo = (text4) => {
     process.stdout.write(redactTokens(text4));
   };
   child.stdout.on("data", (d) => {
     const raw = d.toString();
     out += raw;
-    let s = cut2 + raw;
+    let s = cut3 + raw;
     const c2 = ANSI_CUT.exec(s);
-    cut2 = c2 ? c2[0] : "";
-    if (cut2) s = s.slice(0, -cut2.length);
+    cut3 = c2 ? c2[0] : "";
+    if (cut3) s = s.slice(0, -cut3.length);
     pending += s.replace(ANSI_ALL, "");
     const at2 = pending.lastIndexOf("sk-ant");
     let keep = "";
@@ -3358,8 +3360,8 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
   });
   child.on("error", reject);
   child.on("close", (code) => {
-    pending += cut2.replace(ANSI_ALL, "");
-    cut2 = "";
+    pending += cut3.replace(ANSI_ALL, "");
+    cut3 = "";
     if (pending) echo(pending);
     pending = "";
     return code === 0 ? resolve7(out) : reject(new Error(`claude sign-in exited with code ${code}`));
@@ -5771,7 +5773,7 @@ function createDisks(opts) {
     img,
     ...argv.slice(1)
   ]);
-  const plain2 = (img, user, mounts, argv) => [
+  const plain3 = (img, user, mounts, argv) => [
     "--network",
     "none",
     "--cap-drop",
@@ -5820,7 +5822,7 @@ function createDisks(opts) {
           closeSync(fd);
         }
         const [uid, gid] = s.user.split(":");
-        const r = await oneShot(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["mkfs.ext4", "-q", "-m", "0", "-E", `root_owner=${uid}:${gid}`, "-L", `orcie-${s.kind}`, "-F", `/disks/${name2}`]), 6e5);
+        const r = await oneShot(plain3(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["mkfs.ext4", "-q", "-m", "0", "-E", `root_owner=${uid}:${gid}`, "-L", `orcie-${s.kind}`, "-F", `/disks/${name2}`]), 6e5);
         if (r.code !== 0) {
           rmSync2(path, { force: true });
           throw new Error("formatting the disk failed");
@@ -5836,7 +5838,7 @@ function createDisks(opts) {
         opts.onEvent?.({ kind: "disk.attach", agentId: s.agentId });
       }
       if (!fresh && statSync2(path).size < bytes) {
-        const t = await oneShot(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), 12e4);
+        const t = await oneShot(plain3(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), 12e4);
         if (t.code !== 0) throw new Error("growing the agent's disk failed: the file could not be resized");
         const c = await helper(img, s.dir, ["losetup", "-c", dev]);
         const using = await exec(["ps", "--quiet", "--filter", `volume=${volume(s.agentId, s.kind)}`, "--filter", "status=running"]);
@@ -5861,8 +5863,8 @@ function createDisks(opts) {
       if (existsSync3(pending) && s.migrateFrom && existsSync3(s.migrateFrom)) {
         dirOk(s.migrateFrom);
         const mounts = [`type=bind,src=${s.migrateFrom},dst=/from,readonly`, `type=volume,src=${vol},dst=/to`];
-        await mustShot(plain2(img, s.user, mounts, ["cp", "-a", "--no-dereference", "/from/.", "/to/"]), "copying the agent's files onto its disk");
-        const manifest = async (d) => (await mustShot(plain2(
+        await mustShot(plain3(img, s.user, mounts, ["cp", "-a", "--no-dereference", "/from/.", "/to/"]), "copying the agent's files onto its disk");
+        const manifest = async (d) => (await mustShot(plain3(
           img,
           s.user,
           mounts,
@@ -5904,7 +5906,7 @@ function createDisks(opts) {
       }
       const d = await helper(img, s.dir, ["losetup", "-d", dev]);
       if (d.code !== 0) throw new Error("detaching the agent's disk failed");
-      const t = await oneShot(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), 12e4);
+      const t = await oneShot(plain3(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), 12e4);
       if (t.code !== 0) throw new Error("shrinking the agent's disk failed: the file could not be resized");
       opts.onEvent?.({ kind: "disk.resize", agentId: s.agentId });
     },
@@ -5923,7 +5925,7 @@ function createDisks(opts) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.tar\.gz$/.test(outName)) throw new Error("invalid archive name");
       dirOk(outDir);
       const img = await imageId(image2);
-      await mustShot(plain2(
+      await mustShot(plain3(
         img,
         user,
         [`type=volume,src=${volume(agentId, kind)},dst=/from,readonly`, `type=bind,src=${outDir},dst=/out`],
@@ -6297,13 +6299,51 @@ function createDockerRuntime(opts) {
     }
   }
   const roVolumes = /* @__PURE__ */ new Map();
-  async function ensureRoVolumes(image2) {
+  const roStarting = /* @__PURE__ */ new Map();
+  let roLock = Promise.resolve();
+  const roLocked = (f) => {
+    const r = roLock.then(f, f);
+    roLock = r.catch(() => void 0);
+    return r;
+  };
+  async function withRoVolumes(image2, f) {
     const idr = await must(["image", "inspect", "--format", "{{.Id}}", image2]);
     const id2 = idr.stdout.trim().replace(/^sha256:/, "").slice(0, 12);
     if (!/^[a-f0-9]{3,12}$/.test(id2)) throw new Error("container runtime refused: unexpected image id");
+    roStarting.set(id2, (roStarting.get(id2) ?? 0) + 1);
+    try {
+      const vols = await ensureRoVolumes(id2, image2);
+      try {
+        await sweepRoVolumes(id2);
+      } catch {
+      }
+      return await f(vols);
+    } finally {
+      const n = (roStarting.get(id2) ?? 1) - 1;
+      if (n > 0) roStarting.set(id2, n);
+      else roStarting.delete(id2);
+    }
+  }
+  async function sweepRoVolumes(current) {
+    const ls = await exec(["volume", "ls", "--filter", `label=${label3}`, "--format", "{{.Name}}"]);
+    if (ls.code !== 0) return;
+    for (const v of ls.stdout.split("\n").map((x) => x.trim())) {
+      const m = /^orcie-ro-([a-f0-9]{3,12})-\d+$/.exec(v);
+      if (!m || m[1] === current) continue;
+      const id2 = m[1];
+      await roLocked(async () => {
+        if (roStarting.has(id2)) return;
+        const r = await exec(["volume", "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, v]);
+        if (r.code !== 0 || r.stdout.trim() !== opts.workspaceId) return;
+        roVolumes.delete(id2);
+        await exec(["volume", "rm", v]);
+      });
+    }
+  }
+  async function ensureRoVolumes(id2, image2) {
     let p = roVolumes.get(id2);
     if (!p) {
-      p = (async () => {
+      p = roLocked(async () => {
         const vols = SUDO_RO_DIRS.map((d, i) => [`orcie-ro-${id2}-${i}`, d]);
         for (const [v] of vols) {
           const r = await exec(["volume", "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, v]);
@@ -6338,7 +6378,7 @@ function createDockerRuntime(opts) {
         if (run.code !== 0) throw new Error(`container runtime failed: run (${run.stderr.trim().split("\n")[0] ?? ""})`);
         const present = new Set(run.stdout.split("\n").map((x) => x.trim()).filter((x) => /^\d+$/.test(x)).map(Number));
         return vols.filter((_, i) => present.has(i));
-      })();
+      });
       roVolumes.set(id2, p);
       p.catch(() => roVolumes.delete(id2));
     }
@@ -6951,7 +6991,8 @@ function createDockerRuntime(opts) {
           writeFileSync4(envFile, Object.entries({ ...spec.env, ORCIE_RUN_ID: runId }).map(([k, v]) => `${k}=${v}
 `).join(""), { mode: 384 });
           chmodSync3(envFile, 384);
-          await must([
+          const hostBlockMount = block ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [];
+          const run = (ro) => must([
             // --init (D39 rule 3): the agent service is the main process under Docker's init; if it dies the container ends, and the
             // service's end-of-turn sweep only runs under that init.
             "run",
@@ -6999,13 +7040,14 @@ function createDockerRuntime(opts) {
             "--label",
             `${SKILLS_LABEL}=${skillsWant}`,
             ...spec.skills ? ["--mount", `type=bind,src=${spec.skills.dir},dst=${SKILLS_MOUNT},readonly`] : [],
-            ...block ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [],
+            ...hostBlockMount,
             // D152: a sudo container's Orcie files are read-only (root can't remount: no SYS_ADMIN), and git reads its system config from there.
-            ...spec.sudo === true ? [...(await ensureRoVolumes(spec.image)).flatMap(([v, d]) => ["--mount", `type=volume,src=${v},dst=${d},readonly`]), "--env", `GIT_CONFIG_SYSTEM=${SUDO_GITCONFIG}`] : [],
+            ...ro ? [...ro.flatMap(([v, d]) => ["--mount", `type=volume,src=${v},dst=${d},readonly`]), "--env", `GIT_CONFIG_SYSTEM=${SUDO_GITCONFIG}`] : [],
             ...restartFor(spec.disk, restartNo),
             "--",
             spec.image
           ]);
+          await (spec.sudo === true ? withRoVolumes(spec.image, run) : run(void 0));
         } finally {
           rmSync3(dir, { recursive: true, force: true });
         }
@@ -8370,7 +8412,7 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash30, createPrivateKey as createPrivateKey7, randomBytes as randomBytes34, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey14, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash31, createPrivateKey as createPrivateKey7, randomBytes as randomBytes34, sign as edSign, timingSafeEqual as timingSafeEqual6, verify as edVerify, createPublicKey as createPublicKey14, randomUUID as randomUUID6 } from "node:crypto";
 import { chmodSync as chmodSync13, createReadStream as createReadStream4, existsSync as existsSync18, mkdirSync as mkdirSync51, readFileSync as readFileSync18, realpathSync as realpathSync6, rmSync as rmSync15, statSync as statSync9, statfsSync as statfsSync2, writeFileSync as writeFileSync16 } from "node:fs";
 import { extname, isAbsolute as isAbsolute7, join as join57, resolve as resolve5, sep as sep5 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
@@ -8445,7 +8487,7 @@ var aadOf = (hh, i, last) => {
   c[8] = last ? 1 : 0;
   return Buffer.concat([hh, c]);
 };
-async function writeBundle(passphrase, header, plain2, out) {
+async function writeBundle(passphrase, header, plain3, out) {
   if (!passphraseOk(passphrase)) throw new Error("passphrase must be 12 to 1024 characters");
   const keys = await deriveKeys(passphrase, header.kdf);
   const hb = headerBytes(header);
@@ -8463,7 +8505,7 @@ async function writeBundle(passphrase, header, plain2, out) {
     await out(Buffer.concat([pre, body]));
     i++;
   };
-  for await (const b of plain2) {
+  for await (const b of plain3) {
     pending = pending.length ? Buffer.concat([pending, b]) : b;
     while (pending.length > CHUNK_BYTES) {
       await seal2(pending.subarray(0, CHUNK_BYTES), false);
@@ -8531,7 +8573,7 @@ async function readBundle(passphrase, src) {
   if (!passphraseOk(passphrase)) throw new BundleError(DAMAGED);
   const keys = await deriveKeys(passphrase, header.kdf);
   const hh = createHash5("sha256").update(Buffer.concat([MAGIC, line3, Buffer.from("\n")])).digest();
-  async function* plain2() {
+  async function* plain3() {
     for (let i = 0n; ; i++) {
       const pre = await r.take(5);
       if (!pre) throw new BundleError(DAMAGED);
@@ -8556,7 +8598,7 @@ async function readBundle(passphrase, src) {
       yield out;
     }
   }
-  return { header, keys, plain: plain2() };
+  return { header, keys, plain: plain3() };
 }
 
 // packages/server/src/domain/bundle-archive.ts
@@ -12690,6 +12732,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "POST /api/mcp-connectors/:name/refresh",
   "POST /api/mcp-connectors",
   "PATCH /api/mcp-connectors/:name",
+  "POST /api/mcp-connectors/openapi/parse",
   "PUT /api/settings/mcp-allow-private",
   "DELETE /api/local/mcp/:server",
   "PUT /api/conversations/:id/relaxed",
@@ -22642,13 +22685,13 @@ function createGitlabChecks(o) {
   const done = /* @__PURE__ */ new Map();
   const running = /* @__PURE__ */ new Map();
   const pathOf = (host) => o.paths?.get(host.toLowerCase()) ?? "";
-  const keyOf2 = (host, secret, allowApi) => createHash24("sha256").update(`${host}\0${pathOf(host)}\0${allowApi ? 1 : 0}\0${secret}`).digest("hex");
+  const keyOf3 = (host, secret, allowApi) => createHash24("sha256").update(`${host}\0${pathOf(host)}\0${allowApi ? 1 : 0}\0${secret}`).digest("hex");
   const status = (id2, host, secret, allowApi) => {
     const d = done.get(id2);
-    return d && d.key === keyOf2(host, secret, allowApi) && o.now() - d.at < ttl ? d.outcome : "pending";
+    return d && d.key === keyOf3(host, secret, allowApi) && o.now() - d.at < ttl ? d.outcome : "pending";
   };
   const check = (id2, host, secret, allowApi) => {
-    const key3 = keyOf2(host, secret, allowApi);
+    const key3 = keyOf3(host, secret, allowApi);
     const r = running.get(id2);
     if (r && r.key === key3) return r.p;
     const p = checkGitlabTokenDetail({ host, path: pathOf(host), token: secret, allowApi, fetch: o.fetch, now: o.now, ...o.timeoutMs !== void 0 ? { timeoutMs: o.timeoutMs } : {} }).catch(() => ({ outcome: "unverified" })).then(({ outcome, path }) => {
@@ -24222,6 +24265,14 @@ var toAuth = (t) => {
   const k = typeof v === "object" && v !== null ? v["kind"] : void 0;
   return k === "none" || k === "header" ? { kind: k } : void 0;
 };
+var toOpenApi = (t) => {
+  const v = t ? json2(t, void 0) : void 0;
+  if (typeof v !== "object" || v === null) return void 0;
+  const d = v;
+  if (typeof d["specHash"] !== "string" || typeof d["baseUrl"] !== "string" || !Array.isArray(d["ops"])) return void 0;
+  const ops = d["ops"].filter((o) => typeof o === "object" && o !== null && typeof o["tool"] === "string" && typeof o["method"] === "string" && typeof o["pathTemplate"] === "string" && Array.isArray(o["params"]) && typeof o["blocked"] === "object");
+  return { specHash: d["specHash"], baseUrl: d["baseUrl"], ops };
+};
 var toStdio = (t) => {
   const v = t ? json2(t, void 0) : void 0;
   if (typeof v !== "object" || v === null) return void 0;
@@ -24244,7 +24295,8 @@ var toRow2 = (r) => {
     ...toAuth(r.auth) ? { auth: toAuth(r.auth) } : {},
     ...r.added_by ? { addedBy: r.added_by } : {},
     ...r.allow_private === 1 ? { allowPrivate: true } : {},
-    ...r.from_config === 1 ? { fromConfig: true } : {}
+    ...r.from_config === 1 ? { fromConfig: true } : {},
+    ...toOpenApi(r.openapi) ? { openapi: toOpenApi(r.openapi) } : {}
   };
 };
 function openSqliteMcpConnectors(dataDir2) {
@@ -24258,11 +24310,11 @@ function openSqliteMcpConnectors(dataDir2) {
     CREATE TABLE IF NOT EXISTS agent_mcp (agent_id TEXT NOT NULL, server TEXT NOT NULL, tools TEXT NOT NULL, PRIMARY KEY (agent_id, server));
   `);
   const cols = () => new Set(db.prepare("PRAGMA table_info(mcp_connectors)").all().map((c) => c.name));
-  for (const [c, def] of [["stdio", "TEXT"], ["source", "TEXT NOT NULL DEFAULT 'config'"], ["auth", "TEXT"], ["added_by", "TEXT"], ["allow_private", "INTEGER NOT NULL DEFAULT 0"], ["from_config", "INTEGER NOT NULL DEFAULT 0"]]) {
+  for (const [c, def] of [["stdio", "TEXT"], ["source", "TEXT NOT NULL DEFAULT 'config'"], ["auth", "TEXT"], ["added_by", "TEXT"], ["allow_private", "INTEGER NOT NULL DEFAULT 0"], ["from_config", "INTEGER NOT NULL DEFAULT 0"], ["openapi", "TEXT"]]) {
     if (!cols().has(c)) db.exec(`ALTER TABLE mcp_connectors ADD COLUMN ${c} ${def}`);
   }
   db.exec("CREATE TABLE IF NOT EXISTS mcp_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-  const COLS = "name, url, headers, tools, refreshed_at, stdio, source, auth, added_by, allow_private, from_config";
+  const COLS = "name, url, headers, tools, refreshed_at, stdio, source, auth, added_by, allow_private, from_config, openapi";
   const getQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors WHERE name=?`);
   const listQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors ORDER BY name`);
   const agentQ = db.prepare("SELECT server, tools FROM agent_mcp WHERE agent_id=? ORDER BY server");
@@ -24273,7 +24325,7 @@ function openSqliteMcpConnectors(dataDir2) {
     },
     list: () => listQ.all().map(toRow2),
     put: (row) => {
-      db.prepare(`INSERT OR REPLACE INTO mcp_connectors (${COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
+      db.prepare(`INSERT OR REPLACE INTO mcp_connectors (${COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         row.name,
         row.url,
         JSON.stringify(row.headers),
@@ -24284,7 +24336,8 @@ function openSqliteMcpConnectors(dataDir2) {
         row.auth ? JSON.stringify(row.auth) : null,
         row.addedBy ?? null,
         row.allowPrivate ? 1 : 0,
-        row.fromConfig ? 1 : 0
+        row.fromConfig ? 1 : 0,
+        row.openapi ? JSON.stringify(row.openapi) : null
       );
     },
     agent: (a) => agentQ.all(a).map((r) => {
@@ -24321,6 +24374,26 @@ function openSqliteMcpConnectors(dataDir2) {
         db.prepare("DELETE FROM mcp_connectors WHERE name=?").run(n);
         db.exec("COMMIT");
         return had;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    keepTicks: (n, keep) => {
+      const k = new Set(keep), changed = [];
+      db.exec("BEGIN");
+      try {
+        for (const r of db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n)) {
+          const t = json2(r.tools, []);
+          const was = Array.isArray(t) ? t.filter((x) => typeof x === "string") : [];
+          const now = was.filter((x) => k.has(x));
+          if (now.length === was.length) continue;
+          if (now.length) db.prepare("UPDATE agent_mcp SET tools=? WHERE agent_id=? AND server=?").run(JSON.stringify(now.sort()), r.agent_id, n);
+          else db.prepare("DELETE FROM agent_mcp WHERE agent_id=? AND server=?").run(r.agent_id, n);
+          changed.push(r.agent_id);
+        }
+        db.exec("COMMIT");
+        return changed;
       } catch (e) {
         db.exec("ROLLBACK");
         throw e;
@@ -24769,6 +24842,992 @@ function createConnectorSidecars(d) {
   };
 }
 
+// packages/server/src/domain/mcp-openapi.ts
+import { createHash as createHash28 } from "node:crypto";
+
+// packages/server/src/domain/openapi-yaml.ts
+var YamlError = class extends Error {
+  constructor(message, line3) {
+    super(`YAML line ${line3}: ${message} (upload the file as JSON instead)`);
+    this.line = line3;
+    this.name = "YamlError";
+  }
+  line;
+};
+var MAX_DEPTH4 = 64;
+function parseYaml(src) {
+  const raw = src.replace(/^﻿/, "").split(/\r\n|\n|\r/);
+  return new YamlReader(raw).document();
+}
+function stripComment(text4) {
+  let quote;
+  for (let i = 0; i < text4.length; i++) {
+    const c = text4[i];
+    if (quote) {
+      if (quote === '"' && c === "\\") {
+        i++;
+        continue;
+      }
+      if (c === quote) {
+        if (quote === "'" && text4[i + 1] === "'") {
+          i++;
+          continue;
+        }
+        quote = void 0;
+      }
+      continue;
+    }
+    if (c === "#" && (i === 0 || text4[i - 1] === " " || text4[i - 1] === "	")) return text4.slice(0, i).trimEnd();
+    if ((c === '"' || c === "'") && startsScalar(text4, i)) quote = c;
+  }
+  return text4.trimEnd();
+}
+function startsScalar(text4, i) {
+  let j = i - 1;
+  while (j >= 0 && text4[j] === " ") j--;
+  if (j < 0) return true;
+  const p = text4[j];
+  if (p === "[" || p === "{" || p === ",") return true;
+  return (p === ":" || p === "-") && j < i - 1;
+}
+var YamlReader = class {
+  constructor(raw) {
+    this.raw = raw;
+  }
+  raw;
+  i = 0;
+  document() {
+    let first = this.peek();
+    if (first && first.indent === 0 && /^---(\s|$)/.test(first.text)) {
+      if (first.text.slice(3).trim() !== "") throw new YamlError("content after `---` isn't supported", first.no);
+      this.i = first.no;
+      first = this.peek();
+    }
+    if (!first) return null;
+    const value = this.node(first.indent, 0);
+    const rest = this.peek();
+    if (rest) {
+      if (/^(---|\.\.\.)(\s|$)/.test(rest.text) && rest.indent === 0) throw new YamlError("more than one document isn't supported", rest.no);
+      throw new YamlError("unexpected indentation", rest.no);
+    }
+    return value;
+  }
+  /** The next line that holds content (comments and blank lines skipped), without consuming it. */
+  peek() {
+    for (let k = this.i; k < this.raw.length; k++) {
+      const line3 = this.raw[k];
+      const indentMatch = /^[ \t]*/.exec(line3)[0];
+      const body = line3.slice(indentMatch.length);
+      if (body === "" || body.startsWith("#")) continue;
+      if (indentMatch.includes("	")) throw new YamlError("tabs in indentation aren't allowed", k + 1);
+      if (body.startsWith("%")) throw new YamlError("directives aren't supported", k + 1);
+      this.i = k;
+      return { no: k + 1, indent: indentMatch.length, text: stripComment(body) };
+    }
+    this.i = this.raw.length;
+    return void 0;
+  }
+  node(indent, depth) {
+    if (depth > MAX_DEPTH4) throw new YamlError(`nested deeper than ${MAX_DEPTH4} levels`, this.i + 1);
+    const line3 = this.peek();
+    if (isSeqItem(line3.text)) return this.seq(line3.indent, depth);
+    if (keyOf2(line3) !== void 0) return this.map(line3.indent, depth, line3);
+    this.i = line3.no;
+    return this.inlineValue(line3.text, line3, indent - 1, depth);
+  }
+  /** A block sequence at `indent`; `first` is an item that shares its line with a parent `- `. */
+  seq(indent, depth, first) {
+    if (depth > MAX_DEPTH4) throw new YamlError(`nested deeper than ${MAX_DEPTH4} levels`, this.i + 1);
+    const out = [];
+    for (let line3 = first ?? this.peek(); line3 && line3.indent === indent && isSeqItem(line3.text); line3 = this.peek()) {
+      const rest = line3.text.slice(1);
+      const pad = /^ */.exec(rest)[0].length;
+      const item = rest.slice(pad);
+      if (item === "") {
+        this.i = line3.no;
+        const next = this.peek();
+        out.push(next && next.indent > indent ? this.node(next.indent, depth + 1) : null);
+        continue;
+      }
+      const inner = { no: line3.no, indent: indent + 1 + pad, text: item };
+      if (isSeqItem(item)) {
+        out.push(this.seq(inner.indent, depth + 1, inner));
+        continue;
+      }
+      if (keyOf2(inner) !== void 0) {
+        out.push(this.map(inner.indent, depth + 1, inner));
+        continue;
+      }
+      this.i = line3.no;
+      out.push(this.inlineValue(item, line3, indent, depth + 1));
+    }
+    return out;
+  }
+  map(indent, depth, first) {
+    if (depth > MAX_DEPTH4) throw new YamlError(`nested deeper than ${MAX_DEPTH4} levels`, this.i + 1);
+    const out = {};
+    let line3 = first;
+    while (line3 && line3.indent === indent && !isSeqItem(line3.text)) {
+      const key3 = keyOf2(line3);
+      if (key3 === void 0) throw new YamlError("expected `key: value`", line3.no);
+      if (key3.key === "<<") throw new YamlError("merge keys (`<<`) aren't supported", line3.no);
+      if (Object.prototype.hasOwnProperty.call(out, key3.key)) throw new YamlError(`duplicate key "${key3.key}"`, line3.no);
+      const rest = key3.rest;
+      this.i = line3.no;
+      let value;
+      if (rest === "") {
+        const next = this.peek();
+        if (next && next.indent > indent) value = this.node(next.indent, depth + 1);
+        else if (next && next.indent === indent && isSeqItem(next.text)) value = this.seq(indent, depth + 1);
+        else value = null;
+      } else {
+        value = this.inlineValue(rest, line3, indent, depth + 1);
+      }
+      Object.defineProperty(out, key3.key, { value, enumerable: true, writable: true, configurable: true });
+      line3 = this.peek();
+    }
+    if (line3 && line3.indent > indent) throw new YamlError("unexpected indentation", line3.no);
+    return out;
+  }
+  /** A value that starts on a line already consumed (`this.i` points at it): scalar, flow, or block scalar. */
+  inlineValue(text4, line3, parentIndent, depth) {
+    const c = text4[0];
+    if (c === "&") throw new YamlError("anchors (`&`) aren't supported", line3.no);
+    if (c === "*") throw new YamlError("aliases (`*`) aren't supported", line3.no);
+    if (c === "!") throw new YamlError("tags (`!`) aren't supported", line3.no);
+    if (c === "?" && (text4.length === 1 || text4[1] === " ")) throw new YamlError("complex keys (`? `) aren't supported", line3.no);
+    if (c === "|" || c === ">") {
+      this.i = line3.no;
+      return this.blockScalar(text4, line3, parentIndent);
+    }
+    if (c === "[" || c === "{") {
+      let flow = text4;
+      this.i = line3.no;
+      while (!flowClosed(flow)) {
+        const next = this.peek();
+        if (!next) throw new YamlError("unclosed `[` or `{`", line3.no);
+        flow += " " + next.text;
+        this.i = next.no;
+      }
+      const p = new FlowReader(flow, line3.no, depth);
+      const value = p.value();
+      p.end();
+      return value;
+    }
+    if (c === '"' || c === "'") {
+      const [value, used] = quoted(text4, 0, line3.no);
+      if (text4.slice(used).trim() !== "") throw new YamlError("text after a quoted string", line3.no);
+      this.i = line3.no;
+      return value;
+    }
+    this.i = line3.no;
+    let s = text4;
+    for (let next = this.peek(); next && next.indent > parentIndent && keyOf2(next) === void 0 && !isSeqItem(next.text); next = this.peek()) {
+      s += " " + next.text;
+      this.i = next.no;
+    }
+    return s !== text4 ? s : plain(s);
+  }
+  blockScalar(header, line3, parentIndent) {
+    const m = /^([|>])([-+]?)([1-9]?)([-+]?)$/.exec(header.trim());
+    if (!m || m[2] && m[4]) throw new YamlError("bad block scalar header", line3.no);
+    const folded = m[1] === ">";
+    const chomp = m[2] || m[4];
+    const lines = [];
+    let contentIndent = m[3] ? Math.max(parentIndent, 0) + Number(m[3]) : -1;
+    let k = line3.no;
+    for (; k < this.raw.length; k++) {
+      const l = this.raw[k];
+      const ind = /^ */.exec(l)[0].length;
+      if (l.trim() === "") {
+        lines.push("");
+        continue;
+      }
+      if (contentIndent < 0) {
+        if (ind <= parentIndent) break;
+        contentIndent = ind;
+      }
+      if (ind < contentIndent) break;
+      lines.push(l.slice(contentIndent));
+    }
+    let end = lines.length;
+    while (end > 0 && lines[end - 1] === "") end--;
+    const trailing = lines.length - end;
+    this.i = k;
+    const body = lines.slice(0, end);
+    let text4;
+    if (folded) {
+      text4 = body[0] ?? "";
+      let lastText = text4;
+      for (let j = 1; j < body.length; j++) {
+        const cur = body[j];
+        const prev = body[j - 1];
+        if (cur === "") {
+          text4 += "\n";
+          continue;
+        }
+        if (prev === "") text4 += (cur.startsWith(" ") || lastText.startsWith(" ") ? "\n" : "") + cur;
+        else text4 += (cur.startsWith(" ") || prev.startsWith(" ") ? "\n" : " ") + cur;
+        lastText = cur;
+      }
+    } else {
+      text4 = body.join("\n");
+    }
+    if (body.length === 0) return chomp === "+" ? "\n".repeat(trailing) : "";
+    if (chomp === "-") return text4;
+    if (chomp === "+") return text4 + "\n" + "\n".repeat(trailing);
+    return text4 + "\n";
+  }
+};
+function isSeqItem(text4) {
+  return text4 === "-" || text4.startsWith("- ");
+}
+function keyOf2(line3) {
+  const t = line3.text;
+  if (t[0] === '"' || t[0] === "'") {
+    let parsed;
+    try {
+      parsed = quoted(t, 0, line3.no);
+    } catch {
+      return void 0;
+    }
+    const after = t.slice(parsed[1]);
+    const m2 = /^\s*:(\s+|$)/.exec(after);
+    if (!m2) return void 0;
+    return { key: parsed[0], rest: after.slice(m2[0].length) };
+  }
+  if ("[{|>&*!%@`".includes(t[0]) || isSeqItem(t)) return void 0;
+  if (t.startsWith("? ")) throw new YamlError("complex keys (`? `) aren't supported", line3.no);
+  const m = /^([^#]*?)\s*:(\s+|$)/.exec(t);
+  if (!m || m[1] === "") return void 0;
+  return { key: m[1], rest: t.slice(m[0].length) };
+}
+function plain(s) {
+  const t = s.trim();
+  if (t === "" || t === "~" || t === "null" || t === "Null" || t === "NULL") return null;
+  if (t === "true" || t === "True" || t === "TRUE") return true;
+  if (t === "false" || t === "False" || t === "FALSE") return false;
+  if (/^[-+]?[0-9]+$/.test(t)) {
+    const n = Number(t);
+    return Number.isSafeInteger(n) ? n : t;
+  }
+  if (/^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$/.test(t)) return Number(t);
+  return t;
+}
+var ESCAPES = { "0": "\0", a: "\x07", b: "\b", t: "	", "	": "	", n: "\n", v: "\v", f: "\f", r: "\r", e: "\x1B", " ": " ", '"': '"', "/": "/", "\\": "\\", N: "\x85", _: "\xA0", L: "\u2028", P: "\u2029" };
+function quoted(text4, from, lineNo) {
+  const q = text4[from];
+  let out = "";
+  for (let i = from + 1; i < text4.length; i++) {
+    const c = text4[i];
+    if (q === "'") {
+      if (c === "'") {
+        if (text4[i + 1] === "'") {
+          out += "'";
+          i++;
+          continue;
+        }
+        return [out, i + 1];
+      }
+      out += c;
+      continue;
+    }
+    if (c === '"') return [out, i + 1];
+    if (c !== "\\") {
+      out += c;
+      continue;
+    }
+    const e = text4[i + 1];
+    if (e === void 0) break;
+    const hex = e === "x" ? 2 : e === "u" ? 4 : e === "U" ? 8 : 0;
+    if (hex) {
+      const h = text4.slice(i + 2, i + 2 + hex);
+      if (!new RegExp(`^[0-9a-fA-F]{${hex}}$`).test(h)) throw new YamlError("bad escape in a quoted string", lineNo);
+      const cp = parseInt(h, 16);
+      if (cp > 1114111) throw new YamlError("bad escape in a quoted string", lineNo);
+      out += String.fromCodePoint(cp);
+      i += 1 + hex;
+      continue;
+    }
+    const v = ESCAPES[e];
+    if (v === void 0) throw new YamlError(`unknown escape \\${e}`, lineNo);
+    out += v;
+    i++;
+  }
+  throw new YamlError("a quoted string isn't closed on its line (multi-line quoted strings aren't supported)", lineNo);
+}
+function flowClosed(s) {
+  let open2 = 0;
+  let quote;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      if (quote === '"' && c === "\\") {
+        i++;
+        continue;
+      }
+      if (c === quote) {
+        if (quote === "'" && s[i + 1] === "'") {
+          i++;
+          continue;
+        }
+        quote = void 0;
+      }
+      continue;
+    }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === "[" || c === "{") open2++;
+    else if (c === "]" || c === "}") open2--;
+  }
+  return open2 <= 0;
+}
+var FlowReader = class {
+  constructor(s, lineNo, depth) {
+    this.s = s;
+    this.lineNo = lineNo;
+    this.depth = depth;
+  }
+  s;
+  lineNo;
+  depth;
+  p = 0;
+  ws() {
+    while (this.p < this.s.length && /\s/.test(this.s[this.p])) this.p++;
+  }
+  fail(msg) {
+    throw new YamlError(msg, this.lineNo);
+  }
+  end() {
+    this.ws();
+    if (this.p < this.s.length) this.fail("text after a `]` or `}`");
+  }
+  value(depth = this.depth) {
+    if (depth > MAX_DEPTH4) this.fail(`nested deeper than ${MAX_DEPTH4} levels`);
+    this.ws();
+    const c = this.s[this.p];
+    if (c === void 0) this.fail("missing value");
+    if (c === "&") this.fail("anchors (`&`) aren't supported");
+    if (c === "*") this.fail("aliases (`*`) aren't supported");
+    if (c === "!") this.fail("tags (`!`) aren't supported");
+    if (c === "[") {
+      this.p++;
+      const out = [];
+      for (; ; ) {
+        this.ws();
+        if (this.s[this.p] === "]") {
+          this.p++;
+          return out;
+        }
+        out.push(this.value(depth + 1));
+        this.ws();
+        if (this.s[this.p] === ",") {
+          this.p++;
+          continue;
+        }
+        if (this.s[this.p] === "]") {
+          this.p++;
+          return out;
+        }
+        this.fail("expected `,` or `]`");
+      }
+    }
+    if (c === "{") {
+      this.p++;
+      const out = {};
+      for (; ; ) {
+        this.ws();
+        if (this.s[this.p] === "}") {
+          this.p++;
+          return out;
+        }
+        const key3 = this.scalar(true);
+        if (typeof key3 !== "string" && typeof key3 !== "number" && typeof key3 !== "boolean") this.fail("a flow mapping key must be a scalar");
+        const k = String(key3);
+        if (k === "<<") this.fail("merge keys (`<<`) aren't supported");
+        if (Object.prototype.hasOwnProperty.call(out, k)) this.fail(`duplicate key "${k}"`);
+        this.ws();
+        let v = null;
+        if (this.s[this.p] === ":") {
+          this.p++;
+          this.ws();
+          if (this.s[this.p] !== "," && this.s[this.p] !== "}") v = this.value(depth + 1);
+        }
+        Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
+        this.ws();
+        if (this.s[this.p] === ",") {
+          this.p++;
+          continue;
+        }
+        if (this.s[this.p] === "}") {
+          this.p++;
+          return out;
+        }
+        this.fail("expected `,` or `}`");
+      }
+    }
+    return this.scalar(false);
+  }
+  scalar(isKey) {
+    this.ws();
+    const c = this.s[this.p];
+    if (c === '"' || c === "'") {
+      const [v, end] = quoted(this.s, this.p, this.lineNo);
+      this.p = end;
+      return v;
+    }
+    if (c === "&" || c === "*" || c === "!") this.fail("anchors, aliases and tags aren't supported");
+    const start = this.p;
+    while (this.p < this.s.length) {
+      const ch = this.s[this.p];
+      if (ch === "," || ch === "]" || ch === "}" || ch === "[" || ch === "{") break;
+      if (ch === ":" && (isKey || /[\s,\]}]/.test(this.s[this.p + 1] ?? " "))) {
+        if (isKey) break;
+        if (/[\s,\]}]/.test(this.s[this.p + 1] ?? " ")) break;
+      }
+      if (ch === "#" && /\s/.test(this.s[this.p - 1] ?? "")) this.fail("comments inside `[...]` or `{...}` aren't supported");
+      this.p++;
+    }
+    const t = this.s.slice(start, this.p).trim();
+    return isKey ? t : plain(t);
+  }
+};
+
+// packages/server/src/domain/mcp-openapi.ts
+var OPENAPI_LIMITS = { specBytes: 2 * 1024 * 1024, operations: 500, picked: 100, refDepth: 8, nesting: 64, expandNodes: 5e4 };
+var OpenApiError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+    this.name = "OpenApiError";
+  }
+  code;
+};
+var OpenApiCallError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+    this.name = "OpenApiCallError";
+  }
+  code;
+};
+var METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
+function openApiLabel(method) {
+  const m = method.toUpperCase();
+  return m === "GET" || m === "HEAD" ? "read" : "write";
+}
+var ALWAYS_RESERVED = /* @__PURE__ */ new Set(["authorization", "proxy-authorization", "cookie", "host"]);
+var TRANSPORT_HEADERS = /* @__PURE__ */ new Set(["content-type", "accept", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", "keep-alive", "expect"]);
+var HEADER_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
+var PARAM_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+function reservedHeader(name2, extra = /* @__PURE__ */ new Set()) {
+  const n = name2.toLowerCase();
+  return ALWAYS_RESERVED.has(n) || n.startsWith("proxy-") || extra.has(n);
+}
+var isObj9 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var cut2 = (s) => typeof s === "string" && s.trim() !== "" ? s.slice(0, MCP_LIMITS.descriptionMax) : void 0;
+function parseOpenApi(text4, opts = {}) {
+  if (Buffer.byteLength(text4, "utf8") > OPENAPI_LIMITS.specBytes) throw new OpenApiError("too_large", "the spec is over 2 MB");
+  const doc = readDoc(text4);
+  if (!isObj9(doc)) throw new OpenApiError("not_openapi", "the file isn't an OpenAPI document");
+  const version = typeof doc.openapi === "string" ? doc.openapi : "";
+  if (!/^3\.\d+(\.\d+)?$/.test(version)) {
+    throw new OpenApiError("not_openapi", typeof doc.swagger === "string" ? "Swagger 2.0 isn't supported: convert it to OpenAPI 3" : "only OpenAPI 3.0 and 3.1 are supported");
+  }
+  checkRefs(doc);
+  const info = isObj9(doc.info) ? doc.info : {};
+  const resolver = new Resolver(doc);
+  const extraHeaders = /* @__PURE__ */ new Set();
+  const queryApiKeys = [];
+  if (opts.authHeader) extraHeaders.add(opts.authHeader.toLowerCase());
+  const schemes = isObj9(doc.components) && isObj9(doc.components.securitySchemes) ? doc.components.securitySchemes : {};
+  for (const raw of Object.values(schemes)) {
+    let s;
+    try {
+      s = resolver.resolve(raw);
+    } catch {
+      continue;
+    }
+    if (!isObj9(s) || s.type !== "apiKey" || typeof s.name !== "string") continue;
+    if (s.in === "header") extraHeaders.add(s.name.toLowerCase());
+    else if (s.in === "query" && !queryApiKeys.includes(s.name)) queryApiKeys.push(s.name);
+  }
+  const operations = [];
+  const names2 = /* @__PURE__ */ new Set();
+  const paths = isObj9(doc.paths) ? doc.paths : {};
+  for (const [pathTemplate, rawItem] of Object.entries(paths)) {
+    let item;
+    try {
+      item = resolver.resolve(rawItem);
+    } catch {
+      item = void 0;
+    }
+    if (!isObj9(item)) continue;
+    for (const m of METHODS) {
+      if (!isObj9(item[m])) continue;
+      if (operations.length >= OPENAPI_LIMITS.operations) throw new OpenApiError("too_many_operations", "the spec has more than 500 operations");
+      operations.push(readOperation(resolver, pathTemplate, item, m, names2, extraHeaders, queryApiKeys));
+    }
+  }
+  return {
+    version,
+    title: cut2(info.title) ?? "",
+    specHash: createHash28("sha256").update(text4).digest("hex"),
+    servers: readServers(doc.servers, opts.specUrl),
+    operations,
+    queryApiKeys
+  };
+}
+function readDoc(text4) {
+  const t = text4.replace(/^﻿/, "").trimStart();
+  if (t.startsWith("{")) {
+    try {
+      return JSON.parse(t);
+    } catch (e) {
+      throw new OpenApiError("bad_syntax", `the JSON doesn't parse: ${e.message}`);
+    }
+  }
+  try {
+    return parseYaml(t);
+  } catch (e) {
+    if (!(e instanceof YamlError)) throw e;
+    const unsupported = /aren't supported|isn't supported|aren't allowed|nested deeper/.test(e.message);
+    throw new OpenApiError(unsupported ? "yaml_unsupported" : "bad_syntax", e.message);
+  }
+}
+function checkRefs(doc) {
+  const stack = [[doc, 0]];
+  while (stack.length) {
+    const [node, depth] = stack.pop();
+    if (typeof node !== "object" || node === null) continue;
+    if (depth > OPENAPI_LIMITS.nesting) throw new OpenApiError("too_deep", `the spec is nested deeper than ${OPENAPI_LIMITS.nesting} levels`);
+    if (!Array.isArray(node)) {
+      const ref = node.$ref;
+      if (typeof ref === "string") {
+        if (!ref.startsWith("#")) throw new OpenApiError("external_ref", `external $ref isn't supported: ${ref.slice(0, 200)}`);
+        if (pointer(doc, ref) === void 0) throw new OpenApiError("bad_ref", `$ref doesn't resolve: ${ref.slice(0, 200)}`);
+      }
+    }
+    for (const v of Object.values(node)) stack.push([v, depth + 1]);
+  }
+}
+function pointer(doc, ref) {
+  let frag;
+  try {
+    frag = decodeURIComponent(ref.slice(1));
+  } catch {
+    return void 0;
+  }
+  if (frag === "") return doc;
+  if (!frag.startsWith("/")) return void 0;
+  let cur = doc;
+  for (const part3 of frag.slice(1).split("/")) {
+    const key3 = part3.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (typeof cur !== "object" || cur === null || !Object.prototype.hasOwnProperty.call(cur, key3)) return void 0;
+    cur = cur[key3];
+  }
+  return cur;
+}
+var RefTooDeep = class extends Error {
+};
+var Resolver = class {
+  constructor(doc) {
+    this.doc = doc;
+  }
+  doc;
+  budget = 0;
+  /** Starts a fresh expansion budget (one per operation). */
+  reset() {
+    this.budget = OPENAPI_LIMITS.expandNodes;
+  }
+  /** Follows a top-level ref only (for path items, params, bodies, schemes). */
+  resolve(node) {
+    let cur = node;
+    for (let hops = 0; isObj9(cur) && typeof cur.$ref === "string"; hops++) {
+      if (hops >= OPENAPI_LIMITS.refDepth) throw new RefTooDeep();
+      cur = pointer(this.doc, cur.$ref);
+    }
+    return cur;
+  }
+  /** A deep copy with every ref inlined (schemas). Sibling keys next to `$ref` are kept (3.1 allows them). */
+  inline(node, refs = 0) {
+    if (--this.budget < 0) throw new RefTooDeep();
+    if (Array.isArray(node)) return node.map((v) => this.inline(v, refs));
+    if (!isObj9(node)) return node;
+    if (typeof node.$ref === "string") {
+      if (refs >= OPENAPI_LIMITS.refDepth) throw new RefTooDeep();
+      const target = this.inline(pointer(this.doc, node.$ref), refs + 1);
+      const { $ref: _ref, ...rest } = node;
+      if (Object.keys(rest).length === 0 || !isObj9(target)) return target;
+      return { ...target, ...this.inline(rest, refs) };
+    }
+    const out = {};
+    for (const [k, v] of Object.entries(node)) Object.defineProperty(out, k, { value: this.inline(v, refs), enumerable: true, writable: true, configurable: true });
+    return out;
+  }
+};
+function readOperation(resolver, pathTemplate, item, m, names2, extraHeaders, queryApiKeys) {
+  const op = item[m];
+  const method = m.toUpperCase();
+  const tool = toolName(op.operationId, m, pathTemplate, names2);
+  const description = cut2(op.summary) ?? cut2(op.description);
+  const dropped2 = [];
+  const blockedHeaders = /* @__PURE__ */ new Set();
+  const blockedQuery = /* @__PURE__ */ new Set();
+  const params = [];
+  let unsupported;
+  const refuse3 = (why) => {
+    unsupported ??= why;
+  };
+  resolver.reset();
+  let bodySchema;
+  let bodyRequired = false;
+  try {
+    const merged = /* @__PURE__ */ new Map();
+    for (const list2 of [item.parameters, op.parameters]) {
+      if (!Array.isArray(list2)) continue;
+      for (const raw of list2) {
+        const p = resolver.resolve(raw);
+        if (!isObj9(p) || typeof p.name !== "string" || typeof p.in !== "string") {
+          refuse3("a parameter has no name or location");
+          continue;
+        }
+        merged.set(`${p.in}\0${p.in === "header" ? p.name.toLowerCase() : p.name}`, p);
+      }
+    }
+    const seen = /* @__PURE__ */ new Set();
+    for (const p of merged.values()) {
+      const name2 = p.name;
+      const where = p.in;
+      const required2 = where === "path" || p.required === true;
+      const drop = (reason) => {
+        dropped2.push({ name: name2, in: where, reason });
+        if (where === "header") blockedHeaders.add(name2.toLowerCase());
+        if (where === "query") blockedQuery.add(name2);
+        if (required2 && reason !== "set by the connector") refuse3(`required ${where} param "${name2}" isn't supported (${reason})`);
+      };
+      if (where === "cookie") {
+        drop("cookie params aren't supported");
+        continue;
+      }
+      if (where !== "path" && where !== "query" && where !== "header") {
+        refuse3(`unknown parameter location "${where}"`);
+        continue;
+      }
+      if (where === "header") {
+        if (reservedHeader(name2, extraHeaders)) {
+          dropped2.push({ name: name2, in: where, reason: "the agent may not set this header" });
+          blockedHeaders.add(name2.toLowerCase());
+          continue;
+        }
+        if (TRANSPORT_HEADERS.has(name2.toLowerCase())) {
+          dropped2.push({ name: name2, in: where, reason: "set by the connector" });
+          blockedHeaders.add(name2.toLowerCase());
+          continue;
+        }
+        if (!HEADER_TOKEN.test(name2)) {
+          drop("not a valid header name");
+          continue;
+        }
+      }
+      if (where === "query" && queryApiKeys.includes(name2)) {
+        dropped2.push({ name: name2, in: where, reason: "set by the connector" });
+        blockedQuery.add(name2);
+        continue;
+      }
+      if (!PARAM_NAME.test(name2)) {
+        drop("the name has characters a tool argument can't have");
+        continue;
+      }
+      if (p.schema === void 0 && p.content !== void 0) {
+        drop("content-encoded params aren't supported");
+        continue;
+      }
+      if (seen.has(name2)) {
+        refuse3(`two parameters are named "${name2}"`);
+        continue;
+      }
+      seen.add(name2);
+      const schema = isObj9(p.schema) ? resolver.inline(p.schema) : {};
+      const desc = cut2(p.description);
+      params.push({ name: name2, in: where, required: required2, schema: desc && isObj9(schema) ? { ...schema, description: desc } : schema });
+    }
+    if (op.requestBody !== void 0) {
+      const rb = resolver.resolve(op.requestBody);
+      const content = isObj9(rb) && isObj9(rb.content) ? rb.content : {};
+      const json3 = Object.keys(content).find((t) => {
+        const base = t.split(";")[0].trim().toLowerCase();
+        return base === "application/json" || base.endsWith("+json");
+      });
+      if (json3 === void 0) refuse3("the request body isn't JSON");
+      else {
+        const media = resolver.resolve(content[json3]);
+        bodySchema = isObj9(media) && isObj9(media.schema) ? resolver.inline(media.schema) : {};
+        bodyRequired = isObj9(rb) && rb.required === true;
+        if (seen.has("body")) refuse3('a parameter is named "body" and the operation has a request body');
+      }
+    }
+  } catch (e) {
+    if (!(e instanceof RefTooDeep)) throw e;
+    refuse3(`$ref nesting is deeper than ${OPENAPI_LIMITS.refDepth} or expands too far`);
+  }
+  const templateProblem = checkTemplate(pathTemplate, params);
+  if (templateProblem) refuse3(templateProblem);
+  const properties = {};
+  const required = [];
+  for (const p of params) {
+    properties[p.name] = p.schema;
+    if (p.required) required.push(p.name);
+  }
+  if (bodySchema !== void 0) {
+    properties.body = bodySchema;
+    if (bodyRequired) required.push("body");
+  }
+  const inputSchema = { type: "object", properties, ...required.length ? { required } : {}, additionalProperties: false };
+  if (Buffer.byteLength(JSON.stringify(inputSchema), "utf8") > MCP_LIMITS.schemaBytes) refuse3("the input schema is over 32 KB");
+  return {
+    tool,
+    method,
+    pathTemplate,
+    params,
+    ...bodySchema !== void 0 ? { bodySchema, bodyRequired } : {},
+    blocked: { headers: [...blockedHeaders], query: [...blockedQuery] },
+    label: openApiLabel(method),
+    ...description ? { description } : {},
+    inputSchema,
+    dropped: dropped2,
+    ...unsupported ? { unsupported } : {}
+  };
+}
+function checkTemplate(t, params) {
+  if (!/^\/[^?#\s]*$/.test(t)) return "the path isn't a plain absolute path";
+  const inTemplate = /* @__PURE__ */ new Set();
+  const rest = t.replace(/\{([^{}/]+)\}/g, (_m, name2) => {
+    inTemplate.add(name2);
+    return "x";
+  });
+  if (/[{}]/.test(rest)) return "the path template has unbalanced braces";
+  if (rest.split("/").some((seg) => seg === "." || seg === "..")) return "the path has a dot segment";
+  const declared = new Set(params.filter((p) => p.in === "path").map((p) => p.name));
+  for (const n of inTemplate) if (!declared.has(n)) return `path param "${n}" isn't declared`;
+  for (const n of declared) if (!inTemplate.has(n)) return `path param "${n}" isn't in the path`;
+  return void 0;
+}
+function toolName(operationId, method, path, taken) {
+  let base = typeof operationId === "string" && CONNECTOR_TOOL.test(operationId) ? operationId : `${method}_${path}`.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "");
+  base = base.slice(0, TOOL_NAME_MAX) || method;
+  let name2 = base;
+  for (let n = 2; taken.has(name2); n++) name2 = `${base.slice(0, TOOL_NAME_MAX - String(n).length - 1)}_${n}`;
+  taken.add(name2);
+  return name2;
+}
+function readServers(raw, specUrl) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 50).map((s) => {
+    if (!isObj9(s) || typeof s.url !== "string") return { url: "", usable: false, reason: "no url" };
+    const vars = isObj9(s.variables) ? s.variables : {};
+    const filled = s.url.replace(/\{([^{}]+)\}/g, (m, name2) => {
+      const v = vars[name2];
+      return isObj9(v) && typeof v.default === "string" ? v.default : m;
+    });
+    const why = baseUrlProblem(filled, specUrl);
+    return why ? { url: filled, usable: false, reason: why } : { url: normalBase(new URL(filled, specUrl)), usable: true };
+  });
+}
+function baseUrlProblem(url, specUrl) {
+  if (/[{}]/.test(url)) return "a server variable has no default";
+  let u;
+  try {
+    u = new URL(url, specUrl);
+  } catch {
+    return specUrl ? "not a URL" : "a relative URL needs the spec's own URL";
+  }
+  if (u.protocol !== "https:") return "only https servers are allowed";
+  if (u.username || u.password) return "credentials in the URL aren't allowed";
+  if (u.search || u.hash || url.includes("?") || url.includes("#")) return "a query or fragment in the server URL isn't allowed";
+  return void 0;
+}
+var normalBase = (u) => `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
+function pickOperations(parsed, tools) {
+  if (tools.length > OPENAPI_LIMITS.picked) throw new OpenApiError("too_many_picked", `at most ${OPENAPI_LIMITS.picked} operations can be picked`);
+  const byTool = new Map(parsed.operations.map((o) => [o.tool, o]));
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const t of tools) {
+    const o = byTool.get(t);
+    if (!o) throw new OpenApiError("unknown_operation", `no operation "${t}" in the spec`);
+    if (o.unsupported) throw new OpenApiError("unsupported_operation", `"${t}" can't be imported: ${o.unsupported}`);
+    if (seen.has(t)) continue;
+    seen.add(t);
+    out.push({
+      tool: o.tool,
+      method: o.method,
+      pathTemplate: o.pathTemplate,
+      params: o.params,
+      ...o.bodySchema !== void 0 ? { bodySchema: o.bodySchema, bodyRequired: o.bodyRequired ?? false } : {},
+      blocked: o.blocked
+    });
+  }
+  return out;
+}
+function buildOpenApiCall(op, baseUrl, args, opts = {}) {
+  if (args !== void 0 && args !== null && !isObj9(args)) throw new OpenApiCallError("bad_argument", "arguments must be an object");
+  const a = args ?? {};
+  const extra = new Set(op.blocked.headers);
+  if (opts.authHeader) extra.add(opts.authHeader.toLowerCase());
+  const base = checkedBase(baseUrl);
+  const byName = new Map(op.params.map((p) => [p.name, p]));
+  const hasBody = op.bodySchema !== void 0;
+  for (const key3 of Object.keys(a)) {
+    if (byName.has(key3) || hasBody && key3 === "body") {
+      const p = byName.get(key3);
+      if (p?.in === "header" && (reservedHeader(key3, extra) || TRANSPORT_HEADERS.has(key3.toLowerCase()))) throw new OpenApiCallError("header_not_allowed", `header not allowed: ${key3}`);
+      continue;
+    }
+    if (reservedHeader(key3, extra) || TRANSPORT_HEADERS.has(key3.toLowerCase())) throw new OpenApiCallError("header_not_allowed", `header not allowed: ${key3}`);
+    if (op.blocked.query.includes(key3)) throw new OpenApiCallError("param_not_allowed", `param not allowed: ${key3}`);
+    throw new OpenApiCallError("unknown_argument", `unknown argument: ${key3.slice(0, 64)}`);
+  }
+  for (const p of op.params) if (p.required && a[p.name] === void 0) throw new OpenApiCallError("missing_argument", `missing argument: ${p.name}`);
+  if (op.bodyRequired && a.body === void 0) throw new OpenApiCallError("missing_argument", "missing argument: body");
+  const path = op.pathTemplate.replace(/\{([^{}/]+)\}/g, (_m, name2) => pathSegment(name2, a[name2]));
+  const query = new URLSearchParams();
+  const headers = {};
+  for (const p of op.params) {
+    const v = a[p.name];
+    if (v === void 0 || v === null) continue;
+    if (p.in === "query") {
+      for (const one of Array.isArray(v) ? v : [v]) query.append(p.name, primitive(p.name, one));
+    } else if (p.in === "header") {
+      const value = Array.isArray(v) ? v.map((x) => primitive(p.name, x)).join(",") : primitive(p.name, v);
+      if (/[\r\n\0]/.test(value)) throw new OpenApiCallError("bad_argument", `header ${p.name}: CR, LF and NUL aren't allowed in a header value`);
+      headers[p.name] = value;
+    }
+  }
+  let body;
+  if (hasBody && a.body !== void 0) {
+    body = JSON.stringify(a.body);
+    headers["Content-Type"] = "application/json";
+  }
+  for (const h of Object.keys(headers)) {
+    if (h !== "Content-Type" && (reservedHeader(h, extra) || TRANSPORT_HEADERS.has(h.toLowerCase()))) throw new OpenApiCallError("header_not_allowed", `header not allowed: ${h}`);
+  }
+  const qs = query.toString();
+  const url = new URL(`${base.origin}${base.path}${path}${qs ? `?${qs}` : ""}`);
+  if (url.origin !== base.origin || !(url.pathname === base.path || url.pathname.startsWith(`${base.path}/`))) {
+    throw new OpenApiCallError("bad_argument", "the call would leave the connector's base URL");
+  }
+  return { method: op.method, url: url.toString(), headers, ...body !== void 0 ? { body } : {} };
+}
+function checkedBase(baseUrl) {
+  const why = baseUrlProblem(baseUrl);
+  if (why) throw new OpenApiCallError("bad_base_url", `bad base URL: ${why}`);
+  const u = new URL(baseUrl);
+  return { origin: u.origin, path: u.pathname.replace(/\/+$/, "") };
+}
+function primitive(name2, v) {
+  if (typeof v === "string") return v;
+  if (typeof v === "boolean") return String(v);
+  if (typeof v === "number" && Number.isFinite(v)) return String(v);
+  throw new OpenApiCallError("bad_argument", `${name2}: expected a string, number or boolean`);
+}
+function pathSegment(name2, v) {
+  const s = primitive(name2, v);
+  if (s === "") throw new OpenApiCallError("bad_argument", `${name2}: a path param can't be empty`);
+  let cur = s;
+  for (let layer = 0; ; layer++) {
+    if (/[\u0000-\u001f\u007f]/.test(cur)) throw new OpenApiCallError("bad_argument", `${name2}: control characters aren't allowed in a path param`);
+    if (cur === "." || cur.includes("..")) throw new OpenApiCallError("bad_argument", `${name2}: ".." isn't allowed in a path param`);
+    if (/[/\\]/.test(cur)) throw new OpenApiCallError("bad_argument", `${name2}: path separators ("/", "\\", %2F, %5C) aren't allowed in a path param`);
+    if (!/%[0-9A-Fa-f]{2}/.test(cur)) break;
+    if (layer >= 4) throw new OpenApiCallError("bad_argument", `${name2}: encoded too many times`);
+    let next;
+    try {
+      next = decodeURIComponent(cur);
+    } catch {
+      throw new OpenApiCallError("bad_argument", `${name2}: bad percent-encoding`);
+    }
+    if (next === cur) break;
+    cur = next;
+  }
+  return encodeURIComponent(s);
+}
+var BINARY_TYPES = /^(image|audio|video|font|model)\/|^application\/(octet-stream|pdf|zip|gzip|x-gzip|x-tar|x-7z-compressed|x-rar-compressed|vnd\.|msword|wasm|x-protobuf|protobuf|grpc|cbor|msgpack|x-msgpack|bson)/;
+var isJsonType = (t) => t === "application/json" || t.endsWith("+json");
+function readOpenApiResponse(status, contentType, bytes) {
+  if (!Number.isInteger(status) || status < 100 || status > 599) throw new OpenApiCallError("bad_status", `the connector answered with a bad status: ${String(status).slice(0, 16)}`);
+  if (status >= 300 && status < 400) throw new OpenApiCallError("redirect", `the connector answered with a redirect (${status}); redirects aren't followed`);
+  if (status < 200) throw new OpenApiCallError("bad_status", `the connector answered with an unexpected ${status}`);
+  const type = (contentType ?? "").split(";")[0].trim().toLowerCase();
+  if (BINARY_TYPES.test(type)) throw new OpenApiCallError("binary_body", `the connector sent a binary body (${type.slice(0, 64)}), which isn't supported`);
+  let text4;
+  try {
+    text4 = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new OpenApiCallError("binary_body", "the connector sent a body that isn't UTF-8 text");
+  }
+  if (text4.includes("\0")) throw new OpenApiCallError("binary_body", "the connector sent a binary body");
+  const ok4 = status < 300;
+  const max = MCP_LIMITS.outputChars;
+  if (text4.length > max) {
+    let cutAt = max;
+    const last = text4.charCodeAt(cutAt - 1);
+    if (last >= 55296 && last <= 56319) cutAt--;
+    return { status, ok: ok4, kind: "text", text: text4.slice(0, cutAt), truncated: true };
+  }
+  if (isJsonType(type) || type === "" && /^\s*[[{]/.test(text4)) {
+    try {
+      return { status, ok: ok4, kind: "json", json: JSON.parse(text4), text: text4, truncated: false };
+    } catch {
+    }
+  }
+  return { status, ok: ok4, kind: "text", text: text4, truncated: false };
+}
+function stableJson(v) {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(",")}]`;
+  if (isObj9(v)) return `{${Object.keys(v).filter((k) => v[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(",")}}`;
+  return JSON.stringify(v) ?? "null";
+}
+function opFields(o) {
+  const sortBy = (xs, key3) => [...xs].sort((a, b) => key3(a) < key3(b) ? -1 : key3(a) > key3(b) ? 1 : 0);
+  return {
+    method: o.method,
+    path: o.pathTemplate,
+    params: stableJson(sortBy(o.params, (p) => `${p.in}\0${p.name}`)),
+    body: stableJson({ schema: o.bodySchema, required: o.bodySchema !== void 0 ? o.bodyRequired === true : void 0 }),
+    blocked: stableJson({ headers: [...o.blocked.headers].sort(), query: [...o.blocked.query].sort() })
+  };
+}
+function diffOpenApiImport(oldOps, newOps, ticked = []) {
+  const tickedSet = new Set(ticked);
+  const before = new Map(oldOps.map((o) => [o.tool, o]));
+  const after = new Set(newOps.map((o) => o.tool));
+  const added = [];
+  const changed = [];
+  const unchanged = [];
+  const ops = [];
+  for (const o of newOps) {
+    const unsupported = "unsupported" in o && typeof o.unsupported === "string";
+    const prev = before.get(o.tool);
+    if (!prev) {
+      added.push(o.tool);
+      ops.push({ tool: o.tool, change: "added", label: openApiLabel(o.method), ticked: false });
+      continue;
+    }
+    const a = opFields(prev);
+    const b = opFields(o);
+    const fields = Object.keys(a).filter((k) => a[k] !== b[k]);
+    if (fields.length) {
+      changed.push(o.tool);
+      ops.push({ tool: o.tool, change: "changed", label: "write", ticked: false, fields });
+    } else {
+      unchanged.push(o.tool);
+      ops.push({ tool: o.tool, change: "unchanged", label: openApiLabel(o.method), ticked: tickedSet.has(o.tool) && !unsupported });
+    }
+  }
+  const removed = oldOps.filter((o) => !after.has(o.tool)).map((o) => o.tool);
+  return { added, removed, changed, unchanged, ops };
+}
+
 // packages/server/src/adapters/mcp-egress.ts
 import { isIP as isIP6 } from "node:net";
 import { networkInterfaces } from "node:os";
@@ -24822,7 +25881,7 @@ function pinnedMcpFetch(ip, origin, tls2) {
 }
 
 // packages/server/src/domain/skills.ts
-import { createHash as createHash28, randomBytes as randomBytes31 } from "node:crypto";
+import { createHash as createHash29, randomBytes as randomBytes31 } from "node:crypto";
 import { chmodSync as chmodSync12, closeSync as closeSync4, constants as fsc, existsSync as existsSync17, fstatSync as fstatSync2, lstatSync as lstatSync11, mkdirSync as mkdirSync42, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync17, readSync, renameSync as renameSync6, rmSync as rmSync14, writeFileSync as writeFileSync15 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { isAbsolute as isAbsolute6, join as join48, relative as relative5, resolve as resolve4, sep as sep4 } from "node:path";
@@ -25013,7 +26072,7 @@ function buildSnapshot(dataDir2, agentId, picked) {
   }
   if (refused.length) throw new SkillsRefused(refused);
   walks.sort((a, b) => a.name < b.name ? -1 : 1);
-  const h = createHash28("sha256");
+  const h = createHash29("sha256");
   h.update(`.claude-plugin/plugin.json\0${PLUGIN_JSON.length}\0`).update(PLUGIN_JSON);
   const contents = [];
   for (const w of walks) {
@@ -25062,7 +26121,7 @@ function snapshotFiles(dir) {
       if (st.isDirectory()) stack.push(abs);
       else if (st.isFile()) {
         const data = readRegular(abs, Infinity);
-        if (data) out.set(relative5(skillsDir, abs).split(sep4).join("/"), createHash28("sha256").update(data).digest("hex"));
+        if (data) out.set(relative5(skillsDir, abs).split(sep4).join("/"), createHash29("sha256").update(data).digest("hex"));
       }
     }
   }
@@ -25076,7 +26135,7 @@ function pickFiles(picked) {
     if (w.over) continue;
     for (const f of w.files) {
       const data = readRegular(f.abs);
-      if (data) out.set(`${p.name}/${f.rel}`, createHash28("sha256").update(data).digest("hex"));
+      if (data) out.set(`${p.name}/${f.rel}`, createHash29("sha256").update(data).digest("hex"));
     }
   }
   return out;
@@ -25565,12 +26624,12 @@ import { mkdirSync as mkdirSync45 } from "node:fs";
 import { join as join51 } from "node:path";
 
 // packages/server/src/domain/requests.ts
-import { createHash as createHash29 } from "node:crypto";
+import { createHash as createHash30 } from "node:crypto";
 var APPROVAL_OPTIONS = ["approve", "deny"];
 var APPROVAL_TTL_MS = REQUEST_LIMITS.approvalHours * 36e5;
 var FYI_LIMITS = { perMinute: 1, kept: 20 };
 var CTRL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u2028\u2029]/;
-var plain = (v, max, multiline = false) => typeof v === "string" && v.length <= max && !CTRL.test(multiline ? v.replace(/[\t\n\r]/g, " ") : v) && (multiline || !/[\n\r\t]/.test(v));
+var plain2 = (v, max, multiline = false) => typeof v === "string" && v.length <= max && !CTRL.test(multiline ? v.replace(/[\t\n\r]/g, " ") : v) && (multiline || !/[\n\r\t]/.test(v));
 var ASK_KEYS = ["kind", "title", "body", "options", "urgency", "action", "conversationId"];
 function parseAsk(v) {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return "arguments must be an object";
@@ -25579,8 +26638,8 @@ function parseAsk(v) {
   if (bad2 !== void 0) return `unexpected argument: ${bad2.slice(0, 40)} (the server sets the agent, state, taint, times and id)`;
   if (!ASK_KINDS.includes(o["kind"])) return `kind must be one of ${ASK_KINDS.join(", ")}${o["kind"] === "password" ? " (to ask for a login, use vault_request)" : ""}`;
   const kind = o["kind"];
-  if (!plain(o["title"], REQUEST_LIMITS.titleMax) || o["title"].trim() === "") return `title must be 1 to ${REQUEST_LIMITS.titleMax} characters of plain text on one line`;
-  if (o["body"] !== void 0 && !plain(o["body"], REQUEST_LIMITS.bodyMax, true)) return `body must be at most ${REQUEST_LIMITS.bodyMax} characters of plain text`;
+  if (!plain2(o["title"], REQUEST_LIMITS.titleMax) || o["title"].trim() === "") return `title must be 1 to ${REQUEST_LIMITS.titleMax} characters of plain text on one line`;
+  if (o["body"] !== void 0 && !plain2(o["body"], REQUEST_LIMITS.bodyMax, true)) return `body must be at most ${REQUEST_LIMITS.bodyMax} characters of plain text`;
   const urgency = o["urgency"] === void 0 ? "normal" : o["urgency"];
   if (!REQUEST_URGENCIES.includes(urgency)) return `urgency must be one of ${REQUEST_URGENCIES.join(", ")}`;
   if (o["conversationId"] !== void 0 && (typeof o["conversationId"] !== "string" || o["conversationId"].length > 80)) return "conversationId must be a conversation id";
@@ -25588,7 +26647,7 @@ function parseAsk(v) {
   let action;
   if (kind === "approval") {
     if (o["options"] !== void 0) return "an approval takes no options: they are always approve and deny";
-    if (!plain(o["action"], REQUEST_LIMITS.actionMax, true) || o["action"].trim() === "") return `action must be the exact action to approve, 1 to ${REQUEST_LIMITS.actionMax} characters`;
+    if (!plain2(o["action"], REQUEST_LIMITS.actionMax, true) || o["action"].trim() === "") return `action must be the exact action to approve, 1 to ${REQUEST_LIMITS.actionMax} characters`;
     action = o["action"];
   } else {
     if (o["action"] !== void 0) return "action is only for approvals";
@@ -25596,7 +26655,7 @@ function parseAsk(v) {
       if (kind === "fyi") return "a fyi takes no options";
       const l = o["options"];
       if (!Array.isArray(l) || l.length < REQUEST_LIMITS.optionsMin || l.length > REQUEST_LIMITS.optionsMax) return `options must be ${REQUEST_LIMITS.optionsMin} to ${REQUEST_LIMITS.optionsMax} labels`;
-      if (l.some((x) => !plain(x, REQUEST_LIMITS.optionMax) || x.trim() === "")) return `each option must be 1 to ${REQUEST_LIMITS.optionMax} characters on one line`;
+      if (l.some((x) => !plain2(x, REQUEST_LIMITS.optionMax) || x.trim() === "")) return `each option must be 1 to ${REQUEST_LIMITS.optionMax} characters on one line`;
       options = l.map((x) => x.trim());
       if (new Set(options.map((x) => x.toLowerCase())).size !== options.length) return "options must all be different";
     }
@@ -25619,7 +26678,7 @@ function parseVaultRequest(v, agentName) {
   if (bad2 !== void 0) return `unexpected argument: ${bad2.slice(0, 40)}`;
   const site = siteOrigin(o["site"]);
   if (!site) return "site must be the https address of the sign-in page, for example https://github.com/login";
-  if (!plain(o["reason"], VAULT_REQUEST_REASON_MAX) || o["reason"].trim() === "") return `reason must be 1 to ${VAULT_REQUEST_REASON_MAX} characters of plain text on one line`;
+  if (!plain2(o["reason"], VAULT_REQUEST_REASON_MAX) || o["reason"].trim() === "") return `reason must be 1 to ${VAULT_REQUEST_REASON_MAX} characters of plain text on one line`;
   const host = new URL(site).host;
   return { kind: "password", title: `Add a password for ${host} for ${agentName}`.slice(0, REQUEST_LIMITS.titleMax), body: o["reason"].trim(), urgency: "normal", site };
 }
@@ -25658,7 +26717,7 @@ function parseSnooze(v) {
   if (keys.length !== 1 || keys[0] !== "minutes" || typeof m !== "number" || !Number.isInteger(m)) return void 0;
   return m >= REQUEST_LIMITS.snoozeMinMinutes && m <= REQUEST_LIMITS.snoozeMaxMinutes ? m : void 0;
 }
-var actionHash = (action) => createHash29("sha256").update(action, "utf8").digest("hex");
+var actionHash = (action) => createHash30("sha256").update(action, "utf8").digest("hex");
 var urgencyRank = (u) => u === "high" ? 0 : u === "normal" ? 1 : 2;
 var openOrder = (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency) || a.id - b.id;
 function agentRequestView(r) {
@@ -27371,6 +28430,7 @@ var MIME = {
   ".webmanifest": "application/manifest+json"
 };
 var BODY_LIMIT = 64 * 1024;
+var OPENAPI_BODY_LIMIT = OPENAPI_LIMITS.specBytes * 2 + 64 * 1024;
 var REPLAY_WINDOW = 1e3;
 var noBox = (a) => a.providerId === EXTERNAL_PROVIDER || a.providerId === CONNECTED_PROVIDER;
 var agentViewOf = (a, browserOn, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: a.providerId === CONNECTED_PROVIDER ? "connected" : a.providerId === EXTERNAL_PROVIDER ? "external" : a.providerId === HOST_PROVIDER ? "host" : "container", providerId: a.providerId, ...a.providerAccountId && !noBox(a) && a.providerId !== HOST_PROVIDER ? { providerAccountId: a.providerAccountId } : {}, model: a.model, status, workingIn, ...lastReplyAt ? { lastReplyAt } : {}, role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web, browser: a.browser && browserOn, ...a.sudo ? { sudo: true } : {}, ...a.noSharedRooms ? { sharedRooms: false } : {}, org: a.org, ...a.profileBy ? { profileBy: a.profileBy } : {} });
@@ -27625,11 +28685,11 @@ async function startServer(given) {
   const uploads = uploadBudget(FILE_LIMITS.instanceBytes, () => store.fileBytes());
   const refuseUpload = (req, res, status, body) => {
     let left = UPLOAD_DRAIN_BYTES;
-    const cut2 = () => {
+    const cut3 = () => {
       clearTimeout(timer);
       req.socket.destroy();
     };
-    const timer = setTimeout(cut2, UPLOAD_DRAIN_MS);
+    const timer = setTimeout(cut3, UPLOAD_DRAIN_MS);
     timer.unref();
     req.removeAllListeners("data");
     req.on("data", (c) => {
@@ -27728,6 +28788,82 @@ async function startServer(given) {
     return { headers: out, secrets };
   };
   const hideSecrets = (text4, secrets) => secrets.filter((x) => x.length >= 4).reduce((t, x) => t.split(x).join("[hidden]"), text4);
+  const readUpTo = async (res, max) => {
+    if (!res.body) return { bytes: new Uint8Array(0), over: false };
+    const reader = res.body.getReader();
+    const parts = [];
+    let size = 0, over = false;
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (size + value.length > max) {
+        parts.push(value.subarray(0, max - size));
+        size = max;
+        over = true;
+        void reader.cancel().catch(() => {
+        });
+        break;
+      }
+      parts.push(value);
+      size += value.length;
+    }
+    let bytes = Buffer.concat(parts);
+    if (over) {
+      let i = bytes.length - 1, back = 0;
+      while (i >= 0 && back < 3 && (bytes[i] & 192) === 128) {
+        i--;
+        back++;
+      }
+      if (i >= 0 && bytes[i] >= 192) {
+        const need = bytes[i] >= 240 ? 4 : bytes[i] >= 224 ? 3 : 2;
+        if (bytes.length - i < need) bytes = bytes.subarray(0, i);
+      }
+    }
+    return { bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length), over };
+  };
+  const readAnswer = async (res, max) => (await readUpTo(res, max)).bytes;
+  const loadSpec = async (b, authHeader, who) => {
+    const spec = b["spec"], rawUrl = b["url"];
+    if (spec === void 0 === (rawUrl === void 0)) return { ok: false, status: 400, body: { error: "send exactly one of spec or url", code: "bad_body" } };
+    let text4, specUrl;
+    if (spec !== void 0) {
+      if (typeof spec !== "string") return { ok: false, status: 400, body: { error: "spec is the spec's text", code: "bad_body" } };
+      text4 = spec;
+    } else {
+      specUrl = connectorUrl(rawUrl)?.toString();
+      if (!specUrl) return { ok: false, status: 400, body: { error: "the URL must be https, without a user name or password", code: "bad_url" } };
+      const host2 = new URL(specUrl).hostname;
+      let f;
+      try {
+        f = await workspaceFetch(specUrl, mcpStore.allowPrivate());
+      } catch (e) {
+        if (!(e instanceof McpError)) throw e;
+        audit.record({ kind: "connector.refused", detail: `${who} spec (${host2}): ${e.code}` }, clock.now());
+        return e.code === "private_address" ? { ok: false, status: 400, body: { error: e.message, code: "private_address" } } : { ok: false, status: 502, body: { error: e.message, code: "connector_failed", reason: e.code } };
+      }
+      let res;
+      try {
+        res = await f(specUrl, { method: "GET", headers: { accept: "application/json, application/yaml;q=0.5" }, redirect: "error", signal: AbortSignal.timeout(CONNECTOR_TIMEOUT_MS) });
+      } catch (e) {
+        const m = e instanceof McpError ? e : void 0;
+        return { ok: false, status: 502, body: { error: m?.message ?? "the spec's server did not answer (redirects aren't followed)", code: "connector_failed", reason: m?.code ?? "unreachable" } };
+      }
+      if (res.status < 200 || res.status > 299) {
+        void res.body?.cancel().catch(() => {
+        });
+        return { ok: false, status: 502, body: { error: `the spec's server answered ${res.status}${res.status >= 300 && res.status < 400 ? " (redirects aren't followed)" : ""}`, code: "connector_failed", reason: "http_error" } };
+      }
+      const got = await readUpTo(res, OPENAPI_LIMITS.specBytes);
+      if (got.over) return { ok: false, status: 400, body: { error: `the spec is over ${OPENAPI_LIMITS.specBytes} bytes`, code: "bad_spec", reason: "too_large" } };
+      text4 = Buffer.from(got.bytes).toString("utf8");
+    }
+    try {
+      return { ok: true, parsed: parseOpenApi(text4, { ...authHeader ? { authHeader } : {}, ...specUrl ? { specUrl } : {} }) };
+    } catch (e) {
+      if (!(e instanceof OpenApiError)) throw e;
+      return { ok: false, status: 400, body: { error: e.message, code: "bad_spec", reason: e.code } };
+    }
+  };
   const stdioEnv = (env2) => {
     if (!vault) throw new McpError("the vault is not open", "vault_closed");
     const out = {}, secrets = [];
@@ -27743,7 +28879,7 @@ async function startServer(given) {
     }
     return { env: out, secrets };
   };
-  const stdioPrint = (def, env2) => createHash30("sha256").update(JSON.stringify([def.pin, Object.keys(env2).sort().map((k) => [k, env2[k]])])).digest("hex");
+  const stdioPrint = (def, env2) => createHash31("sha256").update(JSON.stringify([def.pin, Object.keys(env2).sort().map((k) => [k, env2[k]])])).digest("hex");
   const stdioRun = async (agentId, def, e, fn) => {
     let session;
     try {
@@ -27777,11 +28913,35 @@ async function startServer(given) {
         throw new Error(e instanceof McpError ? e.message : "the connector did not answer");
       }
     }
+    if (row.source === "openapi") return openApiCall(row, tool, args);
     const h = mcpHeaders(row.headers);
     try {
       return hideSecrets(await callMcpTool(await callFetch(row), row.url, h.headers, tool, args, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS)), h.secrets);
     } catch (e) {
       throw new Error(hideSecrets(e instanceof McpError ? e.message : "the connector did not answer", h.secrets));
+    }
+  };
+  const openApiCall = async (row, tool, args) => {
+    const op = row.openapi?.ops.find((o) => o.tool === tool);
+    if (!row.openapi || !op) throw new Error("this connector tool is not turned on for this agent");
+    let secrets = [];
+    try {
+      const call = buildOpenApiCall(op, row.openapi.baseUrl, args, { ...Object.keys(row.headers)[0] ? { authHeader: Object.keys(row.headers)[0] } : {} });
+      const h = mcpHeaders(row.headers);
+      secrets = h.secrets;
+      const f = await workspaceFetch(call.url, rowAllowsPrivate(row));
+      let res;
+      try {
+        res = await f(call.url, { method: call.method, headers: { ...call.headers, ...h.headers }, ...call.body !== void 0 ? { body: call.body } : {}, redirect: "error", signal: AbortSignal.timeout(CONNECTOR_TIMEOUT_MS) });
+      } catch (e) {
+        if (e instanceof McpError) throw e;
+        throw new McpError("the connector did not answer", "unreachable");
+      }
+      const bytes = await readAnswer(res, MCP_LIMITS.outputChars * 4 + 4);
+      const out = readOpenApiResponse(res.status, res.headers.get("content-type"), bytes);
+      return hideSecrets(JSON.stringify({ status: out.status, ...out.kind === "json" && out.json !== void 0 ? { body: out.json } : { text: out.text }, ...out.truncated ? { truncated: true } : {} }), secrets);
+    } catch (e) {
+      throw new Error(hideSecrets(e instanceof OpenApiCallError || e instanceof McpError ? e.message : "the connector did not answer", secrets));
     }
   };
   const mcpConnectorView = (r, changed) => ({
@@ -27790,7 +28950,7 @@ async function startServer(given) {
     headers: r.headers,
     refreshedAt: r.refreshedAt,
     ...r.stdio ? { transport: "stdio", command: r.stdio.command, args: hideArgSecrets(r.stdio.args), env: r.stdio.env, ...changed ? { changed: true } : {} } : { transport: "http" },
-    ...r.source === "workspace" ? { source: "workspace", url: hideArgSecrets([r.url])[0], auth: { kind: r.auth?.kind ?? (Object.keys(r.headers).length ? "header" : "none") } } : {},
+    ...r.source === "workspace" || r.source === "openapi" ? { source: r.source, ...r.source === "workspace" ? { url: hideArgSecrets([r.url])[0] } : {}, auth: { kind: r.auth?.kind ?? (Object.keys(r.headers).length ? "header" : "none") } } : {},
     tools: r.tools.map((t) => ({ name: t.name, ...t.description ? { description: t.description } : {}, ...t.annotations ? { annotations: t.annotations } : {} }))
   });
   opts.containers?.useSkills?.((id2) => {
@@ -28143,7 +29303,7 @@ async function startServer(given) {
     }
   });
   const lastRetry = /* @__PURE__ */ new Map();
-  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash30("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
+  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash31("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
   const roomFiles = createRoomFiles({
     peer: c4Peer,
     audit: c4Audit,
@@ -29597,7 +30757,7 @@ async function startServer(given) {
   const sessions = openSqliteWebSessions(opts.dataDir, workspaceId2);
   sessions.purge(clock.now().getTime(), sessionIdleMs, sessionMaxMs);
   const touchEvery = Math.min(6e4, Math.floor(sessionIdleMs / 100));
-  const hash2 = (t) => createHash30("sha256").update(t).digest("hex");
+  const hash2 = (t) => createHash31("sha256").update(t).digest("hex");
   mkdirSync51(opts.dataDir, { recursive: true, mode: 448 });
   const serviceToken = randomBytes34(32).toString("base64url");
   let drainSkip = false;
@@ -29760,6 +30920,87 @@ async function startServer(given) {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(data) });
     res.end(data);
   };
+  const openApiConnector = async (res, personId, adding, name2, before, raw, authGiven) => {
+    let o;
+    if (raw !== void 0) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw).some((k) => !["spec", "url", "baseUrl", "ops"].includes(k))) return send(res, 400, { error: "openapi is {spec or url, baseUrl, ops}", code: "bad_body" });
+      o = raw;
+      if (typeof o["baseUrl"] !== "string" || !Array.isArray(o["ops"]) || o["ops"].some((t) => typeof t !== "string")) return send(res, 400, { error: "openapi is {spec or url, baseUrl, ops}", code: "bad_body" });
+    }
+    const norm = (u) => u.origin + u.pathname.replace(/\/+$/, "");
+    const newBase = o ? connectorUrl(o["baseUrl"]) : void 0;
+    const sameOrigin = !before || !o || newBase !== void 0 && newBase.origin === new URL(before.url).origin;
+    const mapped = authGiven ?? (before && sameOrigin ? { ...before.headers } : {});
+    const hasHeader = Object.keys(mapped).length > 0;
+    if (hasHeader && !vault) return send(res, 503, { error: vaultDown ?? "the vault is not open", code: "vault_unavailable" });
+    if (Object.values(mapped).some((m) => !vault.get(m.entry))) return send(res, 409, { error: "a vault entry was not found", code: "entry_not_found" });
+    let imp, tools;
+    if (!o) {
+      if (!before?.openapi) return send(res, 409, { error: "this connector's import is missing: send openapi again", code: "bad_spec" });
+      imp = before.openapi;
+      tools = [...before.tools];
+    } else {
+      if (!newBase) return send(res, 400, { error: "the base URL must be https, without a user name or password", code: "bad_base_url" });
+      const loaded = await loadSpec(o, Object.keys(mapped)[0], name2);
+      if (!loaded.ok) return send(res, loaded.status, loaded.body);
+      const p = loaded.parsed;
+      const server3 = p.servers.find((s) => {
+        if (!s.usable) return false;
+        const u = connectorUrl(s.url);
+        return u !== void 0 && norm(u) === norm(newBase);
+      });
+      if (!server3) return send(res, 400, { error: "the base URL must be one of the spec's usable servers", code: "bad_base_url" });
+      let ops;
+      try {
+        ops = pickOperations(p, o["ops"]);
+      } catch (e) {
+        if (!(e instanceof OpenApiError)) throw e;
+        return send(res, 400, { error: e.message, code: "bad_ops", reason: e.code });
+      }
+      const byTool = new Map(p.operations.map((x) => [x.tool, x]));
+      tools = ops.map((x) => {
+        const full = byTool.get(x.tool);
+        return { name: x.tool, ...full.description ? { description: full.description } : {}, inputSchema: full.inputSchema };
+      });
+      imp = { specHash: p.specHash, baseUrl: norm(newBase), ops };
+    }
+    const allowPrivate = mcpStore.allowPrivate();
+    const host2 = new URL(imp.baseUrl).hostname;
+    try {
+      await workspaceFetch(imp.baseUrl, allowPrivate);
+    } catch (e) {
+      if (!(e instanceof McpError)) throw e;
+      audit.record({ kind: "connector.refused", detail: `${name2} (${host2}): ${e.code}` }, clock.now());
+      return e.code === "private_address" ? send(res, 400, { error: e.message, code: "private_address" }) : send(res, 502, { error: e.message, code: "connector_failed", reason: e.code });
+    }
+    let diff;
+    let keep;
+    if (!adding && o) {
+      const ticked = /* @__PURE__ */ new Set();
+      for (const ag of store.agents()) for (const c of mcpStore.agent(ag.id)) if (c.server === name2) for (const t of c.tools) ticked.add(t);
+      const d = diffOpenApiImport(before?.openapi?.ops ?? [], imp.ops, ticked);
+      keep = [...d.unchanged];
+      diff = { added: d.added.length, removed: d.removed.length, changed: d.changed.length, unchanged: d.unchanged.length, ops: d.ops.map((x) => ({ tool: x.tool, change: x.change, label: x.label, ticked: x.ticked, ...x.fields ? { fields: x.fields } : {} })) };
+    }
+    const kind = hasHeader ? "header" : "none";
+    const row = {
+      name: name2,
+      url: imp.baseUrl,
+      headers: mapped,
+      tools,
+      refreshedAt: clock.now().toISOString(),
+      source: "openapi",
+      auth: { kind },
+      addedBy: before?.addedBy ?? personId,
+      ...allowPrivate ? { allowPrivate: true } : {},
+      openapi: imp
+    };
+    mcpStore.put(row);
+    if (keep) for (const agentId of mcpStore.keepTicks(name2, keep)) audit.record({ kind: "connector.removed", agentId, detail: `${name2}: ticks on changed or removed operations dropped` }, clock.now());
+    audit.record({ kind: adding ? "connector.added" : "connector.changed", detail: `${name2} (${host2}): openapi, auth ${kind}, ${imp.ops.length} ops` }, clock.now());
+    const view = { ...mcpConnectorView(row), dropped: [], ...diff ? { diff } : {} };
+    return send(res, adding ? 201 : 200, view);
+  };
   const sidOf = (req) => isTs(req) ? TS_COOKIE : isLanTls(req) ? LAN_TLS_COOKIE : isLan(req) ? LAN_COOKIE : sessionCookieName(isPub(req));
   const sessionHostOf = (req) => isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? lanTlsSessionHost(lanPort) : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "\0" : "";
   const secureReq = (req) => isPub(req) || isTs(req);
@@ -29800,7 +31041,7 @@ async function startServer(given) {
   const SETUP_CODE_MS = 10 * 6e4, SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   let setupCode;
   let enrollingSession;
-  const setupHash = (c) => createHash30("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
+  const setupHash = (c) => createHash31("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
   const tsLocked = (res, until) => send(res, 429, {
     error: `Sign-in over Tailscale is locked until ${new Date(until).toISOString().slice(11, 16)} UTC after too many failed attempts. This computer and your cloud address still work.`,
     code: "tailscale_locked",
@@ -29856,7 +31097,7 @@ async function startServer(given) {
     });
   });
   const sameToken = (a, b) => a.length === b.length && timingSafeEqual6(Buffer.from(a), Buffer.from(b));
-  const readJson = (req) => new Promise((done) => {
+  const readJson = (req, limit = BODY_LIMIT) => new Promise((done) => {
     if (!/^application\/json(\s*;|$)/i.test(req.headers["content-type"] ?? "")) {
       req.resume();
       return done({ ok: false, status: 415 });
@@ -29865,7 +31106,7 @@ async function startServer(given) {
     let size = 0;
     req.on("data", (c) => {
       size += c.length;
-      if (size > BODY_LIMIT) {
+      if (size > limit) {
         req.destroy();
         done({ ok: false, status: 413 });
       } else chunks.push(c);
@@ -32211,7 +33452,8 @@ data: ${json3}
             ...!isOwner && status === "approved" ? { canSend: me.role === "member" && me.canSend } : {},
             ...deniedUntil ? { retryAfter: Math.max(1, Math.ceil((deniedUntil - clock.now().getTime()) / 1e3)) } : {},
             // Route groups served here. The page calls one only when its flag is on (no 501s at start-up).
-            features: { requests: true, files: true, browser: browserAvailable && !!opts.containers, vault: VAULT_ENABLED, vm: fullOwner && await vmRuntime() === "colima", invites: fullOwner && !!pairingStore, exports: fullOwner, ...fullOwner ? { drain: true } : {}, ...fullOwner && sharedAgentsOn ? { [SHARED_AGENTS_FEATURE]: true } : {}, ...fullOwner && lanManager ? { lan: true } : {}, ...fullOwner && tsName ? { tailscale: true } : {} },
+            // #492 [automapal-orcie-fe-4]: twoFactor: /api/2fa serves this person (an owner, or a password member under passwordSecondFactor).
+            features: { requests: true, files: true, browser: browserAvailable && !!opts.containers, vault: VAULT_ENABLED, vm: fullOwner && await vmRuntime() === "colima", invites: fullOwner && !!pairingStore, exports: fullOwner, ...fullOwner ? { drain: true } : {}, ...mine ? { twoFactor: true } : {}, ...fullOwner && sharedAgentsOn ? { [SHARED_AGENTS_FEATURE]: true } : {}, ...fullOwner && lanManager ? { lan: true } : {}, ...fullOwner && tsName ? { tailscale: true } : {} },
             // the same pair the browser routes check; D98: invites only once the pairing record is wired
             // The page asks for a lighter live browser stream here (bundle ruling, 2026-12-06).
             publicAddress: isPub(req),
@@ -33481,6 +34723,7 @@ data: ${json3}
           const rawSecrets = b["secrets"];
           if (rawSecrets !== void 0 && (typeof rawSecrets !== "object" || rawSecrets === null || Array.isArray(rawSecrets))) return send(res, 400, { error: "secrets maps a header to {entry, bearer?}", code: "bad_body" });
           const before = mcpStore.get(name2);
+          if (before?.source === "openapi") return send(res, 409, { error: "re-import this connector's spec with PATCH /api/mcp-connectors/:name", code: "is_openapi" });
           const workspace = before?.source === "workspace";
           const found = workspace ? void 0 : mcpFound(folders ?? []).find((f) => f.name === name2);
           if (found?.refused) return send(res, 409, { error: found.refused, code: "connector_refused", ...found.refusedCode ? { reason: found.refusedCode } : {} });
@@ -33574,38 +34817,64 @@ data: ${json3}
         // #1364 slice 3 [automapal-orcie-be-2] (docs/design/agent-skills-mcp.md §10): the owner adds a remote connector by URL in
         // Orcie (source "workspace"). Header-token auth only: one header whose value comes from a vault entry. Before any contact the
         // host must pass the private-address check (§10.1), and the tools are listed at the checked address. Owner, second step.
+        // #1364 slice 5 [automapal-orcie-be-4] (§10.3): the owner's first look at a spec, before adding it. Owner, second step.
+        // A url is fetched under the workspace rules; the answer lists the operations, the servers and the dropped params. Stores nothing.
+        case "POST /api/mcp-connectors/openapi/parse": {
+          if (!secondStepPassed(session)) return exportNeeds2fa(res);
+          const body = await readJson(req, OPENAPI_BODY_LIMIT);
+          if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
+          const b = body.value;
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => k !== "spec" && k !== "url")) return send(res, 400, { error: "send {spec} or {url}", code: "bad_body" });
+          const loaded = await loadSpec(b, void 0, "parse");
+          if (!loaded.ok) return send(res, loaded.status, loaded.body);
+          const p = loaded.parsed;
+          const view = {
+            title: p.title,
+            version: p.version,
+            specHash: p.specHash,
+            servers: p.servers,
+            queryApiKeys: p.queryApiKeys,
+            operations: p.operations.map((o) => ({ tool: o.tool, method: o.method, path: o.pathTemplate, label: o.label, ...o.description ? { description: o.description } : {}, dropped: o.dropped, ...o.unsupported ? { unsupported: o.unsupported } : {} }))
+          };
+          return send(res, 200, view);
+        }
         case "POST /api/mcp-connectors":
         case "PATCH /api/mcp-connectors/:name": {
           if (!secondStepPassed(session)) return exportNeeds2fa(res);
           const adding = method === "POST";
-          const body = await readJson(req);
+          const body = await readJson(req, OPENAPI_BODY_LIMIT);
           if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
           const b = body.value;
-          const keys = adding ? ["name", "url", "auth"] : ["url", "auth"];
-          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !keys.includes(k)) || adding && (b["url"] === void 0 || b["auth"] === void 0) || !adding && Object.keys(b).length === 0)
-            return send(res, 400, { error: adding ? "send {name, url, auth}" : "send {url?, auth?}", code: "bad_body" });
+          const keys = adding ? ["name", "url", "openapi", "auth"] : ["url", "auth", "openapi"];
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !keys.includes(k)) || adding && (b["url"] === void 0 === (b["openapi"] === void 0) || b["auth"] === void 0) || !adding && Object.keys(b).length === 0)
+            return send(res, 400, { error: adding ? "send {name, url or openapi, auth}" : "send {url?, auth?} (or {openapi?, auth?} for one imported from a spec)", code: "bad_body" });
           const name2 = adding ? typeof b["name"] === "string" ? b["name"] : "" : hit.params["name"] ?? "";
           if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a connector name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
           const before = mcpStore.get(name2);
           if (adding && (before || mcpFound([]).some((f2) => f2.name === name2))) return send(res, 409, { error: "a connector already has this name", code: "name_taken" });
           if (!adding && !before) return send(res, 404, { error: "not_found", code: "not_found" });
-          if (!adding && before.source !== "workspace") return send(res, 409, { error: "this connector comes from your config: change it there and press Refresh", code: "not_workspace" });
+          if (!adding && before.source !== "workspace" && before.source !== "openapi") return send(res, 409, { error: "this connector comes from your config: change it there and press Refresh", code: "not_workspace" });
+          const isOpenApi = adding ? b["openapi"] !== void 0 : before.source === "openapi";
+          if (!adding && !isOpenApi && b["openapi"] !== void 0) return send(res, 409, { error: "this connector was added by URL, not from a spec", code: "not_openapi" });
+          if (!adding && isOpenApi && b["url"] !== void 0) return send(res, 409, { error: "this connector was imported from a spec: send openapi with its baseUrl", code: "not_openapi" });
+          const a = b["auth"];
+          let authGiven;
+          if (a !== void 0) {
+            if (!a || typeof a !== "object" || Array.isArray(a)) return send(res, 400, { error: 'auth is {kind: "none"} or {kind: "header", header, entry, bearer?}', code: "bad_body" });
+            if (a["kind"] === "none" && Object.keys(a).length === 1) authGiven = {};
+            else if (a["kind"] === "header" && Object.keys(a).every((k) => ["kind", "header", "entry", "bearer"].includes(k)) && typeof a["entry"] === "string" && typeof a["header"] === "string" && (a["bearer"] === void 0 || typeof a["bearer"] === "boolean")) {
+              if (!headerNameOk(a["header"])) return send(res, 400, { error: `the ${a["header"].slice(0, 64)} header can't take a secret`, code: "bad_header" });
+              authGiven = { [a["header"]]: { entry: a["entry"], ...a["bearer"] === true ? { bearer: true } : {} } };
+            } else return send(res, 400, { error: 'auth is {kind: "none"} or {kind: "header", header, entry, bearer?}', code: "bad_body" });
+          }
+          if (isOpenApi) return openApiConnector(res, session.person.id, adding, name2, before, b["openapi"], authGiven);
           let target2 = before?.url;
           if (b["url"] !== void 0) {
             target2 = connectorUrl(b["url"])?.toString();
             if (!target2) return send(res, 400, { error: "the URL must be https, without a user name or password", code: "bad_url" });
             if (b["url"].includes(ARG_HIDDEN)) return send(res, 400, { error: "the URL has hidden parts: type the whole URL again", code: "bad_url" });
           }
-          let mapped = before && new URL(target2).origin === new URL(before.url).origin ? { ...before.headers } : {};
-          const a = b["auth"];
-          if (a !== void 0) {
-            if (!a || typeof a !== "object" || Array.isArray(a)) return send(res, 400, { error: 'auth is {kind: "none"} or {kind: "header", header, entry, bearer?}', code: "bad_body" });
-            if (a["kind"] === "none" && Object.keys(a).length === 1) mapped = {};
-            else if (a["kind"] === "header" && Object.keys(a).every((k) => ["kind", "header", "entry", "bearer"].includes(k)) && typeof a["entry"] === "string" && typeof a["header"] === "string" && (a["bearer"] === void 0 || typeof a["bearer"] === "boolean")) {
-              if (!headerNameOk(a["header"])) return send(res, 400, { error: `the ${a["header"].slice(0, 64)} header can't take a secret`, code: "bad_header" });
-              mapped = { [a["header"]]: { entry: a["entry"], ...a["bearer"] === true ? { bearer: true } : {} } };
-            } else return send(res, 400, { error: 'auth is {kind: "none"} or {kind: "header", header, entry, bearer?}', code: "bad_body" });
-          }
+          const mapped = authGiven ?? (before && new URL(target2).origin === new URL(before.url).origin ? { ...before.headers } : {});
           const hasHeader = Object.keys(mapped).length > 0;
           if (hasHeader && !vault) return send(res, 503, { error: vaultDown ?? "the vault is not open", code: "vault_unavailable" });
           if (Object.values(mapped).some((m) => !vault.get(m.entry))) return send(res, 409, { error: "a vault entry was not found", code: "entry_not_found" });

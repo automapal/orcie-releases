@@ -2465,13 +2465,51 @@ function createDockerRuntime(opts) {
     }
   }
   const roVolumes = /* @__PURE__ */ new Map();
-  async function ensureRoVolumes(image) {
+  const roStarting = /* @__PURE__ */ new Map();
+  let roLock = Promise.resolve();
+  const roLocked = (f) => {
+    const r = roLock.then(f, f);
+    roLock = r.catch(() => void 0);
+    return r;
+  };
+  async function withRoVolumes(image, f) {
     const idr = await must(["image", "inspect", "--format", "{{.Id}}", image]);
     const id = idr.stdout.trim().replace(/^sha256:/, "").slice(0, 12);
     if (!/^[a-f0-9]{3,12}$/.test(id)) throw new Error("container runtime refused: unexpected image id");
+    roStarting.set(id, (roStarting.get(id) ?? 0) + 1);
+    try {
+      const vols = await ensureRoVolumes(id, image);
+      try {
+        await sweepRoVolumes(id);
+      } catch {
+      }
+      return await f(vols);
+    } finally {
+      const n = (roStarting.get(id) ?? 1) - 1;
+      if (n > 0) roStarting.set(id, n);
+      else roStarting.delete(id);
+    }
+  }
+  async function sweepRoVolumes(current) {
+    const ls = await exec(["volume", "ls", "--filter", `label=${label}`, "--format", "{{.Name}}"]);
+    if (ls.code !== 0) return;
+    for (const v of ls.stdout.split("\n").map((x) => x.trim())) {
+      const m = /^orcie-ro-([a-f0-9]{3,12})-\d+$/.exec(v);
+      if (!m || m[1] === current) continue;
+      const id = m[1];
+      await roLocked(async () => {
+        if (roStarting.has(id)) return;
+        const r = await exec(["volume", "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, v]);
+        if (r.code !== 0 || r.stdout.trim() !== opts.workspaceId) return;
+        roVolumes.delete(id);
+        await exec(["volume", "rm", v]);
+      });
+    }
+  }
+  async function ensureRoVolumes(id, image) {
     let p = roVolumes.get(id);
     if (!p) {
-      p = (async () => {
+      p = roLocked(async () => {
         const vols = SUDO_RO_DIRS.map((d, i) => [`orcie-ro-${id}-${i}`, d]);
         for (const [v] of vols) {
           const r = await exec(["volume", "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, v]);
@@ -2506,7 +2544,7 @@ function createDockerRuntime(opts) {
         if (run2.code !== 0) throw new Error(`container runtime failed: run (${run2.stderr.trim().split("\n")[0] ?? ""})`);
         const present = new Set(run2.stdout.split("\n").map((x) => x.trim()).filter((x) => /^\d+$/.test(x)).map(Number));
         return vols.filter((_, i) => present.has(i));
-      })();
+      });
       roVolumes.set(id, p);
       p.catch(() => roVolumes.delete(id));
     }
@@ -3119,7 +3157,8 @@ function createDockerRuntime(opts) {
           writeFileSync2(envFile, Object.entries({ ...spec.env, ORCIE_RUN_ID: runId }).map(([k, v]) => `${k}=${v}
 `).join(""), { mode: 384 });
           chmodSync2(envFile, 384);
-          await must([
+          const hostBlockMount = block ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [];
+          const run2 = (ro) => must([
             // --init (D39 rule 3): the agent service is the main process under Docker's init; if it dies the container ends, and the
             // service's end-of-turn sweep only runs under that init.
             "run",
@@ -3167,13 +3206,14 @@ function createDockerRuntime(opts) {
             "--label",
             `${SKILLS_LABEL}=${skillsWant}`,
             ...spec.skills ? ["--mount", `type=bind,src=${spec.skills.dir},dst=${SKILLS_MOUNT},readonly`] : [],
-            ...block ? ["--env", "ORCIE_HOST_BLOCK=1", "--mount", `type=volume,src=${await ensureHostBlockVolume(spec.agentId, true)},dst=${HOST_BLOCK_DIR},readonly`] : [],
+            ...hostBlockMount,
             // D152: a sudo container's Orcie files are read-only (root can't remount: no SYS_ADMIN), and git reads its system config from there.
-            ...spec.sudo === true ? [...(await ensureRoVolumes(spec.image)).flatMap(([v, d]) => ["--mount", `type=volume,src=${v},dst=${d},readonly`]), "--env", `GIT_CONFIG_SYSTEM=${SUDO_GITCONFIG}`] : [],
+            ...ro ? [...ro.flatMap(([v, d]) => ["--mount", `type=volume,src=${v},dst=${d},readonly`]), "--env", `GIT_CONFIG_SYSTEM=${SUDO_GITCONFIG}`] : [],
             ...restartFor(spec.disk, restartNo),
             "--",
             spec.image
           ]);
+          await (spec.sudo === true ? withRoVolumes(spec.image, run2) : run2(void 0));
         } finally {
           rmSync2(dir, { recursive: true, force: true });
         }
