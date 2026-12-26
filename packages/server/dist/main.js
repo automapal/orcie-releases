@@ -3692,7 +3692,7 @@ function isForbiddenIp(ip) {
   if (!g) return true;
   const e = embedded(g);
   if (e && isForbiddenIp(e)) return true;
-  return g.every((x) => x === 0) || (g[0] & 65472) === 65152 || (g[0] & 65280) === 65280 || g[0] === 64768 && g[1] === 3778 || g[0] === 8193 && g[1] === 0 || (g[0] & 65472) === 65216;
+  return g.every((x) => x === 0) || (g[0] & 65472) === 65152 || (g[0] & 65280) === 65280 || g[0] === 64768 && g[1] === 3778 || g[0] === 8193 && g[1] === 0 || (g[0] & 65472) === 65216 || g[0] === 100 && g[1] === 65435 && g[2] === 1;
 }
 function isPrivateIp(ip) {
   const a = v4(ip);
@@ -24238,7 +24238,8 @@ var toRow2 = (r) => {
     ...r.source && r.source !== "config" && SOURCES.has(r.source) ? { source: r.source } : {},
     ...toAuth(r.auth) ? { auth: toAuth(r.auth) } : {},
     ...r.added_by ? { addedBy: r.added_by } : {},
-    ...r.allow_private === 1 ? { allowPrivate: true } : {}
+    ...r.allow_private === 1 ? { allowPrivate: true } : {},
+    ...r.from_config === 1 ? { fromConfig: true } : {}
   };
 };
 function openSqliteMcpConnectors(dataDir2) {
@@ -24252,11 +24253,11 @@ function openSqliteMcpConnectors(dataDir2) {
     CREATE TABLE IF NOT EXISTS agent_mcp (agent_id TEXT NOT NULL, server TEXT NOT NULL, tools TEXT NOT NULL, PRIMARY KEY (agent_id, server));
   `);
   const cols = () => new Set(db.prepare("PRAGMA table_info(mcp_connectors)").all().map((c) => c.name));
-  for (const [c, def] of [["stdio", "TEXT"], ["source", "TEXT NOT NULL DEFAULT 'config'"], ["auth", "TEXT"], ["added_by", "TEXT"], ["allow_private", "INTEGER NOT NULL DEFAULT 0"]]) {
+  for (const [c, def] of [["stdio", "TEXT"], ["source", "TEXT NOT NULL DEFAULT 'config'"], ["auth", "TEXT"], ["added_by", "TEXT"], ["allow_private", "INTEGER NOT NULL DEFAULT 0"], ["from_config", "INTEGER NOT NULL DEFAULT 0"]]) {
     if (!cols().has(c)) db.exec(`ALTER TABLE mcp_connectors ADD COLUMN ${c} ${def}`);
   }
   db.exec("CREATE TABLE IF NOT EXISTS mcp_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-  const COLS = "name, url, headers, tools, refreshed_at, stdio, source, auth, added_by, allow_private";
+  const COLS = "name, url, headers, tools, refreshed_at, stdio, source, auth, added_by, allow_private, from_config";
   const getQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors WHERE name=?`);
   const listQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors ORDER BY name`);
   const agentQ = db.prepare("SELECT server, tools FROM agent_mcp WHERE agent_id=? ORDER BY server");
@@ -24267,7 +24268,7 @@ function openSqliteMcpConnectors(dataDir2) {
     },
     list: () => listQ.all().map(toRow2),
     put: (row) => {
-      db.prepare(`INSERT OR REPLACE INTO mcp_connectors (${COLS}) VALUES (?,?,?,?,?,?,?,?,?,?)`).run(
+      db.prepare(`INSERT OR REPLACE INTO mcp_connectors (${COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
         row.name,
         row.url,
         JSON.stringify(row.headers),
@@ -24277,7 +24278,8 @@ function openSqliteMcpConnectors(dataDir2) {
         row.source ?? "config",
         row.auth ? JSON.stringify(row.auth) : null,
         row.addedBy ?? null,
-        row.allowPrivate ? 1 : 0
+        row.allowPrivate ? 1 : 0,
+        row.fromConfig ? 1 : 0
       );
     },
     agent: (a) => agentQ.all(a).map((r) => {
@@ -27753,6 +27755,11 @@ async function startServer(given) {
     }
   };
   const stdioStillOk = (d) => stdioPin(d.command, d.args, Object.keys(d.env)) === d.pin && stdioRefusal(d.command, d.args, Object.keys(d.env)) === void 0;
+  const callFetch = async (row) => {
+    if (row.source === "workspace") return workspaceFetch(row.url, rowAllowsPrivate(row));
+    if (row.fromConfig || mcpFound([]).some((f) => f.name === row.name && !f.refused && f.url === row.url)) return mcpFetch;
+    return workspaceFetch(row.url, mcpStore.allowPrivate());
+  };
   const mcpCall = async (agentId, server3, tool, args) => {
     const row = mcpStore.get(server3);
     if (!row || !row.tools.some((t) => t.name === tool)) throw new Error("this connector tool is not turned on for this agent");
@@ -27767,7 +27774,7 @@ async function startServer(given) {
     }
     const h = mcpHeaders(row.headers);
     try {
-      return hideSecrets(await callMcpTool(row.source === "workspace" ? await workspaceFetch(row.url, rowAllowsPrivate(row)) : mcpFetch, row.url, h.headers, tool, args, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS)), h.secrets);
+      return hideSecrets(await callMcpTool(await callFetch(row), row.url, h.headers, tool, args, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS)), h.secrets);
     } catch (e) {
       throw new Error(hideSecrets(e instanceof McpError ? e.message : "the connector did not answer", h.secrets));
     }
@@ -33551,7 +33558,8 @@ data: ${json3}
             headers: mapped,
             tools: listed.tools,
             refreshedAt: clock.now().toISOString(),
-            ...workspace ? { source: "workspace", auth: { kind: Object.keys(mapped).length ? "header" : "none" }, ...before.addedBy ? { addedBy: before.addedBy } : {}, ...before.allowPrivate ? { allowPrivate: true } : {} } : {}
+            ...workspace ? { source: "workspace", auth: { kind: Object.keys(mapped).length ? "header" : "none" }, ...before.addedBy ? { addedBy: before.addedBy } : {}, ...before.allowPrivate ? { allowPrivate: true } : {} } : {},
+            ...found ? { fromConfig: true } : {}
           };
           mcpStore.put(row);
           audit.record({ kind: "connector.refreshed", detail: `${name2} (${new URL(target2).hostname}): ${listed.tools.length} tools${listed.dropped.length ? `, ${listed.dropped.length} dropped` : ""}` }, clock.now());
