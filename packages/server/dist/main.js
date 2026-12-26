@@ -9083,13 +9083,15 @@ function parseCreateAgent(raw, providerIds, host, o2 = {}) {
   return { ok: true, value: { name: name2, providerId, ...model !== void 0 ? { model } : {}, ...checked ? { resources: checked } : {}, ...profile ? { profile: profile.value } : {}, ...web !== void 0 ? { web } : {}, ...browser !== void 0 ? { browser } : {}, ...hostFolder !== void 0 ? { host: { folder: hostFolder } } : {} } };
 }
 function parseUpdateAgent(raw) {
-  const o = closedObject(raw, ["profile", "web", "org", "browser", "sharedRooms", "confirmLeave", "confirmAgents"]);
+  const o = closedObject(raw, ["profile", "web", "org", "browser", "sharedRooms", "confirmLeave", "confirmAgents", "confirmScope"]);
   if (typeof o === "string") return { ok: false, error: o };
   if (o["profile"] === void 0 && o["web"] === void 0 && o["org"] === void 0 && o["browser"] === void 0 && o["sharedRooms"] === void 0) return { ok: false, error: "nothing to change: send profile, org, web, browser or sharedRooms" };
   if (o["sharedRooms"] !== void 0 && typeof o["sharedRooms"] !== "boolean") return { ok: false, error: "sharedRooms must be true or false" };
   if (o["confirmLeave"] !== void 0 && (o["confirmLeave"] !== true || o["sharedRooms"] !== false)) return { ok: false, error: "confirmLeave is only true, with sharedRooms false" };
   const confirm = o["confirmAgents"];
   if (confirm !== void 0 && (!Array.isArray(confirm) || confirm.length > 500 || !confirm.every(isValidId))) return { ok: false, error: "confirmAgents must be a list of agent ids" };
+  const confirmScope = o["confirmScope"];
+  if (confirmScope !== void 0 && (!Array.isArray(confirmScope) || confirmScope.length > 500 || !confirmScope.every(isValidId))) return { ok: false, error: "confirmScope must be a list of agent ids" };
   if (o["browser"] !== void 0 && typeof o["browser"] !== "boolean") return { ok: false, error: "browser must be true or false" };
   if (o["browser"] === true && o["web"] === false) return { ok: false, error: "the browser needs web access on", code: "needs_web" };
   let org;
@@ -9110,10 +9112,11 @@ function parseUpdateAgent(raw) {
     org = out;
   }
   if (confirm !== void 0 && org === void 0 && o["sharedRooms"] === void 0) return { ok: false, error: "confirmAgents goes with an org or sharedRooms change", code: "bad_manager_person" };
+  if (confirmScope !== void 0 && org === void 0) return { ok: false, error: "confirmScope goes with an org change" };
   if (o["web"] !== void 0 && typeof o["web"] !== "boolean") return { ok: false, error: "web must be true or false" };
   const p = o["profile"] === void 0 ? void 0 : parseProfile(o["profile"]);
   if (p && !p.ok) return p;
-  return { ok: true, value: { ...p ? { profile: p.value } : {}, ...org ? { org } : {}, ...o["web"] !== void 0 ? { web: o["web"] } : {}, ...o["browser"] !== void 0 ? { browser: o["browser"] } : {}, ...o["sharedRooms"] !== void 0 ? { sharedRooms: o["sharedRooms"] } : {}, ...o["confirmLeave"] === true ? { confirmLeave: true } : {}, ...confirm !== void 0 ? { confirmAgents: [...new Set(confirm)] } : {} } };
+  return { ok: true, value: { ...p ? { profile: p.value } : {}, ...org ? { org } : {}, ...o["web"] !== void 0 ? { web: o["web"] } : {}, ...o["browser"] !== void 0 ? { browser: o["browser"] } : {}, ...o["sharedRooms"] !== void 0 ? { sharedRooms: o["sharedRooms"] } : {}, ...o["confirmLeave"] === true ? { confirmLeave: true } : {}, ...confirm !== void 0 ? { confirmAgents: [...new Set(confirm)] } : {}, ...confirmScope !== void 0 ? { confirmScope: [...new Set(confirmScope)] } : {} } };
 }
 var badTitle = (title) => typeof title !== "string" || title.trim().length < 1 || title.length > ROOM_TITLE_MAX || CONTROL_CHARS.test(title);
 var TITLE_ERROR = "title must be 1 to 60 characters, without line breaks or control characters";
@@ -29700,7 +29703,9 @@ async function startServer(given) {
     "GET /api/requests",
     "POST /api/agents",
     "POST /api/rooms",
-    "GET /api/vault"
+    "GET /api/vault",
+    "GET /api/usage",
+    "GET /api/agents/activity"
   ]);
   const scopedGate = (p, sc, method, policy, params, url) => {
     const key3 = `${method} ${policy.pattern}`, id2 = params["id"] ?? "";
@@ -29751,6 +29756,38 @@ async function startServer(given) {
       audit.record({ kind: "grant.manager_derived", detail: `${pid} +[${gained.join(" ")}] -[${lost.join(" ")}]` }, clock.now());
     }
   };
+  const scopedMap = (agents = store.agents()) => {
+    const out = /* @__PURE__ */ new Map();
+    for (const p of people.list()) {
+      const sc = scopeOf(p);
+      if (sc) out.set(p.id, [...scopeSet(sc, agents)]);
+    }
+    return out;
+  };
+  const reconcileScopes = (before) => {
+    const after = scopedMap();
+    for (const pid of /* @__PURE__ */ new Set([...before.keys(), ...after.keys()])) {
+      if (!after.has(pid) && people.get(pid)?.role === "owner") continue;
+      const was = before.get(pid) ?? [], now = after.get(pid) ?? [];
+      const gained = now.filter((x) => !was.includes(x)), lost = was.filter((x) => !now.includes(x));
+      if (!gained.length && !lost.length) continue;
+      audit.record({ kind: "grant.scope_derived", detail: `${pid} +[${gained.join(" ")}] -[${lost.join(" ")}]` }, clock.now());
+    }
+  };
+  const scopeGain = (from, to, wasFull = false) => {
+    if (to === void 0 || wasFull || to === null && !from) return void 0;
+    const had = from ? scopeSet(from) : /* @__PURE__ */ new Set();
+    const will = to === null ? store.agents().filter(scopeEligible).map((a) => a.id) : [...scopeSet(to)];
+    const gained = will.filter((x) => !had.has(x));
+    return gained.length ? gained : void 0;
+  };
+  const scopeConfirmed = (gained, confirm) => Array.isArray(confirm) && confirm.length === gained.length && gained.every((x) => confirm.includes(x));
+  const scopeConfirmBody = (gained, gains) => ({
+    error: "confirm the agents this change puts in an owner's scope",
+    code: "scope_confirm",
+    agents: gained.map((x) => ({ id: x, name: store.agent(x)?.name ?? x })),
+    ...gains?.length ? { gains } : {}
+  });
   const hrSetOrg = (agentId, org) => {
     const parsed = parseUpdateAgent({ org });
     if (!parsed.ok) return parsed.error;
@@ -29766,17 +29803,23 @@ async function startServer(given) {
         at2 = known.get(at2).org.manager || void 0;
       }
     }
-    const before = managedMap();
-    const then = managedMap(store.agents().map((a) => a.id === agentId ? { ...a, org: { ...a.org, ...next } } : a));
+    const before = managedMap(), scopesBefore = scopedMap();
+    const nextAgents = store.agents().map((a) => a.id === agentId ? { ...a, org: { ...a.org, ...next } } : a);
+    const then = managedMap(nextAgents);
     for (const [pid, ids] of then) {
       const gained = ids.filter((x) => !(before.get(pid) ?? []).includes(x));
       if (gained.length) return `that would let a member manage ${gained.map((x) => store.agent(x)?.name ?? x).join(", ")}; the owner confirms that on the agent's profile`;
+    }
+    for (const [pid, ids] of scopedMap(nextAgents)) {
+      const gained = ids.filter((x) => !(scopesBefore.get(pid) ?? []).includes(x));
+      if (gained.length) return `that would put ${gained.map((x) => store.agent(x)?.name ?? x).join(", ")} in a scoped owner's reach; the owner confirms that on the agent's profile`;
     }
     const updated = store.updateProfile(agentId, {}, void 0, next);
     if (!updated) return "no such agent";
     audit.record({ kind: "agent.profile_changed", agentId, detail: `fields: ${Object.keys(next).map((k) => `org.${k}`).join(", ")} (by HR)` }, clock.now());
     if ((cur.org.managerPerson ?? "") !== (updated.org.managerPerson ?? "")) audit.record({ kind: "agent.manager_person", agentId, detail: `${agentId} -> ${updated.org.managerPerson || "none"}` }, clock.now());
     reconcileManagers(before);
+    reconcileScopes(scopesBefore);
     publishAgent(agentId);
     return void 0;
   };
@@ -30165,12 +30208,27 @@ data: ${json3}
       }
       if (hit && session && session.person.role === "owner" && method !== "GET") {
         clearStaleManagers();
-        const before = managedMap();
+        const before = managedMap(), scopesBefore = scopedMap();
         res.once("finish", () => {
           try {
             reconcileManagers(before);
           } catch (e) {
             console.error("manager audit failed:", e instanceof Error ? e.message : "unknown error");
+          }
+          try {
+            reconcileScopes(scopesBefore);
+          } catch (e) {
+            console.error("scope audit failed:", e instanceof Error ? e.message : "unknown error");
+          }
+        });
+      }
+      if (hit && session && session.person.role !== "owner" && method !== "GET") {
+        const scopesBefore = scopedMap();
+        if (scopesBefore.size) res.once("finish", () => {
+          try {
+            reconcileScopes(scopesBefore);
+          } catch (e) {
+            console.error("scope audit failed:", e instanceof Error ? e.message : "unknown error");
           }
         });
       }
@@ -31212,15 +31270,20 @@ data: ${json3}
         case "POST /api/invites": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
-          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["email", "role", "canSend", "rooms", "agents", "ownerScope"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_grants" });
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["email", "role", "canSend", "rooms", "agents", "ownerScope", "confirmScope"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_grants" });
+          const { confirmScope, ...fields } = b;
           const email = typeof b["email"] === "string" ? b["email"].trim() : "";
           if (email.length > 254 || !/^[^\s@<>"',;:()\[\]\\]+@[^\s@<>"',;:()\[\]\\]+\.[^\s@<>"',;:()\[\]\\]+$/.test(email)) return send(res, 400, { error: "bad_request", code: "bad_email" });
           if (b["role"] === "owner" && !isFirstOwner(session.person)) return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
-          const grants = inviteGrants(b, true);
+          const grants = inviteGrants(fields, true);
           if (grants === "bad_scope") return send(res, 400, { error: "bad_request", code: "bad_scope" });
           if (!grants) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           const owner = people.get(OWNER_ID);
           if (owner && owner.email.toLowerCase() === email.toLowerCase()) return send(res, 400, { error: "bad_request", code: "bad_email" });
+          {
+            const gained = scopeGain(void 0, grants.ownerScope);
+            if (gained && !scopeConfirmed(gained, confirmScope)) return send(res, 409, scopeConfirmBody(gained));
+          }
           const made2 = invites.create(email, grants, clock.now());
           if (!made2) return send(res, 409, { error: "invite_exists", code: "invite_exists" });
           audit.record({ kind: "invite.created", detail: `${made2.id}: role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)${grants.ownerScope ? ", scoped" : ""}` }, clock.now());
@@ -31233,16 +31296,20 @@ data: ${json3}
         case "POST /api/invite-links": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
-          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["uses", "days", "letInWithoutAsking", "role", "canSend", "rooms", "agents", "ownerScope"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_link" });
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["uses", "days", "letInWithoutAsking", "role", "canSend", "rooms", "agents", "ownerScope", "confirmScope"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_link" });
           const uses = b["uses"] ?? 1, days = b["days"] ?? LINK_DAYS_DEFAULT;
           const int3 = (v, max) => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= max;
           if (!int3(uses, LINK_USES_MAX) || !int3(days, LINK_DAYS_MAX) || b["letInWithoutAsking"] !== void 0 && typeof b["letInWithoutAsking"] !== "boolean") return send(res, 400, { error: "bad_request", code: "bad_link" });
-          const { uses: _u, days: _d, letInWithoutAsking: _l, ...grantFields } = b;
+          const { uses: _u, days: _d, letInWithoutAsking: _l, confirmScope: linkConfirm, ...grantFields } = b;
           if (grantFields["role"] === "owner" && !isFirstOwner(session.person)) return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
           const grants = inviteGrants(grantFields, true);
           if (grants === "bad_scope") return send(res, 400, { error: "bad_request", code: "bad_scope" });
           if (grants?.role === "owner" && (uses !== 1 || b["letInWithoutAsking"] === true)) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           if (!grants) return send(res, 400, { error: "bad_request", code: "bad_grants" });
+          {
+            const gained = scopeGain(void 0, grants.ownerScope);
+            if (gained && !scopeConfirmed(gained, linkConfirm)) return send(res, 409, scopeConfirmBody(gained));
+          }
           const made2 = inviteLinks.create({ uses, days, letInWithoutAsking: b["letInWithoutAsking"] === true, grants }, clock.now());
           audit.record({ kind: "invite.link_created", detail: `${made2.row.id}: ${made2.row.uses} use(s), ${days} day(s), role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)${grants.ownerScope ? ", scoped" : ""}${made2.row.letInWithoutAsking ? ", let in without asking" : ""}` }, clock.now());
           recordSensitive(session, "invite_created");
@@ -31260,13 +31327,18 @@ data: ${json3}
         case "PUT /api/invites/:id": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
-          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["role", "canSend", "rooms", "agents", "ownerScope"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_grants" });
-          if (b["role"] === "owner" && !isFirstOwner(session.person)) return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
-          const { ownerScope: sentScope, ...unscoped } = b;
-          const kept = sentScope === void 0 && b["role"] === "owner" ? invites.list(clock.now()).find((i) => i.id === id2)?.grants?.ownerScope : void 0;
-          const grants = sentScope === null ? inviteGrants(unscoped, true) : inviteGrants(kept ? { ...b, ownerScope: kept } : b, true);
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["role", "canSend", "rooms", "agents", "ownerScope", "confirmScope"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_grants" });
+          const current = invites.list(clock.now()).find((i) => i.id === id2)?.grants;
+          if ((b["role"] === "owner" || current?.role === "owner") && !isFirstOwner(session.person)) return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
+          const { ownerScope: sentScope, confirmScope: editConfirm, ...unscoped } = b;
+          const kept = sentScope === void 0 && b["role"] === "owner" ? current?.ownerScope : void 0;
+          const grants = sentScope === null ? inviteGrants(unscoped, true) : inviteGrants(kept ? { ...unscoped, ownerScope: kept } : sentScope === void 0 ? unscoped : { ...unscoped, ownerScope: sentScope }, true);
           if (grants === "bad_scope") return send(res, 400, { error: "bad_request", code: "bad_scope" });
           if (!grants) return send(res, 400, { error: "bad_request", code: "bad_grants" });
+          if (grants.role === "owner") {
+            const gained = scopeGain(current?.ownerScope, grants.ownerScope ?? null, current?.role === "owner" && !current.ownerScope);
+            if (gained && !scopeConfirmed(gained, editConfirm)) return send(res, 409, scopeConfirmBody(gained));
+          }
           const done = invites.update(id2, grants, clock.now());
           if (done === "missing") return send(res, 404, { error: "not_found", code: "not_found" });
           if (done !== "updated") return send(res, 409, { error: "this invite can no longer be edited", code: "invite_not_open" });
@@ -31277,6 +31349,7 @@ data: ${json3}
         }
         case "DELETE /api/invites/:id": {
           req.resume();
+          if (invites.list(clock.now()).find((i) => i.id === id2)?.grants?.role === "owner" && !isFirstOwner(session.person)) return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
           const gone = invites.delete(id2);
           if (gone === "missing") return send(res, 404, { error: "not_found", code: "not_found" });
           if (gone === "used") return send(res, 409, { error: "this invite was already used; remove the person's access on the People page", code: "invite_used" });
@@ -31343,7 +31416,7 @@ data: ${json3}
         case "PATCH /api/people/:id": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
-          if (b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).join() === "ownerScope") {
+          if (b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).includes("ownerScope") && Object.keys(b).every((k) => k === "ownerScope" || k === "confirmScope")) {
             if (!isFirstOwner(session.person)) return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
             const person2 = people.get(id2);
             if (!person2) return send(res, 404, { error: "not_found" });
@@ -31351,6 +31424,8 @@ data: ${json3}
             if (person2.role !== "owner") return send(res, 400, { error: "bad_request", code: "bad_grants" });
             const scope = b["ownerScope"] === null ? null : ownerScopeOf(b["ownerScope"]);
             if (scope === "bad" || scope === void 0) return send(res, 400, { error: "bad_request", code: "bad_scope" });
+            const gained = scopeGain(person2.ownerScope, scope, !person2.ownerScope);
+            if (gained && !scopeConfirmed(gained, b["confirmScope"])) return send(res, 409, scopeConfirmBody(gained, [{ personId: person2.id, agents: gained }]));
             people.setOwnerScope(person2.id, scope);
             audit.record({ kind: "owner.scope", detail: scope ? `${person2.id}: ${scope.agents.length} agent(s), ${scope.orgNodes.length} group(s), ${scope.vault.length} vault entr(ies)` : `${person2.id}: full owner` }, clock.now());
             const p2 = people.get(person2.id);
@@ -33752,9 +33827,10 @@ data: ${json3}
           const r = range;
           const known = new Map([...store.agents(), ...store.retiredAgents()].map((a) => [a.id, a]));
           const names2 = usageStore.names();
+          const usc = scopeOf(session.person), uset = usc ? scopeSet(usc) : void 0;
           return send(res, 200, usageView(
             r,
-            usageStore.rows(usageFromDay(r, clock.now())),
+            usageStore.rows(usageFromDay(r, clock.now())).filter((u) => !uset || uset.has(u.agentId)),
             usageStore.firstDay(),
             (id3) => {
               const a = known.get(id3);
@@ -33798,9 +33874,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const rs = router.replyStats(from);
           const links = vault?.list().filter((e) => e.kind === "code_host") ?? [];
           const mismatch = recentModelMismatch();
+          const asc = scopeOf(session.person), aset = asc ? scopeSet(asc) : void 0;
           const rows = [...sum].flatMap(([id3, e]) => {
             const k = known.get(id3);
-            if (!k || e.messages + e.turns + e.actions + e.tasksDone === 0) return [];
+            if (!k || aset && !aset.has(id3) || e.messages + e.turns + e.actions + e.tasksDone === 0) return [];
             return [{
               agentId: id3,
               name: k.a.name,
@@ -33831,12 +33908,14 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             const next = store.agents().map((a) => a.id === id2 ? { ...a, org: { ...a.org, manager: m, managerPerson: "" } } : a);
             const after = scopeSet(psc, next), now = managedMap(), then = managedMap(next);
             const widens = [...then].some(([pid, ids]) => ids.some((x) => !(now.get(pid) ?? []).includes(x)));
-            if (widens || m !== "" && !set.has(m) || after.size !== set.size || [...set].some((x) => !after.has(x))) {
+            const sNow = scopedMap(), sThen = scopedMap(next);
+            const intoOther = [...sThen].some(([pid, ids]) => pid !== session.person.id && ids.some((x) => !(sNow.get(pid) ?? []).includes(x)));
+            if (widens || intoOther || m !== "" && !set.has(m) || after.size !== set.size || [...set].some((x) => !after.has(x))) {
               audit.record({ kind: "owner.refused", agentId: id2, detail: `${key3} (out of scope)` }, clock.now());
               return send(res, 403, { error: "that move takes an agent out of your part of the org, or into someone else's", code: "out_of_scope" });
             }
           }
-          if (psc && (parsed.value.org?.managerPerson !== void 0 || parsed.value.sharedRooms !== void 0 || parsed.value.confirmAgents !== void 0)) return send(res, 403, { error: "full_owner_only", code: "full_owner_only" });
+          if (psc && (parsed.value.org?.managerPerson !== void 0 || parsed.value.sharedRooms !== void 0 || parsed.value.confirmAgents !== void 0 || parsed.value.confirmScope !== void 0)) return send(res, 403, { error: "full_owner_only", code: "full_owner_only" });
           let org = parsed.value.org;
           if (org?.manager !== void 0 && !org.managerPerson) org = { ...org, managerPerson: "" };
           if (org?.managerPerson) {
@@ -33873,6 +33952,13 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
               const moves = [...now].flatMap(([pid, ids]) => ids.filter((x) => list2.includes(x) && !(then.get(pid) ?? []).includes(x)).map((x) => ({ id: x, from: pid })));
               return send(res, 409, { error: "confirm the agents this change lets a person manage", code: "manager_confirm", agents: list2.map((x) => ({ id: x, name: store.agent(x)?.name ?? x })), ...gains.length ? { gains } : {}, ...moves.length ? { moves } : {} });
             }
+          }
+          if (!psc && org?.manager !== void 0) {
+            const next = store.agents().map((a) => a.id === id2 ? { ...a, org: { ...a.org, ...org } } : a);
+            const now = scopedMap(), then = scopedMap(next);
+            const gains = [...then].map(([pid, ids]) => ({ personId: pid, agents: ids.filter((x) => !(now.get(pid) ?? []).includes(x)) })).filter((g) => g.agents.length > 0);
+            const list2 = [...new Set(gains.flatMap((g) => g.agents))];
+            if (list2.length > 0 && !scopeConfirmed(list2, parsed.value.confirmScope)) return send(res, 409, scopeConfirmBody(list2, gains));
           }
           const before = store.agent(id2);
           if (!before) return notFound(res);
