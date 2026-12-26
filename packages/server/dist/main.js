@@ -3685,6 +3685,9 @@ function embedded(g) {
   if (g[0] === 8194) return q(g[1], g[2]);
   return void 0;
 }
+function isatap(g) {
+  return (g[4] & ~768) === 0 && g[5] === 24318 ? `${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}` : void 0;
+}
 function isForbiddenIp(ip) {
   const a = v4(ip);
   if (a) return a[0] === 169 && a[1] === 254 || a[0] === 0 || a[0] >= 224 || ip === "100.100.100.200";
@@ -3692,6 +3695,8 @@ function isForbiddenIp(ip) {
   if (!g) return true;
   const e = embedded(g);
   if (e && isForbiddenIp(e)) return true;
+  const i = isatap(g);
+  if (i && isForbiddenIp(i)) return true;
   return g.every((x) => x === 0) || (g[0] & 65472) === 65152 || (g[0] & 65280) === 65280 || g[0] === 64768 && g[1] === 3778 || g[0] === 8193 && g[1] === 0 || (g[0] & 65472) === 65216 || g[0] === 100 && g[1] === 65435 && g[2] === 1;
 }
 function isPrivateIp(ip) {
@@ -27785,7 +27790,7 @@ async function startServer(given) {
     headers: r.headers,
     refreshedAt: r.refreshedAt,
     ...r.stdio ? { transport: "stdio", command: r.stdio.command, args: hideArgSecrets(r.stdio.args), env: r.stdio.env, ...changed ? { changed: true } : {} } : { transport: "http" },
-    ...r.source === "workspace" ? { source: "workspace", auth: { kind: r.auth?.kind ?? (Object.keys(r.headers).length ? "header" : "none") } } : {},
+    ...r.source === "workspace" ? { source: "workspace", url: hideArgSecrets([r.url])[0], auth: { kind: r.auth?.kind ?? (Object.keys(r.headers).length ? "header" : "none") } } : {},
     tools: r.tools.map((t) => ({ name: t.name, ...t.description ? { description: t.description } : {}, ...t.annotations ? { annotations: t.annotations } : {} }))
   });
   opts.containers?.useSkills?.((id2) => {
@@ -33589,6 +33594,7 @@ data: ${json3}
           if (b["url"] !== void 0) {
             target2 = connectorUrl(b["url"])?.toString();
             if (!target2) return send(res, 400, { error: "the URL must be https, without a user name or password", code: "bad_url" });
+            if (b["url"].includes(ARG_HIDDEN)) return send(res, 400, { error: "the URL has hidden parts: type the whole URL again", code: "bad_url" });
           }
           let mapped = before && new URL(target2).origin === new URL(before.url).origin ? { ...before.headers } : {};
           const a = b["auth"];
