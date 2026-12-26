@@ -132,6 +132,18 @@ var codeHostDefaultAccount = (secret) => GITLAB_TOKEN_PATTERN.test(secret) ? COD
 var codeHostSecretOk = (host, secret) => host !== "github.com" || GITHUB_TOKEN_PATTERN.test(secret);
 var isCodeHost = (v) => typeof v === "string" && v.length <= 253 && CODE_HOST_PATTERN.test(v);
 var isAgentPrefix = (v) => typeof v === "string" && v.trim().length > 0 && v.length <= 64 && !/[\0-\x1f\x7f]/.test(v);
+function codeHostRepoPath(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 1024) return void 0;
+  const p = raw.replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase();
+  if (!CODE_HOST_REPO_SCOPE_PATTERN.test(p)) return void 0;
+  return p.split("/").some((s) => s === "." || s === "..") ? void 0 : p;
+}
+var CODE_HOST_REPO_SCOPE_PATTERN = /^[A-Za-z0-9._-]{1,100}(\/[A-Za-z0-9._-]{1,100}){0,19}$/;
+function codeHostPathMatch(entryPath, path) {
+  if (entryPath === void 0) return 0;
+  const e = entryPath.toLowerCase();
+  return path === e || path.startsWith(e + "/") ? e.split("/").length : -1;
+}
 var VAULT_MIN_GRANTABLE = 8;
 var VAULT_SECRET_MAX = 2e3;
 
@@ -2331,7 +2343,7 @@ function openSqliteAudit(dataDir2, workspaceId2) {
     recent(limit) {
       return db.prepare("SELECT at, kind, agent_id, conversation_id, detail FROM audit WHERE workspace_id=? ORDER BY id DESC LIMIT ?").all(workspaceId2, Math.max(1, limit)).map((r) => ({ at: r.at, kind: r.kind, detail: r.detail, ...r.agent_id ? { agentId: r.agent_id } : {}, ...r.conversation_id ? { conversationId: r.conversation_id } : {} }));
     },
-    page({ limit, before, kind, exclude }) {
+    page({ limit, before, kind, exclude, agentIds, hidePrefixes }) {
       const where = ["workspace_id=?"];
       const args = [workspaceId2];
       if (before !== void 0) {
@@ -2355,6 +2367,15 @@ function openSqliteAudit(dataDir2, workspaceId2) {
           where.push("kind!=?");
           args.push(exclude);
         }
+      }
+      if (agentIds !== void 0) {
+        if (agentIds.length === 0) return [];
+        where.push(`agent_id IN (${agentIds.map(() => "?").join(",")})`);
+        args.push(...agentIds);
+      }
+      for (const h of hidePrefixes ?? []) {
+        where.push("substr(kind, 1, ?)!=?");
+        args.push(h.length, h);
       }
       args.push(Math.min(Math.max(1, limit), 500));
       return db.prepare(`SELECT id, at, kind, agent_id, conversation_id, detail FROM audit WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT ?`).all(...args).map((r) => ({ id: Number(r.id), at: r.at, kind: r.kind, detail: r.detail, ...r.agent_id ? { agentId: r.agent_id } : {}, ...r.conversation_id ? { conversationId: r.conversation_id } : {} }));
@@ -3511,10 +3532,10 @@ function runContainerTurn(t, input) {
         }
         void t.fetch(`${base}/decideresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id: id2, allow: d.allow === true, ...d.reason ? { reason: d.reason.slice(0, 300) } : {} }) }).catch(() => void 0);
       };
-      const answerCredential = (id2, host) => {
+      const answerCredential = (id2, host, path) => {
         let c;
         try {
-          c = input.codeHost?.(host);
+          c = input.codeHost?.(host, path);
         } catch {
           c = void 0;
         }
@@ -3562,7 +3583,7 @@ function runContainerTurn(t, input) {
         } else if (l.type === "model_request" && typeof l["id"] === "string" && typeof l["path"] === "string" && typeof l["method"] === "string") runModel(l);
         else if (l.type === "model_cancel" && typeof l["id"] === "string") modelCalls.get(l["id"])?.abort();
         else if (l.type === "decide" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["tool"] === "string" && l["tool"].length <= 200) answerDecision(l["id"], l["tool"], l["input"]);
-        else if (l.type === "credential" && typeof l["id"] === "string" && /^[a-f0-9]{24}$/.test(l["id"]) && typeof l["host"] === "string" && l["host"].length <= 253) answerCredential(l["id"], l["host"]);
+        else if (l.type === "credential" && typeof l["id"] === "string" && /^[a-f0-9]{24}$/.test(l["id"]) && typeof l["host"] === "string" && l["host"].length <= 253) answerCredential(l["id"], l["host"], typeof l["path"] === "string" && l["path"].length <= 1024 ? l["path"] : void 0);
         else if (l.type === "toolcall" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["name"] === "string" && l["name"].length <= 64) runCall(l["id"], l["name"], l["args"]);
         else if (l.type === "error") {
           const msg = typeof l["message"] === "string" ? l["message"] : "turn failed";
@@ -6998,18 +7019,44 @@ function createDockerRuntime(opts) {
     },
     async removeWorkspace(o) {
       const out = { containers: 0, networks: 0, volumes: 0 };
+      const left = [];
       const ids = async (kind) => {
         const args = kind === "ps" ? ["ps", "--all", "--filter", `label=${label3}`, "--format", "{{.ID}}"] : [kind, "ls", "--filter", `label=${label3}`, "--format", kind === "volume" ? "{{.Name}}" : "{{.ID}}"];
         const r = await exec(args);
         if (r.code !== 0 && kind === "ps") throw new Error("docker didn't answer");
-        return r.code === 0 ? r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(x)) : [];
+        if (r.code !== 0) {
+          left.push(`the ${kind}s (Docker didn't list them)`);
+          return [];
+        }
+        return r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(x));
       };
-      const labelOf = async (kind, id2) => (await exec([kind, "inspect", "--format", `{{index ${kind === "container" ? ".Config.Labels" : ".Labels"} "${WORKSPACE_LABEL}"}}`, id2])).stdout.trim();
-      for (const id2 of await ids("ps")) if (await labelOf("container", id2) === opts.workspaceId && (await exec(["rm", "--force", id2])).code === 0) out.containers++;
-      for (const id2 of await ids("network")) if (await labelOf("network", id2) === opts.workspaceId && (await exec(["network", "rm", id2])).code === 0) out.networks++;
-      if (o?.volumes !== false) {
-        for (const id2 of await ids("volume")) if (await labelOf("volume", id2) === opts.workspaceId && (await exec(["volume", "rm", id2])).code === 0) out.volumes++;
-      }
+      const gone = (x) => /no such/i.test(x.stderr ?? "");
+      const labelOf = async (kind, id2) => {
+        const r = await exec([kind, "inspect", "--format", `{{index ${kind === "container" ? ".Config.Labels" : ".Labels"} "${WORKSPACE_LABEL}"}}`, id2]);
+        return r.code === 0 ? r.stdout.trim() : gone(r) ? null : void 0;
+      };
+      const sweep = async (kind, list2, rm) => {
+        let removed = 0;
+        let kept = 0;
+        for (const id2 of await ids(list2)) {
+          const l = await labelOf(kind, id2);
+          if (l === null) continue;
+          if (l !== void 0 && l !== opts.workspaceId) continue;
+          if (l === void 0) {
+            kept++;
+            continue;
+          }
+          const r = await exec(rm(id2));
+          if (r.code === 0) removed++;
+          else if (!gone(r)) kept++;
+        }
+        if (kept) left.push(`${kept} ${kind}${kept === 1 ? "" : "s"}`);
+        return removed;
+      };
+      out.containers = await sweep("container", "ps", (id2) => ["rm", "--force", id2]);
+      out.networks = await sweep("network", "network", (id2) => ["network", "rm", id2]);
+      if (o?.volumes !== false) out.volumes = await sweep("volume", "volume", (id2) => ["volume", "rm", id2]);
+      if (left.length) out.left = left;
       return out;
     },
     async remove(agentId) {
@@ -11140,7 +11187,7 @@ var FakeProvider = class _FakeProvider {
             continue;
           }
           if (c.name === "git_credential") {
-            const got = input.codeHost?.(String(c.args["host"] ?? ""));
+            const got = input.codeHost?.(String(c.args["host"] ?? ""), typeof c.args["path"] === "string" ? c.args["path"] : void 0);
             const given = got && "password" in got ? got : void 0;
             toolResults.push({ name: c.name, ok: given !== void 0, out: given ? `credential for ${given.username}` : got && "refused" in got ? `no credential: ${got.refused}` : "no credential" });
             continue;
@@ -17159,7 +17206,7 @@ ${l.note}`;
           // D46: the agent's web setting as it is now, read on each model call, so switching web off mid-turn applies at once.
           webNow: () => rt === void 0 && d.store.agent(agentId)?.web === true,
           decide,
-          ...d.codeHost ? { codeHost: (host) => d.codeHost(ctx, host) } : {},
+          ...d.codeHost ? { codeHost: (host, path) => d.codeHost(ctx, host, path) } : {},
           ...handler ? {
             onToolCall: async (n, raw, io) => {
               await checkCalls();
@@ -22485,46 +22532,65 @@ function botVerdict(user, userId) {
   if (user["bot"] === true) return BOT_USERNAME.test(name2) ? "bot" : "person";
   return void 0;
 }
-async function checkGitlabToken(o) {
+async function checkGitlabTokenDetail(o) {
+  const r = await checkBot(o);
+  if (r.outcome !== "ok" || r.username === void 0) return { outcome: r.outcome };
+  const m = /^(project|group)_(\d+)_bot/.exec(r.username);
+  if (!m) return { outcome: "ok" };
+  const base = `https://${o.host}${o.path ?? ""}/api/v4`, t = o.timeoutMs ?? 1e4;
+  const [url, field] = m[1] === "project" ? [`${base}/projects/${m[2]}`, "path_with_namespace"] : [`${base}/groups/${m[2]}`, "full_path"];
+  for (const token of [o.token, void 0]) {
+    const g = await getJson(o.fetch, url, token, t);
+    const b = ok2(g) && g.status === 200 ? rec(g.body) : void 0;
+    if (!b || b["id"] !== Number(m[2])) continue;
+    const path = codeHostRepoPath(b[field]);
+    if (path !== void 0) return { outcome: "ok", path };
+  }
+  return { outcome: "ok" };
+}
+async function checkBot(o) {
+  const fail2 = (outcome) => ({ outcome });
   const path = o.path ?? "";
-  if (path !== "" && !isGitlabPath(path)) return "unverified";
+  if (path !== "" && !isGitlabPath(path)) return fail2("unverified");
   const base = `https://${o.host}${path}/api/v4`;
   const t = o.timeoutMs ?? 1e4;
   const self = await getJson(o.fetch, `${base}/personal_access_tokens/self`, o.token, t);
-  if (!ok2(self)) return self;
-  if (self.status >= 300 && self.status < 400) return "redirect";
-  if (self.status >= 500) return "unreachable";
-  if (!self.json) return "not_gitlab";
-  if (self.status === 401) return expiredOrRevoked(self.body) ? "inactive" : "rejected";
-  if (self.status === 403 || self.status === 404) return "unverified";
-  if (self.status !== 200) return "unreachable";
+  if (!ok2(self)) return fail2(self);
+  if (self.status >= 300 && self.status < 400) return fail2("redirect");
+  if (self.status >= 500) return fail2("unreachable");
+  if (!self.json) return fail2("not_gitlab");
+  if (self.status === 401) return fail2(expiredOrRevoked(self.body) ? "inactive" : "rejected");
+  if (self.status === 403 || self.status === 404) return fail2("unverified");
+  if (self.status !== 200) return fail2("unreachable");
   const s = rec(self.body);
-  if (!s) return "unverified";
-  if (s["revoked"] === true || s["active"] === false) return "inactive";
+  if (!s) return fail2("unverified");
+  if (s["revoked"] === true || s["active"] === false) return fail2("inactive");
   if (typeof s["expires_at"] === "string" && s["expires_at"] !== "") {
     const exp = Date.parse(s["expires_at"].length === 10 ? `${s["expires_at"]}T23:59:59Z` : s["expires_at"]);
-    if (!Number.isFinite(exp)) return "unverified";
-    if (exp < o.now()) return "inactive";
+    if (!Number.isFinite(exp)) return fail2("unverified");
+    if (exp < o.now()) return fail2("inactive");
   }
-  if (s["active"] !== true) return "unverified";
+  if (s["active"] !== true) return fail2("unverified");
   const scopes = s["scopes"];
-  if (!Array.isArray(scopes) || scopes.length === 0 || !scopes.every((x) => typeof x === "string")) return "unverified";
+  if (!Array.isArray(scopes) || scopes.length === 0 || !scopes.every((x) => typeof x === "string")) return fail2("unverified");
   const allowed2 = /* @__PURE__ */ new Set([...GITLAB_SUDO_SCOPES, ...o.allowApi ? [GITLAB_API_SCOPE] : []]);
-  if (!scopes.every((x) => allowed2.has(x))) return "scopes";
-  if (Array.isArray(s["granular_scopes"]) ? s["granular_scopes"].length > 0 : s["granular_scopes"] != null) return "scopes";
+  if (!scopes.every((x) => allowed2.has(x))) return fail2("scopes");
+  if (Array.isArray(s["granular_scopes"]) ? s["granular_scopes"].length > 0 : s["granular_scopes"] != null) return fail2("scopes");
   const userId = s["user_id"];
-  if (typeof userId !== "number" || !Number.isInteger(userId) || userId <= 0) return "unverified";
+  if (typeof userId !== "number" || !Number.isInteger(userId) || userId <= 0) return fail2("unverified");
   const me = await getJson(o.fetch, `${base}/user`, o.token, t);
-  let verdict = ok2(me) && me.status === 200 ? botVerdict(rec(me.body), userId) : void 0;
+  let user = ok2(me) && me.status === 200 ? rec(me.body) : void 0;
+  let verdict = botVerdict(user, userId);
   if (verdict === void 0) {
     for (const token of [o.token, void 0]) {
       const u = await getJson(o.fetch, `${base}/users/${userId}`, token, t);
-      verdict = ok2(u) && u.status === 200 ? botVerdict(rec(u.body), userId) : void 0;
+      user = ok2(u) && u.status === 200 ? rec(u.body) : void 0;
+      verdict = botVerdict(user, userId);
       if (verdict !== void 0) break;
     }
   }
-  if (verdict === "person") return "personal";
-  return verdict === "bot" ? "ok" : "unverified";
+  if (verdict === "person") return fail2("personal");
+  return verdict === "bot" ? { outcome: "ok", username: user["username"] } : fail2("unverified");
 }
 var isGitlabPath = (p) => /^(\/[A-Za-z0-9._~-]{1,64}){1,8}$/.test(p) && !p.split("/").some((x) => x === "." || x === "..");
 function parseGitlabPaths(raw, isHost) {
@@ -22552,9 +22618,9 @@ function createGitlabChecks(o) {
     const key3 = keyOf2(host, secret, allowApi);
     const r = running.get(id2);
     if (r && r.key === key3) return r.p;
-    const p = checkGitlabToken({ host, path: pathOf(host), token: secret, allowApi, fetch: o.fetch, now: o.now, ...o.timeoutMs !== void 0 ? { timeoutMs: o.timeoutMs } : {} }).catch(() => "unverified").then((outcome) => {
+    const p = checkGitlabTokenDetail({ host, path: pathOf(host), token: secret, allowApi, fetch: o.fetch, now: o.now, ...o.timeoutMs !== void 0 ? { timeoutMs: o.timeoutMs } : {} }).catch(() => ({ outcome: "unverified" })).then(({ outcome, path }) => {
       if (running.get(id2)?.p === p) running.delete(id2);
-      done.set(id2, { key: key3, outcome, at: o.now() });
+      done.set(id2, { key: key3, outcome, at: o.now(), ...path !== void 0 ? { path } : {} });
       o.onResult?.(id2, host, outcome);
       return outcome;
     });
@@ -22572,6 +22638,9 @@ function createGitlabChecks(o) {
     forget(id2) {
       done.delete(id2);
       running.delete(id2);
+    },
+    path(id2, host, secret, allowApi) {
+      return status(id2, host, secret, allowApi) === "ok" ? done.get(id2)?.path : void 0;
     }
   };
 }
@@ -23287,6 +23356,9 @@ function openSqliteVault(opts) {
     if (!cols.has("last_used_at")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_at TEXT");
     if (!cols.has("last_used_by")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_by TEXT");
     if (!cols.has("allow_api")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_api INTEGER NOT NULL DEFAULT 0");
+    if (!cols.has("repo_scope")) db.exec("ALTER TABLE vault_entries ADD COLUMN repo_scope TEXT");
+    if (!cols.has("allow_unscoped")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_unscoped INTEGER NOT NULL DEFAULT 0");
+    if (!cols.has("unscoped_agents")) db.exec("ALTER TABLE vault_entries ADD COLUMN unscoped_agents TEXT NOT NULL DEFAULT '[]'");
   } finally {
     process.umask(oldUmask);
   }
@@ -23355,12 +23427,14 @@ function openSqliteVault(opts) {
       kind: code ? "code_host" : "login",
       ...code && r.host ? { host: r.host } : {},
       ...code ? { access: r.access === "write" ? "write" : "read", allowApi: Number(r.allow_api) === 1 } : {},
+      ...code && r.repo_scope ? { repoScope: r.repo_scope } : {},
+      ...code && Number(r.allow_unscoped) === 1 ? { allowUnscoped: true } : {},
       grantPrefixes: code ? prefixList(r.grant_prefixes) : [],
       excludePrefixes: code ? prefixList(r.exclude_prefixes) : [],
       ...r.last_used_at && r.last_used_by ? { lastUsedAt: r.last_used_at, lastUsedBy: r.last_used_by } : {}
     };
   };
-  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by, allow_api";
+  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by, allow_api, repo_scope, allow_unscoped, unscoped_agents";
   const row = (id2) => q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND id=?`).get(workspaceId2, id2);
   const must = (id2) => {
     const r = row(id2);
@@ -23381,7 +23455,9 @@ function openSqliteVault(opts) {
       const code = e?.kind === "code_host";
       if (e && e.kind !== void 0 && e.kind !== "login" && !code) throw new VaultRefused("bad_request");
       if (e && code && (!isCodeHost(e.host) || e.url !== void 0 || e.access !== void 0 && e.access !== "read" && e.access !== "write")) throw new VaultRefused("bad_request");
-      if (e && !code && (e.host !== void 0 || e.access !== void 0 || e.allowApi !== void 0)) throw new VaultRefused("bad_request");
+      if (e && !code && (e.host !== void 0 || e.access !== void 0 || e.allowApi !== void 0 || e.repoScope !== void 0)) throw new VaultRefused("bad_request");
+      const scope = e?.repoScope === void 0 ? void 0 : codeHostRepoPath(e.repoScope);
+      if (e && e.repoScope !== void 0 && scope === void 0) throw new VaultRefused("bad_request");
       if (e && e.allowApi !== void 0 && typeof e.allowApi !== "boolean") throw new VaultRefused("bad_request");
       if (e && code && (e.account === void 0 || e.account === "")) e = { ...e, account: codeHostDefaultAccount(typeof e.secret === "string" ? e.secret : "") };
       if (e && code && typeof e.secret === "string" && e.secret.length > 0 && !codeHostSecretOk(e.host, e.secret)) throw new VaultRefused("not_a_token");
@@ -23390,7 +23466,7 @@ function openSqliteVault(opts) {
       return tx(() => {
         if (q("SELECT 1 FROM vault_entries WHERE workspace_id=? AND service_lc=?").get(workspaceId2, serviceKey(e.service))) throw new VaultRefused("duplicate_service");
         const id2 = newEntryId(), at2 = now();
-        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access, allow_api) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access, allow_api, repo_scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
           id2,
           workspaceId2,
           e.service,
@@ -23404,7 +23480,8 @@ function openSqliteVault(opts) {
           code ? "code_host" : "login",
           code ? e.host : null,
           code ? e.access ?? "read" : null,
-          code && e.allowApi === true ? 1 : 0
+          code && e.allowApi === true ? 1 : 0,
+          code ? scope ?? null : null
         );
         lockDown(dataDir2);
         return view(must(id2));
@@ -23414,10 +23491,12 @@ function openSqliteVault(opts) {
       if (!p || p.account !== void 0 && !text4(p.account) || p.secret !== void 0 && (typeof p.secret !== "string" || p.secret.length === 0 || p.secret.length > VAULT_SECRET_MAX) || p.url !== void 0 && p.url !== "" && !URL_RE.test(p.url)) throw new VaultRefused("bad_request");
       if (p.access !== void 0 && p.access !== "read" && p.access !== "write") throw new VaultRefused("bad_request");
       if (p.allowApi !== void 0 && typeof p.allowApi !== "boolean") throw new VaultRefused("bad_request");
+      const scope = p.repoScope === void 0 || p.repoScope === "" ? void 0 : codeHostRepoPath(p.repoScope);
+      if (p.repoScope !== void 0 && p.repoScope !== "" && scope === void 0) throw new VaultRefused("bad_request");
       const k = p.secret !== void 0 ? key3() : void 0;
       return tx(() => {
         const r = must(id2);
-        if ((p.access !== void 0 || p.allowApi !== void 0) && r.kind !== "code_host") throw new VaultRefused("bad_request");
+        if ((p.access !== void 0 || p.allowApi !== void 0 || p.repoScope !== void 0) && r.kind !== "code_host") throw new VaultRefused("bad_request");
         if (p.url !== void 0 && p.url !== "" && r.kind === "code_host") throw new VaultRefused("bad_request");
         if (p.secret !== void 0 && r.kind === "code_host" && !codeHostSecretOk(r.host ?? "", p.secret)) throw new VaultRefused("not_a_token");
         if (p.secret !== void 0 && p.secret.length < VAULT_MIN_GRANTABLE && (grantsOf(id2).length > 0 || prefixList(r.grant_prefixes).length > 0)) throw new VaultRefused("secret_too_short");
@@ -23426,6 +23505,8 @@ function openSqliteVault(opts) {
         if (p.url !== void 0) q("UPDATE vault_entries SET url=? WHERE id=?").run(p.url === "" ? null : p.url, id2);
         if (p.access !== void 0) q("UPDATE vault_entries SET access=? WHERE id=?").run(p.access, id2);
         if (p.allowApi !== void 0) q("UPDATE vault_entries SET allow_api=? WHERE id=?").run(p.allowApi ? 1 : 0, id2);
+        if (p.repoScope !== void 0) q("UPDATE vault_entries SET repo_scope=? WHERE id=?").run(scope ?? null, id2);
+        if (p.secret !== void 0) q("UPDATE vault_entries SET allow_unscoped=0, unscoped_agents='[]' WHERE id=?").run(id2);
         if (p.secret !== void 0) q("UPDATE vault_entries SET secret_enc=?, short=? WHERE id=?").run(sealSecret(k, vaultId, id2, p.secret), p.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0, id2);
         q("UPDATE vault_entries SET updated_at=? WHERE id=?").run(at2, r.id);
         return view(must(id2));
@@ -23442,14 +23523,18 @@ function openSqliteVault(opts) {
       if (!Array.isArray(agentIds) || agentIds.some((a) => !text4(a, 128))) throw new VaultRefused("bad_request");
       const grantP = cleanPrefixes(prefixes?.grantPrefixes), excludeP = cleanPrefixes(prefixes?.excludePrefixes);
       if (grantP === void 0 || excludeP === void 0) throw new VaultRefused("bad_request");
+      if (prefixes?.allowUnscoped !== void 0 && typeof prefixes.allowUnscoped !== "boolean") throw new VaultRefused("bad_request");
+      const unscoped = prefixes?.allowUnscoped === true;
+      const covered = prefixes?.unscopedAgents ?? [];
+      if (!Array.isArray(covered) || covered.some((a) => !text4(a, 128)) || covered.length > 0 && !unscoped) throw new VaultRefused("bad_request");
       return tx(() => {
         const r = must(id2);
         const ids = [...new Set(agentIds)];
-        if (r.kind !== "code_host" && (grantP.length > 0 || excludeP.length > 0)) throw new VaultRefused("bad_request");
+        if (r.kind !== "code_host" && (grantP.length > 0 || excludeP.length > 0 || unscoped)) throw new VaultRefused("bad_request");
         if ((ids.length > 0 || grantP.length > 0) && Number(r.short) === 1) throw new VaultRefused("secret_too_short");
         q("DELETE FROM vault_grants WHERE entry_id=?").run(id2);
         for (const a of ids) q("INSERT INTO vault_grants (entry_id, agent_id) VALUES (?, ?)").run(id2, a);
-        if (r.kind === "code_host") q("UPDATE vault_entries SET grant_prefixes=?, exclude_prefixes=? WHERE id=?").run(JSON.stringify(grantP), JSON.stringify(excludeP), id2);
+        if (r.kind === "code_host") q("UPDATE vault_entries SET grant_prefixes=?, exclude_prefixes=?, allow_unscoped=?, unscoped_agents=? WHERE id=?").run(JSON.stringify(grantP), JSON.stringify(excludeP), unscoped ? 1 : 0, JSON.stringify([...new Set(covered)].sort()), id2);
         return view(must(id2));
       });
     },
@@ -23468,6 +23553,16 @@ function openSqliteVault(opts) {
         if (base !== void 0) rows = find(base);
       }
       return rows.length === 1 ? view(rows[0]) : void 0;
+    },
+    unscopedAgents(id2) {
+      const r = row(id2);
+      if (!r || r.kind !== "code_host" || Number(r.allow_unscoped) !== 1) return [];
+      try {
+        const l = JSON.parse(r.unscoped_agents);
+        return Array.isArray(l) ? l.filter((a) => typeof a === "string") : [];
+      } catch {
+        return [];
+      }
     },
     codeHostEntries(host) {
       if (!isCodeHost(host)) return [];
@@ -23515,10 +23610,10 @@ function vaultUrlOk(v) {
 }
 var accessOk = (v) => v === "read" || v === "write";
 function parseVaultCreate(raw) {
-  const b = closed(raw, ["service", "account", "secret", "url", "kind", "host", "access", "allowApi"]);
+  const b = closed(raw, ["service", "account", "secret", "url", "kind", "host", "access", "allowApi", "repoScope"]);
   if (!b || typeof b["service"] !== "string" || typeof b["secret"] !== "string") return { ok: false };
   if (b["kind"] === "code_host") {
-    if (!isCodeHost(b["host"]) || b["url"] !== void 0 || b["access"] !== void 0 && !accessOk(b["access"]) || b["account"] !== void 0 && typeof b["account"] !== "string" || b["allowApi"] !== void 0 && typeof b["allowApi"] !== "boolean") return { ok: false };
+    if (!isCodeHost(b["host"]) || b["url"] !== void 0 || b["access"] !== void 0 && !accessOk(b["access"]) || b["account"] !== void 0 && typeof b["account"] !== "string" || b["allowApi"] !== void 0 && typeof b["allowApi"] !== "boolean" || b["repoScope"] !== void 0 && typeof b["repoScope"] !== "string") return { ok: false };
     return { ok: true, value: {
       kind: "code_host",
       service: b["service"],
@@ -23526,19 +23621,20 @@ function parseVaultCreate(raw) {
       host: b["host"],
       account: b["account"] ?? "",
       ...b["access"] !== void 0 ? { access: b["access"] } : {},
-      ...b["allowApi"] !== void 0 ? { allowApi: b["allowApi"] } : {}
+      ...b["allowApi"] !== void 0 ? { allowApi: b["allowApi"] } : {},
+      ...b["repoScope"] !== void 0 ? { repoScope: b["repoScope"] } : {}
     } };
   }
-  if (b["kind"] !== void 0 && b["kind"] !== "login" || b["host"] !== void 0 || b["access"] !== void 0 || b["allowApi"] !== void 0) return { ok: false };
+  if (b["kind"] !== void 0 && b["kind"] !== "login" || b["host"] !== void 0 || b["access"] !== void 0 || b["allowApi"] !== void 0 || b["repoScope"] !== void 0) return { ok: false };
   if (typeof b["account"] !== "string") return { ok: false };
   if (b["url"] === void 0 || b["url"] === "") return { ok: false, code: "site_required" };
   if (!vaultUrlOk(b["url"])) return { ok: false };
   return { ok: true, value: { service: b["service"], account: b["account"], secret: b["secret"], url: b["url"] } };
 }
 function parseVaultUpdate(raw) {
-  const b = closed(raw, ["account", "secret", "url", "access", "allowApi"]);
+  const b = closed(raw, ["account", "secret", "url", "access", "allowApi", "repoScope"]);
   if (!b || Object.keys(b).length === 0) return { ok: false };
-  for (const k of ["account", "secret", "url"]) if (b[k] !== void 0 && typeof b[k] !== "string") return { ok: false };
+  for (const k of ["account", "secret", "url", "repoScope"]) if (b[k] !== void 0 && typeof b[k] !== "string") return { ok: false };
   if (b["url"] === "") return { ok: false, code: "site_required" };
   if (typeof b["url"] === "string" && !vaultUrlOk(b["url"])) return { ok: false };
   if (b["access"] !== void 0 && !accessOk(b["access"])) return { ok: false };
@@ -23549,16 +23645,19 @@ function parseVaultUpdate(raw) {
   if (b["account"] !== void 0) value.account = b["account"];
   if (b["secret"] !== void 0) value.secret = b["secret"];
   if (b["url"] !== void 0) value.url = b["url"];
+  if (b["repoScope"] !== void 0) value.repoScope = b["repoScope"];
   return { ok: true, value };
 }
 function parseVaultGrants(raw) {
-  const b = closed(raw, ["agentIds", "grantPrefixes", "excludePrefixes"]);
+  const b = closed(raw, ["agentIds", "grantPrefixes", "excludePrefixes", "allowUnscoped"]);
   const ids = b?.["agentIds"];
   if (!Array.isArray(ids) || ids.length > 500 || ids.some((x) => typeof x !== "string")) return { ok: false };
   const list2 = (v) => v === void 0 ? [] : Array.isArray(v) && v.length <= 100 && v.every(isAgentPrefix) ? [...new Set(v.map((p) => p.trim()))] : void 0;
   const grantPrefixes = list2(b["grantPrefixes"]), excludePrefixes = list2(b["excludePrefixes"]);
   if (!grantPrefixes || !excludePrefixes) return { ok: false };
-  return { ok: true, value: { agentIds: [...new Set(ids)], grantPrefixes, excludePrefixes } };
+  const unscoped = b["allowUnscoped"];
+  if (unscoped !== void 0 && typeof unscoped !== "boolean") return { ok: false };
+  return { ok: true, value: { agentIds: [...new Set(ids)], grantPrefixes, excludePrefixes, ...unscoped !== void 0 ? { allowUnscoped: unscoped } : {} } };
 }
 
 // packages/server/src/domain/vault-egress.ts
@@ -23787,26 +23886,41 @@ function codeHostGrant(e, agent) {
   if (startsWithAny(agent.name, e.grantPrefixes)) return "prefix";
   return void 0;
 }
-function pickCodeHostEntry(entries, agent) {
+function pickCodeHostEntry(entries, agent, path, pathOf = (e) => e.checkedPath ?? e.repoScope) {
   const byId = entries.filter((e) => codeHostGrant(e, agent) === "id");
-  if (byId.length > 0) return byId.length === 1 ? byId[0] : "ambiguous";
-  const byPrefix = entries.filter((e) => codeHostGrant(e, agent) === "prefix");
-  if (byPrefix.length > 0) return byPrefix.length === 1 ? byPrefix[0] : "ambiguous";
-  return void 0;
+  const at2 = byId.length > 0 ? byId : entries.filter((e) => codeHostGrant(e, agent) === "prefix");
+  if (at2.length === 0) return void 0;
+  if (path === void 0) return at2.length === 1 ? at2[0] : "ambiguous";
+  let best = -1, picked = [];
+  for (const e of at2) {
+    const n = codeHostPathMatch(pathOf(e), path);
+    if (n > best) {
+      best = n;
+      picked = [e];
+    } else if (n === best && n >= 0) picked.push(e);
+  }
+  if (best < 0) return "no_match";
+  return picked.length === 1 ? picked[0] : "ambiguous";
 }
 function createCodeHost(o) {
   const eligible = (a) => codeHostEligibility(a, { containerProviders: o.containerProviders });
   return {
     eligible,
-    credential(ctx, rawHost) {
+    credential(ctx, rawHost, rawPath) {
       const host = typeof rawHost === "string" ? rawHost.toLowerCase() : "";
       const record = (detail) => o.audit.record({ kind: "codehost.use", agentId: ctx.agentId, conversationId: ctx.conversationId, detail }, o.clock.now());
       if (!isCodeHost(host)) {
         record("refused bad_host");
         return { refused: "bad_host" };
       }
+      const path = rawPath === void 0 || rawPath === "" ? void 0 : codeHostRepoPath(rawPath);
+      if (rawPath !== void 0 && rawPath !== "" && path === void 0) {
+        record(`${host} refused bad_path`);
+        return { refused: "bad_path" };
+      }
+      const where = path === void 0 ? host : `${host}/${path}`;
       const refuse3 = (why) => {
-        record(`${host} refused ${why}`);
+        record(`${where} refused ${why}`);
         return { refused: why };
       };
       if (!o.enabled) return refuse3("vault_off");
@@ -23817,8 +23931,8 @@ function createCodeHost(o) {
       if (!el.ok) return refuse3(el.reason);
       const v = o.vault();
       if (!v) return refuse3("vault_closed");
-      const e = pickCodeHostEntry(v.codeHostEntries(host), agent);
-      if (e === "ambiguous") return refuse3("ambiguous");
+      const e = pickCodeHostEntry(v.codeHostEntries(host), agent, path, o.pathOf);
+      if (e === "ambiguous" || e === "no_match") return refuse3(e);
       if (!e) return refuse3("not_granted");
       let password;
       try {
@@ -23827,7 +23941,8 @@ function createCodeHost(o) {
         return refuse3("unreadable");
       }
       const sudo = o.sudo?.(agent) === true;
-      if (sudo) {
+      const unscoped = sudo && e.allowUnscoped === true && (v.unscopedAgents?.(e.id) ?? []).includes(agent.id);
+      if (sudo && !unscoped) {
         const kind = codeHostSudoTokenKind(host, password);
         if (kind === void 0) return refuse3("token_scope:not_allowed");
         if (kind === "gitlab") {
@@ -23835,7 +23950,7 @@ function createCodeHost(o) {
           if (check !== "ok") return refuse3(`token_scope:${check}`);
         }
       }
-      record(`${e.id} ${host} given ${e.access ?? "read"}${sudo ? " (sudo)" : ""}`);
+      record(`${e.id} ${where} given ${e.access ?? "read"}${unscoped ? " (sudo, unscoped)" : sudo ? " (sudo)" : ""}`);
       return { username: e.account, password };
     }
   };
@@ -25279,12 +25394,12 @@ function createSelfEdit(d) {
       d.publish(agentId, done);
       return ok3({ proposal: done, version });
     },
-    reject(agentId, id2) {
+    reject(agentId, id2, note = "") {
       const p = store.proposal(agentId, id2);
       if (!p) return no3(404, "proposal_missing");
       const now = d.clock.now(), done = store.decide(agentId, id2, "rejected", now);
       if (!done) return no3(409, "proposal_decided");
-      d.audit.record({ kind: "agent.proposal_reject", agentId, detail: `${p.id} ${label2(p.field ? { field: p.field } : { runbook: p.runbook })}` }, now);
+      d.audit.record({ kind: "agent.proposal_reject", agentId, detail: `${p.id} ${label2(p.field ? { field: p.field } : { runbook: p.runbook })}${note}` }, now);
       d.publish(agentId, done);
       return ok3(done);
     }
@@ -25636,6 +25751,10 @@ function openSqliteControl(dataDir2, workspaceId2) {
     CREATE TABLE IF NOT EXISTS room_name (workspace_id TEXT PRIMARY KEY, name TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_usage (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0, actions INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (workspace_id, agent_id, day));
   `);
+  try {
+    db.exec("ALTER TABLE agent_pause ADD COLUMN by_person TEXT");
+  } catch {
+  }
   const q = (sql) => db.prepare(sql);
   let since = q("SELECT since FROM pause_state WHERE workspace_id=?").get(workspaceId2)?.since;
   const state = () => since ? { paused: true, since } : { paused: false };
@@ -25720,9 +25839,12 @@ function openSqliteControl(dataDir2, workspaceId2) {
     agentPausedSince(agentId) {
       return q("SELECT since FROM agent_pause WHERE workspace_id=? AND agent_id=?").get(workspaceId2, agentId)?.since;
     },
-    setAgentPaused(agentId, on, now) {
+    agentPausedBy(agentId) {
+      return q("SELECT by_person FROM agent_pause WHERE workspace_id=? AND agent_id=?").get(workspaceId2, agentId)?.by_person ?? void 0;
+    },
+    setAgentPaused(agentId, on, now, byMember) {
       if (on === (this.agentPausedSince(agentId) !== void 0)) return false;
-      if (on) q("INSERT INTO agent_pause (workspace_id, agent_id, since) VALUES (?,?,?)").run(workspaceId2, agentId, now.toISOString());
+      if (on) q("INSERT INTO agent_pause (workspace_id, agent_id, since, by_person) VALUES (?,?,?,?)").run(workspaceId2, agentId, now.toISOString(), byMember ?? null);
       else q("DELETE FROM agent_pause WHERE workspace_id=? AND agent_id=?").run(workspaceId2, agentId);
       return true;
     },
@@ -27129,6 +27251,19 @@ var PUBLIC_ACCESS = /* @__PURE__ */ new Set(["health", "public", "session", "vie
 var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/2fa/local-enroll", "/api/2fa/local-confirm", "/api/2fa/local-status", "/api/cloud/device", "/api/local/drain", "/api/local/stop", "/api/owner/password/reset"];
 var publicRouteAllowed = (p) => PUBLIC_ACCESS.has(p.access) && !PUBLIC_DENY.some((d) => p.pattern === d || p.pattern.startsWith(`${d}/`));
 var PASSWORD_PUBLIC_POSTS = /* @__PURE__ */ new Set(["/api/join/:token/password", "/api/auth/password", "/api/reset/:token"]);
+var MEMBER_AGENT_ROUTES = /* @__PURE__ */ new Map([
+  ["GET /api/agents/:id/limits", "read"],
+  ["PUT /api/agents/:id/limits", "write"],
+  ["PUT /api/agents/:id/autonomy", "write"],
+  ["GET /api/agents/:id/profile/history", "read"],
+  ["GET /api/agents/:id/runbooks", "read"],
+  ["GET /api/agents/:id/runbooks/:name", "read"],
+  ["GET /api/agents/:id/proposals", "read"],
+  ["POST /api/agents/:id/proposals/:pid/reject", "write"],
+  ["POST /api/agents/:id/stop", "write"],
+  ["POST /api/agents/:id/pause", "write"],
+  ["POST /api/agents/:id/resume", "write"]
+]);
 var FIRST_OWNER_ONLY = (_method, pattern) => pattern === "/api/auth/google/link" || pattern.startsWith("/api/auth/google/link/") || pattern === "/api/auth/google/unlink";
 var HOST_TUNNEL_PREFIX = "/host-model";
 var HOST_HOOK_PATH = "/host-hook/decide";
@@ -29097,9 +29232,19 @@ async function startServer(given) {
     if (codeHostSudoTokenKind(e.host, secret) !== "gitlab") return void 0;
     return start ? gitlabChecks.ensure(e.id, e.host, secret, e.allowApi === true) : gitlabChecks.status(e.id, e.host, secret, e.allowApi === true);
   };
+  const gitlabPathOf = (e) => {
+    if (e.kind !== "code_host" || !e.host || !vault) return void 0;
+    let secret;
+    try {
+      secret = vault.secretFor(e.id);
+    } catch {
+      return void 0;
+    }
+    return codeHostSudoTokenKind(e.host, secret) === "gitlab" ? gitlabChecks.path(e.id, e.host, secret, e.allowApi === true) : void 0;
+  };
   const withGitlabCheck = (e) => {
-    const c = gitlabCheckOf(e, false);
-    return c ? { ...e, sudoCheck: c } : e;
+    const c = gitlabCheckOf(e, false), path = c === "ok" ? gitlabPathOf(e) : void 0;
+    return c ? { ...e, sudoCheck: c, ...path !== void 0 ? { checkedPath: path } : {} } : e;
   };
   const recheckGitlab = () => {
     if (vault) for (const e of vault.list()) gitlabCheckOf(e, true);
@@ -29115,7 +29260,8 @@ async function startServer(given) {
     clock,
     containerProviders: /* @__PURE__ */ new Set([...CODE_HOST_CONTAINER_PROVIDERS, ...defaultFake ? [defaultFake.id] : []]),
     sudo: (a) => a.sudo === true,
-    gitlabCheck: (e, secret) => gitlabChecks.ensure(e.id, e.host ?? "", secret, e.allowApi === true)
+    gitlabCheck: (e, secret) => gitlabChecks.ensure(e.id, e.host ?? "", secret, e.allowApi === true),
+    pathOf: (e) => gitlabPathOf(e) ?? e.repoScope
   });
   const guestHook = guestRestricted({
     mirror: (cid) => {
@@ -29172,7 +29318,7 @@ async function startServer(given) {
       if (mirrors.byConversation(c)) queueMicrotask(() => roomGuest.turnEnded(c, a));
       if (peerDms?.busy(c)) queueMicrotask(() => peerDms?.turnEnded(c, a));
     },
-    codeHost: (ctx, host2) => codeHost.credential(ctx, host2),
+    codeHost: (ctx, host2, path) => codeHost.credential(ctx, host2, path),
     skills: (a) => skillStore.get(a)?.names,
     connectors: { offered: mcpOffered, ticked: (a, sv, t) => mcpStore.agent(a).some((p) => p.server === sv && p.tools.includes(t)) && (mcpStore.get(sv)?.tools.some((x) => x.name === t) ?? false), call: mcpCall, local: connectorsLocal },
     roster: (cid) => rosterOf(cid),
@@ -29677,6 +29823,14 @@ async function startServer(given) {
     "POST /api/agents/:id/browser/take",
     "POST /api/agents/:id/browser/type"
   ]);
+  const BROWSER_AGENT_ROUTES = new Set([...SCOPED_AGENT_ROUTES].filter((k) => k.includes("/api/agents/:id/browser")));
+  const browserAllowed = (p, agentId) => {
+    if (p.role === "owner") {
+      const sc = scopeOf(p);
+      return !sc || scopeSet(sc).has(agentId);
+    }
+    return p.role === "member" && managedBy(p.id).includes(agentId);
+  };
   const SCOPED_CONVERSATION_ROUTES = /* @__PURE__ */ new Set([
     "GET /api/conversations/:id",
     "GET /api/conversations/:id/messages",
@@ -29688,6 +29842,7 @@ async function startServer(given) {
     "POST /api/rooms/:id/members",
     "DELETE /api/rooms/:id/members/:agentId"
   ]);
+  const SCOPED_AUDIT_HIDDEN = ["vault.", "codehost.", "secret", "2fa.", "person.", "invite.", "member.", "member_dm.", "access.", "grant.", "password.", "signin.", "session.", "owner.", "external.token_", "external.link_code"];
   const SCOPED_OPEN_ROUTES = /* @__PURE__ */ new Set([
     "GET /api/version",
     "GET /api/models",
@@ -29705,7 +29860,8 @@ async function startServer(given) {
     "POST /api/rooms",
     "GET /api/vault",
     "GET /api/usage",
-    "GET /api/agents/activity"
+    "GET /api/agents/activity",
+    "GET /api/audit"
   ]);
   const scopedGate = (p, sc, method, policy, params, url) => {
     const key3 = `${method} ${policy.pattern}`, id2 = params["id"] ?? "";
@@ -30265,7 +30421,28 @@ data: ${json3}
           }
           const memberRoute = !!pat && !pat.startsWith("/api/2fa");
           const memberOk = !!hit && (method === "GET" && (pat === "/api/org" || pat === "/api/events" || pat === "/api/conversations" || pat === "/api/conversations/:id" || pat === "/api/conversations/:id/messages" || pat === "/api/conversations/:id/threads/:seq" || pat === "/api/search" || pat === "/api/files/:id") || method === "POST" && (pat === "/api/conversations/:id/messages" || pat === "/api/rooms/:id/agents") || method === "PATCH" && pat === "/api/org/agents/:id" || method === "POST" && pat === "/api/org/agents");
-          if (!(memberRoute && memberOk)) {
+          const browserRoute = !!hit && BROWSER_AGENT_ROUTES.has(`${method} ${pat}`);
+          const browserOk = browserRoute && browserAllowed(session.person, hit.params["id"] ?? "");
+          if (browserRoute && !browserOk) audit.record({ kind: "owner.refused", agentId: hit.params["id"] ?? "", detail: `${method} ${pat} (out of scope)` }, clock.now());
+          if (browserOk && method === "POST" && !canPost(session.person)) {
+            req.resume();
+            audit.record({ kind: "owner.refused", agentId: hit.params["id"] ?? "", detail: `${method} ${pat} (cannot send)` }, clock.now());
+            return send(res, 403, { error: "cannot_send", code: "cannot_send" });
+          }
+          const agentRoute = memberRoute ? MEMBER_AGENT_ROUTES.get(`${method} ${pat}`) : void 0;
+          if (agentRoute) {
+            const aid = hit.params["id"] ?? "";
+            if (!isValidId(aid) || !managedBy(session.person.id).includes(aid)) {
+              req.resume();
+              audit.record({ kind: "owner.refused", detail: `${method} ${pat} (not managed)` }, clock.now());
+              return send(res, 404, { error: "not_found" });
+            }
+            if (agentRoute === "write" && !canPost(session.person)) {
+              req.resume();
+              audit.record({ kind: "owner.refused", agentId: aid, detail: `${method} ${pat} (cannot send)` }, clock.now());
+              return send(res, 403, { error: "cannot_send", code: "cannot_send" });
+            }
+          } else if (!(memberRoute && (memberOk || browserOk))) {
             req.resume();
             return send(res, 404, { error: "not_found" });
           }
@@ -32860,6 +33037,10 @@ data: ${json3}
           const level = b["level"];
           const a = store.agents().find((x) => x.id === id2);
           if (!a) return notFound(res);
+          if (session && session.person.role !== "owner" && AUTONOMY_LEVELS.indexOf(level) > AUTONOMY_LEVELS.indexOf(control.autonomy(a.id))) {
+            audit.record({ kind: "owner.refused", agentId: a.id, detail: `PUT /api/agents/:id/autonomy (raise ${control.autonomy(a.id)} -> ${level})` }, clock.now());
+            return send(res, 403, { error: "a manager may only lower autonomy", code: "only_lower" });
+          }
           const before = control.setAutonomy(a.id, level);
           if (before !== level) audit.record({ kind: "agent.autonomy", agentId: a.id, detail: `${before} -> ${level}` }, clock.now());
           return send(res, 200, agentView(a));
@@ -32911,6 +33092,13 @@ data: ${json3}
           if (!checked.ok) return send(res, 400, { error: checked.error, code: "bad_limits" });
           const before = control.agentLimits(a.id);
           const next = { dailyTokens: checked.value.dailyTokens !== void 0 ? checked.value.dailyTokens : before.dailyTokens, dailyActions: checked.value.dailyActions !== void 0 ? checked.value.dailyActions : before.dailyActions };
+          if (session && session.person.role !== "owner") {
+            const was = effectiveLimits(before), will = effectiveLimits(next);
+            if (will.tokens > was.tokens || will.actions > was.actions) {
+              audit.record({ kind: "owner.refused", agentId: a.id, detail: `PUT /api/agents/:id/limits (raise tokens ${was.tokens} -> ${will.tokens}, actions ${was.actions} -> ${will.actions})` }, clock.now());
+              return send(res, 403, { error: "a manager may only lower limits", code: "only_lower" });
+            }
+          }
           if (next.dailyTokens !== before.dailyTokens || next.dailyActions !== before.dailyActions) {
             control.setAgentLimits(a.id, next);
             const w = (l) => `tokens ${l.dailyTokens ?? "default"}, actions ${l.dailyActions ?? "default"}`;
@@ -33193,13 +33381,19 @@ data: ${json3}
           const a = store.agents().find((x) => x.id === id2);
           if (!a) return notFound(res);
           const on = key3.endsWith("/pause");
-          if (control.setAgentPaused(a.id, on, clock.now())) {
+          const manager = session && session.person.role !== "owner" ? session.person.id : void 0;
+          const byManager = manager ? ` (manager ${manager})` : "";
+          if (!on && manager && control.agentPausedSince(a.id) !== void 0 && control.agentPausedBy?.(a.id) === void 0) {
+            audit.record({ kind: "owner.refused", agentId: a.id, detail: `${key3} (paused by an owner)` }, clock.now());
+            return send(res, 403, { error: "paused_by_owner", code: "paused_by_owner" });
+          }
+          if (control.setAgentPaused(a.id, on, clock.now(), manager)) {
             if (on) {
               const n = router.pauseAgent(a.id);
-              audit.record({ kind: "agent.pause", agentId: a.id, detail: `cancelled ${n} running turn(s)` }, clock.now());
+              audit.record({ kind: "agent.pause", agentId: a.id, detail: `cancelled ${n} running turn(s)${byManager}` }, clock.now());
               if (a.browser && opts.containers) void sidecars.remove(a.id);
             } else {
-              audit.record({ kind: "agent.resume", agentId: a.id, detail: "resumed" }, clock.now());
+              audit.record({ kind: "agent.resume", agentId: a.id, detail: `resumed${byManager}` }, clock.now());
               router.wakeAgent(a.id);
             }
           }
@@ -33568,7 +33762,8 @@ data: ${json3}
           if (a.providerId !== EXTERNAL_PROVIDER) return send(res, 409, { error: "only external agents have a deny list", code: "not_external" });
           return send(res, 200, { agentIds: external.deny(a.id) });
         }
-        // #576 autonomous mode (contract self-edit.ts): owner only; the pattern is registered with access "owner", so a member never gets here.
+        // #576 autonomous mode (contract self-edit.ts): owner routes. #1317: a D125 manager reaches the reads and reject for a managed agent
+        // (MEMBER_AGENT_ROUTES, checked at the member gate); every write here stays owner only.
         case "GET /api/agents/:id/profile/history":
         case "POST /api/agents/:id/profile/revert":
         case "GET /api/agents/:id/runbooks":
@@ -33626,7 +33821,7 @@ data: ${json3}
             default: {
               const c = await closed2("");
               if (!c.ok) return send(res, 400, { error: "bad_body" });
-              const r = selfEdit.reject(a.id, pid);
+              const r = selfEdit.reject(a.id, pid, session && session.person.role !== "owner" ? ` (manager ${session.person.id})` : "");
               return r.ok ? send(res, 200, { proposal: r.value }) : fail2(r);
             }
           }
@@ -33742,7 +33937,8 @@ data: ${json3}
           if (Number.isNaN(before)) return send(res, 400, { error: "before must be an entry id" });
           if (kind !== void 0 && !/^[a-z0-9_]+(\.[a-z0-9_]+)*\.?$/.test(kind)) return send(res, 400, { error: "kind is not a valid kind" });
           if (exclude !== void 0 && !/^[a-z0-9_]+(\.[a-z0-9_]+)*\.?$/.test(exclude)) return send(res, 400, { error: "exclude is not a valid kind" });
-          return send(res, 200, { entries: audit.page({ limit: limit ?? 100, ...before !== void 0 ? { before } : {}, ...kind !== void 0 ? { kind } : {}, ...exclude !== void 0 ? { exclude } : {} }) });
+          const only = ownSc ? { agentIds: [...scopeSet(ownSc)], hidePrefixes: SCOPED_AUDIT_HIDDEN } : {};
+          return send(res, 200, { entries: audit.page({ limit: limit ?? 100, ...before !== void 0 ? { before } : {}, ...kind !== void 0 ? { kind } : {}, ...exclude !== void 0 ? { exclude } : {}, ...only }) });
         }
         case "GET /api/activity/:id/detail": {
           const d = id2 ? activity.getDetail?.(id2) : void 0;
@@ -34311,7 +34507,9 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const b = body.value;
           if (typeof b !== "object" || b === null || Array.isArray(b) || Object.keys(b).length > 0) return send(res, 400, { error: "the body must be {}" });
           if (!store.agent(id2)) return notFound(res);
-          return send(res, 200, { stopped: router.stop(id2) });
+          const stopped = router.stop(id2);
+          if (session && session.person.role !== "owner") audit.record({ kind: "agent.stop", agentId: id2, detail: `${stopped ? "stopped" : "nothing running"} (manager ${session.person.id})` }, clock.now());
+          return send(res, 200, { stopped });
         }
         case "POST /api/rooms": {
           const body = await readJson(req);
@@ -34619,7 +34817,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                 const gsc = scopeOf(session.person), gset = gsc ? scopeSet(gsc) : void 0;
                 if (gset && p.value.agentIds.some((a) => !gset.has(a))) return notFound(res);
                 const braw = body.value;
-                if (gset && ("grantPrefixes" in braw || "excludePrefixes" in braw)) return send(res, 403, { error: "full_owner_only", code: "full_owner_only" });
+                if (gset && ("grantPrefixes" in braw || "excludePrefixes" in braw || "allowUnscoped" in braw)) return send(res, 403, { error: "full_owner_only", code: "full_owner_only" });
                 const prefixes = gset ? { grantPrefixes: v.get(vid)?.grantPrefixes ?? [], excludePrefixes: v.get(vid)?.excludePrefixes ?? [] } : { grantPrefixes: p.value.grantPrefixes, excludePrefixes: p.value.excludePrefixes };
                 const ids = gset ? [.../* @__PURE__ */ new Set([...(v.get(vid)?.grantedTo ?? []).filter((a) => !gset.has(a)), ...p.value.agentIds])] : p.value.agentIds;
                 const active2 = new Map(store.agents().map((a) => [a.id, a]));
@@ -34628,7 +34826,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                 const had = new Set(v.get(vid)?.grantedTo ?? []);
                 if (v.get(vid)?.kind === "code_host" && ids.some((a) => !had.has(a) && !codeHost.eligible(active2.get(a)).ok)) return send(res, 400, { error: "bad_request", code: "grant_not_eligible" });
                 const ce = v.get(vid);
-                if (ce?.kind === "code_host" && ids.some((a) => !had.has(a) && active2.get(a).sudo)) {
+                if (ce?.kind === "code_host" && p.value.allowUnscoped !== true && ids.some((a) => !had.has(a) && active2.get(a).sudo)) {
                   const secret = v.secretFor(vid);
                   const kind = codeHostSudoTokenKind(ce.host ?? "", secret);
                   let reason = kind === void 0 ? "not_allowed" : void 0;
@@ -34639,7 +34837,14 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                   }
                   if (reason) return send(res, 400, { error: "bad_request", code: "token_scope", reason });
                 }
-                const e = v.setGrants(vid, ids, prefixes);
+                const wasUnscoped = ce?.allowUnscoped === true;
+                const allowUnscoped = p.value.allowUnscoped ?? wasUnscoped;
+                const reaches = (a) => codeHostGrant({ ...ce, grantedTo: ids, ...prefixes }, a) !== void 0;
+                const before = ce?.kind === "code_host" ? v.unscopedAgents?.(vid) ?? [] : [];
+                const covered = !allowUnscoped || ce?.kind !== "code_host" ? [] : p.value.allowUnscoped === true ? [...active2.values()].filter((a) => a.sudo && reaches(a)).map((a) => a.id).sort() : before.filter((a) => active2.has(a) && reaches(active2.get(a)));
+                const e = v.setGrants(vid, ids, { ...prefixes, allowUnscoped, ...covered.length > 0 ? { unscopedAgents: covered } : {} });
+                const changed = e.allowUnscoped === true !== wasUnscoped || e.allowUnscoped === true && p.value.allowUnscoped === true && covered.join(",") !== before.join(",");
+                if (changed) audit.record({ kind: e.allowUnscoped ? "vault.grant_unscoped" : "vault.grant_scoped", detail: `${e.id} -> ${e.grantedTo.join(",") || "none"}${e.allowUnscoped ? ` covers ${covered.join(",") || "none"}` : ""}` }, clock.now());
                 audit.record({ kind: "vault.grants", detail: `${e.id} -> ${e.grantedTo.join(",") || "none"}${e.kind === "code_host" ? ` prefixes ${e.grantPrefixes.length} excluded ${e.excludePrefixes.length}` : ""}` }, clock.now());
                 recordSensitive(session, "vault_used");
                 settlePasswordRequests(e, session.person);
@@ -34899,13 +35104,14 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       if (req.headers.origin !== (pub ? `https://${publicHost}` : ts ? `https://${tsName}` : `${isLanTls(req) ? "https" : "http"}://${hostHeader}`)) return refuseUpgrade(sock, 403);
       const session = sessionOf(req);
       if (!session) return refuseUpgrade(sock, 401);
-      if (session.person.role !== "owner") return refuseUpgrade(sock, 404);
-      if (!session.passed && (twofa.required() || pub || ts)) return refuseUpgrade(sock, 403);
-      const usc = scopeOf(session.person);
-      if (usc && !scopeSet(usc).has(m[1])) {
-        audit.record({ kind: "owner.refused", detail: "GET /api/agents/:id/browser/live (out of scope)" }, clock.now());
+      const owner = session.person.role === "owner";
+      const refused = () => {
+        audit.record({ kind: "owner.refused", agentId: m[1], detail: "GET /api/agents/:id/browser/live (out of scope)" }, clock.now());
         return refuseUpgrade(sock, 404);
-      }
+      };
+      if (!owner && (session.person.state !== "approved" || !browserAllowed(session.person, m[1]))) return refused();
+      if (!session.passed && (owner ? twofa.required() || pub || ts : pub && opts.passwordSecondFactor === true && passwords.has(session.person.id))) return refuseUpgrade(sock, 403);
+      if (owner && !browserAllowed(session.person, m[1])) return refused();
       const a = store.agent(m[1]);
       if (!a || noBox(a)) return refuseUpgrade(sock, 404);
       if (!browserAvailable || !a.browser || !opts.containers || opts.containers.hasBrowser?.(a.id) === false) return refuseUpgrade(sock, 409);
@@ -34917,16 +35123,20 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       if (!ws) return pipe.close();
       const viewKey = `${session.key}\0${a.id}`;
       liveViews.get(viewKey)?.ws.close(BROWSER_LIVE_REPLACED);
-      const filter = new RfbClientFilter(() => (!lan || isLanTls(req)) && browserHolder.get(a.id) === "owner");
+      const mayInput = () => {
+        if (owner) return true;
+        const p = people.get(session.person.id);
+        return !!p && canPost(p);
+      };
+      const filter = new RfbClientFilter(() => (!lan || isLanTls(req)) && browserHolder.get(a.id) === "owner" && mayInput());
       let checking2 = false;
       const check = setInterval(() => {
         if (checking2) return;
         checking2 = true;
         void (async () => {
           const s = sessions.get(session.key), p = s ? people.get(s.personId) : void 0, now = store.agent(a.id);
-          if (!s || !p || p.state === "disabled" || p.role !== "owner" || !now?.browser) return ws.close(1008);
-          const sc = scopeOf(p);
-          if (sc && !scopeSet(sc).has(a.id)) return ws.close(1008);
+          if (!s || !p || p.state === "disabled" || !now?.browser) return ws.close(1008);
+          if (p.role !== session.person.role || !browserAllowed(p, a.id)) return ws.close(1008);
           const fresh = browserStateOf(await opts.containers.browserControl(a.id, { cmd: "state" }, 5e3).catch(() => void 0));
           if (fresh) noteBrowserState(a.id, fresh);
           else setHolder(a.id, "agent");

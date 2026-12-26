@@ -351,6 +351,13 @@ var codeHostDefaultAccount = (secret) => GITLAB_TOKEN_PATTERN.test(secret) ? COD
 var codeHostSecretOk = (host, secret) => host !== "github.com" || GITHUB_TOKEN_PATTERN.test(secret);
 var isCodeHost = (v) => typeof v === "string" && v.length <= 253 && CODE_HOST_PATTERN.test(v);
 var isAgentPrefix = (v) => typeof v === "string" && v.trim().length > 0 && v.length <= 64 && !/[\0-\x1f\x7f]/.test(v);
+function codeHostRepoPath(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 1024) return void 0;
+  const p = raw.replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase();
+  if (!CODE_HOST_REPO_SCOPE_PATTERN.test(p)) return void 0;
+  return p.split("/").some((s) => s === "." || s === "..") ? void 0 : p;
+}
+var CODE_HOST_REPO_SCOPE_PATTERN = /^[A-Za-z0-9._-]{1,100}(\/[A-Za-z0-9._-]{1,100}){0,19}$/;
 var VAULT_MIN_GRANTABLE = 8;
 var VAULT_SECRET_MAX = 2e3;
 
@@ -1723,10 +1730,10 @@ function runContainerTurn(t, input) {
         }
         void t.fetch(`${base}/decideresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id, allow: d.allow === true, ...d.reason ? { reason: d.reason.slice(0, 300) } : {} }) }).catch(() => void 0);
       };
-      const answerCredential = (id, host) => {
+      const answerCredential = (id, host, path) => {
         let c;
         try {
-          c = input.codeHost?.(host);
+          c = input.codeHost?.(host, path);
         } catch {
           c = void 0;
         }
@@ -1774,7 +1781,7 @@ function runContainerTurn(t, input) {
         } else if (l.type === "model_request" && typeof l["id"] === "string" && typeof l["path"] === "string" && typeof l["method"] === "string") runModel(l);
         else if (l.type === "model_cancel" && typeof l["id"] === "string") modelCalls.get(l["id"])?.abort();
         else if (l.type === "decide" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["tool"] === "string" && l["tool"].length <= 200) answerDecision(l["id"], l["tool"], l["input"]);
-        else if (l.type === "credential" && typeof l["id"] === "string" && /^[a-f0-9]{24}$/.test(l["id"]) && typeof l["host"] === "string" && l["host"].length <= 253) answerCredential(l["id"], l["host"]);
+        else if (l.type === "credential" && typeof l["id"] === "string" && /^[a-f0-9]{24}$/.test(l["id"]) && typeof l["host"] === "string" && l["host"].length <= 253) answerCredential(l["id"], l["host"], typeof l["path"] === "string" && l["path"].length <= 1024 ? l["path"] : void 0);
         else if (l.type === "toolcall" && typeof l["id"] === "string" && l["id"].length <= 64 && typeof l["name"] === "string" && l["name"].length <= 64) runCall(l["id"], l["name"], l["args"]);
         else if (l.type === "error") {
           const msg = typeof l["message"] === "string" ? l["message"] : "turn failed";
@@ -3209,18 +3216,44 @@ function createDockerRuntime(opts) {
     },
     async removeWorkspace(o) {
       const out = { containers: 0, networks: 0, volumes: 0 };
+      const left = [];
       const ids = async (kind2) => {
         const args = kind2 === "ps" ? ["ps", "--all", "--filter", `label=${label}`, "--format", "{{.ID}}"] : [kind2, "ls", "--filter", `label=${label}`, "--format", kind2 === "volume" ? "{{.Name}}" : "{{.ID}}"];
         const r = await exec(args);
         if (r.code !== 0 && kind2 === "ps") throw new Error("docker didn't answer");
-        return r.code === 0 ? r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(x)) : [];
+        if (r.code !== 0) {
+          left.push(`the ${kind2}s (Docker didn't list them)`);
+          return [];
+        }
+        return r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(x));
       };
-      const labelOf = async (kind2, id) => (await exec([kind2, "inspect", "--format", `{{index ${kind2 === "container" ? ".Config.Labels" : ".Labels"} "${WORKSPACE_LABEL}"}}`, id])).stdout.trim();
-      for (const id of await ids("ps")) if (await labelOf("container", id) === opts.workspaceId && (await exec(["rm", "--force", id])).code === 0) out.containers++;
-      for (const id of await ids("network")) if (await labelOf("network", id) === opts.workspaceId && (await exec(["network", "rm", id])).code === 0) out.networks++;
-      if (o?.volumes !== false) {
-        for (const id of await ids("volume")) if (await labelOf("volume", id) === opts.workspaceId && (await exec(["volume", "rm", id])).code === 0) out.volumes++;
-      }
+      const gone = (x) => /no such/i.test(x.stderr ?? "");
+      const labelOf = async (kind2, id) => {
+        const r = await exec([kind2, "inspect", "--format", `{{index ${kind2 === "container" ? ".Config.Labels" : ".Labels"} "${WORKSPACE_LABEL}"}}`, id]);
+        return r.code === 0 ? r.stdout.trim() : gone(r) ? null : void 0;
+      };
+      const sweep = async (kind2, list, rm) => {
+        let removed = 0;
+        let kept = 0;
+        for (const id of await ids(list)) {
+          const l = await labelOf(kind2, id);
+          if (l === null) continue;
+          if (l !== void 0 && l !== opts.workspaceId) continue;
+          if (l === void 0) {
+            kept++;
+            continue;
+          }
+          const r = await exec(rm(id));
+          if (r.code === 0) removed++;
+          else if (!gone(r)) kept++;
+        }
+        if (kept) left.push(`${kept} ${kind2}${kept === 1 ? "" : "s"}`);
+        return removed;
+      };
+      out.containers = await sweep("container", "ps", (id) => ["rm", "--force", id]);
+      out.networks = await sweep("network", "network", (id) => ["network", "rm", id]);
+      if (o?.volumes !== false) out.volumes = await sweep("volume", "volume", (id) => ["volume", "rm", id]);
+      if (left.length) out.left = left;
       return out;
     },
     async remove(agentId) {
@@ -4128,7 +4161,10 @@ async function serverUninstall(given, flags = {}) {
   const ns = serverNamespace(io);
   if (ns !== void 0) {
     const r = await createDockerRuntime({ workspaceId: ns, exec: (argv) => io.run("docker", argv) }).removeWorkspace?.({ volumes: flags.purge === true }).catch(() => void 0);
-    say(r ? `removed ${r.containers} agent container(s), ${r.networks} network(s)${flags.purge ? `, ${r.volumes} volume(s)` : "; their volumes are kept with the data"}` : `Docker didn't answer, so the agents' containers are left as they are. Once it runs, remove them with: docker rm --force $(docker ps --all --quiet --filter label=${WORKSPACE_LABEL}=${ns})`);
+    const f = `--filter label=${WORKSPACE_LABEL}=${ns}`;
+    const hint = `docker rm --force $(docker ps --all --quiet ${f}); docker network rm $(docker network ls --quiet ${f})${flags.purge ? `; docker volume rm $(docker volume ls --quiet ${f})` : ""}`;
+    say(r ? `removed ${r.containers} agent container(s), ${r.networks} network(s)${flags.purge ? `, ${r.volumes} volume(s)` : "; their volumes are kept with the data"}` : `Docker didn't answer, so the agents' containers are left as they are. Once it runs, remove them with: ${hint}`);
+    if (r?.left) say(`Docker didn't remove everything: ${r.left.join(", ")} left. Check that Docker is running, then remove them with: ${hint}`);
   }
   if (io.exists(SERVER_ENV_FILE)) {
     io.remove(SERVER_ENV_FILE);
@@ -4993,7 +5029,7 @@ async function uninstall(d, o = {}) {
     const legacy = await d.runtime.removeLegacy?.(d.workspaceId, d.dataDir).catch(() => void 0);
     for (const l of legacy?.left ?? []) d.log(`  left ${l.name} in place: ${l.reason}`);
     if (await unloadShared(engineIo(d, false), d.dataDir) === "unloaded") done.push("the browser's profile removed from your Colima VM");
-    done.push(`${r ? `server stopped; ${r.containers} container(s), ${r.networks} network(s), ${r.volumes} volume(s) removed` : "server stopped"}${legacy?.removed.length ? `; ${legacy.removed.length} older container(s) removed` : ""}`);
+    done.push(`${r ? `server stopped; ${r.containers} container(s), ${r.networks} network(s), ${r.volumes} volume(s) removed${r.left ? ` (${r.left.join(", ")} left: Docker didn't remove them)` : ""}` : "server stopped"}${legacy?.removed.length ? `; ${legacy.removed.length} older container(s) removed` : ""}`);
   } else kept.push("the server and its containers");
   const pid = readPid(d);
   const running = pid !== void 0 && d.alive(pid) || s !== void 0 && (await d.get(`http://127.0.0.1:${s.port}/api/health`))?.status === 200;
@@ -5097,7 +5133,7 @@ async function reset(d, r, o = {}) {
   const ws = await d.runtime.removeWorkspace?.().catch(() => void 0);
   await unloadShared(engineIo(d, false), d.dataDir).catch(() => "failed");
   await d.runtime.removeLegacy?.(d.workspaceId, d.dataDir).catch(() => void 0);
-  done.unshift(ws ? `server stopped; ${ws.containers} container(s), ${ws.networks} network(s), ${ws.volumes} volume(s) removed` : "server stopped");
+  done.unshift(ws ? `server stopped; ${ws.containers} container(s), ${ws.networks} network(s), ${ws.volumes} volume(s) removed${ws.left ? ` (${ws.left.join(", ")} left: Docker didn't remove them)` : ""}` : "server stopped");
   const ls = own ? { code: 1, stdout: "", stderr: "" } : await d.run("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]);
   const images = ls.code === 0 ? ls.stdout.split("\n").map((x) => x.trim()).filter((n) => /^orcie-(agent|agent-codex|agent-gemini|browser|connectors)[^\s]*:/.test(n)) : [];
   let removed = 0;
@@ -6591,6 +6627,9 @@ function openSqliteVault(opts) {
     if (!cols.has("last_used_at")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_at TEXT");
     if (!cols.has("last_used_by")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_by TEXT");
     if (!cols.has("allow_api")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_api INTEGER NOT NULL DEFAULT 0");
+    if (!cols.has("repo_scope")) db.exec("ALTER TABLE vault_entries ADD COLUMN repo_scope TEXT");
+    if (!cols.has("allow_unscoped")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_unscoped INTEGER NOT NULL DEFAULT 0");
+    if (!cols.has("unscoped_agents")) db.exec("ALTER TABLE vault_entries ADD COLUMN unscoped_agents TEXT NOT NULL DEFAULT '[]'");
   } finally {
     process.umask(oldUmask);
   }
@@ -6659,12 +6698,14 @@ function openSqliteVault(opts) {
       kind: code ? "code_host" : "login",
       ...code && r.host ? { host: r.host } : {},
       ...code ? { access: r.access === "write" ? "write" : "read", allowApi: Number(r.allow_api) === 1 } : {},
+      ...code && r.repo_scope ? { repoScope: r.repo_scope } : {},
+      ...code && Number(r.allow_unscoped) === 1 ? { allowUnscoped: true } : {},
       grantPrefixes: code ? prefixList(r.grant_prefixes) : [],
       excludePrefixes: code ? prefixList(r.exclude_prefixes) : [],
       ...r.last_used_at && r.last_used_by ? { lastUsedAt: r.last_used_at, lastUsedBy: r.last_used_by } : {}
     };
   };
-  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by, allow_api";
+  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by, allow_api, repo_scope, allow_unscoped, unscoped_agents";
   const row = (id) => q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND id=?`).get(workspaceId2, id);
   const must = (id) => {
     const r = row(id);
@@ -6685,7 +6726,9 @@ function openSqliteVault(opts) {
       const code = e?.kind === "code_host";
       if (e && e.kind !== void 0 && e.kind !== "login" && !code) throw new VaultRefused("bad_request");
       if (e && code && (!isCodeHost(e.host) || e.url !== void 0 || e.access !== void 0 && e.access !== "read" && e.access !== "write")) throw new VaultRefused("bad_request");
-      if (e && !code && (e.host !== void 0 || e.access !== void 0 || e.allowApi !== void 0)) throw new VaultRefused("bad_request");
+      if (e && !code && (e.host !== void 0 || e.access !== void 0 || e.allowApi !== void 0 || e.repoScope !== void 0)) throw new VaultRefused("bad_request");
+      const scope = e?.repoScope === void 0 ? void 0 : codeHostRepoPath(e.repoScope);
+      if (e && e.repoScope !== void 0 && scope === void 0) throw new VaultRefused("bad_request");
       if (e && e.allowApi !== void 0 && typeof e.allowApi !== "boolean") throw new VaultRefused("bad_request");
       if (e && code && (e.account === void 0 || e.account === "")) e = { ...e, account: codeHostDefaultAccount(typeof e.secret === "string" ? e.secret : "") };
       if (e && code && typeof e.secret === "string" && e.secret.length > 0 && !codeHostSecretOk(e.host, e.secret)) throw new VaultRefused("not_a_token");
@@ -6694,7 +6737,7 @@ function openSqliteVault(opts) {
       return tx(() => {
         if (q("SELECT 1 FROM vault_entries WHERE workspace_id=? AND service_lc=?").get(workspaceId2, serviceKey(e.service))) throw new VaultRefused("duplicate_service");
         const id = newEntryId(), at = now();
-        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access, allow_api) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access, allow_api, repo_scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
           id,
           workspaceId2,
           e.service,
@@ -6708,7 +6751,8 @@ function openSqliteVault(opts) {
           code ? "code_host" : "login",
           code ? e.host : null,
           code ? e.access ?? "read" : null,
-          code && e.allowApi === true ? 1 : 0
+          code && e.allowApi === true ? 1 : 0,
+          code ? scope ?? null : null
         );
         lockDown(dataDir2);
         return view(must(id));
@@ -6718,10 +6762,12 @@ function openSqliteVault(opts) {
       if (!p || p.account !== void 0 && !text(p.account) || p.secret !== void 0 && (typeof p.secret !== "string" || p.secret.length === 0 || p.secret.length > VAULT_SECRET_MAX) || p.url !== void 0 && p.url !== "" && !URL_RE.test(p.url)) throw new VaultRefused("bad_request");
       if (p.access !== void 0 && p.access !== "read" && p.access !== "write") throw new VaultRefused("bad_request");
       if (p.allowApi !== void 0 && typeof p.allowApi !== "boolean") throw new VaultRefused("bad_request");
+      const scope = p.repoScope === void 0 || p.repoScope === "" ? void 0 : codeHostRepoPath(p.repoScope);
+      if (p.repoScope !== void 0 && p.repoScope !== "" && scope === void 0) throw new VaultRefused("bad_request");
       const k = p.secret !== void 0 ? key() : void 0;
       return tx(() => {
         const r = must(id);
-        if ((p.access !== void 0 || p.allowApi !== void 0) && r.kind !== "code_host") throw new VaultRefused("bad_request");
+        if ((p.access !== void 0 || p.allowApi !== void 0 || p.repoScope !== void 0) && r.kind !== "code_host") throw new VaultRefused("bad_request");
         if (p.url !== void 0 && p.url !== "" && r.kind === "code_host") throw new VaultRefused("bad_request");
         if (p.secret !== void 0 && r.kind === "code_host" && !codeHostSecretOk(r.host ?? "", p.secret)) throw new VaultRefused("not_a_token");
         if (p.secret !== void 0 && p.secret.length < VAULT_MIN_GRANTABLE && (grantsOf(id).length > 0 || prefixList(r.grant_prefixes).length > 0)) throw new VaultRefused("secret_too_short");
@@ -6730,6 +6776,8 @@ function openSqliteVault(opts) {
         if (p.url !== void 0) q("UPDATE vault_entries SET url=? WHERE id=?").run(p.url === "" ? null : p.url, id);
         if (p.access !== void 0) q("UPDATE vault_entries SET access=? WHERE id=?").run(p.access, id);
         if (p.allowApi !== void 0) q("UPDATE vault_entries SET allow_api=? WHERE id=?").run(p.allowApi ? 1 : 0, id);
+        if (p.repoScope !== void 0) q("UPDATE vault_entries SET repo_scope=? WHERE id=?").run(scope ?? null, id);
+        if (p.secret !== void 0) q("UPDATE vault_entries SET allow_unscoped=0, unscoped_agents='[]' WHERE id=?").run(id);
         if (p.secret !== void 0) q("UPDATE vault_entries SET secret_enc=?, short=? WHERE id=?").run(sealSecret(k, vaultId, id, p.secret), p.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0, id);
         q("UPDATE vault_entries SET updated_at=? WHERE id=?").run(at, r.id);
         return view(must(id));
@@ -6746,14 +6794,18 @@ function openSqliteVault(opts) {
       if (!Array.isArray(agentIds) || agentIds.some((a) => !text(a, 128))) throw new VaultRefused("bad_request");
       const grantP = cleanPrefixes(prefixes?.grantPrefixes), excludeP = cleanPrefixes(prefixes?.excludePrefixes);
       if (grantP === void 0 || excludeP === void 0) throw new VaultRefused("bad_request");
+      if (prefixes?.allowUnscoped !== void 0 && typeof prefixes.allowUnscoped !== "boolean") throw new VaultRefused("bad_request");
+      const unscoped = prefixes?.allowUnscoped === true;
+      const covered = prefixes?.unscopedAgents ?? [];
+      if (!Array.isArray(covered) || covered.some((a) => !text(a, 128)) || covered.length > 0 && !unscoped) throw new VaultRefused("bad_request");
       return tx(() => {
         const r = must(id);
         const ids = [...new Set(agentIds)];
-        if (r.kind !== "code_host" && (grantP.length > 0 || excludeP.length > 0)) throw new VaultRefused("bad_request");
+        if (r.kind !== "code_host" && (grantP.length > 0 || excludeP.length > 0 || unscoped)) throw new VaultRefused("bad_request");
         if ((ids.length > 0 || grantP.length > 0) && Number(r.short) === 1) throw new VaultRefused("secret_too_short");
         q("DELETE FROM vault_grants WHERE entry_id=?").run(id);
         for (const a of ids) q("INSERT INTO vault_grants (entry_id, agent_id) VALUES (?, ?)").run(id, a);
-        if (r.kind === "code_host") q("UPDATE vault_entries SET grant_prefixes=?, exclude_prefixes=? WHERE id=?").run(JSON.stringify(grantP), JSON.stringify(excludeP), id);
+        if (r.kind === "code_host") q("UPDATE vault_entries SET grant_prefixes=?, exclude_prefixes=?, allow_unscoped=?, unscoped_agents=? WHERE id=?").run(JSON.stringify(grantP), JSON.stringify(excludeP), unscoped ? 1 : 0, JSON.stringify([...new Set(covered)].sort()), id);
         return view(must(id));
       });
     },
@@ -6772,6 +6824,16 @@ function openSqliteVault(opts) {
         if (base !== void 0) rows = find(base);
       }
       return rows.length === 1 ? view(rows[0]) : void 0;
+    },
+    unscopedAgents(id) {
+      const r = row(id);
+      if (!r || r.kind !== "code_host" || Number(r.allow_unscoped) !== 1) return [];
+      try {
+        const l = JSON.parse(r.unscoped_agents);
+        return Array.isArray(l) ? l.filter((a) => typeof a === "string") : [];
+      } catch {
+        return [];
+      }
     },
     codeHostEntries(host) {
       if (!isCodeHost(host)) return [];
@@ -7220,7 +7282,7 @@ import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFil
 import { join as join18 } from "node:path";
 
 // packages/server/src/cli/autostart.ts
-import { chmodSync as chmodSync7, existsSync as existsSync15, mkdirSync as mkdirSync11, readFileSync as readFileSync11, rmSync as rmSync7, writeFileSync as writeFileSync10 } from "node:fs";
+import { chmodSync as chmodSync7, existsSync as existsSync15, mkdirSync as mkdirSync11, readFileSync as readFileSync11, realpathSync as realpathSync4, rmSync as rmSync7, writeFileSync as writeFileSync10 } from "node:fs";
 import { join as join17 } from "node:path";
 
 // packages/server/src/cli/self-spawn.ts
@@ -7543,8 +7605,26 @@ async function watch(d, o = {}) {
   return 0;
 }
 function launcherFrom(env, root2, os = process.platform, binary = runningAsBinary() ? process.execPath : void 0) {
-  if (binary) return binary;
   const l = env["ORCIE_LAUNCHER"];
+  if (binary) {
+    const real2 = (p) => {
+      try {
+        return realpathSync4(p);
+      } catch {
+        return p;
+      }
+    };
+    let text = "";
+    try {
+      if (l && l !== binary) text = readFileSync11(l, "utf8");
+    } catch {
+    }
+    const runs = text.startsWith("#!") && text.split("\n").some((line) => {
+      const m = /^exec "(.+)" "\$@"$/.exec(line);
+      return m !== null && (m[1] === binary || real2(m[1]) === real2(binary));
+    });
+    return runs ? l : binary;
+  }
   if (l && existsSync15(l)) {
     try {
       if (readFileSync11(l, "utf8").startsWith("#!")) return l;
@@ -7676,7 +7756,7 @@ function leaveStartFolder(serverMode, home, chdir = process.chdir) {
 }
 
 // packages/server/src/cli/orcie.ts
-import { chmodSync as chmodSync8, rmSync as rmSyncFs, realpathSync as realpathSync4, statSync as statSync8, writeFileSync as writeFileSync12 } from "node:fs";
+import { chmodSync as chmodSync8, rmSync as rmSyncFs, realpathSync as realpathSync5, statSync as statSync8, writeFileSync as writeFileSync12 } from "node:fs";
 import { cpus, homedir as homedir3, release, tmpdir as tmpdir2, totalmem, userInfo } from "node:os";
 import { delimiter as delimiter2 } from "node:path";
 
@@ -8246,7 +8326,7 @@ var serverIo = () => ({
   },
   realpath: (p) => {
     try {
-      return realpathSync4(p);
+      return realpathSync5(p);
     } catch {
       return void 0;
     }
