@@ -17112,11 +17112,19 @@ function createRouter(d) {
 ${l.note}`;
       }
       const offeredNames = new Set(offered.flatMap((c) => c.tools.map((t) => `mcp__${c.server}__${t.name}`)));
+      const behind = (m) => d.usage?.payer(conversationId, [m]) ?? (m.senderOrg ? `guest:${m.senderOrg}` : m.senderRole === "owner" || m.senderRole === "member" ? m.senderId : "system");
+      const lines = unseen.filter((m) => m.senderRole !== "system");
+      const triggers = lines.length > 0 ? [...new Set(lines.map(behind))] : ["system"];
       const connectorCall2 = async (n, server2, tool, a) => {
         const audit = (outcome) => d.audit.record({ kind: "connector.called", agentId, conversationId, detail: `${server2}.${tool}: ${outcome}` }, d.clock.now());
         if (!offeredNames.has(n) || d.connectors?.ticked(agentId, server2, tool) !== true) {
           audit("refused");
           throw new Error("this connector tool is not turned on for this agent");
+        }
+        const no4 = d.connectors.allowed?.(agentId, server2, tool, triggers);
+        if (no4 !== void 0) {
+          audit(`refused (${no4})`);
+          throw new Error(`this connector tool is ${no4}`);
         }
         taintNow();
         try {
@@ -17205,10 +17213,10 @@ ${l.note}`;
         d.turns?.update(turnKey, { tainted: true });
       };
       ctx.taint = taintNow;
-      const pulledIn = (lines) => {
+      const pulledIn = (lines2) => {
         if (!review) return;
         const by = /* @__PURE__ */ new Map();
-        for (const l of lines) {
+        for (const l of lines2) {
           if (l.conversationId !== conversationId) (by.get(l.conversationId) ?? by.set(l.conversationId, []).get(l.conversationId)).push(l.seq);
         }
         for (const [src, seqs] of by) {
@@ -17219,7 +17227,7 @@ ${l.note}`;
           }
         }
       };
-      ctx.pulledIn = (lines) => pulledIn(lines);
+      ctx.pulledIn = (lines2) => pulledIn(lines2);
       pulledIn(blockSources);
       const counted = browserNow && agent.providerId !== "claude" && d.browserCalls !== void 0;
       const readCalls = async () => {
@@ -24261,6 +24269,34 @@ function openSqliteSkills(dataDir2) {
 import { createRequire as createRequire24 } from "node:module";
 import { mkdirSync as mkdirSync41 } from "node:fs";
 import { join as join46 } from "node:path";
+
+// packages/server/src/domain/mcp-permissions.ts
+function annotationLabel(annotations) {
+  const a = typeof annotations === "object" && annotations !== null ? annotations : {};
+  return a["readOnlyHint"] === true && a["destructiveHint"] !== true ? "read" : "write";
+}
+function toolLabel2(annotations, override) {
+  return override ? { label: override, labelSource: "owner" } : { label: annotationLabel(annotations), labelSource: "annotation" };
+}
+var defaultWho = (label3) => label3 === "read" ? "owners_and_members" : "owners";
+function parseWho(v) {
+  if (v === "owners" || v === "owners_and_members") return v;
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return void 0;
+  const o = v;
+  const people = o["people"];
+  if (Object.keys(o).length !== 1 || !Array.isArray(people) || people.length === 0 || people.length > WHO_PEOPLE_MAX) return void 0;
+  if (people.some((p) => typeof p !== "string" || p.length === 0 || p.length > 64)) return void 0;
+  return { people: [...new Set(people)].sort() };
+}
+var WHO_PEOPLE_MAX = 50;
+function whoAllows(who, t) {
+  if (who === "owners_and_members") return true;
+  if (who === "owners") return t.owner;
+  return t.id !== void 0 && who.people.includes(t.id);
+}
+var notAllowed = (t) => `not allowed for ${t.owner ? "owner" : "member"}`;
+
+// packages/server/src/adapters/sqlite-mcp-connectors.ts
 var { DatabaseSync: DatabaseSync27 } = createRequire24(import.meta.url)("node:sqlite");
 var json2 = (t, fallback) => {
   try {
@@ -24373,14 +24409,30 @@ function openSqliteMcpConnectors(dataDir2) {
     },
     agent: (a) => agentQ.all(a).map((r) => {
       const t = json2(r.tools, []);
-      return { server: r.server, tools: Array.isArray(t) ? t.filter((x) => typeof x === "string").sort() : [] };
+      const names2 = /* @__PURE__ */ new Set();
+      const who = {};
+      for (const x of Array.isArray(t) ? t : []) {
+        if (typeof x === "string") {
+          names2.add(x);
+          continue;
+        }
+        const n = typeof x === "object" && x !== null ? x["name"] : void 0;
+        if (typeof n !== "string") continue;
+        names2.add(n);
+        who[n] = parseWho(x["who"]) ?? "owners";
+      }
+      return { server: r.server, tools: [...names2].sort(), ...Object.keys(who).length > 0 ? { who } : {} };
     }).filter((c) => c.tools.length > 0),
     setAgent: (a, pick2) => {
       db.exec("BEGIN");
       try {
         db.prepare("DELETE FROM agent_mcp WHERE agent_id=?").run(a);
         const ins = db.prepare("INSERT INTO agent_mcp (agent_id, server, tools) VALUES (?,?,?)");
-        for (const c of pick2) if (c.tools.length > 0) ins.run(a, c.server, JSON.stringify([...new Set(c.tools)].sort()));
+        for (const c of pick2) {
+          if (c.tools.length === 0) continue;
+          const ticks = [...new Set(c.tools)].sort().map((n) => c.who?.[n] !== void 0 ? { name: n, who: c.who[n] } : n);
+          ins.run(a, c.server, JSON.stringify(ticks));
+        }
         db.exec("COMMIT");
       } catch (e) {
         db.exec("ROLLBACK");
@@ -24416,10 +24468,11 @@ function openSqliteMcpConnectors(dataDir2) {
       try {
         for (const r of db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n)) {
           const t = json2(r.tools, []);
-          const was = Array.isArray(t) ? t.filter((x) => typeof x === "string") : [];
-          const now = was.filter((x) => k.has(x));
+          const tickName = (x) => typeof x === "string" ? x : typeof x === "object" && x !== null && typeof x["name"] === "string" ? x["name"] : void 0;
+          const was = Array.isArray(t) ? t.filter((x) => tickName(x) !== void 0) : [];
+          const now = was.filter((x) => k.has(tickName(x)));
           if (now.length === was.length) continue;
-          if (now.length) db.prepare("UPDATE agent_mcp SET tools=? WHERE agent_id=? AND server=?").run(JSON.stringify(now.sort()), r.agent_id, n);
+          if (now.length) db.prepare("UPDATE agent_mcp SET tools=? WHERE agent_id=? AND server=?").run(JSON.stringify(now.sort((a, b) => tickName(a).localeCompare(tickName(b)))), r.agent_id, n);
           else db.prepare("DELETE FROM agent_mcp WHERE agent_id=? AND server=?").run(r.agent_id, n);
           changed.push(r.agent_id);
         }
@@ -26112,8 +26165,9 @@ function opFields(o) {
     blocked: stableJson({ headers: [...o.blocked.headers].sort(), query: [...o.blocked.query].sort() })
   };
 }
-function diffOpenApiImport(oldOps, newOps, ticked = []) {
+function diffOpenApiImport(oldOps, newOps, ticked = [], base) {
   const tickedSet = new Set(ticked);
+  const baseMoved = base !== void 0 && base.before !== base.after;
   const before = new Map(oldOps.map((o) => [o.tool, o]));
   const after = new Set(newOps.map((o) => o.tool));
   const added = [];
@@ -26130,7 +26184,7 @@ function diffOpenApiImport(oldOps, newOps, ticked = []) {
     }
     const a = opFields(prev);
     const b = opFields(o);
-    const fields = Object.keys(a).filter((k) => a[k] !== b[k]);
+    const fields = [...baseMoved ? ["baseUrl"] : [], ...Object.keys(a).filter((k) => a[k] !== b[k])];
     if (fields.length) {
       changed.push(o.tool);
       ops.push({ tool: o.tool, change: "changed", label: "write", ticked: false, fields });
@@ -28890,6 +28944,8 @@ async function startServer(given) {
   const opts = starts2 ? { ...given, containers: starts2.containers } : given;
   const host = opts.host ?? "127.0.0.1";
   const limitsOn = opts.enforceDailyLimits ?? process.env["ORCIE_DAILY_LIMITS"] === "1";
+  if (opts.testMcpEgress && !opts.testLogin) throw new Error("refusing to start: test MCP hosts need test login");
+  if (opts.testFakeClaude && !opts.testLogin) throw new Error("refusing to start: a fake Claude needs test login");
   if (!LOOPBACK_BIND.has(host)) throw new Error(`refusing to bind ${host}: only a loopback address is allowed until auth lands (M3)`);
   let publicHost = opts.publicHost?.toLowerCase();
   const staticPublic = publicHost !== void 0;
@@ -28955,10 +29011,11 @@ async function startServer(given) {
       exportsById.delete(k);
     }
   };
-  const defaultFake = opts.providers ? void 0 : new FakeProvider();
+  const defaultFake = opts.providers ? void 0 : new FakeProvider(opts.testFakeClaude ? "claude" : "fake");
   const providers = opts.providers ?? (() => {
     const r = createProviderRegistry();
     r.register(defaultFake);
+    if (opts.testFakeClaude) r.register(new FakeProvider());
     if (opts.testLogin) for (const p of opts.testProviders ?? []) r.register(p);
     return r;
   })();
@@ -29070,6 +29127,8 @@ async function startServer(given) {
   const mcpResolve = opts.mcpResolve ?? (async (h) => (await dnsLookup(h, { all: true })).map((a) => a.address));
   const workspaceFetch = async (url, allowPrivate) => {
     const u = new URL(url);
+    const t = opts.testMcpEgress;
+    if (t && u.protocol === "https:" && t.hosts.has(u.hostname)) return pinnedMcpFetch("127.0.0.1", u.origin, t.tls);
     const ip = await checkMcpAddress(u, mcpResolve, allowPrivate);
     if (opts.mcpFetch) {
       const f = opts.mcpFetch;
@@ -29087,6 +29146,21 @@ async function startServer(given) {
     const tools = (row?.tools ?? []).filter((t) => p.tools.includes(t.name)).map((t) => ({ name: t.name, inputSchema: t.inputSchema, ...t.description ? { description: t.description } : {} }));
     return tools.length ? [{ server: p.server, tools }] : [];
   });
+  const mcpLabelOverride = (_server, _tool) => void 0;
+  const mcpLabelOf = (server3, tool) => toolLabel2(mcpStore.get(server3)?.tools.find((t) => t.name === tool)?.annotations, mcpLabelOverride(server3, tool));
+  const mcpAllowed = (agentId, server3, tool, senders) => {
+    const pick2 = mcpStore.agent(agentId).find((p) => p.server === server3);
+    const who = pick2?.who?.[tool] ?? defaultWho(mcpLabelOf(server3, tool).label);
+    for (const sid of senders) {
+      const id2 = sid === "owner" ? OWNER_ID : sid;
+      const found = people.get(id2);
+      const p = found && (found.id === OWNER_ID || found.state === "approved") ? found : void 0;
+      const sc = p ? scopeOf(p) : void 0;
+      const t = { ...p ? { id: p.id } : {}, owner: p?.role === "owner" && (sc === void 0 || scopeSet(sc).has(agentId)) };
+      if (!whoAllows(who, t)) return notAllowed(t);
+    }
+    return void 0;
+  };
   const mcpHeaders = (headers) => {
     if (!vault) throw new McpError("the vault is not open", "vault_closed");
     const out = {}, secrets = [];
@@ -31044,7 +31118,7 @@ async function startServer(given) {
     },
     codeHost: (ctx, host2, path) => codeHost.credential(ctx, host2, path),
     skills: (a) => skillStore.get(a)?.names,
-    connectors: { offered: mcpOffered, ticked: (a, sv, t) => mcpStore.agent(a).some((p) => p.server === sv && p.tools.includes(t)) && (mcpStore.get(sv)?.tools.some((x) => x.name === t) ?? false), call: mcpCall, local: connectorsLocal },
+    connectors: { offered: mcpOffered, ticked: (a, sv, t) => mcpStore.agent(a).some((p) => p.server === sv && p.tools.includes(t)) && (mcpStore.get(sv)?.tools.some((x) => x.name === t) ?? false), call: mcpCall, allowed: mcpAllowed, local: connectorsLocal },
     roster: (cid) => rosterOf(cid),
     runbookNames: (a) => selfEdit.names(a),
     memberName: (pid) => {
@@ -31355,7 +31429,7 @@ async function startServer(given) {
     if (!adding && o) {
       const ticked = /* @__PURE__ */ new Set();
       for (const ag of store.agents()) for (const c of mcpStore.agent(ag.id)) if (c.server === name2) for (const t of c.tools) ticked.add(t);
-      const d = diffOpenApiImport(before?.openapi?.ops ?? [], imp.ops, ticked);
+      const d = diffOpenApiImport(before?.openapi?.ops ?? [], imp.ops, ticked, before?.openapi ? { before: before.openapi.baseUrl, after: imp.baseUrl } : void 0);
       keep = [...d.unchanged];
       diff = { added: d.added.length, removed: d.removed.length, changed: d.changed.length, unchanged: d.unchanged.length, ops: d.ops.map((x) => ({ tool: x.tool, change: x.change, label: x.label, ticked: x.ticked, ...x.fields ? { fields: x.fields } : {} })) };
     }
@@ -35513,28 +35587,38 @@ data: ${json3}
           if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
           const b = body.value;
           const list2 = b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).every((k) => k === "connectors") ? b["connectors"] : void 0;
+          const tickOk = (t) => typeof t === "string" ? CONNECTOR_TOOL.test(t) : !!t && typeof t === "object" && !Array.isArray(t) && Object.keys(t).every((k) => k === "name" || k === "who") && typeof t["name"] === "string" && CONNECTOR_TOOL.test(t["name"]) && (t["who"] === void 0 || parseWho(t["who"]) !== void 0);
           const pickOk = (c) => {
             const o = c;
-            return !!o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).every((k) => k === "server" || k === "tools") && typeof o["server"] === "string" && Array.isArray(o["tools"]) && o["tools"].length <= MCP_LIMITS.tools && o["tools"].every((t) => typeof t === "string" && CONNECTOR_TOOL.test(t));
+            return !!o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).every((k) => k === "server" || k === "tools") && typeof o["server"] === "string" && Array.isArray(o["tools"]) && o["tools"].length <= MCP_LIMITS.tools && o["tools"].every(tickOk);
           };
-          if (!Array.isArray(list2) || list2.length > 100 || !list2.every(pickOk)) return send(res, 400, { error: "send {connectors: [{server, tools: string[]}]}", code: "bad_body" });
+          if (!Array.isArray(list2) || list2.length > 100 || !list2.every(pickOk)) return send(res, 400, { error: "send {connectors: [{server, tools: (string | {name, who?})[]}]}", code: "bad_body" });
           const a = store.agent(id2 ?? "");
           if (!a) return send(res, 404, { error: "not_found", code: "not_found" });
-          const pick2 = list2;
-          if (new Set(pick2.map((c) => c.server)).size !== pick2.length) return send(res, 400, { error: "a server is named twice", code: "bad_body" });
-          for (const c of pick2) {
+          const sent = list2;
+          if (new Set(sent.map((c) => c.server)).size !== sent.length) return send(res, 400, { error: "a server is named twice", code: "bad_body" });
+          const pick2 = [];
+          for (const c of sent) {
             const row = mcpStore.get(c.server);
             if (!row) return send(res, 409, { error: `${c.server} is not connected: refresh it first`, code: "connector_unknown" });
-            const missing = c.tools.filter((t) => !row.tools.some((x) => x.name === t));
+            const names2 = c.tools.map((t) => typeof t === "string" ? t : t.name);
+            if (new Set(names2).size !== names2.length) return send(res, 400, { error: "a tool is ticked twice", code: "bad_body" });
+            const missing = names2.filter((t) => !row.tools.some((x) => x.name === t));
             if (missing.length) return send(res, 409, { error: `${c.server} doesn't list these tools: refresh it`, code: "tool_unknown", tools: missing });
+            const who = {};
+            for (const t of c.tools) if (typeof t !== "string") who[t.name] = t.who !== void 0 ? parseWho(t.who) : defaultWho(mcpLabelOf(c.server, t.name).label);
+            const unknown = Object.values(who).flatMap((w) => typeof w === "object" ? w.people.filter((pid) => !people.get(pid)) : []);
+            if (unknown.length) return send(res, 409, { error: "a person in who is not in this workspace", code: "person_unknown" });
+            pick2.push({ server: c.server, tools: names2, ...Object.keys(who).length > 0 ? { who } : {} });
           }
-          const before = new Map(mcpStore.agent(a.id).map((c) => [c.server, c.tools.join("\n")]));
+          const tickKey = (c) => c.tools.map((t) => c.who?.[t] !== void 0 ? `${t} ${JSON.stringify(c.who[t])}` : t).join("\n");
+          const before = new Map(mcpStore.agent(a.id).map((c) => [c.server, tickKey(c)]));
           mcpStore.setAgent(a.id, pick2);
           const after = mcpStore.agent(a.id);
           for (const c of after) {
             const was = before.get(c.server);
             if (was === void 0) audit.record({ kind: "connector.added", agentId: a.id, detail: `${c.server}: ${c.tools.join(", ").slice(0, 500)}` }, clock.now());
-            else if (was !== c.tools.join("\n")) audit.record({ kind: "connector.tools_changed", agentId: a.id, detail: `${c.server}: ${c.tools.join(", ").slice(0, 500)}` }, clock.now());
+            else if (was !== tickKey(c)) audit.record({ kind: "connector.tools_changed", agentId: a.id, detail: `${c.server}: ${c.tools.join(", ").slice(0, 500)}` }, clock.now());
           }
           for (const sv of before.keys()) if (!after.some((c) => c.server === sv)) audit.record({ kind: "connector.removed", agentId: a.id, detail: sv }, clock.now());
           const view = { connectors: after };
@@ -38628,6 +38712,27 @@ function acquireDataDirLock(dataDir2, opts = {}) {
   throw new Error(`could not take the lock on ${dataDir2}`);
 }
 
+// packages/server/src/adapters/test-mcp-egress.ts
+var HOST4 = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+test$/;
+var PEM = /^-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*$/;
+function parseTestMcpEgress(raw, testLogin) {
+  if (raw === void 0) return void 0;
+  if (!testLogin) throw new Error("ORCIE_TEST_MCP_EGRESS is a test-only setting and needs ORCIE_TEST_LOGIN=1");
+  let v;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    throw new Error("ORCIE_TEST_MCP_EGRESS must be JSON");
+  }
+  const hosts = v?.["hosts"];
+  if (!Array.isArray(hosts) || hosts.length === 0 || hosts.length > 8 || !hosts.every((h) => typeof h === "string" && h.length <= 253 && HOST4.test(h))) {
+    throw new Error("ORCIE_TEST_MCP_EGRESS.hosts must be 1 to 8 lower-case host names ending in .test");
+  }
+  const ca = v?.["ca"];
+  if (typeof ca !== "string" || ca.length > 8192 || !PEM.test(ca)) throw new Error("ORCIE_TEST_MCP_EGRESS.ca must be a PEM certificate");
+  return { hosts: new Set(hosts), tls: { ca } };
+}
+
 // packages/server/src/adapters/cloud-profile.ts
 import { createPublicKey as createPublicKey15 } from "node:crypto";
 var HTTPS_ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
@@ -38904,7 +39009,12 @@ var testOpenAI = !real && openaiIssuer ? (() => {
   const credentials = openFileCredentials(dataDir, workspaceId);
   return { provider: createOpenAIProvider({ runtime: new FakeRuntime(), credentials, agentToken: () => "", modelUpstream: issuerOpt }), keys: openaiProviderKeys(credentials, issuerOpt) };
 })() : void 0;
-var testClaude = !real && env["ORCIE_TEST_LOGIN"] === "1" ? (() => {
+var testFakeClaude = env["ORCIE_TEST_FAKE_CLAUDE"] === void 0 ? false : (() => {
+  if (env["ORCIE_TEST_LOGIN"] !== "1") throw new Error("ORCIE_TEST_FAKE_CLAUDE is a test-only setting and needs ORCIE_TEST_LOGIN=1");
+  if (env["ORCIE_TEST_FAKE_CLAUDE"] !== "1") throw new Error("ORCIE_TEST_FAKE_CLAUDE must be 1");
+  return true;
+})();
+var testClaude = !real && !testFakeClaude && env["ORCIE_TEST_LOGIN"] === "1" ? (() => {
   const credentials = openFileCredentials(dataDir, workspaceId);
   return { provider: createClaudeProvider({ runtime: new FakeRuntime(), credentials, agentToken: () => void 0 }), keys: claudeProviderKeys(credentials) };
 })() : void 0;
@@ -38917,6 +39027,7 @@ var testCap = (k) => {
 };
 var cloudProfile = parseCloudProfile(env);
 var localCloud = parseLocalCloud(env["ORCIE_TEST_LOCAL_CLOUD"], env["ORCIE_TEST_LOGIN"] === "1");
+var testMcpEgress = parseTestMcpEgress(env["ORCIE_TEST_MCP_EGRESS"], env["ORCIE_TEST_LOGIN"] === "1");
 var testMaxAgents = testCap("ORCIE_TEST_MAX_AGENTS");
 var testPerHour = testCap("ORCIE_TEST_HIRES_PER_HOUR");
 var testPairingPoll = (() => {
@@ -39019,6 +39130,8 @@ var server = await startServer({
   ...env["ORCIE_WEB_DIR"] ? { webDir: resolve6(env["ORCIE_WEB_DIR"]) } : {},
   testLogin: env["ORCIE_TEST_LOGIN"] === "1",
   ...localCloud ? { localCloud } : {},
+  ...testMcpEgress ? { testMcpEgress } : {},
+  ...testFakeClaude ? { testFakeClaude } : {},
   ...cloudProfile ? { cloudProfile } : {},
   ...testPairingPoll !== void 0 ? { pairingPollMs: testPairingPoll } : {},
   ...testRoomPostWindow !== void 0 ? { roomPostTimeoutMs: () => testRoomPostWindow } : {},
