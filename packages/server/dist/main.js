@@ -2215,14 +2215,14 @@ function isPrivate(path, p = hostPlatform, st = statSync(path)) {
   const key3 = `${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
   const hit = aclCache.get(path);
   if (hit && hit.key === key3 && Date.now() - hit.at < ACL_TTL_MS) return hit.ok;
-  let ok3 = false;
+  let ok4 = false;
   try {
-    ok3 = daclIsPrivate(readSddl(path, p), userSid(p));
+    ok4 = daclIsPrivate(readSddl(path, p), userSid(p));
   } catch {
-    ok3 = false;
+    ok4 = false;
   }
-  aclCache.set(path, { key: key3, ok: ok3, at: Date.now() });
-  return ok3;
+  aclCache.set(path, { key: key3, ok: ok4, at: Date.now() });
+  return ok4;
 }
 function makePrivate(path, p = hostPlatform, o = {}) {
   if (!isWin(p)) {
@@ -3122,8 +3122,8 @@ function resetAt(h, now) {
     const dur = v && /^([0-9]+(\.[0-9]+)?(ms|h|m|s))+$/.test(v.trim()) ? durationMs(v.trim()) : void 0;
     named.push(dur !== void 0 ? now + dur : at2(v, false));
   }
-  const ok3 = named.filter((t) => t !== void 0 && t > now);
-  return cap(ok3.length ? Math.max(...ok3) : now + COOLDOWN_DEFAULT_MS);
+  const ok4 = named.filter((t) => t !== void 0 && t > now);
+  return cap(ok4.length ? Math.max(...ok4) : now + COOLDOWN_DEFAULT_MS);
 }
 function durationMs(s) {
   let ms = 0;
@@ -3268,7 +3268,9 @@ function claudeProviderKeys(credentials) {
 }
 var ANSI = String.raw`(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[(-+][ -~]|\x1b[@-Z\\-_])`;
 var WRAP = String.raw`(?:${ANSI}*[ \t]*\r*\n[ \t]*${ANSI}*[A-Za-z0-9_-]+(?=${ANSI}*[ \t]*(?:\r|\n|$)))*`;
-var REDACT = new RegExp(String.raw`sk-ant-[A-Za-z0-9_-]{20,}${WRAP}`, "g");
+var STYLED = (chars) => [...chars].map((c, i) => `${i ? `${ANSI}*` : ""}${c}`).join("");
+var STYLED_WRAP = String.raw`(?:${ANSI}*[ \t]*\r*\n[ \t]*(?:${ANSI}*[A-Za-z0-9_-])+(?=${ANSI}*[ \t]*(?:\r|\n|$)))*`;
+var REDACT = new RegExp(String.raw`${STYLED("sk-ant-")}(?:${ANSI}*[A-Za-z0-9_-]){20,}${STYLED_WRAP}`, "g");
 var redactTokens = (text4) => text4.replace(REDACT, "sk-ant-\u2026(hidden)");
 var CLI_WORDS = /* @__PURE__ */ new Set(["Done", "Success"]);
 var extractToken = (output) => {
@@ -3290,13 +3292,18 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
   const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
   let out = "";
   let pending = "";
+  let cut2 = "";
   const echo = (text4) => {
     process.stdout.write(redactTokens(text4));
   };
   child.stdout.on("data", (d) => {
-    const s = d.toString();
-    out += s;
-    pending += s;
+    const raw = d.toString();
+    out += raw;
+    let s = cut2 + raw;
+    const c2 = ANSI_CUT.exec(s);
+    cut2 = c2 ? c2[0] : "";
+    if (cut2) s = s.slice(0, -cut2.length);
+    pending += s.replace(ANSI_ALL, "");
     const at2 = pending.lastIndexOf("sk-ant");
     let keep = "";
     if (at2 >= 0) {
@@ -3314,6 +3321,8 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
   });
   child.on("error", reject);
   child.on("close", (code) => {
+    pending += cut2.replace(ANSI_ALL, "");
+    cut2 = "";
     if (pending) echo(pending);
     pending = "";
     return code === 0 ? resolve7(out) : reject(new Error(`claude sign-in exited with code ${code}`));
@@ -3557,8 +3566,8 @@ function runContainerTurn(t, input) {
       let ended = false;
       try {
         for (; ; ) {
-          const next = await Promise.race([reader.read(), new Promise((ok3) => {
-            idle2 = setTimeout(() => ok3(QUIET), idleMs);
+          const next = await Promise.race([reader.read(), new Promise((ok4) => {
+            idle2 = setTimeout(() => ok4(QUIET), idleMs);
           })]);
           clearTimeout(idle2);
           if (next === QUIET) throw new Error(TURN_QUIET_ERROR);
@@ -3702,7 +3711,7 @@ function createLocalFetch(resolve7) {
 function pinnedRequest(a, u, init = {}) {
   const mod = a.https ? https : http;
   const body = init.body === void 0 ? void 0 : typeof init.body === "string" ? Buffer.from(init.body) : Buffer.from(init.body);
-  return new Promise((ok3, fail2) => {
+  return new Promise((ok4, fail2) => {
     const req = mod.request({
       host: a.ip,
       port: a.port,
@@ -3716,7 +3725,7 @@ function pinnedRequest(a, u, init = {}) {
       for (const [k, v] of Object.entries(res.headers)) if (v !== void 0) h.set(k, Array.isArray(v) ? v.join(", ") : v);
       const status = res.statusCode ?? 502;
       const nullBody = status === 204 || status === 304 || status >= 100 && status < 200;
-      ok3(new Response(nullBody ? null : new ReadableStream({
+      ok4(new Response(nullBody ? null : new ReadableStream({
         start(c) {
           res.on("data", (d) => c.enqueue(new Uint8Array(d)));
           res.on("end", () => c.close());
@@ -3983,8 +3992,8 @@ async function startChatGPTLogin(o) {
   const challenge = b64url(createHash2("sha256").update(verifier).digest());
   const state = b64url(randomBytes(32));
   let settle;
-  const done = new Promise((ok3, fail2) => {
-    settle = { ok: ok3, fail: (why) => fail2(new Error(why)) };
+  const done = new Promise((ok4, fail2) => {
+    settle = { ok: ok4, fail: (why) => fail2(new Error(why)) };
   });
   done.catch(() => void 0);
   let finished = false;
@@ -4027,9 +4036,9 @@ async function startChatGPTLogin(o) {
       finish();
     })();
   });
-  await new Promise((ok3, fail2) => {
+  await new Promise((ok4, fail2) => {
     server2.once("error", fail2);
-    server2.listen(o.port ?? CALLBACK_PORT, "127.0.0.1", () => ok3());
+    server2.listen(o.port ?? CALLBACK_PORT, "127.0.0.1", () => ok4());
   }).catch((e) => {
     finish("port in use");
     throw new Error(e?.code === "EADDRINUSE" ? `port ${o.port ?? CALLBACK_PORT} is in use (another ChatGPT or Codex sign-in running?); close it and try again` : "could not start the sign-in listener");
@@ -4978,9 +4987,9 @@ function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
 }
 
 // packages/server/src/provider-image-builder.ts
-import { execFile as execFile2 } from "node:child_process";
-import { readFileSync as readFileSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join6 } from "node:path";
+import { execFile as execFile3 } from "node:child_process";
+import { readFileSync as readFileSync5, writeFileSync as writeFileSync6 } from "node:fs";
+import { join as join8 } from "node:path";
 
 // packages/server/src/domain/relaxed.ts
 var RELAXED_VAULT_ALL_PROVIDERS = true;
@@ -5040,6 +5049,7 @@ function createAgentContainers(opts) {
     return img;
   };
   const api = {
+    stopAll: () => opts.runtime.stopAll(),
     token,
     useLimits(fn) {
       limitsFor = fn;
@@ -5442,8 +5452,8 @@ var NODE_IMAGE_TAG = "node:24.22.3-slim";
 var IMAGE_OK = new RegExp(`^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?(?:/[a-z0-9._-]+)*/${NODE_IMAGE_TAG.replace(/[.]/g, "\\.")}$`);
 
 // packages/server/src/cli/ops.ts
-import { existsSync as existsSync3, lstatSync as lstatSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync3, realpathSync, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { basename, join as join5, relative, isAbsolute, resolve } from "node:path";
+import { existsSync as existsSync5, lstatSync as lstatSync2, mkdirSync as mkdirSync7, readFileSync as readFileSync4, realpathSync as realpathSync2, rmSync as rmSync4, statSync as statSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { basename, join as join7, relative, isAbsolute, resolve } from "node:path";
 
 // packages/server/src/cli/engine.ts
 var COLIMA_PROFILE = "orcie";
@@ -5592,155 +5602,21 @@ function createSigninCap(o = {}) {
   };
 }
 
-// packages/server/src/cli/server-install.ts
-var SERVER_HOME = "/var/lib/orcie";
-var SERVER_DATA = `${SERVER_HOME}/data`;
-var SERVER_CONFIG = `${SERVER_HOME}/config`;
-var SERVER_ETC = "/etc/orcie";
-var SERVER_ENV_FILE = `${SERVER_ETC}/orcie.env`;
-var HARDENING = ["NoNewPrivileges=yes", "ProtectSystem=strict", `ReadWritePaths=${SERVER_HOME}`, "ProtectHome=yes", "PrivateTmp=yes"];
-
-// packages/server/src/cli/ops.ts
-var CODEX_IMAGE = "orcie-agent-codex:1";
-var GEMINI_IMAGE = "orcie-agent-gemini:1";
-function imageTag(buildId) {
-  if (!buildId) return "1";
-  const t = buildId.replace(/\+/g, "-").replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 128);
-  return /^[A-Za-z0-9_]/.test(t) ? t : `b${t.slice(0, 127)}`;
-}
-var imagesFor = (buildId) => {
-  const t = imageTag(buildId);
-  return { agent: `orcie-agent:${t}`, browser: `orcie-browser:${t}`, codex: `orcie-agent-codex:${t}`, gemini: `orcie-agent-gemini:${t}`, connectors: `orcie-connectors:${t}` };
-};
-function imageContextOf(env2, root, exists = existsSync3) {
-  const c = env2["ORCIE_IMAGE_CONTEXT"];
-  return c && exists(join5(c, "packages/agent/Dockerfile")) ? c : root;
-}
-var BUILDING_MAX_MS = 30 * 6e4;
-var SETUP_HELP = [
-  "Usage: orcie setup [--fake|--docker] [--yes] [--port=N]",
-  "       sudo orcie setup [--yes] [--port=N] [--name=NAME]   (Linux: a system service; --server is optional)",
-  "Checks this machine, builds the agent images and starts Orcie on 127.0.0.1. --yes asks nothing; --port picks the local web port.",
-  "AI providers are signed in on the page (Settings \u2192 AI providers) or with `orcie provider signin <name>`."
-].join("\n");
-var DRAIN_TIMEOUT_MS = 10 * 6e4;
-
-// packages/server/src/domain/provider-setup.ts
-var STEPS = PROVIDER_SETUP_STEPS;
-var idle = () => ({ state: "idle", steps: STEPS, step: 0, percent: 0 });
-var READY = { state: "ready", steps: STEPS, step: STEPS.length - 1, percent: 100 };
-var FALLBACK = "The build did not finish. Try again; if it keeps failing, check the computer's internet connection and free disk space.";
-var SetupError = class extends Error {
-  constructor(message, code) {
-    super(message);
-    this.code = code;
-    this.name = "SetupError";
-  }
-  code;
-};
-var errorCodeOf = (e) => e instanceof SetupError && PROVIDER_SETUP_ERROR_CODES.includes(e.code) ? e.code : "unknown";
-function plainError(e) {
-  const raw = e instanceof Error ? e.message : typeof e === "string" ? e : "";
-  const line3 = raw.split("\n").map((l) => l.trim()).find((l) => l.length > 0 && !/^\s*at\s/.test(l) && !/^[A-Za-z]*Error:?\s*$/.test(l)) ?? "";
-  const clean3 = line3.replace(/^(?:[A-Za-z]*Error):\s*/, "").slice(0, 200);
-  return clean3.length > 0 ? clean3 : FALLBACK;
-}
-function createProviderSetup(d) {
-  const state = /* @__PURE__ */ new Map();
-  const running = /* @__PURE__ */ new Map();
-  const known = (id2) => d.buildable().includes(id2) || d.ready(id2);
-  const set = (id2, s) => {
-    state.set(id2, s);
-    d.publish(id2, s);
-  };
-  const current = (id2) => state.get(id2) ?? (d.ready(id2) ? READY : idle());
-  return {
-    status: (id2) => known(id2) ? current(id2) : void 0,
-    start(id2) {
-      if (!known(id2)) return void 0;
-      const now = current(id2);
-      if (now.state === "building" || now.state === "ready") return now;
-      set(id2, { state: "building", steps: STEPS, step: 0, percent: 0 });
-      d.audit("provider.setup_started", id2, "");
-      const report = (step, fraction = 0) => {
-        const prev = state.get(id2);
-        if (!prev || prev.state !== "building") return;
-        const s = Math.max(prev.step, Math.min(STEPS.length - 1, Math.floor(step)));
-        const f = Math.max(0, Math.min(1, fraction));
-        const percent = Math.max(prev.percent, Math.min(99, Math.floor((s + f) / STEPS.length * 100)));
-        if (s === prev.step && percent === prev.percent) return;
-        set(id2, { state: "building", steps: STEPS, step: s, percent });
-      };
-      const p = (async () => {
-        try {
-          await d.build(id2, report);
-          set(id2, READY);
-          d.audit("provider.setup_done", id2, "");
-        } catch (e) {
-          const prev = state.get(id2);
-          const error2 = plainError(e);
-          set(id2, { state: "failed", steps: STEPS, step: prev?.step ?? 0, percent: prev?.percent ?? 0, error: error2, errorCode: errorCodeOf(e) });
-          d.audit("provider.setup_failed", id2, error2);
-        } finally {
-          running.delete(id2);
-        }
-      })();
-      running.set(id2, p);
-      return current(id2);
-    },
-    settled: (id2) => running.get(id2) ?? Promise.resolve()
-  };
-}
-
-// packages/server/src/provider-image-builder.ts
-var PROVIDERS2 = {
-  openai: { file: "packages/agent/Dockerfile.codex", key: "codex" },
-  gemini: { file: "packages/agent/Dockerfile.gemini", key: "gemini" }
-};
-var docker = (args, cwd, timeoutMs) => new Promise((resolve7) => {
-  execFile2("docker", args, { cwd, timeout: timeoutMs, maxBuffer: 1 << 20 }, (e) => resolve7(!e ? "ok" : e.killed ? "killed" : "failed"));
-});
-function createImageBuilder(o) {
-  return async (id2, report) => {
-    const p = PROVIDERS2[id2];
-    if (!p) throw new Error("This provider's image can't be built from the page.");
-    report(0);
-    const up = await docker(["version"], o.root, 2e4);
-    if (up !== "ok") throw new SetupError("Docker isn't answering. Start Docker, then try again.", up === "killed" ? "interrupted" : "build_failed");
-    report(1);
-    const tag = imagesFor(o.buildId)[p.key];
-    const label3 = o.buildId ? ["--label", `${IMAGE_BUILD_LABEL}=${o.buildId}`] : [];
-    const built = await docker(["build", "-f", p.file, "-t", tag, ...label3, "."], o.root, 30 * 6e4);
-    if (built !== "ok") throw new SetupError(built === "killed" ? "The image build was stopped before it finished. Try again." : "The image build failed. Check the internet connection and free disk space, then try again.", built === "killed" ? "interrupted" : "build_failed");
-    report(2);
-    try {
-      const f = join6(o.dataDir, "settings.json");
-      const s = JSON.parse(readFileSync4(f, "utf8"));
-      writeFileSync4(f, JSON.stringify({ ...s, ...p.key === "codex" ? { codexImage: CODEX_IMAGE } : { geminiImage: GEMINI_IMAGE } }, null, 2) + "\n", { mode: 384 });
-    } catch {
-      throw new SetupError("The image was built but Orcie couldn't save it in its settings. Run setup on the computer that runs Orcie.", "verify_failed");
-    }
-    report(3);
-    if (await docker(["image", "inspect", tag], o.root, 2e4) !== "ok") throw new SetupError("The image was built but Docker can't find it. Try again.", "verify_failed");
-    o.onBuilt(id2, tag);
-  };
-}
-
 // packages/server/src/adapters/docker-runtime.ts
-import { realpathSync as realpathSync2 } from "node:fs";
-import { execFile as execFile3, spawn as nodeSpawn } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { execFile as execFile2, spawn as nodeSpawn } from "node:child_process";
 import { createHash as createHash4, createHmac, randomBytes as randomBytes5 } from "node:crypto";
-import { chmodSync as chmodSync3, existsSync as existsSync5, statSync as statSync4, mkdirSync as mkdirSync7, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync4, writeFileSync as writeFileSync6 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync4, statSync as statSync3, mkdirSync as mkdirSync6, mkdtempSync, readFileSync as readFileSync3, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join8 } from "node:path";
+import { join as join6 } from "node:path";
 
 // packages/server/src/adapters/sudo-policy.ts
 var SUDO_LABEL = "com.automapal.orcie.sudo";
 var SUDO_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"];
 
 // packages/server/src/adapters/agent-disks.ts
-import { closeSync, existsSync as existsSync4, ftruncateSync, mkdirSync as mkdirSync6, openSync, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join7 } from "node:path";
+import { closeSync, existsSync as existsSync3, ftruncateSync, mkdirSync as mkdirSync5, openSync, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join5 } from "node:path";
 
 // packages/server/src/adapters/docker-probe.ts
 import { randomBytes as randomBytes4 } from "node:crypto";
@@ -5797,7 +5673,7 @@ function createDisks(opts) {
     return d;
   };
   const fileName = (agentId, kind) => `${id2(agentId)}-${kind}.disk`;
-  const file = (agentId, kind, dir) => join7(dirOk(dir), fileName(agentId, kind));
+  const file = (agentId, kind, dir) => join5(dirOk(dir), fileName(agentId, kind));
   const volume = (agentId, kind) => `${opts.containerName(id2(agentId))}-${kind}-disk`;
   const fail2 = (r, what) => new Error(`${what} failed (${r.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""})`);
   const must = async (argv, what) => {
@@ -5868,13 +5744,13 @@ function createDisks(opts) {
       if (!USER.test(s.user) || s.user.split(":").some((n) => Number(n) === 0)) throw new Error("invalid user");
       if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB) throw new Error("invalid disk size");
       const img = await imageId(s.image);
-      mkdirSync6(s.dir, { recursive: true, mode: 448 });
-      const name2 = fileName(s.agentId, s.kind), path = join7(s.dir, name2), bytes = s.gb * 1024 ** 3;
-      const fresh = !existsSync4(path);
-      const pendingDir = `${s.dir}-pending`, pending = join7(pendingDir, name2);
-      if (fresh && s.migrateFrom && existsSync4(s.migrateFrom)) {
-        mkdirSync6(pendingDir, { recursive: true, mode: 448 });
-        writeFileSync5(pending, "", { mode: 384 });
+      mkdirSync5(s.dir, { recursive: true, mode: 448 });
+      const name2 = fileName(s.agentId, s.kind), path = join5(s.dir, name2), bytes = s.gb * 1024 ** 3;
+      const fresh = !existsSync3(path);
+      const pendingDir = `${s.dir}-pending`, pending = join5(pendingDir, name2);
+      if (fresh && s.migrateFrom && existsSync3(s.migrateFrom)) {
+        mkdirSync5(pendingDir, { recursive: true, mode: 448 });
+        writeFileSync3(pending, "", { mode: 384 });
       }
       if (fresh) {
         const fd = openSync(path, "wx", 384);
@@ -5886,7 +5762,7 @@ function createDisks(opts) {
         const [uid, gid] = s.user.split(":");
         const r = await oneShot(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["mkfs.ext4", "-q", "-m", "0", "-E", `root_owner=${uid}:${gid}`, "-L", `orcie-${s.kind}`, "-F", `/disks/${name2}`]), 6e5);
         if (r.code !== 0) {
-          rmSync3(path, { force: true });
+          rmSync2(path, { force: true });
           throw new Error("formatting the disk failed");
         }
       }
@@ -5899,7 +5775,7 @@ function createDisks(opts) {
         if (a.code !== 0 || !LOOP.test(dev)) throw new Error("attaching the agent's disk failed");
         opts.onEvent?.({ kind: "disk.attach", agentId: s.agentId });
       }
-      if (!fresh && statSync3(path).size < bytes) {
+      if (!fresh && statSync2(path).size < bytes) {
         const t = await oneShot(plain2(img, s.user, [`type=bind,src=${s.dir},dst=/disks`], ["truncate", "-s", String(bytes), `/disks/${name2}`]), 12e4);
         if (t.code !== 0) throw new Error("growing the agent's disk failed: the file could not be resized");
         const c = await helper(img, s.dir, ["losetup", "-c", dev]);
@@ -5922,7 +5798,7 @@ function createDisks(opts) {
       if (vi.code !== 0 || vi.stdout.trim().split(" ")[0] !== dev) {
         await must(["volume", "create", "--driver", "local", "--label", opts.label, "--opt", "type=ext4", "--opt", "o=nosuid,nodev", "--opt", `device=${dev}`, vol], "creating the disk's volume");
       }
-      if (existsSync4(pending) && s.migrateFrom && existsSync4(s.migrateFrom)) {
+      if (existsSync3(pending) && s.migrateFrom && existsSync3(s.migrateFrom)) {
         dirOk(s.migrateFrom);
         const mounts = [`type=bind,src=${s.migrateFrom},dst=/from,readonly`, `type=volume,src=${vol},dst=/to`];
         await mustShot(plain2(img, s.user, mounts, ["cp", "-a", "--no-dereference", "/from/.", "/to/"]), "copying the agent's files onto its disk");
@@ -5934,7 +5810,7 @@ function createDisks(opts) {
           ["find", d, "-mindepth", "1", "-path", `${d}/lost+found`, "-prune", "-o", "-type", "f", "-printf", "f %s %P\\n", "-o", "-printf", "%y %P\\n"]
         ), "checking the copy")).stdout.split("\n").filter(Boolean).sort().join("\n");
         if (await manifest("/from") !== await manifest("/to")) throw new Error("the copy onto the agent's disk did not match; the old folder is untouched");
-        rmSync3(pending, { force: true });
+        rmSync2(pending, { force: true });
         opts.onEvent?.({ kind: "disk.migrate", agentId: s.agentId });
       }
       return vol;
@@ -5944,9 +5820,9 @@ function createDisks(opts) {
       dirOk(s.dir);
       if (!USER.test(s.user) || s.user.split(":").some((n) => Number(n) === 0)) throw new Error("invalid user");
       if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB) throw new Error("invalid disk size");
-      const name2 = fileName(s.agentId, s.kind), path = join7(s.dir, name2), bytes = s.gb * 1024 ** 3;
-      if (!existsSync4(path)) throw new Error("the agent has no disk yet");
-      if (statSync3(path).size <= bytes) return;
+      const name2 = fileName(s.agentId, s.kind), path = join5(s.dir, name2), bytes = s.gb * 1024 ** 3;
+      if (!existsSync3(path)) throw new Error("the agent has no disk yet");
+      if (statSync2(path).size <= bytes) return;
       const img = await imageId(s.image);
       const using = await exec(["ps", "--quiet", "--filter", `volume=${volume(s.agentId, s.kind)}`, "--filter", "status=running"]);
       if (using.code !== 0 || using.stdout.trim() !== "") throw new Error("the agent's disk is in use; stop its container first");
@@ -5977,7 +5853,7 @@ function createDisks(opts) {
       const vol = volume(agentId, kind);
       const vi = await exec(["volume", "inspect", "--format", `{{index .Labels "${opts.label.split("=")[0]}"}}`, vol]);
       if (vi.code === 0 && vi.stdout.trim() === opts.label.split("=")[1]) await exec(["volume", "rm", vol]);
-      if (!existsSync4(file(agentId, kind, dir))) return;
+      if (!existsSync3(file(agentId, kind, dir))) return;
       const img = await imageId(image2);
       const dev = await loopOf(img, dir, fileName(agentId, kind));
       if (dev) await helper(img, dir, ["losetup", "-d", dev]);
@@ -6001,7 +5877,7 @@ function createDisks(opts) {
 var LOG_LIMIT = ["--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"];
 var cliSpawn = (argv) => nodeSpawn("docker", [...argv], { stdio: ["pipe", "pipe", "ignore"] });
 var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resolve7) => {
-  const child = execFile3(bin, [...argv], { maxBuffer: 32 * 1024 * 1024, ...timeoutMs ? { timeout: timeoutMs } : {} }, (err2, stdout, stderr) => {
+  const child = execFile2(bin, [...argv], { maxBuffer: 32 * 1024 * 1024, ...timeoutMs ? { timeout: timeoutMs } : {} }, (err2, stdout, stderr) => {
     const code = err2 ? typeof err2.code === "number" ? err2.code : 1 : 0;
     resolve7({ code, stdout: String(stdout), stderr: String(stderr) });
   });
@@ -6028,15 +5904,15 @@ function agentSecurityFlags(sudo) {
 var DISK_LABEL = "com.automapal.orcie.disk";
 var ENV_LABEL = "com.automapal.orcie.env-hmac";
 function loadEnvLabelKey(dataDir2) {
-  mkdirSync7(dataDir2, { recursive: true, mode: 448 });
-  const file = join8(dataDir2, "env-label.key");
+  mkdirSync6(dataDir2, { recursive: true, mode: 448 });
+  const file = join6(dataDir2, "env-label.key");
   try {
-    const k2 = readFileSync5(file);
+    const k2 = readFileSync3(file);
     if (k2.length === 32) return k2;
   } catch {
   }
   const k = randomBytes5(32);
-  writeFileSync6(file, k, { mode: 384 });
+  writeFileSync4(file, k, { mode: 384 });
   chmodSync3(file, 384);
   return k;
 }
@@ -6122,12 +5998,12 @@ var HostReachableError = class extends Error {
 var HOST_REACHABLE_EXIT = 3;
 var COLIMA_HOST_ADDRESSES = ["192.168.5.2", "192.168.106.1"];
 var hostExtra = (list2) => {
-  const ok3 = [...new Set(list2)].filter((a) => /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(a) && !/^(?:0|127|2[2-5]\d)\./.test(a));
-  return ok3.slice(0, 8).join(",");
+  const ok4 = [...new Set(list2)].filter((a) => /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(a) && !/^(?:0|127|2[2-5]\d)\./.test(a));
+  return ok4.slice(0, 8).join(",");
 };
 var hostProbePorts = (ports) => {
-  const ok3 = [...new Set(ports)].filter((p) => Number.isInteger(p) && p > 0 && p < 65536).slice(0, 8);
-  return ok3.join(",");
+  const ok4 = [...new Set(ports)].filter((p) => Number.isInteger(p) && p > 0 && p < 65536).slice(0, 8);
+  return ok4.join(",");
 };
 function isDockerDesktop(os, operatingSystem) {
   if (os === "win32") return true;
@@ -6484,17 +6360,17 @@ function createDockerRuntime(opts) {
     if (!sidecarInspectOk(j, `${nameOf(agentId)}-browser-net`)) return false;
     const st = await exec(["exec", j.Id, "cat", "/proc/1/status"], void 0, 1e4);
     if (st.code !== 0 || !sidecarStatusOk(st.stdout)) return false;
-    let ok3 = true;
+    let ok4 = true;
     if (appArmor) {
       const r = await exec(["exec", j.Id, "cat", "/proc/1/attr/current"], void 0, 1e4);
-      ok3 = r.code === 0 && r.stdout.replace(/\0?\n?$/, "") === BROWSER_APPARMOR_CURRENT;
+      ok4 = r.code === 0 && r.stdout.replace(/\0?\n?$/, "") === BROWSER_APPARMOR_CURRENT;
     }
-    if (ok3) {
+    if (ok4) {
       forget(j.Id);
       profileOk.set(key3, j.Id);
       while (profileOk.size > PROFILE_CACHE_MAX) profileOk.delete(profileOk.keys().next().value);
     }
-    return ok3;
+    return ok4;
   }
   async function removeSidecar(target, id2) {
     forget(id2);
@@ -6845,12 +6721,12 @@ function createDockerRuntime(opts) {
     if (e.kind !== "ours" || e.j.State?.Running !== true) throw new Error("the egress proxy isn't running");
     const r = await exec(["exec", "-i", e.j.Id, "node", "/app/src/ctl.mjs", "egress"], `${JSON.stringify({ cmd: "unhold", addr })}
 `, 1e4);
-    let ok3 = false;
+    let ok4 = false;
     try {
-      ok3 = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "").held === false;
+      ok4 = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "").held === false;
     } catch {
     }
-    if (!ok3) throw new Error("the egress proxy didn't take the connector sidecar's address");
+    if (!ok4) throw new Error("the egress proxy didn't take the connector sidecar's address");
   }
   async function removeConnectorsNow(agentId) {
     const base = nameOf(agentId);
@@ -6923,7 +6799,7 @@ function createDockerRuntime(opts) {
       const slash = (p) => dockerMountKey(p, platform2.os).replace(/\/?$/, "/");
       const roots = [.../* @__PURE__ */ new Set([slash(dataDir2), (() => {
         try {
-          return slash(realpathSync2(dataDir2));
+          return slash(realpathSync(dataDir2));
         } catch {
           return slash(dataDir2);
         }
@@ -7009,10 +6885,10 @@ function createDockerRuntime(opts) {
         if (current.state !== "missing") await must(["rm", "--force", name2]);
         const dataMount = spec.disk ? `type=volume,src=${await disks.ensure({ agentId: spec.agentId, kind: "data", dir: spec.disk.dir, gb: spec.disk.gb, user, image: spec.image, migrateFrom: spec.storageDir })},dst=/data` : `type=bind,src=${spec.storageDir},dst=/data`;
         const runId = randomBytes5(16).toString("hex");
-        const dir = mkdtempSync(join8(tmpdir(), "orcie-env-"));
-        const envFile = join8(dir, "env");
+        const dir = mkdtempSync(join6(tmpdir(), "orcie-env-"));
+        const envFile = join6(dir, "env");
         try {
-          writeFileSync6(envFile, Object.entries({ ...spec.env, ORCIE_RUN_ID: runId }).map(([k, v]) => `${k}=${v}
+          writeFileSync4(envFile, Object.entries({ ...spec.env, ORCIE_RUN_ID: runId }).map(([k, v]) => `${k}=${v}
 `).join(""), { mode: 384 });
           chmodSync3(envFile, 384);
           await must([
@@ -7071,7 +6947,7 @@ function createDockerRuntime(opts) {
             spec.image
           ]);
         } finally {
-          rmSync4(dir, { recursive: true, force: true });
+          rmSync3(dir, { recursive: true, force: true });
         }
         if (spec.sudo === true) {
           const m = /^(\d{1,10}):(\d{1,10})$/.exec(user);
@@ -7097,25 +6973,28 @@ function createDockerRuntime(opts) {
     async stopAll() {
       const r = await exec(["ps", "--filter", `label=${label3}`, "--format", "{{.ID}}"]);
       if (r.code !== 0) return 0;
-      let n = 0;
-      for (const id2 of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
+      const ids = [...new Set(r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x)))];
+      const done = await Promise.all(ids.map(async (id2) => {
         const l = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}`, id2]);
-        if (l.code !== 0 || l.stdout.trim() !== opts.workspaceId) continue;
-        if ((await exec(["stop", id2])).code === 0) n++;
-      }
-      return n;
+        if (l.code !== 0 || l.stdout.trim() !== opts.workspaceId) return false;
+        return (await exec(["stop", id2])).code === 0;
+      }));
+      return done.filter(Boolean).length;
     },
-    async removeWorkspace() {
+    async removeWorkspace(o) {
       const out = { containers: 0, networks: 0, volumes: 0 };
       const ids = async (kind) => {
         const args = kind === "ps" ? ["ps", "--all", "--filter", `label=${label3}`, "--format", "{{.ID}}"] : [kind, "ls", "--filter", `label=${label3}`, "--format", kind === "volume" ? "{{.Name}}" : "{{.ID}}"];
         const r = await exec(args);
+        if (r.code !== 0 && kind === "ps") throw new Error("docker didn't answer");
         return r.code === 0 ? r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(x)) : [];
       };
       const labelOf = async (kind, id2) => (await exec([kind, "inspect", "--format", `{{index ${kind === "container" ? ".Config.Labels" : ".Labels"} "${WORKSPACE_LABEL}"}}`, id2])).stdout.trim();
       for (const id2 of await ids("ps")) if (await labelOf("container", id2) === opts.workspaceId && (await exec(["rm", "--force", id2])).code === 0) out.containers++;
       for (const id2 of await ids("network")) if (await labelOf("network", id2) === opts.workspaceId && (await exec(["network", "rm", id2])).code === 0) out.networks++;
-      for (const id2 of await ids("volume")) if (await labelOf("volume", id2) === opts.workspaceId && (await exec(["volume", "rm", id2])).code === 0) out.volumes++;
+      if (o?.volumes !== false) {
+        for (const id2 of await ids("volume")) if (await labelOf("volume", id2) === opts.workspaceId && (await exec(["volume", "rm", id2])).code === 0) out.volumes++;
+      }
       return out;
     },
     async remove(agentId) {
@@ -7131,9 +7010,9 @@ function createDockerRuntime(opts) {
     },
     async resizeDisk(agentId, dir, gb, user, image2) {
       const f = disks.file(agentId, "data", dir);
-      if (!existsSync5(f)) return;
+      if (!existsSync4(f)) return;
       const spec = { agentId, kind: "data", dir, gb, user, image: image2 };
-      if (statSync4(f).size < gb * 1024 ** 3) await disks.ensure(spec);
+      if (statSync3(f).size < gb * 1024 ** 3) await disks.ensure(spec);
       else await disks.shrink(spec);
     },
     async releaseDisks(agentId, dir, images) {
@@ -7141,7 +7020,7 @@ function createDockerRuntime(opts) {
       if (images.browser) await disks.release(agentId, "browser", dir, images.browser);
     },
     async archiveDisk(agentId, dir, outDir, name2, user, image2) {
-      if (!existsSync5(disks.file(agentId, "data", dir))) return false;
+      if (!existsSync4(disks.file(agentId, "data", dir))) return false;
       await disks.archive(agentId, "data", outDir, name2, user, image2);
       return true;
     },
@@ -7262,6 +7141,140 @@ function memUsages(out) {
   return res;
 }
 
+// packages/server/src/cli/server-install.ts
+var SERVER_HOME = "/var/lib/orcie";
+var SERVER_DATA = `${SERVER_HOME}/data`;
+var SERVER_CONFIG = `${SERVER_HOME}/config`;
+var SERVER_ETC = "/etc/orcie";
+var SERVER_ENV_FILE = `${SERVER_ETC}/orcie.env`;
+var HARDENING = ["NoNewPrivileges=yes", "ProtectSystem=strict", `ReadWritePaths=${SERVER_HOME}`, "ProtectHome=yes", "PrivateTmp=yes"];
+
+// packages/server/src/cli/ops.ts
+var CODEX_IMAGE = "orcie-agent-codex:1";
+var GEMINI_IMAGE = "orcie-agent-gemini:1";
+function imageTag(buildId) {
+  if (!buildId) return "1";
+  const t = buildId.replace(/\+/g, "-").replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 128);
+  return /^[A-Za-z0-9_]/.test(t) ? t : `b${t.slice(0, 127)}`;
+}
+var imagesFor = (buildId) => {
+  const t = imageTag(buildId);
+  return { agent: `orcie-agent:${t}`, browser: `orcie-browser:${t}`, codex: `orcie-agent-codex:${t}`, gemini: `orcie-agent-gemini:${t}`, connectors: `orcie-connectors:${t}` };
+};
+function imageContextOf(env2, root, exists = existsSync5) {
+  const c = env2["ORCIE_IMAGE_CONTEXT"];
+  return c && exists(join7(c, "packages/agent/Dockerfile")) ? c : root;
+}
+var BUILDING_MAX_MS = 30 * 6e4;
+var SETUP_HELP = [
+  "Usage: orcie setup [--fake|--docker] [--yes] [--port=N]",
+  "       sudo orcie setup [--yes] [--port=N] [--name=NAME]   (Linux: a system service; --server is optional)",
+  "Checks this machine, builds the agent images and starts Orcie on 127.0.0.1. --yes asks nothing; --port picks the local web port.",
+  "AI providers are signed in on the page (Settings \u2192 AI providers) or with `orcie provider signin <name>`."
+].join("\n");
+var DRAIN_TIMEOUT_MS = 10 * 6e4;
+
+// packages/server/src/domain/provider-setup.ts
+var STEPS = PROVIDER_SETUP_STEPS;
+var idle = () => ({ state: "idle", steps: STEPS, step: 0, percent: 0 });
+var READY = { state: "ready", steps: STEPS, step: STEPS.length - 1, percent: 100 };
+var FALLBACK = "The build did not finish. Try again; if it keeps failing, check the computer's internet connection and free disk space.";
+var SetupError = class extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+    this.name = "SetupError";
+  }
+  code;
+};
+var errorCodeOf = (e) => e instanceof SetupError && PROVIDER_SETUP_ERROR_CODES.includes(e.code) ? e.code : "unknown";
+function plainError(e) {
+  const raw = e instanceof Error ? e.message : typeof e === "string" ? e : "";
+  const line3 = raw.split("\n").map((l) => l.trim()).find((l) => l.length > 0 && !/^\s*at\s/.test(l) && !/^[A-Za-z]*Error:?\s*$/.test(l)) ?? "";
+  const clean3 = line3.replace(/^(?:[A-Za-z]*Error):\s*/, "").slice(0, 200);
+  return clean3.length > 0 ? clean3 : FALLBACK;
+}
+function createProviderSetup(d) {
+  const state = /* @__PURE__ */ new Map();
+  const running = /* @__PURE__ */ new Map();
+  const known = (id2) => d.buildable().includes(id2) || d.ready(id2);
+  const set = (id2, s) => {
+    state.set(id2, s);
+    d.publish(id2, s);
+  };
+  const current = (id2) => state.get(id2) ?? (d.ready(id2) ? READY : idle());
+  return {
+    status: (id2) => known(id2) ? current(id2) : void 0,
+    start(id2) {
+      if (!known(id2)) return void 0;
+      const now = current(id2);
+      if (now.state === "building" || now.state === "ready") return now;
+      set(id2, { state: "building", steps: STEPS, step: 0, percent: 0 });
+      d.audit("provider.setup_started", id2, "");
+      const report = (step, fraction = 0) => {
+        const prev = state.get(id2);
+        if (!prev || prev.state !== "building") return;
+        const s = Math.max(prev.step, Math.min(STEPS.length - 1, Math.floor(step)));
+        const f = Math.max(0, Math.min(1, fraction));
+        const percent = Math.max(prev.percent, Math.min(99, Math.floor((s + f) / STEPS.length * 100)));
+        if (s === prev.step && percent === prev.percent) return;
+        set(id2, { state: "building", steps: STEPS, step: s, percent });
+      };
+      const p = (async () => {
+        try {
+          await d.build(id2, report);
+          set(id2, READY);
+          d.audit("provider.setup_done", id2, "");
+        } catch (e) {
+          const prev = state.get(id2);
+          const error2 = plainError(e);
+          set(id2, { state: "failed", steps: STEPS, step: prev?.step ?? 0, percent: prev?.percent ?? 0, error: error2, errorCode: errorCodeOf(e) });
+          d.audit("provider.setup_failed", id2, error2);
+        } finally {
+          running.delete(id2);
+        }
+      })();
+      running.set(id2, p);
+      return current(id2);
+    },
+    settled: (id2) => running.get(id2) ?? Promise.resolve()
+  };
+}
+
+// packages/server/src/provider-image-builder.ts
+var PROVIDERS2 = {
+  openai: { file: "packages/agent/Dockerfile.codex", key: "codex" },
+  gemini: { file: "packages/agent/Dockerfile.gemini", key: "gemini" }
+};
+var docker = (args, cwd, timeoutMs) => new Promise((resolve7) => {
+  execFile3("docker", args, { cwd, timeout: timeoutMs, maxBuffer: 1 << 20 }, (e) => resolve7(!e ? "ok" : e.killed ? "killed" : "failed"));
+});
+function createImageBuilder(o) {
+  return async (id2, report) => {
+    const p = PROVIDERS2[id2];
+    if (!p) throw new Error("This provider's image can't be built from the page.");
+    report(0);
+    const up = await docker(["version"], o.root, 2e4);
+    if (up !== "ok") throw new SetupError("Docker isn't answering. Start Docker, then try again.", up === "killed" ? "interrupted" : "build_failed");
+    report(1);
+    const tag = imagesFor(o.buildId)[p.key];
+    const label3 = o.buildId ? ["--label", `${IMAGE_BUILD_LABEL}=${o.buildId}`] : [];
+    const built = await docker(["build", "-f", p.file, "-t", tag, ...label3, "."], o.root, 30 * 6e4);
+    if (built !== "ok") throw new SetupError(built === "killed" ? "The image build was stopped before it finished. Try again." : "The image build failed. Check the internet connection and free disk space, then try again.", built === "killed" ? "interrupted" : "build_failed");
+    report(2);
+    try {
+      const f = join8(o.dataDir, "settings.json");
+      const s = JSON.parse(readFileSync5(f, "utf8"));
+      writeFileSync6(f, JSON.stringify({ ...s, ...p.key === "codex" ? { codexImage: CODEX_IMAGE } : { geminiImage: GEMINI_IMAGE } }, null, 2) + "\n", { mode: 384 });
+    } catch {
+      throw new SetupError("The image was built but Orcie couldn't save it in its settings. Run setup on the computer that runs Orcie.", "verify_failed");
+    }
+    report(3);
+    if (await docker(["image", "inspect", tag], o.root, 2e4) !== "ok") throw new SetupError("The image was built but Docker can't find it. Try again.", "verify_failed");
+    o.onBuilt(id2, tag);
+  };
+}
+
 // packages/server/src/adapters/host-block-vm.ts
 var RULE_CHECK_SCRIPT = [
   "gw=$(getent ahostsv4 host.lima.internal | awk 'NR==1{print $1}')",
@@ -7304,19 +7317,19 @@ function createVmHostBlock(io, o = {}) {
   return {
     async skip() {
       if (io.now() - ruleAt < ttl) return rule;
-      let ok3 = false;
+      let ok4 = false;
       try {
         const vm = await currentVm(io);
         if (vm.kind === "own") {
           const r = await sshIn(io, vm.colima, vm.profile, RULE_CHECK_SCRIPT);
-          ok3 = r.code === 0 && r.stdout.trim().split("\n").at(-1) === "1";
+          ok4 = r.code === 0 && r.stdout.trim().split("\n").at(-1) === "1";
         }
       } catch {
-        ok3 = false;
+        ok4 = false;
       }
-      rule = ok3;
+      rule = ok4;
       ruleAt = io.now();
-      return ok3;
+      return ok4;
     },
     async extra() {
       if (io.now() - addrAt < ttl) return addr;
@@ -7611,8 +7624,8 @@ function createBrowserSidecars(d) {
         s.lastUsed = d.clock.now().getTime();
         return { ok: true, release };
       }
-      const ok3 = await start(id2, s);
-      return { ok: ok3, release };
+      const ok4 = await start(id2, s);
+      return { ok: ok4, release };
     },
     async sweep() {
       const now = d.clock.now().getTime();
@@ -7856,8 +7869,8 @@ ${msgs.map((m) => `#${m.seq} ${line(m)}`).join("\n")}` : "no messages";
         const toOwner = a["to"] !== void 0 && text2(a["to"], "to", 80).trim().toLowerCase() === "owner";
         const known = typeof id2 === "string" && isValidId(id2) && (toOwner || memory.conversationIds(ctx.agentId, ctx.conversationId).includes(id2));
         if (known && id2 !== ctx.conversationId && id2 !== memory.dmOf(ctx.agentId, ctx.conversationId) && (ctx.taintOrgs?.().length ?? 0) > 0 && ctx.relaxed !== true) refuseTainted("tainted (another Orcie's text to a third conversation)");
-        const ok3 = send !== void 0 && known && send(ctx.agentId, id2, body, ctx.tainted);
-        if (!ok3) throw new Error("not a conversation you are part of");
+        const ok4 = send !== void 0 && known && send(ctx.agentId, id2, body, ctx.tainted);
+        if (!ok4) throw new Error("not a conversation you are part of");
         return "sent";
       }
       case "remind_me": {
@@ -8103,10 +8116,10 @@ Their note: ${n}` : ""}`, e.tainted);
     },
     /** #955: the owner dismissed and the sidecar confirmed (`ok`), or the sidecar didn't answer (the mark is dropped). The turn
      * that asked has ended (no wait in flight): the agent is woken and told the owner declined, never that the work is done. */
-    ownerDeclined(agentId, ok3) {
-      if (!ok3 || (waiting.get(agentId) ?? 0) === 0) declined.delete(agentId);
+    ownerDeclined(agentId, ok4) {
+      if (!ok4 || (waiting.get(agentId) ?? 0) === 0) declined.delete(agentId);
       const e = open2.get(agentId);
-      if (!ok3 || !e) return;
+      if (!ok4 || !e) return;
       open2.delete(agentId);
       if ((waiting.get(agentId) ?? 0) > 0) return;
       const task = e.why ? ` with: ${e.why}` : "";
@@ -9163,8 +9176,8 @@ var str = (r, k) => typeof r[k] === "string" ? r[k] : "";
 var within = (t, r, k, max) => {
   if ([...str(r, k)].length > max) refuse(`${t}.${k} is longer than ${max}`);
 };
-var oneOf = (t, r, k, ok3) => {
-  if (r[k] !== void 0 && !ok3.includes(r[k])) refuse(`${t}.${k} is not one of ${ok3.join(", ")}`);
+var oneOf = (t, r, k, ok4) => {
+  if (r[k] !== void 0 && !ok4.includes(r[k])) refuse(`${t}.${k} is not one of ${ok4.join(", ")}`);
 };
 function freeId(base, taken) {
   for (let n = 1; ; n++) {
@@ -9572,7 +9585,7 @@ function createImports(o) {
       mkdirSync10(dir, { mode: 448 });
       const w = createWriteStream2(join12(dir, "bundle"), { flags: "wx", mode: 384 });
       let n = 0;
-      const ok3 = await new Promise((resolve7) => {
+      const ok4 = await new Promise((resolve7) => {
         req.on("data", (c) => {
           n += c.length;
           if (n > max) {
@@ -9590,9 +9603,9 @@ function createImports(o) {
         req.on("aborted", () => resolve7(false));
       });
       await new Promise((r) => w.end(() => r()));
-      if (ok3 !== true) {
+      if (ok4 !== true) {
         rmSync7(dir, { recursive: true, force: true });
-        return { ok: false, status: ok3 === "too_large" ? 413 : 400, code: ok3 === "too_large" ? "too_large" : "not_a_bundle" };
+        return { ok: false, status: ok4 === "too_large" ? 413 : 400, code: ok4 === "too_large" ? "too_large" : "not_a_bundle" };
       }
       recs.set(id2, { id: id2, dir, uploadedAt: o.now(), attempts: [], busy: false });
       return { ok: true, value: { id: id2 } };
@@ -11102,8 +11115,8 @@ var FakeProvider = class _FakeProvider {
             const wid = ended ? `toolu_fake_${toolResults.length + 1}` : void 0;
             yield { type: "tool", name: c.name, summary: "", ...host ? { host } : {}, ...wid ? { id: wid } : {}, ...c.input !== void 0 ? { input: c.input } : {} };
             if (wid !== void 0) {
-              const ok3 = c.end !== "error" && c.end !== "refused";
-              yield { type: "tool_end", id: wid, ok: ok3, ...ok3 ? {} : { reason: c.end === "refused" ? "refused" : "error" }, ...c.output !== void 0 ? { output: c.output } : {}, ...c.errorSummary !== void 0 ? { errorSummary: c.errorSummary } : {} };
+              const ok4 = c.end !== "error" && c.end !== "refused";
+              yield { type: "tool_end", id: wid, ok: ok4, ...ok4 ? {} : { reason: c.end === "refused" ? "refused" : "error" }, ...c.output !== void 0 ? { output: c.output } : {}, ...c.errorSummary !== void 0 ? { errorSummary: c.errorSummary } : {} };
             }
             toolResults.push({ name: c.name, ok: true, out: "page read" });
             continue;
@@ -11630,8 +11643,8 @@ function matchStep(secret, code, nowMs, lastUsedStep) {
   const now = stepAt(nowMs);
   let found;
   for (const s of [now - 1, now, now + 1]) {
-    const ok3 = timingSafeEqual2(Buffer.from(codeAt(secret, s)), Buffer.from(code));
-    if (ok3 && s > lastUsedStep && found === void 0) found = s;
+    const ok4 = timingSafeEqual2(Buffer.from(codeAt(secret, s)), Buffer.from(code));
+    if (ok4 && s > lastUsedStep && found === void 0) found = s;
   }
   return found;
 }
@@ -11768,6 +11781,15 @@ import { randomBytes as randomBytes13 } from "node:crypto";
 var { DatabaseSync: DatabaseSync9 } = createRequire6(import.meta.url)("node:sqlite");
 var LOCALES = ["en", "zh-CN"];
 var OWNER_ID = "owner";
+function parseScope(s) {
+  try {
+    const v = JSON.parse(s);
+    const ids = (x) => Array.isArray(x) ? x.filter((y) => typeof y === "string") : [];
+    return { agents: ids(v["agents"]), orgNodes: ids(v["orgNodes"]), vault: ids(v["vault"]) };
+  } catch {
+    return { agents: [], orgNodes: [], vault: [] };
+  }
+}
 function openSqlitePeople(dataDir2, workspaceId2, now) {
   mkdirSync17(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync9(join19(dataDir2, "orcie.db"));
@@ -11810,9 +11832,13 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
     db.exec("ALTER TABLE people ADD COLUMN can_send INTEGER NOT NULL DEFAULT 0");
   } catch {
   }
+  try {
+    db.exec("ALTER TABLE people ADD COLUMN owner_scope TEXT");
+  } catch {
+  }
   const q = (sql) => db.prepare(sql);
   q("INSERT OR IGNORE INTO people (workspace_id, id, display_name, email, state, role, created_at) VALUES (?, ?, 'Owner', '', 'approved', 'owner', ?)").run(workspaceId2, OWNER_ID, now.toISOString());
-  const row = (r) => ({ id: r.id, displayName: r.display_name, email: r.email, state: r.state, role: r.role, googleSub: r.google_sub ?? null, createdAt: r.created_at, lastSeenAt: r.last_seen_at ?? null, canSend: r.can_send === 1, approvedAt: r.approved_at ?? null, ...r.locale === "en" || r.locale === "zh-CN" ? { locale: r.locale } : {} });
+  const row = (r) => ({ id: r.id, displayName: r.display_name, email: r.email, state: r.state, role: r.role, googleSub: r.google_sub ?? null, createdAt: r.created_at, lastSeenAt: r.last_seen_at ?? null, canSend: r.can_send === 1, approvedAt: r.approved_at ?? null, ...r.locale === "en" || r.locale === "zh-CN" ? { locale: r.locale } : {}, ...r.role === "owner" && r.id !== OWNER_ID && typeof r.owner_scope === "string" ? { ownerScope: parseScope(r.owner_scope) } : {} });
   setupDone();
   return {
     get(id2) {
@@ -11894,15 +11920,19 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
       const rows = q("SELECT kind, target_id FROM people_grants WHERE workspace_id=? AND person_id=? ORDER BY target_id").all(workspaceId2, id2);
       return { rooms: rows.filter((r) => r.kind === "room").map((r) => r.target_id), agents: rows.filter((r) => r.kind === "agent").map((r) => r.target_id) };
     },
-    makeOwner(id2) {
+    makeOwner(id2, scope) {
       if (id2 === OWNER_ID) return false;
-      return Number(q("UPDATE people SET role='owner', state='approved', can_send=0 WHERE workspace_id=? AND id=? AND role<>'owner'").run(workspaceId2, id2).changes) === 1;
+      return Number(q("UPDATE people SET role='owner', state='approved', can_send=0, owner_scope=? WHERE workspace_id=? AND id=? AND role<>'owner'").run(scope ? JSON.stringify(scope) : null, workspaceId2, id2).changes) === 1;
+    },
+    setOwnerScope(id2, scope) {
+      if (id2 === OWNER_ID) return false;
+      return Number(q("UPDATE people SET owner_scope=? WHERE workspace_id=? AND id=? AND role='owner'").run(scope ? JSON.stringify(scope) : null, workspaceId2, id2).changes) === 1;
     },
     demoteOwner(id2) {
       if (id2 === OWNER_ID) return false;
       db.exec("BEGIN IMMEDIATE");
       try {
-        const n = q("UPDATE people SET role='member', can_send=0 WHERE workspace_id=? AND id=? AND role='owner'").run(workspaceId2, id2).changes;
+        const n = q("UPDATE people SET role='member', can_send=0, owner_scope=NULL WHERE workspace_id=? AND id=? AND role='owner'").run(workspaceId2, id2).changes;
         if (Number(n) !== 1) {
           db.exec("ROLLBACK");
           return false;
@@ -12142,7 +12172,7 @@ function passwordRefusal(p) {
   if (COMMON.has(p.toLowerCase()) || /^(.)\1+$/.test(p)) return "password_too_common";
   return void 0;
 }
-var derive2 = (password, salt, logN, r, p, keyBytes) => new Promise((ok3, bad2) => scrypt2(password.normalize("NFKC"), salt, keyBytes, { N: 2 ** logN, r, p, maxmem: 256 * 1024 * 1024 }, (e, k) => e ? bad2(e) : ok3(k)));
+var derive2 = (password, salt, logN, r, p, keyBytes) => new Promise((ok4, bad2) => scrypt2(password.normalize("NFKC"), salt, keyBytes, { N: 2 ** logN, r, p, maxmem: 256 * 1024 * 1024 }, (e, k) => e ? bad2(e) : ok4(k)));
 async function hashPassword(password, logN = SCRYPT.logN) {
   const salt = randomBytes15(SCRYPT.saltBytes);
   const key3 = await derive2(password, salt, logN, SCRYPT.r, SCRYPT.p, SCRYPT.keyBytes);
@@ -12769,7 +12799,7 @@ function createLanManager(o) {
   const key3 = (b) => `${b.address}/${b.prefix}`;
   const binds = () => [...servers.values()].map((s) => s.bind);
   const own = () => ownAddresses(o.ifaces());
-  const open2 = (bind) => new Promise((ok3) => {
+  const open2 = (bind) => new Promise((ok4) => {
     const creds = o.tls?.creds();
     const tls2 = creds !== void 0;
     const onReq = (req, res) => {
@@ -12796,12 +12826,12 @@ function createLanManager(o) {
     });
     server2.once("error", () => {
       skipped.push({ iface: bind.iface, address: bind.address, why: "bad_address" });
-      ok3();
+      ok4();
     });
     server2.listen(port, o.listenOn ? o.listenOn(bind) : bind.address, () => {
       if (port === 0) port = server2.address().port;
       servers.set(key3(bind), { bind, server: server2, tls: tls2 });
-      ok3();
+      ok4();
     });
   });
   const close = async (k) => {
@@ -12809,7 +12839,7 @@ function createLanManager(o) {
     if (!s) return;
     servers.delete(k);
     s.server.closeAllConnections();
-    await new Promise((ok3) => s.server.close(() => ok3()));
+    await new Promise((ok4) => s.server.close(() => ok4()));
   };
   const refresh = async () => {
     if (!on) return;
@@ -12996,7 +13026,25 @@ function eventConversations(event) {
 function canSend(viewer, event) {
   const type = str2(event["type"]);
   if (type === void 0) return false;
-  if (viewer.role === "owner") return !viewer.hides || !eventConversations(event).some((c) => viewer.hides(c));
+  if (viewer.role === "owner") {
+    if (viewer.hides && eventConversations(event).some((c) => viewer.hides(c))) return false;
+    if (!viewer.scope) return true;
+    switch (type) {
+      case "message":
+      case "conversation":
+        return eventConversations(event).length > 0;
+      case "typing":
+      case "agent": {
+        const aid = str2(event["agentId"]);
+        return aid !== void 0 && viewer.scope(aid);
+      }
+      case "session-revoked":
+      case "resync":
+        return true;
+      default:
+        return false;
+    }
+  }
   if (OWNER_ONLY_EVENT_TYPES.includes(type)) return false;
   switch (type) {
     case "message": {
@@ -13632,10 +13680,10 @@ function createTmuxBridge(d) {
       if (!await claudeHere()) return false;
       const look = (n = 60) => bridge.screen(agentId, n);
       const step = d.typeStepMs ?? 100;
-      const waitFor = async (ok3, ms) => {
+      const waitFor = async (ok4, ms) => {
         for (let i = 0; i * step <= ms; i++) {
           const s = await look();
-          if (ok3(s)) return s;
+          if (ok4(s)) return s;
           await d.sleep(step);
         }
         return void 0;
@@ -13726,9 +13774,9 @@ function createHostSessions(d) {
         st.set(id2, { state: "running", restarts: 0 });
         return "running";
       }
-      const ok3 = await launch(id2);
-      st.set(id2, { state: ok3 ? "running" : "crashed", restarts: 0 });
-      d.audit(ok3 ? "host.session_started" : "host.session_failed", id2);
+      const ok4 = await launch(id2);
+      st.set(id2, { state: ok4 ? "running" : "crashed", restarts: 0 });
+      d.audit(ok4 ? "host.session_started" : "host.session_failed", id2);
       return get(id2).state;
     },
     async stop(id2) {
@@ -13751,9 +13799,9 @@ function createHostSessions(d) {
         d.audit("host.session_crashed", id2);
         return "crashed";
       }
-      const ok3 = await launch(id2);
-      st.set(id2, { state: ok3 ? "running" : "crashed", restarts: cur.restarts + 1 });
-      d.audit(ok3 ? "host.session_restarted" : "host.session_crashed", id2);
+      const ok4 = await launch(id2);
+      st.set(id2, { state: ok4 ? "running" : "crashed", restarts: cur.restarts + 1 });
+      d.audit(ok4 ? "host.session_restarted" : "host.session_crashed", id2);
       return get(id2).state;
     },
     known: () => [...st.keys()]
@@ -15588,10 +15636,10 @@ async function* abortable(it, signal) {
   }
 }
 function pinnedRequest2(ip, u, method, headers, body, signal) {
-  return new Promise((ok3, fail2) => {
+  return new Promise((ok4, fail2) => {
     const req = https2.request({ host: ip, port: u.port ? Number(u.port) : 443, path: u.pathname, method, headers, servername: isIP3(u.hostname) ? void 0 : u.hostname.replace(/^\[|\]$/g, ""), signal }, (res) => {
       const ct = res.headers["content-type"];
-      ok3({ status: res.statusCode ?? 502, ...typeof ct === "string" ? { contentType: ct } : {}, body: res });
+      ok4({ status: res.statusCode ?? 502, ...typeof ct === "string" ? { contentType: ct } : {}, body: res });
     });
     req.on("error", fail2);
     req.end(method === "GET" ? void 0 : body);
@@ -17042,19 +17090,19 @@ ${l.note}`;
         if (!counted || ctx.tainted) return;
         if (await readCalls() !== baseline) taintNow();
       };
-      const endItem = (id2, ok3, reason, outcome) => {
+      const endItem = (id2, ok4, reason, outcome) => {
         if (id2 === void 0 || !openItems.delete(id2)) return;
         d.store.publishEvent({ type: "activity", conversationId, agentId, update: {
           id: id2,
-          ok: ok3,
-          ...!ok3 && reason ? { reason } : {},
+          ok: ok4,
+          ...!ok4 && reason ? { reason } : {},
           ...outcome?.exitCode !== void 0 ? { exitCode: outcome.exitCode } : {},
           ...outcome?.signal !== void 0 ? { signal: outcome.signal } : {},
           ...outcome?.errorSummary !== void 0 ? { errorSummary: outcome.errorSummary } : {},
           endedAt: d.clock.now().toISOString(),
           tainted: ctx.tainted
         } });
-        d.activity?.end(id2, ok3, d.clock.now(), reason, ctx.tainted, outcome);
+        d.activity?.end(id2, ok4, d.clock.now(), reason, ctx.tainted, outcome);
       };
       const cleanDetail = (t) => scrubTokens(redactor.quiet(t));
       const keepDetail = (fn) => {
@@ -17919,7 +17967,7 @@ async function startExternalApi(d) {
       if (handled.length) d.delivery.advance(agentId, c, handled[handled.length - 1].seq);
       d.router.externalWorking(agentId, c, false);
       if (!isReply || tx === "NO_REPLY") return out(200, isReply ? { posted: null } : { ok: true });
-      const ok3 = d.router.post(agentId, c, tx, true);
+      const ok4 = d.router.post(agentId, c, tx, true);
       const estimatedTokens = estimateTokens(tx.length + handled.reduce((n, x) => n + x.text.length, 0));
       d.control.addUsage(agentId, day, estimatedTokens, 1);
       if (d.usage) {
@@ -17929,7 +17977,7 @@ async function startExternalApi(d) {
         d.usage.count({ agentId, providerId: ag?.providerId ?? "", model: ag?.model ?? "", providerAccountId: ag?.providerAccountId, payer, inputTokens: estimatedTokens, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 0, estimated: true, turn: true });
         d.usage.ended(agentId, c);
       }
-      if (!ok3) {
+      if (!ok4) {
         refuse3(agentId, "reply refused by the router");
         return out(423, { error: "the reply could not be posted (paused, laid off or removed)", code: "blocked" });
       }
@@ -17995,18 +18043,18 @@ async function startExternalApi(d) {
     });
   });
   keepAlive(server2);
-  await new Promise((ok3, bad2) => {
+  await new Promise((ok4, bad2) => {
     server2.once("error", bad2);
-    server2.listen(d.port, d.host, ok3);
+    server2.listen(d.port, d.host, ok4);
   });
   const addr = server2.address();
   const port = typeof addr === "object" && addr ? addr.port : d.port;
   return {
     host: d.host,
     port,
-    stop: () => new Promise((ok3) => {
+    stop: () => new Promise((ok4) => {
       server2.closeAllConnections?.();
-      server2.close(() => ok3());
+      server2.close(() => ok4());
     })
   };
 }
@@ -18410,9 +18458,9 @@ function createPeerLink(d) {
       });
     });
     s.maxConnections = PEER_LIMITS.maxConnections;
-    await new Promise((ok3, bad2) => {
+    await new Promise((ok4, bad2) => {
       s.once("error", bad2);
-      s.listen(d.listen.port, d.listen.host, ok3);
+      s.listen(d.listen.port, d.listen.host, ok4);
     });
     const a = s.address();
     server2 = s;
@@ -18423,7 +18471,7 @@ function createPeerLink(d) {
     if (!s) return;
     server2 = void 0;
     bound = void 0;
-    await new Promise((ok3) => s.close(() => ok3()));
+    await new Promise((ok4) => s.close(() => ok4()));
   }
   const syncListener = () => sync = sync.then(async () => {
     const want = !!d.listen && !stopped && (d.store.liveCodes(now()) > 0 || d.store.peers().some((p) => p.state !== "cut"));
@@ -18462,13 +18510,13 @@ function createPeerLink(d) {
     } else {
       const p = d.store.byInstance(a.instanceId);
       if (!p || p.state === "cut") return false;
-      let ok3 = false;
+      let ok4 = false;
       try {
-        ok3 = verify3(null, Buffer.from(peerDialText(a.ts, a.nonce, d.identity.instanceId)), rawToKey(p.key), Buffer.from(a.sig));
+        ok4 = verify3(null, Buffer.from(peerDialText(a.ts, a.nonce, d.identity.instanceId)), rawToKey(p.key), Buffer.from(a.sig));
       } catch {
-        ok3 = false;
+        ok4 = false;
       }
-      if (!ok3) return false;
+      if (!ok4) return false;
     }
     nonces.set(a.nonce, t + PEER_RELAY_NONCE_KEEP_MS);
     return a.kind === "key" ? { instanceId: a.instanceId } : {};
@@ -18714,12 +18762,12 @@ orcie-auth: session\r
       return { ok: true, value: { id: id2, code, expiresAt } };
     },
     async cancelCode(id2) {
-      const ok3 = d.store.cancelCode(id2, now());
-      if (ok3) {
+      const ok4 = d.store.cancelCode(id2, now());
+      if (ok4) {
         audit("peer.code_cancelled", `pairing code ${id2}`);
         await syncListener();
       }
-      return ok3;
+      return ok4;
     },
     async accept(raw) {
       const t = now().getTime();
@@ -18809,16 +18857,16 @@ orcie-auth: session\r
       await Promise.race([
         // Each peer answers address_ok once it has the frame; only then is the old tunnel safe to close.
         // Only sessions that run through the relay hear it: a direct (LAN) pairing doesn't change with the cloud name.
-        Promise.all([...sessions.values()].filter((c) => relaySockets.has(c.socket)).map((c) => new Promise((ok3) => {
-          if (c.socket.destroyed) return ok3();
-          addressAcks.set(c, ok3);
+        Promise.all([...sessions.values()].filter((c) => relaySockets.has(c.socket)).map((c) => new Promise((ok4) => {
+          if (c.socket.destroyed) return ok4();
+          addressAcks.set(c, ok4);
           c.socket.once("close", () => {
             addressAcks.delete(c);
-            ok3();
+            ok4();
           });
           send(c, { t: "address", address, at: at2, sig });
         }))),
-        new Promise((ok3) => setTimeout(ok3, 2e3).unref())
+        new Promise((ok4) => setTimeout(ok4, 2e3).unref())
       ]);
       audit("peer.address_announced", `${[...sessions.values()].filter((c) => relaySockets.has(c.socket)).length} paired instance(s) told the new address ${address}`);
     },
@@ -19259,9 +19307,9 @@ function createPairingStore(o) {
     cancel: (id2) => o.client.cancel(id2),
     pin: (peer) => {
       if (o.peerConflict?.(peer)) return false;
-      const ok3 = o.record.pin(peer.name, fingerprint(peer.publicKey), new Date(o.now()));
-      if (ok3) o.onPinned?.(peer);
-      return ok3;
+      const ok4 = o.record.pin(peer.name, fingerprint(peer.publicKey), new Date(o.now()));
+      if (ok4) o.onPinned?.(peer);
+      return ok4;
     },
     audit: o.audit,
     changed: sync
@@ -19384,22 +19432,22 @@ function createInviteClient(o) {
     }
     return { status: res.status, json: json3 };
   }
-  const ok3 = (r) => {
+  const ok4 = (r) => {
     if (r.status < 200 || r.status >= 300) throw refusal(r.status, r.json);
   };
   return {
     async send(to, kind, inviteId, payload) {
-      ok3(await call("POST", "/api/v1/invites", { to, kind, inviteId, payload }));
+      ok4(await call("POST", "/api/v1/invites", { to, kind, inviteId, payload }));
     },
     async decline(inviteId) {
-      ok3(await call("POST", `/api/v1/invites/${inviteId}/decline`));
+      ok4(await call("POST", `/api/v1/invites/${inviteId}/decline`));
     },
     async cancel(inviteId) {
-      ok3(await call("DELETE", `/api/v1/invites/${inviteId}`));
+      ok4(await call("DELETE", `/api/v1/invites/${inviteId}`));
     },
     async poll() {
       const r = await call("GET", "/api/v1/mailbox");
-      ok3(r);
+      ok4(r);
       const b = r.json;
       const frames = Array.isArray(b?.frames) ? b.frames.filter((f) => !!f && typeof f === "object" && typeof f.id === "number" && typeof f.inviteId === "string" && typeof f.from === "string" && typeof f.kind === "string" && !!f.payload && typeof f.payload === "object") : [];
       const ended = Array.isArray(b?.ended) ? b.ended.filter((e) => typeof e === "string") : [];
@@ -19407,7 +19455,7 @@ function createInviteClient(o) {
     },
     /** Tells the cloud these frames were taken, so it drops them. Called only after the frames were handled. */
     async received(ids) {
-      if (ids.length) ok3(await call("POST", "/api/v1/mailbox/received", { ids }));
+      if (ids.length) ok4(await call("POST", "/api/v1/mailbox/received", { ids }));
     }
   };
 }
@@ -21380,12 +21428,12 @@ function createSharedAgentLink(d) {
       if (d.peerState(peerId) !== "active") return { agents: k?.agents ?? [], stale: true };
       if (k && !k.stale && d.now() - k.at < SHARED_AGENT_LIMITS.listCacheMs) return { agents: k.agents, stale: false };
       if (!d.peers.sendFrame(peerId, "agents.list", {})) return { agents: k?.agents ?? [], stale: true };
-      await new Promise((ok3) => {
-        const t = setTimeout(ok3, d.answerWaitMs ?? 3e3);
+      await new Promise((ok4) => {
+        const t = setTimeout(ok4, d.answerWaitMs ?? 3e3);
         t.unref?.();
         waiting.set(peerId, [...waiting.get(peerId) ?? [], () => {
           clearTimeout(t);
-          ok3();
+          ok4();
         }]);
       });
       const got = known.get(peerId);
@@ -22019,9 +22067,9 @@ function createRoomFiles(d) {
     let sent = 0;
     let pending = Buffer.alloc(0);
     const flush = (b) => {
-      const ok3 = d.send(peerId, "room.file_chunk", { roomId: f.roomId, fileId: f.fileId, n: n++, data: b.toString("base64") });
-      if (ok3) sent += b.length;
-      return ok3;
+      const ok4 = d.send(peerId, "room.file_chunk", { roomId: f.roomId, fileId: f.fileId, n: n++, data: b.toString("base64") });
+      if (ok4) sent += b.length;
+      return ok4;
     };
     try {
       for await (const c of opened.stream) {
@@ -22029,7 +22077,7 @@ function createRoomFiles(d) {
         while (pending.length >= ROOM_LIMITS.fileChunkBytes) {
           if (!flush(pending.subarray(0, ROOM_LIMITS.fileChunkBytes))) throw new Error("link_down");
           pending = pending.subarray(ROOM_LIMITS.fileChunkBytes);
-          if (n % 16 === 0) await new Promise((ok3) => setImmediate(ok3));
+          if (n % 16 === 0) await new Promise((ok4) => setImmediate(ok4));
         }
       }
       if (pending.length > 0 && !flush(pending)) throw new Error("link_down");
@@ -22359,28 +22407,59 @@ function createOwnActivity(d) {
 
 // packages/server/src/domain/gitlab-token-check.ts
 import { createHash as createHash24 } from "node:crypto";
+var rec = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : void 0;
 var MAX_BODY = 64 * 1024;
 var BOT_USERNAME = /^(project|group)_\d+_bot(_[0-9a-z]+)?\d*$/;
+var CERT_CODES = /* @__PURE__ */ new Set([
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "CERT_UNTRUSTED",
+  "CERT_REJECTED",
+  "CERT_SIGNATURE_FAILURE",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "HOSTNAME_MISMATCH",
+  "INVALID_CA"
+]);
+var NO_TLS_CODES = /* @__PURE__ */ new Set(["ERR_SSL_WRONG_VERSION_NUMBER", "ERR_SSL_PACKET_LENGTH_TOO_LONG", "ERR_SSL_HTTP_REQUEST"]);
+function noAnswerOf(err2) {
+  for (let e = err2, i = 0; e && typeof e === "object" && i < 4; e = e.cause, i++) {
+    const code = e.code, msg = String(e.message ?? "");
+    if (typeof code === "string" && CERT_CODES.has(code)) return "certificate";
+    if (typeof code === "string" && NO_TLS_CODES.has(code) || /wrong version number/i.test(msg)) return "no_https";
+    if (/^Proxy response \(\d+\)/.test(msg)) return "proxy";
+  }
+  return "unreachable";
+}
 async function getJson(f, url, token, timeoutMs) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
     const r = await f(url, { method: "GET", redirect: "manual", signal: ac.signal, headers: { accept: "application/json", ...token ? { "private-token": token } : {} } });
-    if (r.status !== 200) return { status: r.status };
+    if (r.status >= 300 && r.status < 400) return { status: r.status, json: false };
     const text4 = await r.text();
-    if (text4.length > MAX_BODY) return { status: r.status };
+    if (text4.length > MAX_BODY) return { status: r.status, json: false };
     try {
-      return { status: 200, body: JSON.parse(text4) };
+      const body = JSON.parse(text4);
+      return { status: r.status, body, json: rec(body) !== void 0 };
     } catch {
-      return { status: 200 };
+      return { status: r.status, json: false };
     }
-  } catch {
-    return "unreachable";
+  } catch (e) {
+    return ac.signal.aborted ? "unreachable" : noAnswerOf(e);
   } finally {
     clearTimeout(timer);
   }
 }
-var rec = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : void 0;
+var ok2 = (a) => typeof a !== "string";
+function expiredOrRevoked(body) {
+  const b = rec(body), d = b?.["error_description"];
+  return b?.["error"] === "invalid_token" && typeof d === "string" && /\b(expired|revoked)\b/i.test(d);
+}
 function botVerdict(user, userId) {
   if (!user || user["id"] !== userId) return void 0;
   const name2 = typeof user["username"] === "string" ? user["username"] : "";
@@ -22389,11 +22468,16 @@ function botVerdict(user, userId) {
   return void 0;
 }
 async function checkGitlabToken(o) {
-  const base = `https://${o.host}/api/v4`;
+  const path = o.path ?? "";
+  if (path !== "" && !isGitlabPath(path)) return "unverified";
+  const base = `https://${o.host}${path}/api/v4`;
   const t = o.timeoutMs ?? 1e4;
   const self = await getJson(o.fetch, `${base}/personal_access_tokens/self`, o.token, t);
-  if (self === "unreachable") return "unreachable";
-  if (self.status === 401) return "rejected";
+  if (!ok2(self)) return self;
+  if (self.status >= 300 && self.status < 400) return "redirect";
+  if (self.status >= 500) return "unreachable";
+  if (!self.json) return "not_gitlab";
+  if (self.status === 401) return expiredOrRevoked(self.body) ? "inactive" : "rejected";
   if (self.status === 403 || self.status === 404) return "unverified";
   if (self.status !== 200) return "unreachable";
   const s = rec(self.body);
@@ -22413,23 +22497,35 @@ async function checkGitlabToken(o) {
   const userId = s["user_id"];
   if (typeof userId !== "number" || !Number.isInteger(userId) || userId <= 0) return "unverified";
   const me = await getJson(o.fetch, `${base}/user`, o.token, t);
-  let verdict = me !== "unreachable" && me.status === 200 ? botVerdict(rec(me.body), userId) : void 0;
+  let verdict = ok2(me) && me.status === 200 ? botVerdict(rec(me.body), userId) : void 0;
   if (verdict === void 0) {
     for (const token of [o.token, void 0]) {
       const u = await getJson(o.fetch, `${base}/users/${userId}`, token, t);
-      verdict = u !== "unreachable" && u.status === 200 ? botVerdict(rec(u.body), userId) : void 0;
+      verdict = ok2(u) && u.status === 200 ? botVerdict(rec(u.body), userId) : void 0;
       if (verdict !== void 0) break;
     }
   }
   if (verdict === "person") return "personal";
   return verdict === "bot" ? "ok" : "unverified";
 }
+var isGitlabPath = (p) => /^(\/[A-Za-z0-9._~-]{1,64}){1,8}$/.test(p) && !p.split("/").some((x) => x === "." || x === "..");
+function parseGitlabPaths(raw, isHost) {
+  const m = /* @__PURE__ */ new Map();
+  for (const pair of (raw ?? "").split(/[\s,]+/).filter(Boolean)) {
+    const i = pair.indexOf("=");
+    const host = pair.slice(0, i).toLowerCase(), path = pair.slice(i + 1).replace(/\/+$/, "");
+    if (i <= 0 || !isHost(host) || !isGitlabPath(path)) throw new Error(`ORCIE_GITLAB_PATHS: "${pair}" is not host=/path (like git.example.com=/gitlab)`);
+    m.set(host, path);
+  }
+  return m;
+}
 var GITLAB_CHECK_TTL_MS = 60 * 6e4;
 function createGitlabChecks(o) {
   const ttl = o.ttlMs ?? GITLAB_CHECK_TTL_MS;
   const done = /* @__PURE__ */ new Map();
   const running = /* @__PURE__ */ new Map();
-  const keyOf2 = (host, secret, allowApi) => createHash24("sha256").update(`${host}\0${allowApi ? 1 : 0}\0${secret}`).digest("hex");
+  const pathOf = (host) => o.paths?.get(host.toLowerCase()) ?? "";
+  const keyOf2 = (host, secret, allowApi) => createHash24("sha256").update(`${host}\0${pathOf(host)}\0${allowApi ? 1 : 0}\0${secret}`).digest("hex");
   const status = (id2, host, secret, allowApi) => {
     const d = done.get(id2);
     return d && d.key === keyOf2(host, secret, allowApi) && o.now() - d.at < ttl ? d.outcome : "pending";
@@ -22438,7 +22534,7 @@ function createGitlabChecks(o) {
     const key3 = keyOf2(host, secret, allowApi);
     const r = running.get(id2);
     if (r && r.key === key3) return r.p;
-    const p = checkGitlabToken({ host, token: secret, allowApi, fetch: o.fetch, now: o.now, ...o.timeoutMs !== void 0 ? { timeoutMs: o.timeoutMs } : {} }).catch(() => "unverified").then((outcome) => {
+    const p = checkGitlabToken({ host, path: pathOf(host), token: secret, allowApi, fetch: o.fetch, now: o.now, ...o.timeoutMs !== void 0 ? { timeoutMs: o.timeoutMs } : {} }).catch(() => "unverified").then((outcome) => {
       if (running.get(id2)?.p === p) running.delete(id2);
       done.set(id2, { key: key3, outcome, at: o.now() });
       o.onResult?.(id2, host, outcome);
@@ -23011,8 +23107,8 @@ function createHiring(d) {
             const model = parsed2.value.model ?? (pid === caller.providerId ? caller.model : offered?.find((m) => modelSupported(pid, m)) ?? offered?.[0] ?? defaultModel(pid) ?? caller.model);
             const wrong = checkModelFor(pid, model, offered ? listsWith(pid, offered) : void 0);
             if (wrong) return refuse3(ctx, name2, `${wrong.code}: ${wrong.error}`);
-            return d.signedIn(pid).then(async (ok3) => {
-              if (!ok3) {
+            return d.signedIn(pid).then(async (ok4) => {
+              if (!ok4) {
                 const r = providerNotSignedIn(pid);
                 return refuse3(ctx, name2, `${r.code}: ${r.error}`);
               }
@@ -23513,8 +23609,8 @@ function createVaultEgress(o = {}) {
           return BROWSER_SAFE_AFTER_GET.has(step) ? { allow: true } : refuse3(`${step.slice(0, 60)} is not allowed after vault_get`);
         }
         const host = "host" in o2 ? typeof o2["host"] === "string" ? o2["host"].toLowerCase() : void 0 : httpsHost(url);
-        const ok3 = host !== void 0 && held.every((h) => h.host !== void 0 && h.host === host);
-        return ok3 ? { allow: true } : refuse3("only the login's own https host can be reached after vault_get");
+        const ok4 = host !== void 0 && held.every((h) => h.host !== void 0 && h.host === host);
+        return ok4 ? { allow: true } : refuse3("only the login's own https host can be reached after vault_get");
       }
       if (connectorName(tool)) return refuse3("connector tools are not allowed after vault_get");
       if (tool.startsWith(PLATFORM_PREFIX2) || /^[a-z_]+$/.test(tool)) {
@@ -24310,13 +24406,13 @@ function openStdioMcp(pipe, signal) {
     if (!dead) pipe.write(`${JSON.stringify({ jsonrpc: "2.0", ...payload })}
 `);
   };
-  const request = (method, params) => new Promise((ok3, fail2) => {
+  const request = (method, params) => new Promise((ok4, fail2) => {
     if (dead) {
       fail2(dead);
       return;
     }
     const id2 = nextId++;
-    waiting.set(id2, { ok: ok3, fail: fail2 });
+    waiting.set(id2, { ok: ok4, fail: fail2 });
     send({ id: id2, method, params });
   });
   const close = () => {
@@ -24413,11 +24509,11 @@ function createConnectorSidecars(d) {
         s.lastUsed = now();
         return { ok: true, release };
       }
-      const ok3 = await start(id2, s, fp, hash2);
-      if (ok3) return { ok: ok3, release };
-      if (s.told) return { ok: ok3, release };
+      const ok4 = await start(id2, s, fp, hash2);
+      if (ok4) return { ok: ok4, release };
+      if (s.told) return { ok: ok4, release };
       s.told = true;
-      return { ok: ok3, release, note: CONNECTORS_FAILED_NOTE };
+      return { ok: ok4, release, note: CONNECTORS_FAILED_NOTE };
     },
     async sweep() {
       const t = now();
@@ -24817,8 +24913,8 @@ function openSqliteTasks(dataDir2, workspaceId2) {
         const r = row(id2);
         if (!r || r.agent_id !== agentId) return "not_yours";
         if (r.state !== "running") return "not_running";
-        const ok3 = f.ok, last = r.attempts >= TASK_LIMITS.maxAttempts;
-        const state = ok3 ? "done" : last ? "blocked" : "queued";
+        const ok4 = f.ok, last = r.attempts >= TASK_LIMITS.maxAttempts;
+        const state = ok4 ? "done" : last ? "blocked" : "queued";
         q("UPDATE tasks SET state=?, result=?, evidence=?, updated_at=? WHERE workspace_id=? AND id=?").run(state, f.result, f.evidence ?? null, now.toISOString(), workspaceId2, id2);
         return { task: view(row(id2)), blocked: state === "blocked" };
       });
@@ -25026,7 +25122,7 @@ function openSqliteSelfEdit(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/domain/self-edit.ts
-var ok2 = (value) => ({ ok: true, value });
+var ok3 = (value) => ({ ok: true, value });
 var no3 = (status, code) => ({ ok: false, status, code });
 var KEYS2 = (a, allowed2) => {
   for (const k of Object.keys(a)) if (!allowed2.includes(k)) throw new Error(`unknown argument "${k}"`);
@@ -25129,7 +25225,7 @@ function createSelfEdit(d) {
       const t = ver.field ? { field: ver.field } : { runbook: ver.runbook };
       const now = d.clock.now(), r = apply(agentId, t, ver.from, "owner", now, v);
       d.audit.record({ kind: "agent.profile_revert", agentId, detail: `${label2(t)} to before v${v}, now v${r.v}` }, now);
-      return ok2(r);
+      return ok3(r);
     },
     runbooks: (agentId) => store.runbooks(agentId),
     runbook: (agentId, name2) => store.runbook(agentId, name2),
@@ -25139,14 +25235,14 @@ function createSelfEdit(d) {
       if (p) return no3(p.status, p.code);
       const now = d.clock.now(), v = apply(agentId, { runbook: name2 }, text4, "owner", now);
       d.audit.record({ kind: "agent.runbook_write", agentId, detail: `${name2} v${v.v}` }, now);
-      return ok2(store.runbook(agentId, name2));
+      return ok3(store.runbook(agentId, name2));
     },
     deleteRunbook(agentId, name2) {
       if (!isRunbookName(name2)) return no3(400, "bad_runbook");
       if (!store.runbook(agentId, name2)) return no3(404, "runbook_missing");
       const now = d.clock.now(), v = apply(agentId, { runbook: name2 }, null, "owner", now);
       d.audit.record({ kind: "agent.runbook_delete", agentId, detail: `${name2} v${v.v}` }, now);
-      return ok2(true);
+      return ok3(true);
     },
     proposals: (agentId, state) => store.proposals(agentId, state),
     approve(agentId, id2) {
@@ -25163,7 +25259,7 @@ function createSelfEdit(d) {
       const done = store.decide(agentId, id2, "approved", now);
       d.audit.record({ kind: "agent.proposal_approve", agentId, detail: `${p.id} ${label2(t)} v${version.v}` }, now);
       d.publish(agentId, done);
-      return ok2({ proposal: done, version });
+      return ok3({ proposal: done, version });
     },
     reject(agentId, id2) {
       const p = store.proposal(agentId, id2);
@@ -25172,7 +25268,7 @@ function createSelfEdit(d) {
       if (!done) return no3(409, "proposal_decided");
       d.audit.record({ kind: "agent.proposal_reject", agentId, detail: `${p.id} ${label2(p.field ? { field: p.field } : { runbook: p.runbook })}` }, now);
       d.publish(agentId, done);
-      return ok2(done);
+      return ok3(done);
     }
   };
 }
@@ -25470,9 +25566,9 @@ function openSqliteRequests(dataDir2, workspaceId2) {
     },
     redeem(agentId, id2, action, now) {
       const t = iso(now);
-      const ok3 = q(`UPDATE requests SET grant_used_at=? WHERE workspace_id=? AND id=? AND agent_id=? AND kind='approval' AND state='answered'
+      const ok4 = q(`UPDATE requests SET grant_used_at=? WHERE workspace_id=? AND id=? AND agent_id=? AND kind='approval' AND state='answered'
         AND grant_expires_at IS NOT NULL AND grant_used_at IS NULL AND grant_expires_at>? AND action_hash=?`).run(t, workspaceId2, id2, agentId, t, actionHash(action));
-      if (Number(ok3.changes) === 1) return "used";
+      if (Number(ok4.changes) === 1) return "used";
       const r = row(id2);
       if (!r || r.agent_id !== agentId) return "not_yours";
       if (r.kind !== "approval") return "not_an_approval";
@@ -25614,8 +25710,8 @@ function openSqliteControl(dataDir2, workspaceId2) {
     },
     agentLimits(agentId) {
       const r = q("SELECT daily_tokens AS t, daily_actions AS a FROM agent_budget WHERE workspace_id=? AND agent_id=?").get(workspaceId2, agentId);
-      const ok3 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
-      return { dailyTokens: ok3(r?.t), dailyActions: ok3(r?.a) };
+      const ok4 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
+      return { dailyTokens: ok4(r?.t), dailyActions: ok4(r?.a) };
     },
     setAgentLimits(agentId, l) {
       q("INSERT OR REPLACE INTO agent_budget (workspace_id, agent_id, daily_tokens, daily_actions) VALUES (?,?,?,?)").run(workspaceId2, agentId, l.dailyTokens, l.dailyActions);
@@ -25678,11 +25774,11 @@ function openSqliteActivity(dataDir2, workspaceId2) {
     calls(turnId, agentId, conversationId) {
       return db.prepare("SELECT tool, summary, args_hash, ok FROM activity_log WHERE workspace_id=? AND turn_id=? AND agent_id=? AND conversation_id=? ORDER BY id").all(workspaceId2, turnId, agentId, conversationId).map((r) => ({ tool: r.tool, summary: r.summary, argsHash: r.args_hash, ok: r.ok === null ? null : r.ok === 1 }));
     },
-    end(callId, ok3, at2, reason, tainted, outcome) {
+    end(callId, ok4, at2, reason, tainted, outcome) {
       const exit = outcome?.exitCode !== void 0 && Number.isSafeInteger(outcome.exitCode) && outcome.exitCode !== 0 ? outcome.exitCode : null;
       const sig = outcome?.signal !== void 0 && /^[A-Za-z0-9+_-]{1,32}$/.test(outcome.signal) ? outcome.signal : null;
-      const err2 = !ok3 && reason !== "refused" && outcome?.errorSummary !== void 0 && outcome.errorSummary.trim() !== "" ? outcome.errorSummary.slice(0, 200) : null;
-      db.prepare("UPDATE activity_log SET ended_at=?, ok=?, reason=?, tainted=MAX(tainted, ?), exit_code=?, signal=?, error_summary=? WHERE workspace_id=? AND call_id=? AND ended_at IS NULL").run(at2.toISOString(), ok3 ? 1 : 0, !ok3 && reason ? reason : null, tainted ? 1 : 0, exit, sig, err2, workspaceId2, callId);
+      const err2 = !ok4 && reason !== "refused" && outcome?.errorSummary !== void 0 && outcome.errorSummary.trim() !== "" ? outcome.errorSummary.slice(0, 200) : null;
+      db.prepare("UPDATE activity_log SET ended_at=?, ok=?, reason=?, tainted=MAX(tainted, ?), exit_code=?, signal=?, error_summary=? WHERE workspace_id=? AND call_id=? AND ended_at IS NULL").run(at2.toISOString(), ok4 ? 1 : 0, !ok4 && reason ? reason : null, tainted ? 1 : 0, exit, sig, err2, workspaceId2, callId);
     },
     attachReply(turnId, replySeq) {
       db.prepare("UPDATE activity_log SET reply_seq=? WHERE workspace_id=? AND turn_id=?").run(replySeq, workspaceId2, turnId);
@@ -26211,8 +26307,8 @@ ${roomId}`;
       if (peerId) void sendAfterCheck(identifier, name2, peerId, roomId);
       else {
         d.audit("room.apply_unpaired", `apply to ${identifier} kept for pairing`);
-        void Promise.resolve(d.startPairing?.(name2)).then((ok3) => {
-          if (!ok3) d.audit("room.apply_unsent", `no pairing started with ${identifier}`);
+        void Promise.resolve(d.startPairing?.(name2)).then((ok4) => {
+          if (!ok4) d.audit("room.apply_unsent", `no pairing started with ${identifier}`);
         }, () => d.audit("room.apply_unsent", `pairing with ${identifier} not started`));
       }
       return { ok: true };
@@ -26225,8 +26321,8 @@ ${roomId}`;
       d.store.addApplied(identifier, roomId, d.now(), 7 * DAY_MS2, false, "invite");
       d.audit("room.invite_unpaired", `invite of ${identifier} kept for pairing`);
       d.roomChanged?.(roomId);
-      void Promise.resolve(d.startPairing?.(name2)).then((ok3) => {
-        if (!ok3) d.audit("room.invite_unsent", `no pairing started with ${identifier}`);
+      void Promise.resolve(d.startPairing?.(name2)).then((ok4) => {
+        if (!ok4) d.audit("room.invite_unsent", `no pairing started with ${identifier}`);
       }, () => d.audit("room.invite_unsent", `pairing with ${identifier} not started`));
       return { ok: true };
     },
@@ -26740,9 +26836,9 @@ function createRoomGuest(d) {
       const w = wokenBy.get(k);
       if (!w || !startedAt.has(k)) return false;
       const body = { roomId: m.roomId, agentId, text: text4.slice(0, ROOM_LIMITS.textMax), inReplyTo: w.roomSeq, ...w.parentSeq !== void 0 ? { parentSeq: w.parentSeq } : {} };
-      const ok3 = d.send(m.peerId, "room.reply", body);
-      d.audit(ok3 ? "room.reply_sent" : "room.reply_unsent", `mirror ${conversationId}: agent ${agentId} answered room message ${w.roomSeq}${ok3 ? "" : " (host unreachable)"}`);
-      return ok3;
+      const ok4 = d.send(m.peerId, "room.reply", body);
+      d.audit(ok4 ? "room.reply_sent" : "room.reply_unsent", `mirror ${conversationId}: agent ${agentId} answered room message ${w.roomSeq}${ok4 ? "" : " (host unreachable)"}`);
+      return ok4;
     },
     post(conversationId, text4, storeLine, givenId, ownerName) {
       const byId = d.store.byConversation(conversationId);
@@ -26958,6 +27054,7 @@ var LAN_SESSION_MAX_MS = 2 * 36e5;
 var LAN_SESSION_IDLE_MS = 20 * 6e4;
 var LAN_TLS_REMEMBER_MS = 30 * 24 * 36e5;
 var LOCAL_HOSTNAMES = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
+var CONTAINER_STOP_DEADLINE_MS = 2e4;
 var LOCAL_PORT_ONLY = "this is the local port, for 127.0.0.1 and localhost only; point the tunnel at ORCIE_PUBLIC_PORT instead";
 var CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
 var MIME = {
@@ -27145,13 +27242,13 @@ async function startServer(given) {
   const SKILL_FOLDERS_MAX = 20;
   const skillFolderOk = (f) => isAbsolute7(f) && f.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(f);
   const skillPick = (found, names2) => {
-    const ok3 = [], refused = [];
+    const ok4 = [], refused = [];
     for (const n of names2) {
       const all = found.filter((s2) => s2.name === n), s = all.find((x) => !x.refused);
-      if (s) ok3.push({ name: n, dir: s.dir });
+      if (s) ok4.push({ name: n, dir: s.dir });
       else refused.push({ name: n.slice(0, 64), reason: all[0]?.refused ?? "not found", code: all[0]?.refusedCode ?? "not_found" });
     }
-    return { ok: ok3, refused };
+    return { ok: ok4, refused };
   };
   const imports = createImports({ dataDir: opts.dataDir, workspaceId: workspaceId2, now: () => clock.now().getTime() });
   const importHost = async () => {
@@ -28119,11 +28216,31 @@ async function startServer(given) {
   const usage = createUsageCounter({ store: usageStore, now: () => clock.now(), personKey: (sid) => sid === "owner" ? OWNER_ID : sid, personName: usagePerson });
   const applyGrants = (personId, g) => {
     if (g.role === "owner") {
-      people.makeOwner(personId);
-      audit.record({ kind: "owner.created", detail: personId }, clock.now());
+      people.makeOwner(personId, g.ownerScope);
+      audit.record({ kind: "owner.created", detail: `${personId}${g.ownerScope ? " (scoped)" : ""}` }, clock.now());
     } else setAccessAudited(personId, { ...g, role: g.role });
   };
+  const ownerScopeOf = (v) => {
+    if (v === void 0) return void 0;
+    if (typeof v !== "object" || v === null || Array.isArray(v) || Object.keys(v).some((k) => !["agents", "orgNodes", "vault"].includes(k))) return "bad";
+    const o = v;
+    const ids = (x) => x === void 0 ? [] : Array.isArray(x) && x.length <= 500 && x.every((y) => typeof y === "string" && isValidId(y)) ? [...new Set(x)] : void 0;
+    const agents = ids(o["agents"]), orgNodes = ids(o["orgNodes"]), vaultIds = ids(o["vault"]);
+    if (!agents || !orgNodes || !vaultIds || agents.length + orgNodes.length === 0) return "bad";
+    const known = new Set(store.agents().map((a) => a.id));
+    if (![...agents, ...orgNodes].every((a) => known.has(a))) return "bad";
+    if (vaultIds.length > 0 && (!vault || !vaultIds.every((e) => vault.get(e) !== void 0))) return "bad";
+    return { agents, orgNodes, vault: vaultIds };
+  };
   const inviteGrants = (b, canMakeOwner = false) => {
+    const { ownerScope: rawScope, ...rest } = b;
+    if (rawScope !== void 0 && (rest["role"] !== "owner" || !canMakeOwner)) return void 0;
+    const scope = ownerScopeOf(rawScope);
+    if (scope === "bad") return "bad_scope";
+    const g = plainGrants(rest, canMakeOwner);
+    return g && scope ? { ...g, ownerScope: scope } : g;
+  };
+  const plainGrants = (b, canMakeOwner = false) => {
     const strs = (v) => v === void 0 ? [] : Array.isArray(v) && v.length <= 500 && v.every((x) => typeof x === "string" && x.length > 0 && x.length <= 100) ? [...new Set(v)] : void 0;
     const role2 = b["role"] ?? "viewer", rooms = strs(b["rooms"]), agentIds = strs(b["agents"]);
     if (role2 !== "member" && role2 !== "viewer" && !(role2 === "owner" && canMakeOwner) || b["canSend"] !== void 0 && typeof b["canSend"] !== "boolean" || !rooms || !agentIds) return void 0;
@@ -28131,7 +28248,7 @@ async function startServer(given) {
     if (!rooms.every((r) => store.conversation(r)?.kind === "room") || !agentIds.every((a) => grantableAgent(a))) return void 0;
     return { role: role2, canSend: b["canSend"] === true && role2 === "member", rooms, agents: agentIds };
   };
-  const linkView = (r) => ({ id: r.id, uses: r.uses, used: r.used, createdAt: r.createdAt, expiresAt: r.expiresAt, state: r.state, letInWithoutAsking: r.letInWithoutAsking, role: r.grants.role, canSend: r.grants.canSend, rooms: r.grants.rooms, agents: r.grants.agents });
+  const linkView = (r) => ({ id: r.id, uses: r.uses, used: r.used, createdAt: r.createdAt, expiresAt: r.expiresAt, state: r.state, letInWithoutAsking: r.letInWithoutAsking, role: r.grants.role, canSend: r.grants.canSend, rooms: r.grants.rooms, agents: r.grants.agents, ...r.grants.ownerScope ? { ownerScope: r.grants.ownerScope } : {} });
   const recordSensitive = (s, action, what = {}) => {
     const unusual = unusualDevice(s, clock.now().getTime());
     const room = what.roomId !== void 0 ? noticeName(roomTitle(what.roomId)) : void 0;
@@ -28948,6 +29065,7 @@ async function startServer(given) {
   const gitlabChecks = createGitlabChecks({
     fetch: opts.gitlabFetch ?? ((u, init) => fetch(u, init)),
     now: () => clock.now().getTime(),
+    ...opts.gitlabPaths ? { paths: opts.gitlabPaths } : {},
     onResult: (id2, host2, outcome) => audit.record({ kind: "codehost.check", detail: `${id2} ${host2} ${outcome}` }, clock.now())
   });
   const gitlabCheckOf = (e, start) => {
@@ -29447,7 +29565,7 @@ async function startServer(given) {
     return p !== void 0 && p.role === "member" && p.state === "approved";
   };
   const managedMap = (agents = store.agents()) => {
-    const byId = new Map(agents.map((a) => [a.id, a])), ok3 = /* @__PURE__ */ new Map(), out = /* @__PURE__ */ new Map();
+    const byId = new Map(agents.map((a) => [a.id, a])), ok4 = /* @__PURE__ */ new Map(), out = /* @__PURE__ */ new Map();
     for (const a of agents) {
       if (!managerEligible(a)) continue;
       const seen = /* @__PURE__ */ new Set();
@@ -29455,8 +29573,8 @@ async function startServer(given) {
         seen.add(at2.id);
         const mp = at2.org.managerPerson;
         if (!mp) continue;
-        if (!ok3.has(mp)) ok3.set(mp, managerPersonOk(mp));
-        if (!ok3.get(mp)) continue;
+        if (!ok4.has(mp)) ok4.set(mp, managerPersonOk(mp));
+        if (!ok4.get(mp)) continue;
         const list2 = out.get(mp) ?? [];
         if (!list2.includes(a.id)) list2.push(a.id);
         out.set(mp, list2);
@@ -29465,6 +29583,133 @@ async function startServer(given) {
     return out;
   };
   const managedBy = (personId) => managedMap().get(personId) ?? [];
+  const scopeEligible = (a) => a.role === "worker" && a.providerId !== HOST_PROVIDER && !noBox(a);
+  const scopeOf = (p) => {
+    const f = people.get(p.id);
+    return f && f.role === "owner" && f.id !== OWNER_ID ? f.ownerScope : void 0;
+  };
+  const scopeSet = (sc, agents = store.agents()) => {
+    const byId = new Map(agents.map((a) => [a.id, a])), nodes = new Set(sc.orgNodes), out = /* @__PURE__ */ new Set();
+    for (const a of agents) {
+      if (!scopeEligible(a)) continue;
+      if (sc.agents.includes(a.id)) {
+        out.add(a.id);
+        continue;
+      }
+      const seen = /* @__PURE__ */ new Set();
+      for (let at2 = a; at2 && !seen.has(at2.id); at2 = at2.org.manager ? byId.get(at2.org.manager) : void 0) {
+        seen.add(at2.id);
+        if (nodes.has(at2.id)) {
+          out.add(a.id);
+          break;
+        }
+      }
+    }
+    return out;
+  };
+  const scopedSees = (p, set, cid) => {
+    const conv = store.conversation(cid);
+    if (!conv) return false;
+    if (conv.kind === "owner-dm") return store.dmOwnerOf(cid) === p.id && [...set].some((a) => cid === `dm-${a}-${p.id}`);
+    if (conv.kind !== "room" && conv.kind !== "agent-pair") return false;
+    if (roomIsShared(cid) || mirrors.byConversation(cid)) return false;
+    return conv.memberIds.length > 0 && conv.memberIds.every((a) => set.has(a));
+  };
+  const hiresUnder = (sc, managerId) => {
+    const byId = new Map(store.agents().map((a) => [a.id, a])), seen = /* @__PURE__ */ new Set();
+    const m = byId.get(managerId);
+    if (!m || !scopeEligible(m)) return false;
+    for (let at2 = m; at2 && !seen.has(at2.id); at2 = at2.org.manager ? byId.get(at2.org.manager) : void 0) {
+      seen.add(at2.id);
+      if (sc.orgNodes.includes(at2.id)) return true;
+    }
+    return false;
+  };
+  const SCOPED_AGENT_ROUTES = /* @__PURE__ */ new Set([
+    "POST /api/agents/:id/stop",
+    "POST /api/agents/:id/restart",
+    "POST /api/agents/:id/layoff",
+    "POST /api/agents/:id/pause",
+    "POST /api/agents/:id/resume",
+    "PATCH /api/agents/:id",
+    "PUT /api/agents/:id/autonomy",
+    "PUT /api/agents/:id/resources",
+    "PUT /api/agents/:id/limits",
+    "GET /api/agents/:id/limits",
+    "PUT /api/agents/:id/sudo",
+    "PUT /api/agents/:id/skills",
+    "GET /api/agents/:id/profile/history",
+    "POST /api/agents/:id/profile/revert",
+    "GET /api/agents/:id/runbooks",
+    "GET /api/agents/:id/runbooks/:name",
+    "PUT /api/agents/:id/runbooks/:name",
+    "DELETE /api/agents/:id/runbooks/:name",
+    "GET /api/agents/:id/proposals",
+    "POST /api/agents/:id/proposals/:pid/approve",
+    "POST /api/agents/:id/proposals/:pid/reject",
+    "DELETE /api/agents/:id/report",
+    "GET /api/agents/:id/browser",
+    "GET /api/agents/:id/browser/downloads",
+    "GET /api/agents/:id/browser/live",
+    "GET /api/agents/:id/browser/screenshot",
+    "POST /api/agents/:id/browser/decline",
+    "POST /api/agents/:id/browser/downloads/clear",
+    "POST /api/agents/:id/browser/release",
+    "POST /api/agents/:id/browser/restart",
+    "POST /api/agents/:id/browser/take",
+    "POST /api/agents/:id/browser/type"
+  ]);
+  const SCOPED_CONVERSATION_ROUTES = /* @__PURE__ */ new Set([
+    "GET /api/conversations/:id",
+    "GET /api/conversations/:id/messages",
+    "GET /api/conversations/:id/threads/:seq",
+    "POST /api/conversations/:id/messages",
+    "DELETE /api/conversations/:id/messages/:seq",
+    "PATCH /api/rooms/:id",
+    "DELETE /api/rooms/:id",
+    "POST /api/rooms/:id/members",
+    "DELETE /api/rooms/:id/members/:agentId"
+  ]);
+  const SCOPED_OPEN_ROUTES = /* @__PURE__ */ new Set([
+    "GET /api/version",
+    "GET /api/models",
+    "PATCH /api/me",
+    "PUT /api/me/password",
+    "GET /api/events",
+    "GET /api/agents",
+    "GET /api/conversations",
+    "GET /api/search",
+    "GET /api/files/:id",
+    "POST /api/files",
+    "GET /api/org",
+    "GET /api/requests",
+    "POST /api/agents",
+    "POST /api/rooms",
+    "GET /api/vault"
+  ]);
+  const scopedGate = (p, sc, method, policy, params, url) => {
+    const key3 = `${method} ${policy.pattern}`, id2 = params["id"] ?? "";
+    if (policy.access === "public" || policy.access === "health" || policy.access === "session") return "ok";
+    if (SCOPED_OPEN_ROUTES.has(key3)) {
+      if (key3 === "POST /api/files") {
+        const cid = url.searchParams.get("conversationId") ?? "";
+        return isValidId(cid) && scopedSees(p, scopeSet(sc), cid) ? "ok" : "hidden";
+      }
+      return "ok";
+    }
+    if (SCOPED_AGENT_ROUTES.has(key3)) return scopeSet(sc).has(id2) ? "ok" : "hidden";
+    if (SCOPED_CONVERSATION_ROUTES.has(key3)) {
+      const set = scopeSet(sc);
+      if (!scopedSees(p, set, id2)) return "hidden";
+      return policy.pattern !== "/api/rooms/:id/members/:agentId" || set.has(params["agentId"] ?? "") ? "ok" : "hidden";
+    }
+    if (key3 === "POST /api/requests/:id/answer" || key3 === "POST /api/requests/:id/snooze" || key3 === "POST /api/requests/:id/dismiss") {
+      const r = /^[1-9]\d{0,14}$/.test(id2) ? requests.get(Number(id2)) : void 0;
+      return r && scopeSet(sc).has(r.agentId) ? "ok" : "hidden";
+    }
+    if (key3 === "PUT /api/vault/:id/grants") return sc.vault.includes(id2) ? "ok" : "hidden";
+    return "refused";
+  };
   const managedView = (a, ids) => ({ id: a.id, name: a.name, role: a.profile.role, team: a.org.team, manager: ids.includes(a.org.manager) ? a.org.manager : "" });
   const memberDmAgents = (p) => p.role !== "member" ? [] : [.../* @__PURE__ */ new Set([...people.grants(p.id).agents.filter(grantableAgent), ...p.state === "approved" ? managedBy(p.id) : []])];
   const memberDmGranted = (p, agentId) => p.role === "member" && grantableAgent(agentId) && (people.grants(p.id).agents.includes(agentId) || p.state === "approved" && managedBy(p.id).includes(agentId));
@@ -29522,15 +29767,15 @@ async function startServer(given) {
   };
   const setAccessAudited = (personId, a) => {
     const before = new Set(people.grants(personId).agents);
-    const ok3 = people.setAccess(personId, a);
-    if (ok3) {
+    const ok4 = people.setAccess(personId, a);
+    if (ok4) {
       for (const g of a.agents) if (!before.has(g)) {
         if (grantableAgent(g)) store.ensureMemberDm(g, personId);
         audit.record({ kind: "member_dm.granted", detail: `${personId}: ${g}` }, clock.now());
       }
       for (const g of before) if (!a.agents.includes(g)) audit.record({ kind: "member_dm.revoked", detail: `${personId}: ${g}` }, clock.now());
     }
-    return ok3;
+    return ok4;
   };
   const endAgentGrants = (f) => {
     for (const p of people.list()) {
@@ -29543,7 +29788,10 @@ async function startServer(given) {
   };
   const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const canSee = (p, cid) => {
-    if (p.role === "owner") return true;
+    if (p.role === "owner") {
+      const sc = scopeOf(p);
+      return !sc || scopedSees(p, scopeSet(sc), cid);
+    }
     if (p.state !== "approved") return false;
     const md = store.memberDmOf(cid);
     if (md !== void 0) return md.personId === p.id && memberDmGranted(p, md.agentId);
@@ -29589,7 +29837,16 @@ async function startServer(given) {
   };
   const viewerFor = (p) => {
     if (!p) return NOBODY;
-    if (p.role === "owner") return { role: "owner", hides: (cid) => dmHiddenFrom(p, cid), named: ownerNamed };
+    if (p.role === "owner") {
+      if (!scopeOf(p)) return { role: "owner", hides: (cid) => dmHiddenFrom(p, cid), named: ownerNamed };
+      return { role: "owner", named: ownerNamed, hides: (cid) => {
+        const sc = scopeOf(p);
+        return sc === void 0 ? dmHiddenFrom(p, cid) : !scopedSees(p, scopeSet(sc), cid);
+      }, scope: (aid) => {
+        const sc = scopeOf(p);
+        return sc === void 0 || scopeSet(sc).has(aid);
+      } };
+    }
     if (p.state !== "approved") return NOBODY;
     return {
       role: "member",
@@ -29984,6 +30241,15 @@ data: ${json3}
       if (session && session.person.role === "owner" && id2 !== void 0 && hit.policy.pattern.startsWith("/api/conversations/") && dmHiddenFrom(session.person, id2)) {
         req.resume();
         return notFound(res);
+      }
+      const ownSc = session && session.person.role === "owner" ? scopeOf(session.person) : void 0;
+      if (session && ownSc) {
+        const verdict = scopedGate(session.person, ownSc, method, hit.policy, hit.params, new URL(target, "http://x"));
+        if (verdict !== "ok") {
+          audit.record({ kind: "owner.refused", detail: `${key3}${verdict === "hidden" ? " (out of scope)" : ""}` }, clock.now());
+          req.resume();
+          return verdict === "hidden" ? notFound(res) : send(res, 403, { error: "full_owner_only", code: "full_owner_only" });
+        }
       }
       const tf = session ? twoOf(session.person) : void 0;
       if (hit.policy.pattern.startsWith("/api/2fa") && session && !tf) {
@@ -30778,8 +31044,8 @@ data: ${json3}
         case "PUT /api/settings/google": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
-          const ok3 = b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).sort().join() === "clientId,clientSecret" && typeof b["clientId"] === "string" && /^[A-Za-z0-9._-]{8,200}$/.test(b["clientId"]) && typeof b["clientSecret"] === "string" && /^[A-Za-z0-9._~-]{8,200}$/.test(b["clientSecret"]);
-          if (!ok3) return send(res, 400, { error: "bad_request" });
+          const ok4 = b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).sort().join() === "clientId,clientSecret" && typeof b["clientId"] === "string" && /^[A-Za-z0-9._-]{8,200}$/.test(b["clientId"]) && typeof b["clientSecret"] === "string" && /^[A-Za-z0-9._~-]{8,200}$/.test(b["clientSecret"]);
+          if (!ok4) return send(res, 400, { error: "bad_request" });
           credentials.put("signin", "google-client-id", b["clientId"]);
           credentials.put("signin", "google-client-secret", b["clientSecret"]);
           audit.record({ kind: "settings.google_client", detail: "set" }, clock.now());
@@ -30799,6 +31065,8 @@ data: ${json3}
             googleLinked: p.googleSub !== null,
             ...p.state === "pending" && people.denial(p.id, clock.now()) ? { deniedUntil: new Date(people.denial(p.id, clock.now())).toISOString() } : {},
             ...p.role === "owner" ? {} : { canSend: p.canSend, grants: people.grants(p.id), dmCap: people.dmCap(p.id) },
+            // D153 [automapal-orcie-fe-2]: a scoped co-owner's scope, so People can say what they own (a full owner has none).
+            ...p.role === "owner" && p.ownerScope ? { ownerScope: p.ownerScope } : {},
             ...managed.get(p.id)?.length || via.get(p.id)?.length ? { manages: { agents: managed.get(p.id) ?? [], via: via.get(p.id) ?? [] } } : {}
           }));
           return send(res, 200, { people: list2 });
@@ -30929,17 +31197,18 @@ data: ${json3}
         case "POST /api/invites": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
-          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["email", "role", "canSend", "rooms", "agents"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_grants" });
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["email", "role", "canSend", "rooms", "agents", "ownerScope"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           const email = typeof b["email"] === "string" ? b["email"].trim() : "";
           if (email.length > 254 || !/^[^\s@<>"',;:()\[\]\\]+@[^\s@<>"',;:()\[\]\\]+\.[^\s@<>"',;:()\[\]\\]+$/.test(email)) return send(res, 400, { error: "bad_request", code: "bad_email" });
           if (b["role"] === "owner" && !isFirstOwner(session.person)) return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
           const grants = inviteGrants(b, true);
+          if (grants === "bad_scope") return send(res, 400, { error: "bad_request", code: "bad_scope" });
           if (!grants) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           const owner = people.get(OWNER_ID);
           if (owner && owner.email.toLowerCase() === email.toLowerCase()) return send(res, 400, { error: "bad_request", code: "bad_email" });
           const made2 = invites.create(email, grants, clock.now());
           if (!made2) return send(res, 409, { error: "invite_exists", code: "invite_exists" });
-          audit.record({ kind: "invite.created", detail: `${made2.id}: role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)` }, clock.now());
+          audit.record({ kind: "invite.created", detail: `${made2.id}: role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)${grants.ownerScope ? ", scoped" : ""}` }, clock.now());
           recordSensitive(session, "invite_created");
           const { grants: _g, token: inviteToken, ...pub2 } = made2;
           return send(res, 201, { ...pub2, joinUrl: `${publicHost ? `https://${publicHost}` : `http://${linkHost()}`}/join/${inviteToken}` });
@@ -30949,17 +31218,18 @@ data: ${json3}
         case "POST /api/invite-links": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
-          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["uses", "days", "letInWithoutAsking", "role", "canSend", "rooms", "agents"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_link" });
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["uses", "days", "letInWithoutAsking", "role", "canSend", "rooms", "agents", "ownerScope"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_link" });
           const uses = b["uses"] ?? 1, days = b["days"] ?? LINK_DAYS_DEFAULT;
           const int3 = (v, max) => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= max;
           if (!int3(uses, LINK_USES_MAX) || !int3(days, LINK_DAYS_MAX) || b["letInWithoutAsking"] !== void 0 && typeof b["letInWithoutAsking"] !== "boolean") return send(res, 400, { error: "bad_request", code: "bad_link" });
           const { uses: _u, days: _d, letInWithoutAsking: _l, ...grantFields } = b;
           if (grantFields["role"] === "owner" && !isFirstOwner(session.person)) return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
           const grants = inviteGrants(grantFields, true);
+          if (grants === "bad_scope") return send(res, 400, { error: "bad_request", code: "bad_scope" });
           if (grants?.role === "owner" && (uses !== 1 || b["letInWithoutAsking"] === true)) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           if (!grants) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           const made2 = inviteLinks.create({ uses, days, letInWithoutAsking: b["letInWithoutAsking"] === true, grants }, clock.now());
-          audit.record({ kind: "invite.link_created", detail: `${made2.row.id}: ${made2.row.uses} use(s), ${days} day(s), role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)${made2.row.letInWithoutAsking ? ", let in without asking" : ""}` }, clock.now());
+          audit.record({ kind: "invite.link_created", detail: `${made2.row.id}: ${made2.row.uses} use(s), ${days} day(s), role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)${grants.ownerScope ? ", scoped" : ""}${made2.row.letInWithoutAsking ? ", let in without asking" : ""}` }, clock.now());
           recordSensitive(session, "invite_created");
           const base = publicHost ? `https://${publicHost}` : `http://${linkHost()}`;
           return send(res, 201, { ...linkView(made2.row), url: `${base}/join/${made2.token}` });
@@ -30975,14 +31245,17 @@ data: ${json3}
         case "PUT /api/invites/:id": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
-          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["role", "canSend", "rooms", "agents"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_grants" });
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !["role", "canSend", "rooms", "agents", "ownerScope"].includes(k))) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           if (b["role"] === "owner" && !isFirstOwner(session.person)) return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
-          const grants = inviteGrants(b, true);
+          const { ownerScope: sentScope, ...unscoped } = b;
+          const kept = sentScope === void 0 && b["role"] === "owner" ? invites.list(clock.now()).find((i) => i.id === id2)?.grants?.ownerScope : void 0;
+          const grants = sentScope === null ? inviteGrants(unscoped, true) : inviteGrants(kept ? { ...b, ownerScope: kept } : b, true);
+          if (grants === "bad_scope") return send(res, 400, { error: "bad_request", code: "bad_scope" });
           if (!grants) return send(res, 400, { error: "bad_request", code: "bad_grants" });
           const done = invites.update(id2, grants, clock.now());
           if (done === "missing") return send(res, 404, { error: "not_found", code: "not_found" });
           if (done !== "updated") return send(res, 409, { error: "this invite can no longer be edited", code: "invite_not_open" });
-          audit.record({ kind: "invite.edited", detail: `${id2}: role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)` }, clock.now());
+          audit.record({ kind: "invite.edited", detail: `${id2}: role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)${grants.ownerScope ? ", scoped" : ""}` }, clock.now());
           const mine = invites.list(clock.now()).find((i) => i.id === id2);
           const { grants: _g, ...pub2 } = mine;
           return send(res, 200, pub2);
@@ -31055,6 +31328,19 @@ data: ${json3}
         case "PATCH /api/people/:id": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
+          if (b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).join() === "ownerScope") {
+            if (!isFirstOwner(session.person)) return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
+            const person2 = people.get(id2);
+            if (!person2) return send(res, 404, { error: "not_found" });
+            if (person2.id === OWNER_ID) return send(res, 409, { error: "owner_record" });
+            if (person2.role !== "owner") return send(res, 400, { error: "bad_request", code: "bad_grants" });
+            const scope = b["ownerScope"] === null ? null : ownerScopeOf(b["ownerScope"]);
+            if (scope === "bad" || scope === void 0) return send(res, 400, { error: "bad_request", code: "bad_scope" });
+            people.setOwnerScope(person2.id, scope);
+            audit.record({ kind: "owner.scope", detail: scope ? `${person2.id}: ${scope.agents.length} agent(s), ${scope.orgNodes.length} group(s), ${scope.vault.length} vault entr(ies)` : `${person2.id}: full owner` }, clock.now());
+            const p2 = people.get(person2.id);
+            return send(res, 200, { id: p2.id, displayName: p2.displayName, email: p2.email, state: p2.state, role: p2.role, createdAt: p2.createdAt, ...p2.lastSeenAt ? { lastSeenAt: p2.lastSeenAt } : {}, googleLinked: p2.googleSub !== null, ownerScope: p2.ownerScope ?? null });
+          }
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "state" || b["state"] !== "approved" && b["state"] !== "disabled") return send(res, 400, { error: "bad_request" });
           const person = people.get(id2);
           if (!person) return send(res, 404, { error: "not_found" });
@@ -31488,8 +31774,8 @@ data: ${json3}
             const client = clientAddress(req);
             if (limited(`setupcode:${client}`, 5, 10 * 6e4, false)) return send(res, 429, { error: "too_many_attempts", code: "too_many_attempts", retryAfter: 600 });
             const now = clock.now().getTime();
-            const ok3 = typeof given2 === "string" && given2.length <= 20 && !!setupCode && setupCode.until > now && sameToken(setupHash(given2), setupCode.hash);
-            if (!ok3) {
+            const ok4 = typeof given2 === "string" && given2.length <= 20 && !!setupCode && setupCode.until > now && sameToken(setupHash(given2), setupCode.hash);
+            if (!ok4) {
               limited(`setupcode:${client}`, 5, 10 * 6e4, true);
               audit.record({ kind: "2fa.setup_code_refused", detail: setupCode ? setupCode.until > now ? "wrong code" : "expired" : "no code issued" }, clock.now());
               return send(res, 403, { error: "setup_code_required", code: "setup_code_required" });
@@ -31758,7 +32044,7 @@ data: ${json3}
           const me = session.person;
           ensureCoOwnerDms(me);
           ensureMemberDms(me);
-          return send(res, 200, { conversations: me.role === "owner" ? store.conversations().filter((c) => c.kind !== "peerdm" && !dmHiddenFrom(me, c.id)).map(withC4) : store.conversations().filter((c) => canSee(me, c.id)).map((c) => memberRoomView(me, c)) });
+          return send(res, 200, { conversations: me.role === "owner" ? store.conversations().filter((c) => c.kind !== "peerdm" && !dmHiddenFrom(me, c.id) && (!scopeOf(me) || canSee(me, c.id))).map(withC4) : store.conversations().filter((c) => canSee(me, c.id)).map((c) => memberRoomView(me, c)) });
         }
         case "GET /api/conversations/:id": {
           const c = canSee(session.person, id2) ? store.conversation(id2) : void 0;
@@ -31914,9 +32200,9 @@ data: ${json3}
         }
         case "GET /api/providers": {
           const list2 = await Promise.all(providers.ids().filter((pid) => pid !== HOST_PROVIDER && pid !== CONNECTED_PROVIDER).map(async (pid) => {
-            const ok3 = (await providers.resolve(pid)).ok;
-            const kind = ok3 ? opts.providerKeys?.[pid]?.kind() : void 0;
-            return { id: pid, signedIn: ok3, ...kind ? { kind } : {} };
+            const ok4 = (await providers.resolve(pid)).ok;
+            const kind = ok4 ? opts.providerKeys?.[pid]?.kind() : void 0;
+            return { id: pid, signedIn: ok4, ...kind ? { kind } : {} };
           }));
           const missing = (opts.notSetUp ?? []).filter((pid) => !providers.ids().includes(pid)).map((pid) => ({ id: pid, signedIn: false, setup: "missing" }));
           return send(res, 200, { providers: [...list2, ...missing] });
@@ -32273,8 +32559,9 @@ data: ${json3}
         case "GET /api/agents": {
           const inc = url.searchParams.get("include");
           if (inc !== null && inc !== "retired") return send(res, 400, { error: 'include must be "retired"' });
-          const retired = inc === "retired" ? store.retiredAgents().map((a) => ({ ...agentViewOf(a, browserAvailable, "stopped", store.lastReplyAt(a.id)), retired: true })) : [];
-          return send(res, 200, { agents: [...store.agents().map(agentView), ...retired] });
+          const sc = scopeOf(session.person), set = sc ? scopeSet(sc) : void 0;
+          const retired = inc === "retired" && !set ? store.retiredAgents().map((a) => ({ ...agentViewOf(a, browserAvailable, "stopped", store.lastReplyAt(a.id)), retired: true })) : [];
+          return send(res, 200, { agents: [...store.agents().filter((a) => !set || set.has(a.id)).map(agentView), ...retired] });
         }
         case "GET /api/reminders":
         case "GET /api/promises": {
@@ -32300,6 +32587,11 @@ data: ${json3}
           if (!["open", "snoozed", "history", "fyi", "all"].includes(state)) return send(res, 400, { error: "state must be open, snoozed, history, fyi or all" });
           const agentId = p.get("agentId") ?? void 0;
           if (agentId !== void 0 && !isValidId(agentId)) return send(res, 400, { error: "agentId is not a valid id" });
+          const rsc = scopeOf(session.person);
+          if (rsc) {
+            const set = scopeSet(rsc);
+            return send(res, 200, { requests: requests.list(state, agentId).filter((r) => set.has(r.agentId)), openCount: requests.list("open").filter((r) => set.has(r.agentId)).length });
+          }
           return send(res, 200, { requests: requests.list(state, agentId), openCount: requests.openCount() });
         }
         case "POST /api/requests/:id/answer":
@@ -32912,8 +33204,8 @@ data: ${json3}
               if (was === "code") recordSensitive(session, "pairing_approved", { name: v.name });
               return send(res, 200, { invite: ownerInviteView(v, clock.now()) });
             }
-            const ok3 = key3 === "DELETE /api/peers/invites/:id" ? await pairing.cancel(id2) : await pairing.decline(id2);
-            return ok3 ? send(res, 204) : ended();
+            const ok4 = key3 === "DELETE /api/peers/invites/:id" ? await pairing.cancel(id2) : await pairing.decline(id2);
+            return ok4 ? send(res, 204) : ended();
           } catch (e) {
             return refuse3(e);
           }
@@ -33388,8 +33680,24 @@ data: ${json3}
             body.value = rest;
             if (typeof pickedAccount !== "string" || !isValidId(pickedAccount)) return send(res, 400, { error: "providerAccountId is not a valid id", code: "account_not_for_provider" });
           }
+          const hsc = scopeOf(session.person);
+          let hireManager;
+          if (hsc) {
+            const b = body.value && typeof body.value === "object" && !Array.isArray(body.value) ? { ...body.value } : void 0;
+            const m = b?.["manager"];
+            if (b) {
+              delete b["manager"];
+              body.value = b;
+            }
+            if (typeof m !== "string" || !isValidId(m) || !scopeSet(hsc).has(m) || !hiresUnder(hsc, m)) {
+              audit.record({ kind: "owner.refused", detail: `${key3} (out of scope)` }, clock.now());
+              return send(res, 403, { error: "a hire must report to an agent in your part of the org", code: "out_of_scope" });
+            }
+            hireManager = m;
+          }
           const parsed = parseCreateAgent(body.value, hireableProviderIds(), hostSize, { allowHost: true });
           if (!parsed.ok) return send(res, 400, refusal4(parsed));
+          if (hsc && (parsed.value.host || parsed.value.providerId === EXTERNAL_PROVIDER || parsed.value.providerId === HOST_PROVIDER)) return send(res, 403, { error: "full_owner_only", code: "full_owner_only" });
           if (parsed.value.host) return hireHostAgent(res, { ...parsed.value, host: parsed.value.host });
           if (parsed.value.browser === true && !browserAvailable) return send(res, 409, BROWSER_HELD);
           const offered = await providers.models(parsed.value.providerId);
@@ -33409,7 +33717,11 @@ data: ${json3}
             audit.record({ kind: "hire.refused", detail: capped2.reason }, clock.now());
             return send(res, capped2.cap === "total" ? 409 : 429, { error: capped2.reason, code: capped2.cap === "total" ? "agent_limit" : "hire_rate" });
           }
-          const created = store.createAgent({ ...hireAccount ? { providerAccountId: hireAccount } : {}, name: parsed.value.name, providerId: parsed.value.providerId, model: hireModel, ...parsed.value.resources ? parsed.value.resources : {}, ...parsed.value.profile ? { profile: parsed.value.profile } : {}, ...parsed.value.web !== void 0 ? { web: parsed.value.web } : {}, ...parsed.value.browser !== void 0 && parsed.value.providerId !== EXTERNAL_PROVIDER ? { browser: parsed.value.browser } : {} });
+          let created = store.createAgent({ ...hireAccount ? { providerAccountId: hireAccount } : {}, name: parsed.value.name, providerId: parsed.value.providerId, model: hireModel, ...parsed.value.resources ? parsed.value.resources : {}, ...parsed.value.profile ? { profile: parsed.value.profile } : {}, ...parsed.value.web !== void 0 ? { web: parsed.value.web } : {}, ...parsed.value.browser !== void 0 && parsed.value.providerId !== EXTERNAL_PROVIDER ? { browser: parsed.value.browser } : {} });
+          if (hireManager !== void 0) {
+            created = store.updateProfile(created.id, {}, void 0, { manager: hireManager }, void 0) ?? created;
+            audit.record({ kind: "agent.hired_scoped", agentId: created.id, detail: `reports to ${hireManager}` }, clock.now());
+          }
           if (opts.containers) {
             const p = opts.containers.ensure(created.id).then(() => void 0, (e) => {
               console.error("agent container failed:", e instanceof Error ? e.message : "unknown error");
@@ -33498,6 +33810,18 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           if (touchesProvider(body.value)) return send(res, 400, PROVIDER_VIA_RESOURCES);
           const parsed = parseUpdateAgent(body.value);
           if (!parsed.ok) return send(res, 400, refusal4(parsed));
+          const psc = scopeOf(session.person);
+          if (psc && parsed.value.org?.manager !== void 0) {
+            const m = parsed.value.org.manager, set = scopeSet(psc);
+            const next = store.agents().map((a) => a.id === id2 ? { ...a, org: { ...a.org, manager: m, managerPerson: "" } } : a);
+            const after = scopeSet(psc, next), now = managedMap(), then = managedMap(next);
+            const widens = [...then].some(([pid, ids]) => ids.some((x) => !(now.get(pid) ?? []).includes(x)));
+            if (widens || m !== "" && !set.has(m) || after.size !== set.size || [...set].some((x) => !after.has(x))) {
+              audit.record({ kind: "owner.refused", agentId: id2, detail: `${key3} (out of scope)` }, clock.now());
+              return send(res, 403, { error: "that move takes an agent out of your part of the org, or into someone else's", code: "out_of_scope" });
+            }
+          }
+          if (psc && (parsed.value.org?.managerPerson !== void 0 || parsed.value.sharedRooms !== void 0 || parsed.value.confirmAgents !== void 0)) return send(res, 403, { error: "full_owner_only", code: "full_owner_only" });
           let org = parsed.value.org;
           if (org?.manager !== void 0 && !org.managerPerson) org = { ...org, managerPerson: "" };
           if (org?.managerPerson) {
@@ -33830,14 +34154,14 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                   return send(res, 503, { error: "the agent's container could not be stopped; nothing was changed", code: "halt_failed" });
                 }
               }
-              let ok3;
+              let ok4;
               try {
                 const packed = await opts.containers?.archive?.(a.id, outDir, name2) ?? false;
-                ok3 = packed ? await listsBack(join57(outDir, name2)) : await packArchive(dir, join57(outDir, name2));
+                ok4 = packed ? await listsBack(join57(outDir, name2)) : await packArchive(dir, join57(outDir, name2));
               } catch {
-                ok3 = false;
+                ok4 = false;
               }
-              if (!ok3) {
+              if (!ok4) {
                 rmSync15(join57(outDir, name2), { force: true });
                 if (opts.containers && !noBox(a)) {
                   try {
@@ -33893,6 +34217,13 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           if (!body.ok) return send(res, body.status, { error: "bad_body" });
           const parsed = parseCreateRoom(body.value);
           if (!parsed.ok) return send(res, 400, { error: parsed.error });
+          {
+            const rsc = scopeOf(session.person);
+            if (rsc) {
+              const set = scopeSet(rsc);
+              if (!parsed.value.agentIds.every((x) => set.has(x))) return notFound(res);
+            }
+          }
           const connectedIds = parsed.value.agentIds.filter((x) => store.agent(x)?.providerId === CONNECTED_PROVIDER);
           const missingConsent = connectedIds.filter((x) => !(parsed.value.connectorConsent ?? []).includes(x));
           if (missingConsent.length > 0) return send(res, 409, { error: `Adding ${missingConsent.map((x) => store.agent(x)?.name ?? x).join(", ")} sends the room's messages to another service. List them in connectorConsent to agree.`, code: "consent_required" });
@@ -33915,6 +34246,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           if (!body.ok) return send(res, body.status, { error: "bad_body" });
           const parsed = parseAddMember(body.value);
           if (!parsed.ok) return send(res, 400, { error: parsed.error });
+          {
+            const msc = scopeOf(session.person);
+            if (msc && !scopeSet(msc).has(parsed.value.agentId)) return notFound(res);
+          }
           const wasMember = store.conversation(id2)?.memberIds.includes(parsed.value.agentId) ?? false;
           const sc = wasMember || store.conversation(id2)?.kind !== "room" || !roomIsShared(id2) ? void 0 : shareable([parsed.value.agentId]);
           if (sc && !sc.ok) return send(res, 409, NOT_SHAREABLE(sc));
@@ -34134,8 +34469,15 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const bad2 = (code) => send(res, 400, { error: code ?? "bad_request" });
           try {
             switch (key3) {
-              case "GET /api/vault":
-                return send(res, 200, { entries: v.list().map(withGitlabCheck) });
+              case "GET /api/vault": {
+                const vsc = scopeOf(session.person);
+                return send(res, 200, { entries: v.list().filter((e) => !vsc || vsc.vault.includes(e.id)).map((e) => {
+                  if (!vsc) return withGitlabCheck(e);
+                  const set = scopeSet(vsc);
+                  return withGitlabCheck({ ...e, grantedTo: e.grantedTo.filter((a) => set.has(a)) });
+                }) });
+              }
+              // D153: a scoped owner sees the entries in their scope only
               case "POST /api/vault": {
                 const body = await readJson(req);
                 if (!body.ok) return send(res, body.status, { error: "bad_request" });
@@ -34173,7 +34515,12 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                 if (!body.ok) return send(res, body.status, { error: "bad_request" });
                 const p = parseVaultGrants(body.value);
                 if (!p.ok) return bad2();
-                const ids = p.value.agentIds;
+                const gsc = scopeOf(session.person), gset = gsc ? scopeSet(gsc) : void 0;
+                if (gset && p.value.agentIds.some((a) => !gset.has(a))) return notFound(res);
+                const braw = body.value;
+                if (gset && ("grantPrefixes" in braw || "excludePrefixes" in braw)) return send(res, 403, { error: "full_owner_only", code: "full_owner_only" });
+                const prefixes = gset ? { grantPrefixes: v.get(vid)?.grantPrefixes ?? [], excludePrefixes: v.get(vid)?.excludePrefixes ?? [] } : { grantPrefixes: p.value.grantPrefixes, excludePrefixes: p.value.excludePrefixes };
+                const ids = gset ? [.../* @__PURE__ */ new Set([...(v.get(vid)?.grantedTo ?? []).filter((a) => !gset.has(a)), ...p.value.agentIds])] : p.value.agentIds;
                 const active2 = new Map(store.agents().map((a) => [a.id, a]));
                 if (ids.some((a) => !active2.has(a))) return bad2();
                 if (ids.some((a) => noBox(active2.get(a)))) return send(res, 400, { error: "bad_request", code: "grant_not_container" });
@@ -34191,11 +34538,11 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                   }
                   if (reason) return send(res, 400, { error: "bad_request", code: "token_scope", reason });
                 }
-                const e = v.setGrants(vid, ids, { grantPrefixes: p.value.grantPrefixes, excludePrefixes: p.value.excludePrefixes });
+                const e = v.setGrants(vid, ids, prefixes);
                 audit.record({ kind: "vault.grants", detail: `${e.id} -> ${e.grantedTo.join(",") || "none"}${e.kind === "code_host" ? ` prefixes ${e.grantPrefixes.length} excluded ${e.excludePrefixes.length}` : ""}` }, clock.now());
                 recordSensitive(session, "vault_used");
                 settlePasswordRequests(e, session.person);
-                return send(res, 200, withGitlabCheck(e));
+                return send(res, 200, withGitlabCheck(gset ? { ...e, grantedTo: e.grantedTo.filter((a) => gset.has(a)) } : e));
               }
             }
           } catch (e) {
@@ -34453,6 +34800,11 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       if (!session) return refuseUpgrade(sock, 401);
       if (session.person.role !== "owner") return refuseUpgrade(sock, 404);
       if (!session.passed && (twofa.required() || pub || ts)) return refuseUpgrade(sock, 403);
+      const usc = scopeOf(session.person);
+      if (usc && !scopeSet(usc).has(m[1])) {
+        audit.record({ kind: "owner.refused", detail: "GET /api/agents/:id/browser/live (out of scope)" }, clock.now());
+        return refuseUpgrade(sock, 404);
+      }
       const a = store.agent(m[1]);
       if (!a || noBox(a)) return refuseUpgrade(sock, 404);
       if (!browserAvailable || !a.browser || !opts.containers || opts.containers.hasBrowser?.(a.id) === false) return refuseUpgrade(sock, 409);
@@ -34471,7 +34823,9 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
         checking2 = true;
         void (async () => {
           const s = sessions.get(session.key), p = s ? people.get(s.personId) : void 0, now = store.agent(a.id);
-          if (!s || !p || p.state === "disabled" || !now?.browser) return ws.close(1008);
+          if (!s || !p || p.state === "disabled" || p.role !== "owner" || !now?.browser) return ws.close(1008);
+          const sc = scopeOf(p);
+          if (sc && !scopeSet(sc).has(a.id)) return ws.close(1008);
           const fresh = browserStateOf(await opts.containers.browserControl(a.id, { cmd: "state" }, 5e3).catch(() => void 0));
           if (fresh) noteBrowserState(a.id, fresh);
           else setHolder(a.id, "agent");
@@ -34511,9 +34865,9 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
   sweepCredentialless();
   await checkProviders();
   keepAlive(server2);
-  await new Promise((ok3, bad2) => {
+  await new Promise((ok4, bad2) => {
     server2.once("error", bad2);
-    server2.listen(opts.port, host, ok3);
+    server2.listen(opts.port, host, ok4);
   });
   const addr = server2.address();
   hostTunnelBase = `http://127.0.0.1:${addr.port}${HOST_TUNNEL_PREFIX}`;
@@ -34534,9 +34888,9 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     });
     keepAlive(publicServer);
     const ps = publicServer;
-    await new Promise((ok3, bad2) => {
+    await new Promise((ok4, bad2) => {
       ps.once("error", bad2);
-      ps.listen(opts.publicPort, host, ok3);
+      ps.listen(opts.publicPort, host, ok4);
     });
     publicPortBound = ps.address().port;
   }
@@ -34635,9 +34989,9 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       upgrade(req, sock, head);
     });
     keepAlive(tsrv);
-    await new Promise((ok3, bad2) => {
+    await new Promise((ok4, bad2) => {
       tsrv.once("error", bad2);
-      tsrv.listen(port, "127.0.0.1", ok3);
+      tsrv.listen(port, "127.0.0.1", ok4);
     });
     tsTimer = setInterval(() => {
       void readOnce();
@@ -34667,7 +35021,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     tsSignInTokens.clear();
     if (old) cutStreams(sessions.deleteHost(tsSessionHost(old)));
     t.closeAllConnections();
-    await new Promise((ok3) => t.close(() => ok3()));
+    await new Promise((ok4) => t.close(() => ok4()));
     audit.record({ kind: "tailscale.off", detail: why }, clock.now());
   };
   if (tsName && opts.tailscale) await startTs(opts.tailscale.port, tsName);
@@ -34684,9 +35038,9 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       upgrade(req, sock, head);
     });
     keepAlive(ps);
-    await new Promise((ok3, bad2) => {
+    await new Promise((ok4, bad2) => {
       ps.once("error", bad2);
-      ps.listen(0, "127.0.0.1", ok3);
+      ps.listen(0, "127.0.0.1", ok4);
     });
     publicServer = ps;
     publicPortBound = ps.address().port;
@@ -34875,12 +35229,12 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     c1Waiters = [];
     for (const f of w) f();
   };
-  const c1NextAnswer = (ms = 5e3) => new Promise((ok3) => {
-    const t = setTimeout(ok3, ms);
+  const c1NextAnswer = (ms = 5e3) => new Promise((ok4) => {
+    const t = setTimeout(ok4, ms);
     t.unref();
     c1Waiters.push(() => {
       clearTimeout(t);
-      ok3();
+      ok4();
     });
   });
   const c1Poll = async () => {
@@ -34920,7 +35274,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           return;
         }
         c1Answered();
-        await new Promise((ok3) => setTimeout(ok3, 3e3).unref());
+        await new Promise((ok4) => setTimeout(ok4, 3e3).unref());
       }
     } finally {
       c1Polling = false;
@@ -35397,7 +35751,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
     await syncExternal();
   } catch (e) {
     server2.closeAllConnections();
-    await new Promise((ok3) => server2.close(() => ok3()));
+    await new Promise((ok4) => server2.close(() => ok4()));
     throw e;
   }
   return {
@@ -35479,43 +35833,51 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       await externalApi?.stop();
       for (const s of streams) s.end();
       server2.closeAllConnections();
-      await new Promise((ok3) => server2.close(() => ok3()));
+      await new Promise((ok4) => server2.close(() => ok4()));
       await stopLan("stopped", true);
       if (publicServer) {
         const ps = publicServer;
         ps.closeAllConnections();
-        await new Promise((ok3) => ps.close(() => ok3()));
+        await new Promise((ok4) => ps.close(() => ok4()));
       }
       await stopTs("stopped");
       let waited;
-      await Promise.race([router.idle(), new Promise((ok3) => {
-        waited = setTimeout(ok3, 2e3);
+      await Promise.race([router.idle(), new Promise((ok4) => {
+        waited = setTimeout(ok4, 2e3);
       })]);
       clearTimeout(waited);
-      store.close();
-      sessionStore.close();
-      sessions.close();
-      twofaStore.close();
-      for (const m of memberStores.values()) m.store.close();
-      vault?.close();
-      external.close();
-      people.close();
-      invites.close();
-      inviteLinks.close();
-      passwords.close();
-      memory.close();
-      delivery.close();
-      audit.close();
-      reminders.close();
-      tasks.close();
-      selfEditStore.close();
-      notices.close();
-      skillStore.close();
-      mcpStore.close();
-      requests.close();
-      control.close();
-      activity.close();
-      turns.close();
+      try {
+        store.close();
+        sessionStore.close();
+        sessions.close();
+        twofaStore.close();
+        for (const m of memberStores.values()) m.store.close();
+        vault?.close();
+        external.close();
+        people.close();
+        invites.close();
+        inviteLinks.close();
+        passwords.close();
+        memory.close();
+        delivery.close();
+        audit.close();
+        reminders.close();
+        tasks.close();
+        selfEditStore.close();
+        notices.close();
+        skillStore.close();
+        mcpStore.close();
+        requests.close();
+        control.close();
+        activity.close();
+        turns.close();
+      } finally {
+        let late;
+        await Promise.race([opts.containers?.stopAll?.().catch(() => 0), new Promise((ok4) => {
+          late = setTimeout(ok4, opts.containerStopDeadlineMs ?? CONTAINER_STOP_DEADLINE_MS);
+        })]);
+        clearTimeout(late);
+      }
     }
   };
 }
@@ -36138,7 +36500,9 @@ var stopUpdateChecks = startUpdateChecks({
   }
 });
 var hrStart = real ? hrProviderFor(registeredSignIn(real.providers.ids(), (id2) => openFileCredentials(dataDir, workspaceId).get("provider", id2) !== void 0), env["ORCIE_MODEL"] ?? "sonnet") : { providerId: "fake", model: "fake" };
+var gitlabPaths = parseGitlabPaths(env["ORCIE_GITLAB_PATHS"], isCodeHost);
 var server = await startServer({
+  ...gitlabPaths.size ? { gitlabPaths } : {},
   ...real ? { localProvider: real.localProvider } : {},
   onStopRequest: () => stop(),
   // D121 head 4: the same condition that turns the runtime's host block on, so doctor reports it.

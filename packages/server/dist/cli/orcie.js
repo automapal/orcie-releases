@@ -1450,7 +1450,9 @@ var cleanPastedToken = (raw) => {
 };
 var ANSI = String.raw`(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[(-+][ -~]|\x1b[@-Z\\-_])`;
 var WRAP = String.raw`(?:${ANSI}*[ \t]*\r*\n[ \t]*${ANSI}*[A-Za-z0-9_-]+(?=${ANSI}*[ \t]*(?:\r|\n|$)))*`;
-var REDACT = new RegExp(String.raw`sk-ant-[A-Za-z0-9_-]{20,}${WRAP}`, "g");
+var STYLED = (chars) => [...chars].map((c, i) => `${i ? `${ANSI}*` : ""}${c}`).join("");
+var STYLED_WRAP = String.raw`(?:${ANSI}*[ \t]*\r*\n[ \t]*(?:${ANSI}*[A-Za-z0-9_-])+(?=${ANSI}*[ \t]*(?:\r|\n|$)))*`;
+var REDACT = new RegExp(String.raw`${STYLED("sk-ant-")}(?:${ANSI}*[A-Za-z0-9_-]){20,}${STYLED_WRAP}`, "g");
 var redactTokens = (text) => text.replace(REDACT, "sk-ant-\u2026(hidden)");
 var CLI_WORDS = /* @__PURE__ */ new Set(["Done", "Success"]);
 var extractToken = (output) => {
@@ -1502,13 +1504,18 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
   const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
   let out = "";
   let pending = "";
+  let cut = "";
   const echo = (text) => {
     process.stdout.write(redactTokens(text));
   };
   child.stdout.on("data", (d) => {
-    const s = d.toString();
-    out += s;
-    pending += s;
+    const raw = d.toString();
+    out += raw;
+    let s = cut + raw;
+    const c2 = ANSI_CUT.exec(s);
+    cut = c2 ? c2[0] : "";
+    if (cut) s = s.slice(0, -cut.length);
+    pending += s.replace(ANSI_ALL, "");
     const at = pending.lastIndexOf("sk-ant");
     let keep = "";
     if (at >= 0) {
@@ -1526,6 +1533,8 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
   });
   child.on("error", reject);
   child.on("close", (code) => {
+    pending += cut.replace(ANSI_ALL, "");
+    cut = "";
     if (pending) echo(pending);
     pending = "";
     return code === 0 ? resolve4(out) : reject(new Error(`claude sign-in exited with code ${code}`));
@@ -3175,25 +3184,28 @@ function createDockerRuntime(opts) {
     async stopAll() {
       const r = await exec(["ps", "--filter", `label=${label}`, "--format", "{{.ID}}"]);
       if (r.code !== 0) return 0;
-      let n = 0;
-      for (const id of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
+      const ids = [...new Set(r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x)))];
+      const done = await Promise.all(ids.map(async (id) => {
         const l = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}`, id]);
-        if (l.code !== 0 || l.stdout.trim() !== opts.workspaceId) continue;
-        if ((await exec(["stop", id])).code === 0) n++;
-      }
-      return n;
+        if (l.code !== 0 || l.stdout.trim() !== opts.workspaceId) return false;
+        return (await exec(["stop", id])).code === 0;
+      }));
+      return done.filter(Boolean).length;
     },
-    async removeWorkspace() {
+    async removeWorkspace(o) {
       const out = { containers: 0, networks: 0, volumes: 0 };
       const ids = async (kind2) => {
         const args = kind2 === "ps" ? ["ps", "--all", "--filter", `label=${label}`, "--format", "{{.ID}}"] : [kind2, "ls", "--filter", `label=${label}`, "--format", kind2 === "volume" ? "{{.Name}}" : "{{.ID}}"];
         const r = await exec(args);
+        if (r.code !== 0 && kind2 === "ps") throw new Error("docker didn't answer");
         return r.code === 0 ? r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(x)) : [];
       };
       const labelOf = async (kind2, id) => (await exec([kind2, "inspect", "--format", `{{index ${kind2 === "container" ? ".Config.Labels" : ".Labels"} "${WORKSPACE_LABEL}"}}`, id])).stdout.trim();
       for (const id of await ids("ps")) if (await labelOf("container", id) === opts.workspaceId && (await exec(["rm", "--force", id])).code === 0) out.containers++;
       for (const id of await ids("network")) if (await labelOf("network", id) === opts.workspaceId && (await exec(["network", "rm", id])).code === 0) out.networks++;
-      for (const id of await ids("volume")) if (await labelOf("volume", id) === opts.workspaceId && (await exec(["volume", "rm", id])).code === 0) out.volumes++;
+      if (o?.volumes !== false) {
+        for (const id of await ids("volume")) if (await labelOf("volume", id) === opts.workspaceId && (await exec(["volume", "rm", id])).code === 0) out.volumes++;
+      }
       return out;
     },
     async remove(agentId) {
@@ -3840,6 +3852,7 @@ ExecStartPre=-+/usr/sbin/apparmor_parser -r ${APPARMOR_FILE}
 ExecStart="${launcher}" watch
 Restart=always
 RestartSec=10
+TimeoutStopSec=45
 UMask=0077
 ${HARDENING.join("\n")}
 StandardOutput=journal
@@ -3871,7 +3884,7 @@ function systemBin(cmd2, path, exists) {
 }
 var onSystemPath = (io) => ({ ...io, run: (cmd2, args, opts) => io.run(systemBin(cmd2, io.path, io.exists), args, opts) });
 var REINSTALL = "curl -fsSL https://orcie.automapal.com/releases/install.sh | sudo sh";
-var DROP_ENV = ["-u", "ORCIE_IMAGE_CONTEXT", "-u", "ORCIE_WEB_DIR"];
+var DROP_ENV = ["-u", "ORCIE_IMAGE_CONTEXT", "-u", "ORCIE_WEB_DIR", "-u", "XDG_CACHE_HOME", "-u", "XDG_DATA_HOME"];
 function unsafeParent(root2, stat) {
   const above = [];
   for (let d = dirname2(root2); ; d = dirname2(d)) {
@@ -4058,6 +4071,14 @@ Home network access is not on (see above). Orcie runs on http://127.0.0.1:${port
   say("Next: sign in to an AI provider on the page (Settings \u2192 AI providers). `sudo orcie status` shows the service; run later commands with `sudo orcie <command>`.");
   return 0;
 }
+function serverNamespace(io) {
+  try {
+    const n = JSON.parse(io.read(`${SERVER_DATA}/settings.json`) ?? "").dockerNamespace;
+    return typeof n === "string" && /^[a-z0-9]{1,40}$/.test(n) ? n : void 0;
+  } catch {
+    return void 0;
+  }
+}
 async function serverUninstall(given, flags = {}) {
   const io = onSystemPath(given);
   const say = io.log;
@@ -4088,6 +4109,11 @@ async function serverUninstall(given, flags = {}) {
     io.remove(SERVER_UNIT_FILE);
     say(`removed ${SERVER_UNIT_FILE}`);
     await io.run("systemctl", ["daemon-reload"]);
+  }
+  const ns = serverNamespace(io);
+  if (ns !== void 0) {
+    const r = await createDockerRuntime({ workspaceId: ns, exec: (argv) => io.run("docker", argv) }).removeWorkspace?.({ volumes: flags.purge === true }).catch(() => void 0);
+    say(r ? `removed ${r.containers} agent container(s), ${r.networks} network(s)${flags.purge ? `, ${r.volumes} volume(s)` : "; their volumes are kept with the data"}` : `Docker didn't answer, so the agents' containers are left as they are. Once it runs, remove them with: docker rm --force $(docker ps --all --quiet --filter label=${WORKSPACE_LABEL}=${ns})`);
   }
   if (io.exists(SERVER_ENV_FILE)) {
     io.remove(SERVER_ENV_FILE);
@@ -7232,6 +7258,7 @@ ExecStart="${a.launcher}" watch
 ${Object.entries(env).map(([k, v]) => `Environment="${k}=${v}"`).join("\n")}
 Restart=always
 RestartSec=30
+TimeoutStopSec=45
 UMask=0077
 StandardOutput=append:${watchLog(d)}
 StandardError=append:${watchLog(d)}
