@@ -1737,7 +1737,7 @@ function runContainerTurn(t, input) {
         } catch {
           c = void 0;
         }
-        const body = c && "password" in c ? { id, username: c.username, password: c.password } : c ? { id, refused: c.refused } : { id };
+        const body = c && "password" in c ? { id, username: c.username, password: c.password } : c ? { id, refused: c.refused, ...c.entries?.length ? { entries: c.entries } : {} } : { id };
         void t.fetch(`${base}/credentialresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => void 0);
       };
       const decoder = new TextDecoder();
@@ -6684,6 +6684,15 @@ function openSqliteVault(opts) {
   }
   lockDown(dataDir2);
   const grantsOf = (id) => q("SELECT agent_id FROM vault_grants WHERE entry_id=? ORDER BY agent_id").all(id).map((r) => r.agent_id);
+  const coveredOf = (r) => {
+    if (r.kind !== "code_host" || Number(r.allow_unscoped) !== 1) return [];
+    try {
+      const l = JSON.parse(r.unscoped_agents);
+      return Array.isArray(l) ? l.filter((a) => typeof a === "string") : [];
+    } catch {
+      return [];
+    }
+  };
   const view = (r) => {
     const code = r.kind === "code_host";
     return {
@@ -6700,6 +6709,7 @@ function openSqliteVault(opts) {
       ...code ? { access: r.access === "write" ? "write" : "read", allowApi: Number(r.allow_api) === 1 } : {},
       ...code && r.repo_scope ? { repoScope: r.repo_scope } : {},
       ...code && Number(r.allow_unscoped) === 1 ? { allowUnscoped: true } : {},
+      unscopedAgents: coveredOf(r),
       grantPrefixes: code ? prefixList(r.grant_prefixes) : [],
       excludePrefixes: code ? prefixList(r.exclude_prefixes) : [],
       ...r.last_used_at && r.last_used_by ? { lastUsedAt: r.last_used_at, lastUsedBy: r.last_used_by } : {}
@@ -6827,13 +6837,7 @@ function openSqliteVault(opts) {
     },
     unscopedAgents(id) {
       const r = row(id);
-      if (!r || r.kind !== "code_host" || Number(r.allow_unscoped) !== 1) return [];
-      try {
-        const l = JSON.parse(r.unscoped_agents);
-        return Array.isArray(l) ? l.filter((a) => typeof a === "string") : [];
-      } catch {
-        return [];
-      }
+      return r ? coveredOf(r) : [];
     },
     codeHostEntries(host) {
       if (!isCodeHost(host)) return [];

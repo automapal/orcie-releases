@@ -3539,7 +3539,7 @@ function runContainerTurn(t, input) {
         } catch {
           c = void 0;
         }
-        const body = c && "password" in c ? { id: id2, username: c.username, password: c.password } : c ? { id: id2, refused: c.refused } : { id: id2 };
+        const body = c && "password" in c ? { id: id2, username: c.username, password: c.password } : c ? { id: id2, refused: c.refused, ...c.entries?.length ? { entries: c.entries } : {} } : { id: id2 };
         void t.fetch(`${base}/credentialresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => void 0);
       };
       const decoder = new TextDecoder();
@@ -11189,7 +11189,7 @@ var FakeProvider = class _FakeProvider {
           if (c.name === "git_credential") {
             const got = input.codeHost?.(String(c.args["host"] ?? ""), typeof c.args["path"] === "string" ? c.args["path"] : void 0);
             const given = got && "password" in got ? got : void 0;
-            toolResults.push({ name: c.name, ok: given !== void 0, out: given ? `credential for ${given.username}` : got && "refused" in got ? `no credential: ${got.refused}` : "no credential" });
+            toolResults.push({ name: c.name, ok: given !== void 0, out: given ? `credential for ${given.username}` : got && "refused" in got ? `no credential: ${got.refused}${got.entries?.length ? ` (${got.entries.join(", ")})` : ""}` : "no credential" });
             continue;
           }
           if (c.end) {
@@ -22534,9 +22534,9 @@ function botVerdict(user, userId) {
 }
 async function checkGitlabTokenDetail(o) {
   const r = await checkBot(o);
-  if (r.outcome !== "ok" || r.username === void 0) return { outcome: r.outcome };
+  if (r.outcome !== "ok" && r.outcome !== "scopes" || r.username === void 0) return { outcome: r.outcome };
   const m = /^(project|group)_(\d+)_bot/.exec(r.username);
-  if (!m) return { outcome: "ok" };
+  if (!m) return { outcome: r.outcome };
   const base = `https://${o.host}${o.path ?? ""}/api/v4`, t = o.timeoutMs ?? 1e4;
   const [url, field] = m[1] === "project" ? [`${base}/projects/${m[2]}`, "path_with_namespace"] : [`${base}/groups/${m[2]}`, "full_path"];
   for (const token of [o.token, void 0]) {
@@ -22544,9 +22544,9 @@ async function checkGitlabTokenDetail(o) {
     const b = ok2(g) && g.status === 200 ? rec(g.body) : void 0;
     if (!b || b["id"] !== Number(m[2])) continue;
     const path = codeHostRepoPath(b[field]);
-    if (path !== void 0) return { outcome: "ok", path };
+    if (path !== void 0) return { outcome: r.outcome, path };
   }
-  return { outcome: "ok" };
+  return { outcome: r.outcome };
 }
 async function checkBot(o) {
   const fail2 = (outcome) => ({ outcome });
@@ -22574,10 +22574,9 @@ async function checkBot(o) {
   const scopes = s["scopes"];
   if (!Array.isArray(scopes) || scopes.length === 0 || !scopes.every((x) => typeof x === "string")) return fail2("unverified");
   const allowed2 = /* @__PURE__ */ new Set([...GITLAB_SUDO_SCOPES, ...o.allowApi ? [GITLAB_API_SCOPE] : []]);
-  if (!scopes.every((x) => allowed2.has(x))) return fail2("scopes");
-  if (Array.isArray(s["granular_scopes"]) ? s["granular_scopes"].length > 0 : s["granular_scopes"] != null) return fail2("scopes");
+  const badScopes = !scopes.every((x) => allowed2.has(x)) || (Array.isArray(s["granular_scopes"]) ? s["granular_scopes"].length > 0 : s["granular_scopes"] != null);
   const userId = s["user_id"];
-  if (typeof userId !== "number" || !Number.isInteger(userId) || userId <= 0) return fail2("unverified");
+  if (typeof userId !== "number" || !Number.isInteger(userId) || userId <= 0) return fail2(badScopes ? "scopes" : "unverified");
   const me = await getJson(o.fetch, `${base}/user`, o.token, t);
   let user = ok2(me) && me.status === 200 ? rec(me.body) : void 0;
   let verdict = botVerdict(user, userId);
@@ -22589,6 +22588,7 @@ async function checkBot(o) {
       if (verdict !== void 0) break;
     }
   }
+  if (badScopes) return verdict === "bot" ? { outcome: "scopes", username: user["username"] } : fail2("scopes");
   if (verdict === "person") return fail2("personal");
   return verdict === "bot" ? { outcome: "ok", username: user["username"] } : fail2("unverified");
 }
@@ -22640,7 +22640,8 @@ function createGitlabChecks(o) {
       running.delete(id2);
     },
     path(id2, host, secret, allowApi) {
-      return status(id2, host, secret, allowApi) === "ok" ? done.get(id2)?.path : void 0;
+      const s = status(id2, host, secret, allowApi);
+      return s === "ok" || s === "scopes" ? done.get(id2)?.path : void 0;
     }
   };
 }
@@ -23413,6 +23414,15 @@ function openSqliteVault(opts) {
   }
   lockDown(dataDir2);
   const grantsOf = (id2) => q("SELECT agent_id FROM vault_grants WHERE entry_id=? ORDER BY agent_id").all(id2).map((r) => r.agent_id);
+  const coveredOf = (r) => {
+    if (r.kind !== "code_host" || Number(r.allow_unscoped) !== 1) return [];
+    try {
+      const l = JSON.parse(r.unscoped_agents);
+      return Array.isArray(l) ? l.filter((a) => typeof a === "string") : [];
+    } catch {
+      return [];
+    }
+  };
   const view = (r) => {
     const code = r.kind === "code_host";
     return {
@@ -23429,6 +23439,7 @@ function openSqliteVault(opts) {
       ...code ? { access: r.access === "write" ? "write" : "read", allowApi: Number(r.allow_api) === 1 } : {},
       ...code && r.repo_scope ? { repoScope: r.repo_scope } : {},
       ...code && Number(r.allow_unscoped) === 1 ? { allowUnscoped: true } : {},
+      unscopedAgents: coveredOf(r),
       grantPrefixes: code ? prefixList(r.grant_prefixes) : [],
       excludePrefixes: code ? prefixList(r.exclude_prefixes) : [],
       ...r.last_used_at && r.last_used_by ? { lastUsedAt: r.last_used_at, lastUsedBy: r.last_used_by } : {}
@@ -23556,13 +23567,7 @@ function openSqliteVault(opts) {
     },
     unscopedAgents(id2) {
       const r = row(id2);
-      if (!r || r.kind !== "code_host" || Number(r.allow_unscoped) !== 1) return [];
-      try {
-        const l = JSON.parse(r.unscoped_agents);
-        return Array.isArray(l) ? l.filter((a) => typeof a === "string") : [];
-      } catch {
-        return [];
-      }
+      return r ? coveredOf(r) : [];
     },
     codeHostEntries(host) {
       if (!isCodeHost(host)) return [];
@@ -23886,22 +23891,34 @@ function codeHostGrant(e, agent) {
   if (startsWithAny(agent.name, e.grantPrefixes)) return "prefix";
   return void 0;
 }
-function pickCodeHostEntry(entries, agent, path, pathOf = (e) => e.checkedPath ?? e.repoScope) {
+var grantSpecificity = (e, name2) => {
+  const n = name2.toLowerCase();
+  return Math.max(0, ...e.grantPrefixes.map((p) => p.trim().toLowerCase()).filter((p) => p !== "" && n.startsWith(p)).map((p) => p.length));
+};
+function pickCodeHost(entries, agent, path, pathOf = (e) => e.checkedPath ?? e.repoScope) {
   const byId = entries.filter((e) => codeHostGrant(e, agent) === "id");
   const at2 = byId.length > 0 ? byId : entries.filter((e) => codeHostGrant(e, agent) === "prefix");
   if (at2.length === 0) return void 0;
-  if (path === void 0) return at2.length === 1 ? at2[0] : "ambiguous";
-  let best = -1, picked = [];
-  for (const e of at2) {
-    const n = codeHostPathMatch(pathOf(e), path);
-    if (n > best) {
-      best = n;
-      picked = [e];
-    } else if (n === best && n >= 0) picked.push(e);
+  let picked = at2;
+  if (path !== void 0) {
+    let best = -1;
+    picked = [];
+    for (const e of at2) {
+      const n = codeHostPathMatch(pathOf(e), path);
+      if (n > best) {
+        best = n;
+        picked = [e];
+      } else if (n === best && n >= 0) picked.push(e);
+    }
+    if (best < 0) return "no_match";
   }
-  if (best < 0) return "no_match";
-  return picked.length === 1 ? picked[0] : "ambiguous";
+  if (picked.length > 1 && byId.length === 0) {
+    const most = Math.max(...picked.map((e) => grantSpecificity(e, agent.name)));
+    picked = picked.filter((e) => grantSpecificity(e, agent.name) === most);
+  }
+  return picked.length === 1 ? { entry: picked[0] } : { ambiguous: picked };
 }
+var CODE_HOST_NAMED_MAX = 5;
 function createCodeHost(o) {
   const eligible = (a) => codeHostEligibility(a, { containerProviders: o.containerProviders });
   return {
@@ -23931,9 +23948,14 @@ function createCodeHost(o) {
       if (!el.ok) return refuse3(el.reason);
       const v = o.vault();
       if (!v) return refuse3("vault_closed");
-      const e = pickCodeHostEntry(v.codeHostEntries(host), agent, path, o.pathOf);
-      if (e === "ambiguous" || e === "no_match") return refuse3(e);
-      if (!e) return refuse3("not_granted");
+      const p = pickCodeHost(v.codeHostEntries(host), agent, path, o.pathOf);
+      if (p === "no_match") return refuse3(p);
+      if (!p) return refuse3("not_granted");
+      if ("ambiguous" in p) {
+        const entries = p.ambiguous.map((e2) => e2.service).sort().slice(0, CODE_HOST_NAMED_MAX);
+        return { ...refuse3("ambiguous"), entries };
+      }
+      const e = p.entry;
       let password;
       try {
         password = v.secretFor(e.id);
@@ -23990,6 +24012,12 @@ function openSqliteReminders(dataDir2, workspaceId2) {
   });
   const newId = (prefix) => `${prefix}-${randomBytes30(6).toString("hex")}`;
   const agentFilter = (agentId) => agentId ? { sql: " AND agent_id=?", args: [agentId] } : { sql: "", args: [] };
+  const listFilter = (agentId, agentIds) => {
+    const f = agentFilter(agentId);
+    if (agentIds === void 0) return f;
+    if (agentIds.length === 0) return void 0;
+    return { sql: `${f.sql} AND agent_id IN (${agentIds.map(() => "?").join(",")})`, args: [...f.args, ...agentIds] };
+  };
   setupDone();
   return {
     reminderConversation(id2) {
@@ -24006,8 +24034,10 @@ function openSqliteReminders(dataDir2, workspaceId2) {
       const r = q("SELECT * FROM reminders WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
       return r ? rView(r) : void 0;
     },
-    reminders({ agentId, all }) {
-      const f = agentFilter(agentId);
+    reminders({ agentId, all, agentIds, conversationIds }) {
+      const g = listFilter(agentId, agentIds);
+      if (!g) return [];
+      const f = conversationIds === void 0 ? g : { sql: `${g.sql} AND (conversation_id IS NULL${conversationIds.length ? ` OR conversation_id IN (${conversationIds.map(() => "?").join(",")})` : ""})`, args: [...g.args, ...conversationIds] };
       const rows = all ? q(`SELECT * FROM reminders WHERE workspace_id=?${f.sql} ORDER BY created_at DESC, id LIMIT 500`).all(workspaceId2, ...f.args) : q(`SELECT * FROM reminders WHERE workspace_id=? AND state='pending'${f.sql} ORDER BY due_at, id LIMIT 500`).all(workspaceId2, ...f.args);
       return rows.map(rView);
     },
@@ -24026,8 +24056,9 @@ function openSqliteReminders(dataDir2, workspaceId2) {
       q("INSERT INTO promises (workspace_id, id, agent_id, text, due_at, created_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, id2, agentId, text4, dueAt?.toISOString() ?? null, now.toISOString());
       return pView(q("SELECT * FROM promises WHERE workspace_id=? AND id=?").get(workspaceId2, id2), now);
     },
-    promises({ agentId, all }, now) {
-      const f = agentFilter(agentId);
+    promises({ agentId, all, agentIds }, now) {
+      const f = listFilter(agentId, agentIds);
+      if (!f) return [];
       const rows = all ? q(`SELECT * FROM promises WHERE workspace_id=?${f.sql} ORDER BY created_at DESC, id LIMIT 500`).all(workspaceId2, ...f.args) : q(`SELECT * FROM promises WHERE workspace_id=? AND state='open'${f.sql} ORDER BY due_at IS NULL, due_at, created_at, id LIMIT 500`).all(workspaceId2, ...f.args);
       return rows.map((r) => pView(r, now));
     },
@@ -25018,11 +25049,16 @@ function openSqliteTasks(dataDir2, workspaceId2) {
       const r = row(id2);
       return r ? view(r) : void 0;
     },
-    list({ agentId, state }) {
+    list({ agentId, state, agentIds }) {
       const where = ["workspace_id=?"], args = [workspaceId2];
       if (agentId) {
         where.push("agent_id=?");
         args.push(agentId);
+      }
+      if (agentIds !== void 0) {
+        if (agentIds.length === 0) return [];
+        where.push(`agent_id IN (${agentIds.map(() => "?").join(",")})`);
+        args.push(...agentIds);
       }
       if (state) {
         where.push("state=?");
@@ -25509,10 +25545,12 @@ var actionHash = (action) => createHash29("sha256").update(action, "utf8").diges
 var urgencyRank = (u) => u === "high" ? 0 : u === "normal" ? 1 : 2;
 var openOrder = (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency) || a.id - b.id;
 function agentRequestView(r) {
+  const { answeredByMember, ...rest } = r;
+  const base = answeredByMember !== void 0 ? { ...rest, answeredByMember: true } : rest;
   const a = r.answer;
-  if (!a || !("option" in a)) return r;
+  if (!a || !("option" in a)) return base;
   const label3 = r.kind === "approval" ? APPROVAL_OPTIONS[a.option] : r.options?.[a.option];
-  return { ...r, answer: { option: a.option + 1, ...label3 !== void 0 ? { label: label3 } : {} } };
+  return { ...base, answer: { option: a.option + 1, ...label3 !== void 0 ? { label: label3 } : {} } };
 }
 function answerMessage(r, a) {
   const head = `[Answer to request #${r.id}`;
@@ -25544,6 +25582,7 @@ function openSqliteRequests(dataDir2, workspaceId2) {
   if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "site")) db.exec("ALTER TABLE requests ADD COLUMN site TEXT");
   if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "detail")) db.exec("ALTER TABLE requests ADD COLUMN detail TEXT");
   if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "download")) db.exec("ALTER TABLE requests ADD COLUMN download TEXT");
+  if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "answered_by")) db.exec("ALTER TABLE requests ADD COLUMN answered_by TEXT");
   const q = (sql) => db.prepare(sql);
   const view = (r) => {
     const answer = r.answer ? JSON.parse(r.answer) : void 0;
@@ -25567,6 +25606,7 @@ function openSqliteRequests(dataDir2, workspaceId2) {
       ...r.state === "snoozed" && r.snoozed_until !== null ? { snoozedUntil: r.snoozed_until } : {},
       ...answer ? { answer } : {},
       ...r.answered_at !== null ? { answeredAt: r.answered_at } : {},
+      ...r.answered_by ? { answeredByMember: r.answered_by } : {},
       ...r.grant_expires_at !== null ? { grant: { used: r.grant_used_at !== null, expiresAt: r.grant_expires_at } } : {}
     };
   };
@@ -25661,13 +25701,13 @@ function openSqliteRequests(dataDir2, workspaceId2) {
     openCount() {
       return q("SELECT COUNT(*) AS n FROM requests WHERE workspace_id=? AND state='open'").get(workspaceId2).n;
     },
-    answer(id2, a, now) {
+    answer(id2, a, now, byMember) {
       return tx(() => {
         const r = row(id2);
         if (!r) return "not_found";
         if (r.state !== "open" && r.state !== "snoozed") return "already_answered";
         const approved = r.kind === "approval" && "option" in a && a.option === 0;
-        q("UPDATE requests SET state='answered', answer=?, answered_at=?, snoozed_until=NULL, grant_expires_at=? WHERE workspace_id=? AND id=?").run(JSON.stringify(a), iso(now), approved ? iso(new Date(now.getTime() + APPROVAL_TTL_MS)) : null, workspaceId2, id2);
+        q("UPDATE requests SET state='answered', answer=?, answered_at=?, answered_by=?, snoozed_until=NULL, grant_expires_at=? WHERE workspace_id=? AND id=?").run(JSON.stringify(a), iso(now), byMember ?? null, approved ? iso(new Date(now.getTime() + APPROVAL_TTL_MS)) : null, workspaceId2, id2);
         return view(row(id2));
       });
     },
@@ -25923,9 +25963,15 @@ function openSqliteActivity(dataDir2, workspaceId2) {
     attachReply(turnId, replySeq) {
       db.prepare("UPDATE activity_log SET reply_seq=? WHERE workspace_id=? AND turn_id=?").run(replySeq, workspaceId2, turnId);
     },
-    page({ limit, before, agentId, conversationId, replySeq }) {
+    page({ limit, before, agentId, conversationId, replySeq, agentIds, conversationIds }) {
       const where = ["workspace_id=?"];
       const args = [workspaceId2];
+      for (const [col, ids] of [["agent_id", agentIds], ["conversation_id", conversationIds]]) {
+        if (ids === void 0) continue;
+        if (ids.length === 0) return [];
+        where.push(`${col} IN (${ids.map(() => "?").join(",")})`);
+        args.push(...ids);
+      }
       if (before !== void 0) {
         where.push("id<?");
         args.push(before);
@@ -27264,6 +27310,7 @@ var MEMBER_AGENT_ROUTES = /* @__PURE__ */ new Map([
   ["POST /api/agents/:id/pause", "write"],
   ["POST /api/agents/:id/resume", "write"]
 ]);
+var MEMBER_READ_LISTS = /* @__PURE__ */ new Set(["/api/reminders", "/api/promises", "/api/tasks", "/api/activity"]);
 var FIRST_OWNER_ONLY = (_method, pattern) => pattern === "/api/auth/google/link" || pattern.startsWith("/api/auth/google/link/") || pattern === "/api/auth/google/unlink";
 var HOST_TUNNEL_PREFIX = "/host-model";
 var HOST_HOOK_PATH = "/host-hook/decide";
@@ -29242,8 +29289,11 @@ async function startServer(given) {
     }
     return codeHostSudoTokenKind(e.host, secret) === "gitlab" ? gitlabChecks.path(e.id, e.host, secret, e.allowApi === true) : void 0;
   };
+  const inScope = (e, set) => {
+    return { ...e, grantedTo: e.grantedTo.filter((a) => set.has(a)), unscopedAgents: e.unscopedAgents.filter((a) => set.has(a)) };
+  };
   const withGitlabCheck = (e) => {
-    const c = gitlabCheckOf(e, false), path = c === "ok" ? gitlabPathOf(e) : void 0;
+    const c = gitlabCheckOf(e, false), path = c === "ok" || c === "scopes" ? gitlabPathOf(e) : void 0;
     return c ? { ...e, sudoCheck: c, ...path !== void 0 ? { checkedPath: path } : {} } : e;
   };
   const recheckGitlab = () => {
@@ -29747,6 +29797,16 @@ async function startServer(given) {
     return out;
   };
   const managedBy = (personId) => managedMap().get(personId) ?? [];
+  const managedListIds = (p, route, agentId) => {
+    if (p.role === "owner") return void 0;
+    const ids = managedBy(p.id);
+    if (!ids.length || agentId !== void 0 && !ids.includes(agentId)) {
+      audit.record({ kind: "owner.refused", ...agentId !== void 0 && isValidId(agentId) ? { agentId } : {}, detail: `GET ${route} (not managed)` }, clock.now());
+      return null;
+    }
+    return ids;
+  };
+  const seenConversationIds = (p) => store.conversations().map((c) => c.id).filter((cid) => canSee(p, cid));
   const scopeEligible = (a) => a.role === "worker" && a.providerId !== HOST_PROVIDER && !noBox(a);
   const scopeOf = (p) => {
     const f = people.get(p.id);
@@ -30420,7 +30480,7 @@ data: ${json3}
             return send(res, 403, { error: code, code });
           }
           const memberRoute = !!pat && !pat.startsWith("/api/2fa");
-          const memberOk = !!hit && (method === "GET" && (pat === "/api/org" || pat === "/api/events" || pat === "/api/conversations" || pat === "/api/conversations/:id" || pat === "/api/conversations/:id/messages" || pat === "/api/conversations/:id/threads/:seq" || pat === "/api/search" || pat === "/api/files/:id") || method === "POST" && (pat === "/api/conversations/:id/messages" || pat === "/api/rooms/:id/agents") || method === "PATCH" && pat === "/api/org/agents/:id" || method === "POST" && pat === "/api/org/agents");
+          const memberOk = !!hit && (method === "GET" && (pat === "/api/org" || pat === "/api/events" || pat === "/api/conversations" || pat === "/api/conversations/:id" || pat === "/api/conversations/:id/messages" || pat === "/api/conversations/:id/threads/:seq" || pat === "/api/search" || pat === "/api/files/:id" || pat === "/api/requests" || MEMBER_READ_LISTS.has(pat ?? "")) || method === "POST" && (pat === "/api/conversations/:id/messages" || pat === "/api/rooms/:id/agents") || method === "POST" && (pat === "/api/requests/:id/answer" || pat === "/api/requests/:id/snooze" || pat === "/api/requests/:id/dismiss") || method === "PATCH" && pat === "/api/org/agents/:id" || method === "POST" && pat === "/api/org/agents");
           const browserRoute = !!hit && BROWSER_AGENT_ROUTES.has(`${method} ${pat}`);
           const browserOk = browserRoute && browserAllowed(session.person, hit.params["id"] ?? "");
           if (browserRoute && !browserOk) audit.record({ kind: "owner.refused", agentId: hit.params["id"] ?? "", detail: `${method} ${pat} (out of scope)` }, clock.now());
@@ -32837,8 +32897,10 @@ data: ${json3}
           if (agentId !== void 0 && !isValidId(agentId)) return send(res, 400, { error: "agentId is not a valid id" });
           const state = p.get("state") ?? (key3 === "GET /api/reminders" ? "pending" : "open");
           if (![key3 === "GET /api/reminders" ? "pending" : "open", "all"].includes(state)) return send(res, 400, { error: "state is not valid" });
-          const q2 = { agentId, all: state === "all" };
-          return key3 === "GET /api/reminders" ? send(res, 200, { reminders: reminders.reminders(q2) }) : send(res, 200, { promises: reminders.promises(q2, clock.now()) });
+          const mine = managedListIds(session.person, key3.slice(4), agentId);
+          if (mine === null) return notFound(res);
+          const q2 = { agentId, all: state === "all", ...mine ? { agentIds: mine } : {} };
+          return key3 === "GET /api/reminders" ? send(res, 200, { reminders: reminders.reminders({ ...q2, ...mine ? { conversationIds: seenConversationIds(session.person) } : {} }) }) : send(res, 200, { promises: reminders.promises(q2, clock.now()) });
         }
         case "DELETE /api/reminders/:id": {
           const r = reminders.reminder(id2);
@@ -32854,6 +32916,14 @@ data: ${json3}
           if (!["open", "snoozed", "history", "fyi", "all"].includes(state)) return send(res, 400, { error: "state must be open, snoozed, history, fyi or all" });
           const agentId = p.get("agentId") ?? void 0;
           if (agentId !== void 0 && !isValidId(agentId)) return send(res, 400, { error: "agentId is not a valid id" });
+          if (session.person.role !== "owner") {
+            const set = new Set(managedBy(session.person.id));
+            if (set.size === 0) {
+              audit.record({ kind: "owner.refused", detail: `GET /api/requests by member ${session.person.id}: manages no agent` }, clock.now());
+              return notFound(res);
+            }
+            return send(res, 200, { requests: requests.list(state, agentId).filter((r) => set.has(r.agentId)), openCount: requests.list("open").filter((r) => set.has(r.agentId)).length });
+          }
           const rsc = scopeOf(session.person);
           if (rsc) {
             const set = scopeSet(rsc);
@@ -32870,6 +32940,16 @@ data: ${json3}
           const body = await readJson(req);
           if (!body.ok) return send(res, body.status, { error: "bad_body" });
           const r = requests.get(rid);
+          const me = session.person, byMember = me.role !== "owner";
+          if (byMember) {
+            const refuse3 = (status, code, why) => {
+              audit.record({ kind: "owner.refused", ...r && status !== 404 ? { agentId: r.agentId } : {}, detail: `${key3} #${rid} by member ${me.id}: ${why}` }, clock.now());
+              return status === 404 ? notFound(res) : send(res, status, { error: code, code });
+            };
+            if (!r || !managedBy(me.id).includes(r.agentId)) return refuse3(404, "not_found", r ? "not their managed agent" : "no such request");
+            if (!canPost(me)) return refuse3(403, "cannot_send", "read-only");
+            if (r.kind === "approval" || r.kind === "password") return refuse3(403, "owner_only_request", `a ${r.kind} request is the owner's`);
+          }
           if (!r) return notFound(res);
           const now = clock.now();
           if (key3 === "POST /api/requests/:id/answer") {
@@ -32880,17 +32960,19 @@ data: ${json3}
               audit.record({ kind: "request.answer_refused", agentId: r.agentId, detail: `#${rid} looks like a secret (${secret})` }, now);
               return send(res, 400, { error: "answer_is_secret", code: "answer_is_secret", detail: secret === SAVED_PASSWORD ? "this answer holds a password saved in Passwords; grant it to the agent there instead" : `this answer looks like a secret (${secret}); save it in Passwords and grant it to the agent instead` });
             }
-            const done2 = requests.answer(rid, a, now);
+            const done2 = requests.answer(rid, a, now, byMember ? me.id : void 0);
             if (done2 === "not_found") return notFound(res);
             if (done2 === "already_answered") return send(res, 409, { error: "already_answered", code: "already_answered", request: requests.get(rid) });
             const agent = store.agent(r.agentId);
             const conv = store.conversation(r.conversationId);
-            const target2 = conv && !conv.archived && delivery.members(r.conversationId).some((m) => m.id === r.agentId) ? r.conversationId : agent?.dmId;
+            const inConv = conv && !conv.archived && delivery.members(r.conversationId).some((m) => m.id === r.agentId) ? r.conversationId : void 0;
+            const target2 = byMember ? inConv && canSee(me, inConv) ? inConv : store.ensureMemberDm(r.agentId, me.id) : inConv ?? agent?.dmId;
             if (target2) {
-              store.append({ conversationId: target2, senderId: ownerSenderId(session.person), senderName: ownerName(session.person), senderRole: "owner", text: answerMessage(r, a), ...r.tainted ? { tainted: true } : {} });
+              if (byMember) store.append({ conversationId: target2, senderId: me.id, senderName: memberLabel(me), senderRole: "member", text: answerMessage(r, a), tainted: true });
+              else store.append({ conversationId: target2, senderId: ownerSenderId(session.person), senderName: ownerName(session.person), senderRole: "owner", text: answerMessage(r, a), ...r.tainted ? { tainted: true } : {} });
               router.wakeAgent(r.agentId);
             }
-            audit.record({ kind: "request.answered", agentId: r.agentId, detail: `#${rid} ${r.kind}${r.kind === "approval" && "option" in a ? a.option === 0 ? " approved" : " denied" : ""}` }, now);
+            audit.record({ kind: "request.answered", agentId: r.agentId, detail: `#${rid} ${r.kind}${r.kind === "approval" && "option" in a ? a.option === 0 ? " approved" : " denied" : ""}${byMember ? ` (manager ${me.id})` : ""}` }, now);
             const dl = r.kind === "approval" && "option" in a ? downloads.ask(rid) : void 0;
             if (dl && dl.agentId === r.agentId) {
               if ("option" in a && a.option === 0) {
@@ -32914,7 +32996,7 @@ data: ${json3}
             const done2 = requests.snooze(rid, minutes, now);
             if (done2 === "not_found") return notFound(res);
             if (done2 === "not_open") return send(res, 409, { error: "not_open" });
-            audit.record({ kind: "request.snoozed", agentId: r.agentId, detail: `#${rid} ${minutes}m` }, now);
+            audit.record({ kind: "request.snoozed", agentId: r.agentId, detail: `#${rid} ${minutes}m${byMember ? ` (manager ${me.id})` : ""}` }, now);
             publishRequest(done2);
             return send(res, 200, done2);
           }
@@ -32924,8 +33006,8 @@ data: ${json3}
           if (done === "not_found") return notFound(res);
           if (done === "answered") return send(res, 409, { error: "already_answered" });
           if (done.changed) {
-            audit.record({ kind: "request.dismissed", agentId: r.agentId, detail: `#${rid} ${r.kind}` }, now);
-            if (r.kind !== "fyi") agentNotice(r.agentId, `The owner dismissed request #${rid}.`, ["request.dismissed", { id: rid }]);
+            audit.record({ kind: "request.dismissed", agentId: r.agentId, detail: `#${rid} ${r.kind}${byMember ? ` (manager ${me.id})` : ""}` }, now);
+            if (r.kind !== "fyi") agentNotice(r.agentId, `${byMember ? "A manager" : "The owner"} dismissed request #${rid}.`, ["request.dismissed", { id: rid }]);
             publishRequest(done.request);
           }
           return send(res, 200, done.request);
@@ -33049,7 +33131,9 @@ data: ${json3}
           const u = new URL(req.url ?? "/", "http://x"), st = u.searchParams.get("state"), ag = u.searchParams.get("agentId");
           const states = ["queued", "running", "done", "failed", "blocked"];
           if (st !== null && !states.includes(st)) return send(res, 400, { error: "bad state" });
-          return send(res, 200, { tasks: tasks.list({ agentId: ag ?? void 0, state: st ?? void 0 }) });
+          const mine = managedListIds(session.person, "/api/tasks", ag ?? void 0);
+          if (mine === null) return notFound(res);
+          return send(res, 200, { tasks: tasks.list({ agentId: ag ?? void 0, state: st ?? void 0, ...mine ? { agentIds: mine } : {} }) });
         }
         case "POST /api/tasks": {
           const body = await readJson(req);
@@ -33938,7 +34022,8 @@ data: ${json3}
           if (kind !== void 0 && !/^[a-z0-9_]+(\.[a-z0-9_]+)*\.?$/.test(kind)) return send(res, 400, { error: "kind is not a valid kind" });
           if (exclude !== void 0 && !/^[a-z0-9_]+(\.[a-z0-9_]+)*\.?$/.test(exclude)) return send(res, 400, { error: "exclude is not a valid kind" });
           const only = ownSc ? { agentIds: [...scopeSet(ownSc)], hidePrefixes: SCOPED_AUDIT_HIDDEN } : {};
-          return send(res, 200, { entries: audit.page({ limit: limit ?? 100, ...before !== void 0 ? { before } : {}, ...kind !== void 0 ? { kind } : {}, ...exclude !== void 0 ? { exclude } : {}, ...only }) });
+          const entries = audit.page({ limit: limit ?? 100, ...before !== void 0 ? { before } : {}, ...kind !== void 0 ? { kind } : {}, ...exclude !== void 0 ? { exclude } : {}, ...only });
+          return send(res, 200, { entries: ownSc ? entries.map((e) => e.kind === "request.answered" ? { ...e, detail: e.detail.replace(/( password saved) \S+$/, "$1") } : e) : entries });
         }
         case "GET /api/activity/:id/detail": {
           const d = id2 ? activity.getDetail?.(id2) : void 0;
@@ -33954,7 +34039,9 @@ data: ${json3}
           const idOk = (v) => v === void 0 || /^[A-Za-z0-9_-]{1,64}$/.test(v);
           if (!idOk(agentId) || !idOk(conversationId)) return send(res, 400, { error: "agentId and conversationId must be ids" });
           if (Number.isNaN(replySeq) || replySeq !== void 0 && !conversationId) return send(res, 400, { error: "replySeq must be a message seq, with conversationId" });
-          return send(res, 200, { entries: activity.page({ limit: limit ?? 100, ...before !== void 0 ? { before } : {}, ...agentId ? { agentId } : {}, ...conversationId ? { conversationId } : {}, ...replySeq !== void 0 ? { replySeq } : {} }) });
+          const mine = managedListIds(session.person, "/api/activity", agentId);
+          if (mine === null) return notFound(res);
+          return send(res, 200, { entries: activity.page({ limit: limit ?? 100, ...mine ? { agentIds: mine, conversationIds: seenConversationIds(session.person) } : {}, ...before !== void 0 ? { before } : {}, ...agentId ? { agentId } : {}, ...conversationId ? { conversationId } : {}, ...replySeq !== void 0 ? { replySeq } : {} }) });
         }
         case "POST /api/agents": {
           const body = await readJson(req);
@@ -34773,7 +34860,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                 return send(res, 200, { entries: v.list().filter((e) => !vsc || vsc.vault.includes(e.id)).map((e) => {
                   if (!vsc) return withGitlabCheck(e);
                   const set = scopeSet(vsc);
-                  return withGitlabCheck({ ...e, grantedTo: e.grantedTo.filter((a) => set.has(a)) });
+                  return withGitlabCheck(inScope(e, set));
                 }) });
               }
               // D153: a scoped owner sees the entries in their scope only
@@ -34848,7 +34935,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                 audit.record({ kind: "vault.grants", detail: `${e.id} -> ${e.grantedTo.join(",") || "none"}${e.kind === "code_host" ? ` prefixes ${e.grantPrefixes.length} excluded ${e.excludePrefixes.length}` : ""}` }, clock.now());
                 recordSensitive(session, "vault_used");
                 settlePasswordRequests(e, session.person);
-                return send(res, 200, withGitlabCheck(gset ? { ...e, grantedTo: e.grantedTo.filter((a) => gset.has(a)) } : e));
+                return send(res, 200, withGitlabCheck(gset ? inScope(e, gset) : e));
               }
             }
           } catch (e) {
