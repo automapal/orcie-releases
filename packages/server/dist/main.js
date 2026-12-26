@@ -430,6 +430,12 @@ var M1_ROUTES = [
   // #642 slice 2
   { method: "PUT", pattern: "/api/agents/:id/mcp-connectors", access: "owner" },
   { method: "POST", pattern: "/api/mcp-connectors/:name/refresh", access: "owner" },
+  { method: "POST", pattern: "/api/mcp-connectors", access: "owner" },
+  // #1364 slice 3: add a connector by URL (workspace source)
+  { method: "PATCH", pattern: "/api/mcp-connectors/:name", access: "owner" },
+  { method: "GET", pattern: "/api/settings/mcp-allow-private", access: "owner" },
+  // #1364: {allow}; PUT {allow}, second step, audited
+  { method: "PUT", pattern: "/api/settings/mcp-allow-private", access: "owner" },
   { method: "DELETE", pattern: "/api/local/mcp/:server", access: "owner" },
   // #642: forget a connector; 204, removes every agent's ticks
   { method: "DELETE", pattern: "/api/agents/:id/report", access: "owner" },
@@ -3642,6 +3648,7 @@ function runContainerTurn(t, input) {
 // packages/server/src/adapters/local-fetch.ts
 import http from "node:http";
 import https from "node:https";
+import { isIP as isIP3 } from "node:net";
 
 // packages/server/src/adapters/local-address.ts
 import { isIP as isIP2 } from "node:net";
@@ -3703,6 +3710,21 @@ function isReservedIp(ip) {
   const e = embedded(g);
   return e ? isReservedIp(e) : false;
 }
+function isLoopbackIp(ip) {
+  const a = v4(ip);
+  if (a) return a[0] === 127;
+  const g = groups(ip);
+  if (!g) return false;
+  const e = embedded(g);
+  if (e) return isLoopbackIp(e);
+  return g.slice(0, 7).every((x) => x === 0) && g[7] === 1;
+}
+function canonicalIp(ip) {
+  if (v4(ip)) return v4(ip).join(".");
+  const g = groups(ip);
+  if (!g) return void 0;
+  return embedded(g) ?? g.map((x) => x.toString(16)).join(":");
+}
 async function checkLocalAddress(baseUrl, resolve7) {
   let u;
   try {
@@ -3739,7 +3761,7 @@ function createLocalFetch(resolve7) {
     return pinnedRequest(a, u, init);
   };
 }
-function pinnedRequest(a, u, init = {}) {
+function pinnedRequest(a, u, init = {}, tls2) {
   const mod = a.https ? https : http;
   const body = init.body === void 0 ? void 0 : typeof init.body === "string" ? Buffer.from(init.body) : Buffer.from(init.body);
   return new Promise((ok4, fail2) => {
@@ -3750,7 +3772,8 @@ function pinnedRequest(a, u, init = {}) {
       method: init.method ?? "GET",
       signal: init.signal,
       headers: { host: u.host, ...init.headers ?? {}, ...body ? { "content-length": String(body.length) } : {} },
-      ...a.https ? { servername: a.host } : {}
+      ...a.https && !isIP3(a.host) ? { servername: a.host } : {},
+      ...a.https && tls2 ? tls2 : {}
     }, (res) => {
       const h = new Headers();
       for (const [k, v] of Object.entries(res.headers)) if (v !== void 0) h.set(k, Array.isArray(v) ? v.join(", ") : v);
@@ -7413,7 +7436,7 @@ function createVmHostBlock(io, o = {}) {
 }
 
 // packages/server/src/main.ts
-import { homedir as homedir7, cpus as cpus2, totalmem as totalmem2, networkInterfaces as networkInterfaces2 } from "node:os";
+import { homedir as homedir7, cpus as cpus2, totalmem as totalmem2, networkInterfaces as networkInterfaces3 } from "node:os";
 
 // packages/server/src/domain/provider-models.ts
 function checkModelFor(providerId, model, lists = PROVIDERS) {
@@ -12659,6 +12682,9 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "GET /api/local/mcp",
   "PUT /api/agents/:id/mcp-connectors",
   "POST /api/mcp-connectors/:name/refresh",
+  "POST /api/mcp-connectors",
+  "PATCH /api/mcp-connectors/:name",
+  "PUT /api/settings/mcp-allow-private",
   "DELETE /api/local/mcp/:server",
   "PUT /api/conversations/:id/relaxed",
   "PUT /api/invites/:id",
@@ -12781,6 +12807,7 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/safety/relaxed",
   "GET /api/safety/host-agents",
   "GET /api/settings/room-name",
+  "GET /api/settings/mcp-allow-private",
   "POST /api/pause",
   "POST /api/resume",
   "GET /api/audit",
@@ -12960,7 +12987,7 @@ function createLanManager(o) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { networkInterfaces } from "node:os";
+import { networkInterfaces as networkInterfaces2 } from "node:os";
 
 // packages/server/src/adapters/http/cookies.ts
 var sessionCookieName = (publicMode) => publicMode ? "__Host-sid" : "sid";
@@ -15523,7 +15550,7 @@ function openSqliteConnectors(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/https-connector.ts
 import https2 from "node:https";
-import { isIP as isIP3 } from "node:net";
+import { isIP as isIP4 } from "node:net";
 var CONNECTOR_LIMITS = { replyMaxBytes: 256 * 1024, timeoutMs: 6e4, streamIdleMs: 6e4, streamMaxMs: 3e5, maxMessages: 50 };
 var NDJSON = "application/x-ndjson";
 function parseConnectorUrl(raw) {
@@ -15539,7 +15566,7 @@ function parseConnectorUrl(raw) {
 async function resolvePublic(host, resolve7) {
   const bare = host.replace(/^\[|\]$/g, "");
   let ips;
-  if (isIP3(bare)) ips = [bare];
+  if (isIP4(bare)) ips = [bare];
   else {
     try {
       ips = await resolve7(bare);
@@ -15547,7 +15574,7 @@ async function resolvePublic(host, resolve7) {
       throw new ConnectorError("unreachable");
     }
   }
-  if (ips.length === 0 || ips.some((i) => !isIP3(i) || isForbiddenIp(i) || isPrivateIp(i) || isReservedIp(i))) throw new ConnectorError("egress_refused");
+  if (ips.length === 0 || ips.some((i) => !isIP4(i) || isForbiddenIp(i) || isPrivateIp(i) || isReservedIp(i))) throw new ConnectorError("egress_refused");
   return ips[0];
 }
 function createHttpsConnector(o) {
@@ -15702,7 +15729,7 @@ async function* abortable(it, signal) {
 }
 function pinnedRequest2(ip, u, method, headers, body, signal) {
   return new Promise((ok4, fail2) => {
-    const req = https2.request({ host: ip, port: u.port ? Number(u.port) : 443, path: u.pathname, method, headers, servername: isIP3(u.hostname) ? void 0 : u.hostname.replace(/^\[|\]$/g, ""), signal }, (res) => {
+    const req = https2.request({ host: ip, port: u.port ? Number(u.port) : 443, path: u.pathname, method, headers, servername: isIP4(u.hostname) ? void 0 : u.hostname.replace(/^\[|\]$/g, ""), signal }, (res) => {
       const ct = res.headers["content-type"];
       ok4({ status: res.statusCode ?? 502, ...typeof ct === "string" ? { contentType: ct } : {}, body: res });
     });
@@ -16062,7 +16089,7 @@ import tls from "node:tls";
 
 // packages/server/src/adapters/http/external-api.ts
 import { createServer as createServer3 } from "node:http";
-import { isIP as isIP4 } from "node:net";
+import { isIP as isIP5 } from "node:net";
 
 // packages/server/src/domain/usage.ts
 var USAGE_SYSTEM = "system";
@@ -17850,11 +17877,11 @@ var runbookNote = (names2) => names2.length === 0 ? "" : `Your runbooks (read on
 
 // packages/server/src/adapters/http/external-api.ts
 function allowedExternalHost(h) {
-  if (isIP4(h) === 4) {
+  if (isIP5(h) === 4) {
     const [a, b] = h.split(".").map(Number);
     return a === 127 || a === 10 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a === 100 && b >= 64 && b <= 127;
   }
-  if (isIP4(h) === 6) {
+  if (isIP5(h) === 6) {
     const x = h.toLowerCase();
     return x === "::1" || /^f[cd][0-9a-f]{2}:/.test(x);
   }
@@ -24183,6 +24210,12 @@ var json2 = (t, fallback) => {
     return fallback;
   }
 };
+var SOURCES = /* @__PURE__ */ new Set(["config", "workspace", "openapi"]);
+var toAuth = (t) => {
+  const v = t ? json2(t, void 0) : void 0;
+  const k = typeof v === "object" && v !== null ? v["kind"] : void 0;
+  return k === "none" || k === "header" ? { kind: k } : void 0;
+};
 var toStdio = (t) => {
   const v = t ? json2(t, void 0) : void 0;
   if (typeof v !== "object" || v === null) return void 0;
@@ -24200,7 +24233,11 @@ var toRow2 = (r) => {
     refreshedAt: r.refreshed_at,
     tools: Array.isArray(tools) ? tools.filter((t) => typeof t?.name === "string") : [],
     headers: typeof headers === "object" && headers !== null && !Array.isArray(headers) ? headers : {},
-    ...toStdio(r.stdio) ? { stdio: toStdio(r.stdio) } : {}
+    ...toStdio(r.stdio) ? { stdio: toStdio(r.stdio) } : {},
+    ...r.source && r.source !== "config" && SOURCES.has(r.source) ? { source: r.source } : {},
+    ...toAuth(r.auth) ? { auth: toAuth(r.auth) } : {},
+    ...r.added_by ? { addedBy: r.added_by } : {},
+    ...r.allow_private === 1 ? { allowPrivate: true } : {}
   };
 };
 function openSqliteMcpConnectors(dataDir2) {
@@ -24213,9 +24250,14 @@ function openSqliteMcpConnectors(dataDir2) {
       refreshed_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_mcp (agent_id TEXT NOT NULL, server TEXT NOT NULL, tools TEXT NOT NULL, PRIMARY KEY (agent_id, server));
   `);
-  if (!db.prepare("PRAGMA table_info(mcp_connectors)").all().some((c) => c.name === "stdio")) db.exec("ALTER TABLE mcp_connectors ADD COLUMN stdio TEXT");
-  const getQ = db.prepare("SELECT name, url, headers, tools, refreshed_at, stdio FROM mcp_connectors WHERE name=?");
-  const listQ = db.prepare("SELECT name, url, headers, tools, refreshed_at, stdio FROM mcp_connectors ORDER BY name");
+  const cols = () => new Set(db.prepare("PRAGMA table_info(mcp_connectors)").all().map((c) => c.name));
+  for (const [c, def] of [["stdio", "TEXT"], ["source", "TEXT NOT NULL DEFAULT 'config'"], ["auth", "TEXT"], ["added_by", "TEXT"], ["allow_private", "INTEGER NOT NULL DEFAULT 0"]]) {
+    if (!cols().has(c)) db.exec(`ALTER TABLE mcp_connectors ADD COLUMN ${c} ${def}`);
+  }
+  db.exec("CREATE TABLE IF NOT EXISTS mcp_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  const COLS = "name, url, headers, tools, refreshed_at, stdio, source, auth, added_by, allow_private";
+  const getQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors WHERE name=?`);
+  const listQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors ORDER BY name`);
   const agentQ = db.prepare("SELECT server, tools FROM agent_mcp WHERE agent_id=? ORDER BY server");
   return {
     get: (n) => {
@@ -24224,7 +24266,18 @@ function openSqliteMcpConnectors(dataDir2) {
     },
     list: () => listQ.all().map(toRow2),
     put: (row) => {
-      db.prepare("INSERT OR REPLACE INTO mcp_connectors (name, url, headers, tools, refreshed_at, stdio) VALUES (?,?,?,?,?,?)").run(row.name, row.url, JSON.stringify(row.headers), JSON.stringify(row.tools), row.refreshedAt, row.stdio ? JSON.stringify(row.stdio) : null);
+      db.prepare(`INSERT OR REPLACE INTO mcp_connectors (${COLS}) VALUES (?,?,?,?,?,?,?,?,?,?)`).run(
+        row.name,
+        row.url,
+        JSON.stringify(row.headers),
+        JSON.stringify(row.tools),
+        row.refreshedAt,
+        row.stdio ? JSON.stringify(row.stdio) : null,
+        row.source ?? "config",
+        row.auth ? JSON.stringify(row.auth) : null,
+        row.addedBy ?? null,
+        row.allowPrivate ? 1 : 0
+      );
     },
     agent: (a) => agentQ.all(a).map((r) => {
       const t = json2(r.tools, []);
@@ -24264,6 +24317,10 @@ function openSqliteMcpConnectors(dataDir2) {
         db.exec("ROLLBACK");
         throw e;
       }
+    },
+    allowPrivate: () => db.prepare("SELECT value FROM mcp_settings WHERE key='allowPrivate'").get()?.value === "1",
+    setAllowPrivate: (on) => {
+      db.prepare("INSERT OR REPLACE INTO mcp_settings (key, value) VALUES ('allowPrivate', ?)").run(on ? "1" : "0");
     },
     close: () => db.close()
   };
@@ -24701,6 +24758,58 @@ function createConnectorSidecars(d) {
       all.delete(id2);
     },
     running: () => [...all].filter(([, s]) => s.running).map(([id2]) => id2)
+  };
+}
+
+// packages/server/src/adapters/mcp-egress.ts
+import { isIP as isIP6 } from "node:net";
+import { networkInterfaces } from "node:os";
+function ownAddresses2() {
+  const out = /* @__PURE__ */ new Set();
+  for (const list2 of Object.values(networkInterfaces())) for (const a of list2 ?? []) {
+    const c = canonicalIp(a.address);
+    if (c) out.add(c);
+  }
+  return out;
+}
+function refusedAddress(ip, allowPrivate, own = ownAddresses2()) {
+  if (!isIP6(ip) || isForbiddenIp(ip) || isReservedIp(ip)) return "a link-local, metadata, multicast or reserved address";
+  if (isLoopbackIp(ip)) return "a loopback address";
+  const c = canonicalIp(ip);
+  if (c && own.has(c)) return "an address of this computer";
+  if (isPrivateIp(ip) && !allowPrivate) return "a private address";
+  return void 0;
+}
+async function checkMcpAddress(u, resolve7, allowPrivate, own) {
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  let ips;
+  if (isIP6(host)) ips = [host];
+  else {
+    try {
+      ips = await resolve7(host);
+    } catch {
+      throw new McpError("the connector's name does not resolve", "unreachable");
+    }
+  }
+  if (ips.length === 0) throw new McpError("the connector's name does not resolve", "unreachable");
+  const mine = own ?? ownAddresses2();
+  for (const ip of ips) {
+    const why = refusedAddress(ip, allowPrivate, mine);
+    if (why) throw new McpError(`the connector's address is ${why}, which a connector added in Orcie may not reach`, "private_address");
+  }
+  return ips[0];
+}
+function pinnedMcpFetch(ip, origin, tls2) {
+  return async (url, init) => {
+    const u = new URL(url);
+    if (u.origin !== origin) throw new McpError("the connector asked for another server", "unreachable");
+    const host = u.hostname.replace(/^\[|\]$/g, "");
+    return pinnedRequest(
+      { ip, port: u.port ? Number(u.port) : 443, https: true, host },
+      u,
+      { method: init.method, headers: init.headers, ...init.body !== void 0 ? { body: init.body } : {}, ...init.signal ? { signal: init.signal } : {} },
+      tls2
+    );
   };
 }
 
@@ -27310,7 +27419,7 @@ var MEMBER_AGENT_ROUTES = /* @__PURE__ */ new Map([
   ["POST /api/agents/:id/pause", "write"],
   ["POST /api/agents/:id/resume", "write"]
 ]);
-var MEMBER_READ_LISTS = /* @__PURE__ */ new Set(["/api/reminders", "/api/promises", "/api/tasks", "/api/activity"]);
+var MEMBER_READ_LISTS = /* @__PURE__ */ new Set(["/api/reminders", "/api/promises", "/api/tasks", "/api/activity", "/api/usage"]);
 var FIRST_OWNER_ONLY = (_method, pattern) => pattern === "/api/auth/google/link" || pattern.startsWith("/api/auth/google/link/") || pattern === "/api/auth/google/unlink";
 var HOST_TUNNEL_PREFIX = "/host-model";
 var HOST_HOOK_PATH = "/host-hook/decide";
@@ -27575,6 +27684,20 @@ async function startServer(given) {
   const skillStore = openSqliteSkills(opts.dataDir);
   const mcpStore = openSqliteMcpConnectors(opts.dataDir);
   const mcpFetch = opts.mcpFetch ?? ((u, init) => fetch(u, init));
+  const mcpResolve = opts.mcpResolve ?? (async (h) => (await dnsLookup(h, { all: true })).map((a) => a.address));
+  const workspaceFetch = async (url, allowPrivate) => {
+    const u = new URL(url);
+    const ip = await checkMcpAddress(u, mcpResolve, allowPrivate);
+    if (opts.mcpFetch) {
+      const f = opts.mcpFetch;
+      return (x, init) => {
+        if (new URL(x).origin !== u.origin) throw new McpError("the connector asked for another server", "unreachable");
+        return f(x, init);
+      };
+    }
+    return pinnedMcpFetch(ip, u.origin, opts.mcpTls);
+  };
+  const rowAllowsPrivate = (r) => r.allowPrivate === true && mcpStore.allowPrivate();
   const mcpFound = (folders) => discoverMcp({ ...opts.mcpClaudeJson ? { claudeJson: opts.mcpClaudeJson } : {}, folders });
   const mcpOffered = (agentId) => mcpStore.agent(agentId).flatMap((p) => {
     const row = mcpStore.get(p.server);
@@ -27643,7 +27766,7 @@ async function startServer(given) {
     }
     const h = mcpHeaders(row.headers);
     try {
-      return hideSecrets(await callMcpTool(mcpFetch, row.url, h.headers, tool, args, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS)), h.secrets);
+      return hideSecrets(await callMcpTool(row.source === "workspace" ? await workspaceFetch(row.url, rowAllowsPrivate(row)) : mcpFetch, row.url, h.headers, tool, args, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS)), h.secrets);
     } catch (e) {
       throw new Error(hideSecrets(e instanceof McpError ? e.message : "the connector did not answer", h.secrets));
     }
@@ -27654,6 +27777,7 @@ async function startServer(given) {
     headers: r.headers,
     refreshedAt: r.refreshedAt,
     ...r.stdio ? { transport: "stdio", command: r.stdio.command, args: hideArgSecrets(r.stdio.args), env: r.stdio.env, ...changed ? { changed: true } : {} } : { transport: "http" },
+    ...r.source === "workspace" ? { source: "workspace", auth: { kind: r.auth?.kind ?? (Object.keys(r.headers).length ? "header" : "none") } } : {},
     tools: r.tools.map((t) => ({ name: t.name, ...t.description ? { description: t.description } : {}, ...t.annotations ? { annotations: t.annotations } : {} }))
   });
   opts.containers?.useSkills?.((id2) => {
@@ -30480,7 +30604,7 @@ data: ${json3}
             return send(res, 403, { error: code, code });
           }
           const memberRoute = !!pat && !pat.startsWith("/api/2fa");
-          const memberOk = !!hit && (method === "GET" && (pat === "/api/org" || pat === "/api/events" || pat === "/api/conversations" || pat === "/api/conversations/:id" || pat === "/api/conversations/:id/messages" || pat === "/api/conversations/:id/threads/:seq" || pat === "/api/search" || pat === "/api/files/:id" || pat === "/api/requests" || MEMBER_READ_LISTS.has(pat ?? "")) || method === "POST" && (pat === "/api/conversations/:id/messages" || pat === "/api/rooms/:id/agents") || method === "POST" && (pat === "/api/requests/:id/answer" || pat === "/api/requests/:id/snooze" || pat === "/api/requests/:id/dismiss") || method === "PATCH" && pat === "/api/org/agents/:id" || method === "POST" && pat === "/api/org/agents");
+          const memberOk = !!hit && (method === "GET" && (pat === "/api/org" || pat === "/api/events" || pat === "/api/conversations" || pat === "/api/conversations/:id" || pat === "/api/conversations/:id/messages" || pat === "/api/conversations/:id/threads/:seq" || pat === "/api/search" || pat === "/api/files/:id" || pat === "/api/requests" || MEMBER_READ_LISTS.has(pat ?? "")) || method === "POST" && (pat === "/api/conversations/:id/messages" || pat === "/api/rooms/:id/agents") || method === "POST" && (pat === "/api/requests/:id/answer" || pat === "/api/requests/:id/snooze" || pat === "/api/requests/:id/dismiss") || method === "POST" && pat === "/api/tasks/:id/cancel" || method === "PATCH" && pat === "/api/org/agents/:id" || method === "POST" && pat === "/api/org/agents");
           const browserRoute = !!hit && BROWSER_AGENT_ROUTES.has(`${method} ${pat}`);
           const browserOk = browserRoute && browserAllowed(session.person, hit.params["id"] ?? "");
           if (browserRoute && !browserOk) audit.record({ kind: "owner.refused", agentId: hit.params["id"] ?? "", detail: `${method} ${pat} (out of scope)` }, clock.now());
@@ -33158,6 +33282,17 @@ data: ${json3}
         case "POST /api/tasks/:id/approve":
         case "POST /api/tasks/:id/retry": {
           const verb = key3.endsWith("/cancel") ? "cancel" : key3.endsWith("/approve") ? "approve" : "retry";
+          if (session && session.person.role !== "owner") {
+            const own = isValidId(id2 ?? "") ? tasks.get(id2) : void 0;
+            if (!own || !managedBy(session.person.id).includes(own.agentId)) {
+              audit.record({ kind: "owner.refused", ...own ? { agentId: own.agentId } : {}, detail: "POST /api/tasks/:id/cancel (not managed)" }, clock.now());
+              return notFound(res);
+            }
+            if (!canPost(session.person)) {
+              audit.record({ kind: "owner.refused", agentId: own.agentId, detail: "POST /api/tasks/:id/cancel (cannot send)" }, clock.now());
+              return send(res, 403, { error: "cannot_send", code: "cannot_send" });
+            }
+          }
           const t = verb === "cancel" ? tasks.cancel(id2, clock.now()) : verb === "approve" ? tasks.approve(id2, clock.now()) : tasks.retry(id2, clock.now());
           if (!t) return notFound(res);
           audit.record({ kind: `task.${verb}`, agentId: t.agentId, detail: t.id }, clock.now());
@@ -33330,7 +33465,8 @@ data: ${json3}
           const rawSecrets = b["secrets"];
           if (rawSecrets !== void 0 && (typeof rawSecrets !== "object" || rawSecrets === null || Array.isArray(rawSecrets))) return send(res, 400, { error: "secrets maps a header to {entry, bearer?}", code: "bad_body" });
           const before = mcpStore.get(name2);
-          const found = mcpFound(folders ?? []).find((f) => f.name === name2);
+          const workspace = before?.source === "workspace";
+          const found = workspace ? void 0 : mcpFound(folders ?? []).find((f) => f.name === name2);
           if (found?.refused) return send(res, 409, { error: found.refused, code: "connector_refused", ...found.refusedCode ? { reason: found.refusedCode } : {} });
           if (found?.transport === "stdio") {
             if (b["url"] !== void 0) return send(res, 400, { error: "a local server has no URL", code: "bad_url" });
@@ -33372,6 +33508,7 @@ data: ${json3}
           }
           if (b["agentId"] !== void 0) return send(res, 400, { error: "agentId is only for a local connector", code: "bad_body" });
           let target2;
+          if (workspace && b["url"] !== void 0) return send(res, 400, { error: "change this connector's URL with PATCH /api/mcp-connectors/:name", code: "bad_url" });
           if (found) {
             if (b["url"] !== void 0) return send(res, 400, { error: "this server's URL comes from your config", code: "bad_url" });
             target2 = found.url;
@@ -33397,17 +33534,114 @@ data: ${json3}
           try {
             const h = mcpHeaders(mapped);
             secrets = h.secrets;
-            listed = await listMcpTools(mcpFetch, name2, target2, h.headers, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS));
+            const f = workspace ? await workspaceFetch(target2, rowAllowsPrivate(before)) : found ? mcpFetch : await workspaceFetch(target2, mcpStore.allowPrivate());
+            listed = await listMcpTools(f, name2, target2, h.headers, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS));
           } catch (e) {
             if (!(e instanceof McpError)) throw e;
             audit.record({ kind: "connector.refreshed", detail: `${name2}: error` }, clock.now());
             return send(res, 502, { error: hideSecrets(e.message, secrets), code: "connector_failed", reason: e.code });
           }
-          const row = { name: name2, url: target2, headers: mapped, tools: listed.tools, refreshedAt: clock.now().toISOString() };
+          const row = {
+            name: name2,
+            url: target2,
+            headers: mapped,
+            tools: listed.tools,
+            refreshedAt: clock.now().toISOString(),
+            ...workspace ? { source: "workspace", auth: { kind: Object.keys(mapped).length ? "header" : "none" }, ...before.addedBy ? { addedBy: before.addedBy } : {}, ...before.allowPrivate ? { allowPrivate: true } : {} } : {}
+          };
           mcpStore.put(row);
           audit.record({ kind: "connector.refreshed", detail: `${name2} (${new URL(target2).hostname}): ${listed.tools.length} tools${listed.dropped.length ? `, ${listed.dropped.length} dropped` : ""}` }, clock.now());
           const view = { ...mcpConnectorView(row), dropped: listed.dropped };
           return send(res, 200, view);
+        }
+        // #1364 slice 3 [automapal-orcie-be-2] (docs/design/agent-skills-mcp.md §10): the owner adds a remote connector by URL in
+        // Orcie (source "workspace"). Header-token auth only: one header whose value comes from a vault entry. Before any contact the
+        // host must pass the private-address check (§10.1), and the tools are listed at the checked address. Owner, second step.
+        case "POST /api/mcp-connectors":
+        case "PATCH /api/mcp-connectors/:name": {
+          if (!secondStepPassed(session)) return exportNeeds2fa(res);
+          const adding = method === "POST";
+          const body = await readJson(req);
+          if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
+          const b = body.value;
+          const keys = adding ? ["name", "url", "auth"] : ["url", "auth"];
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !keys.includes(k)) || adding && (b["url"] === void 0 || b["auth"] === void 0) || !adding && Object.keys(b).length === 0)
+            return send(res, 400, { error: adding ? "send {name, url, auth}" : "send {url?, auth?}", code: "bad_body" });
+          const name2 = adding ? typeof b["name"] === "string" ? b["name"] : "" : hit.params["name"] ?? "";
+          if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a connector name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
+          const before = mcpStore.get(name2);
+          if (adding && (before || mcpFound([]).some((f2) => f2.name === name2))) return send(res, 409, { error: "a connector already has this name", code: "name_taken" });
+          if (!adding && !before) return send(res, 404, { error: "not_found", code: "not_found" });
+          if (!adding && before.source !== "workspace") return send(res, 409, { error: "this connector comes from your config: change it there and press Refresh", code: "not_workspace" });
+          let target2 = before?.url;
+          if (b["url"] !== void 0) {
+            target2 = connectorUrl(b["url"])?.toString();
+            if (!target2) return send(res, 400, { error: "the URL must be https, without a user name or password", code: "bad_url" });
+          }
+          let mapped = before && new URL(target2).origin === new URL(before.url).origin ? { ...before.headers } : {};
+          const a = b["auth"];
+          if (a !== void 0) {
+            if (!a || typeof a !== "object" || Array.isArray(a)) return send(res, 400, { error: 'auth is {kind: "none"} or {kind: "header", header, entry, bearer?}', code: "bad_body" });
+            if (a["kind"] === "none" && Object.keys(a).length === 1) mapped = {};
+            else if (a["kind"] === "header" && Object.keys(a).every((k) => ["kind", "header", "entry", "bearer"].includes(k)) && typeof a["entry"] === "string" && typeof a["header"] === "string" && (a["bearer"] === void 0 || typeof a["bearer"] === "boolean")) {
+              if (!headerNameOk(a["header"])) return send(res, 400, { error: `the ${a["header"].slice(0, 64)} header can't take a secret`, code: "bad_header" });
+              mapped = { [a["header"]]: { entry: a["entry"], ...a["bearer"] === true ? { bearer: true } : {} } };
+            } else return send(res, 400, { error: 'auth is {kind: "none"} or {kind: "header", header, entry, bearer?}', code: "bad_body" });
+          }
+          const hasHeader = Object.keys(mapped).length > 0;
+          if (hasHeader && !vault) return send(res, 503, { error: vaultDown ?? "the vault is not open", code: "vault_unavailable" });
+          if (Object.values(mapped).some((m) => !vault.get(m.entry))) return send(res, 409, { error: "a vault entry was not found", code: "entry_not_found" });
+          const allowPrivate = mcpStore.allowPrivate();
+          const host2 = new URL(target2).hostname;
+          let f;
+          try {
+            f = await workspaceFetch(target2, allowPrivate);
+          } catch (e) {
+            if (!(e instanceof McpError)) throw e;
+            audit.record({ kind: "connector.refused", detail: `${name2} (${host2}): ${e.code}` }, clock.now());
+            return e.code === "private_address" ? send(res, 400, { error: e.message, code: "private_address" }) : send(res, 502, { error: e.message, code: "connector_failed", reason: e.code });
+          }
+          let listed;
+          let secrets = [];
+          try {
+            const h = hasHeader ? mcpHeaders(mapped) : { headers: {}, secrets: [] };
+            secrets = h.secrets;
+            listed = await listMcpTools(f, name2, target2, h.headers, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS));
+          } catch (e) {
+            if (!(e instanceof McpError)) throw e;
+            audit.record({ kind: adding ? "connector.added" : "connector.changed", detail: `${name2} (${host2}): error` }, clock.now());
+            return send(res, 502, { error: hideSecrets(e.message, secrets), code: "connector_failed", reason: e.code });
+          }
+          const kind = hasHeader ? "header" : "none";
+          const row = {
+            name: name2,
+            url: target2,
+            headers: mapped,
+            tools: listed.tools,
+            refreshedAt: clock.now().toISOString(),
+            source: "workspace",
+            auth: { kind },
+            addedBy: before?.addedBy ?? session.person.id,
+            ...allowPrivate ? { allowPrivate: true } : {}
+          };
+          mcpStore.put(row);
+          audit.record({ kind: adding ? "connector.added" : "connector.changed", detail: `${name2} (${host2}): workspace, auth ${kind}, ${listed.tools.length} tools` }, clock.now());
+          const view = { ...mcpConnectorView(row), dropped: listed.dropped };
+          return send(res, adding ? 201 : 200, view);
+        }
+        // #1364 slice 3: lets connectors added in Orcie reach private (RFC 1918, CGNAT, ULA) addresses; never loopback, link-local
+        // or metadata. Off by default; turning it either way needs the second step and is audited. Rows added while it was off stay off.
+        case "GET /api/settings/mcp-allow-private":
+          return send(res, 200, { allow: mcpStore.allowPrivate() });
+        case "PUT /api/settings/mcp-allow-private": {
+          if (!secondStepPassed(session)) return exportNeeds2fa(res);
+          const body = await readJson(req);
+          if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
+          const b = body.value;
+          if (typeof b !== "object" || b === null || Array.isArray(b) || Object.keys(b).join() !== "allow" || typeof b["allow"] !== "boolean") return send(res, 400, { error: "the body must be {allow: boolean}", code: "bad_body" });
+          mcpStore.setAllowPrivate(b["allow"]);
+          audit.record({ kind: "connector.private_allowed", detail: b["allow"] ? "on by owner" : "off by owner" }, clock.now());
+          return send(res, 200, { allow: mcpStore.allowPrivate() });
         }
         // #642 [automapal-orcie-be-3]: the owner forgets a connector: its row (URL, header mapping, tool list) and every agent's
         // ticks for it go at once. 204; an unknown name is 404. The vault entries stay. Audited per agent, then once overall.
@@ -34110,7 +34344,9 @@ data: ${json3}
           const r = range;
           const known = new Map([...store.agents(), ...store.retiredAgents()].map((a) => [a.id, a]));
           const names2 = usageStore.names();
-          const usc = scopeOf(session.person), uset = usc ? scopeSet(usc) : void 0;
+          const mine = managedListIds(session.person, "/api/usage", void 0);
+          if (mine === null) return notFound(res);
+          const usc = scopeOf(session.person), uset = usc ? scopeSet(usc) : mine ? new Set(mine) : void 0;
           return send(res, 200, usageView(
             r,
             usageStore.rows(usageFromDay(r, clock.now())).filter((u) => !uset || uset.has(u.agentId)),
@@ -35323,7 +35559,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
   };
   const startLan = async (port) => {
     const m = createLanManager({
-      ifaces: opts.testLogin && opts.lan?.test ? opts.lan.test.ifaces : () => networkInterfaces(),
+      ifaces: opts.testLogin && opts.lan?.test ? opts.lan.test.ifaces : () => networkInterfaces2(),
       ...opts.testLogin && opts.lan?.test ? { sourceCheck: opts.lan.test.sourceCheck, listenOn: opts.lan.test.listenOn } : {},
       port,
       names: opts.lan?.names,
@@ -36955,7 +37191,7 @@ var server = await startServer({
   repoDir: resolve6(dirname9(fileURLToPath2(import.meta.url)), "../../.."),
   // External agents' listener (spec 07.5): loopback by default; a private-network address to reach it from other machines. "off" disables it.
   // Peer listener for direct pairing (C2, D44): same rules; "off" disables it. It opens only while a code waits or a pairing exists.
-  ...env["ORCIE_PEER_HOST"] === "off" ? {} : { peer: { host: defaultPeerHost(env, networkInterfaces2()), port: Number(env["ORCIE_PEER_PORT"] ?? 7792) } },
+  ...env["ORCIE_PEER_HOST"] === "off" ? {} : { peer: { host: defaultPeerHost(env, networkInterfaces3()), port: Number(env["ORCIE_PEER_PORT"] ?? 7792) } },
   ...env["ORCIE_INSTANCE_NAME"] ? { instanceName: env["ORCIE_INSTANCE_NAME"] } : {},
   ...env["ORCIE_EXTERNAL_HOST"] === "off" ? {} : { external: { host: env["ORCIE_EXTERNAL_HOST"] ?? "127.0.0.1", port: Number(env["ORCIE_EXTERNAL_PORT"] ?? 7790) } }
 });
