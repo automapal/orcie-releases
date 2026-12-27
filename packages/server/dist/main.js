@@ -1573,6 +1573,7 @@ var runbookBytes = (text4) => new TextEncoder().encode(text4).length;
 var mayWriteSelf = (level) => level === "autonomous";
 
 // packages/contract/src/plugins.ts
+var PLUGIN_UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
 var PLUGIN_API_VERSION = "1.0.0";
 var PLUGIN_LIMITS = {
   /** §7: the package's files together, unpacked. */
@@ -27582,6 +27583,7 @@ function buildPluginChannel(pluginId, reg, send) {
   if (r.port !== void 0 && r.port !== "notify") throw new Error(`notify register has port "${String(r.port)}"`);
   if (typeof r.id !== "string") throw new Error("notify register needs a string id");
   if (typeof r.label !== "string" || r.label.trim() === "" || r.label.length > PLUGIN_LABEL_MAX) throw new Error(`notify register needs a label of 1 to ${PLUGIN_LABEL_MAX} characters`);
+  if (PLUGIN_UNSAFE_TEXT.test(r.label)) throw new Error("notify register's label holds control, direction or zero-width characters");
   return Object.freeze({ id: pluginChannelId(pluginId, r.id), label: r.label, defaultOn: false, send });
 }
 
