@@ -27443,6 +27443,8 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
       PRIMARY KEY (workspace_id, plugin_id, person_ref));
     CREATE TABLE IF NOT EXISTS plugin_link (workspace_id TEXT NOT NULL, plugin_id TEXT NOT NULL, entry_id TEXT NOT NULL, person_ref TEXT NOT NULL,
       PRIMARY KEY (workspace_id, plugin_id, entry_id, person_ref));
+    CREATE TABLE IF NOT EXISTS plugin_kv (workspace_id TEXT NOT NULL, plugin_id TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL,
+      bytes INTEGER NOT NULL, PRIMARY KEY (workspace_id, plugin_id, k));
   `);
   setupDone();
   const getInstall = db.prepare("SELECT install_id FROM plugin_install WHERE workspace_id=? AND plugin_id=?");
@@ -27457,6 +27459,11 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
   const dropLink = db.prepare("DELETE FROM plugin_link WHERE workspace_id=? AND plugin_id=? AND entry_id=? AND person_ref=?");
   const dropRefLinks = db.prepare("DELETE FROM plugin_link WHERE workspace_id=? AND plugin_id=? AND person_ref=?");
   const dropLinks = db.prepare("DELETE FROM plugin_link WHERE workspace_id=? AND plugin_id=?");
+  const kvGet = db.prepare("SELECT v FROM plugin_kv WHERE workspace_id=? AND plugin_id=? AND k=?");
+  const kvOthers = db.prepare("SELECT COALESCE(SUM(bytes), 0) AS n FROM plugin_kv WHERE workspace_id=? AND plugin_id=? AND k<>?");
+  const kvPut = db.prepare("INSERT INTO plugin_kv (workspace_id, plugin_id, k, v, bytes) VALUES (?,?,?,?,?) ON CONFLICT (workspace_id, plugin_id, k) DO UPDATE SET v=excluded.v, bytes=excluded.bytes");
+  const kvDelete = db.prepare("DELETE FROM plugin_kv WHERE workspace_id=? AND plugin_id=? AND k=?");
+  const dropKv = db.prepare("DELETE FROM plugin_kv WHERE workspace_id=? AND plugin_id=?");
   return {
     installId: (pluginId) => {
       addInstall.run(workspaceId2, pluginId, randomBytes35(16).toString("base64url"));
@@ -27487,6 +27494,30 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
     },
     dropLinks: (pluginId) => {
       dropLinks.run(workspaceId2, pluginId);
+    },
+    kvGet: (pluginId, key3) => kvGet.get(workspaceId2, pluginId, key3)?.v,
+    kvPut: (pluginId, key3, value, capBytes) => {
+      const bytes = Buffer.byteLength(key3, "utf8") + Buffer.byteLength(value, "utf8");
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const others = Number(kvOthers.get(workspaceId2, pluginId, key3).n);
+        if (others + bytes > capBytes) {
+          db.exec("ROLLBACK");
+          return false;
+        }
+        kvPut.run(workspaceId2, pluginId, key3, value, bytes);
+        db.exec("COMMIT");
+        return true;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    kvDelete: (pluginId, key3) => {
+      kvDelete.run(workspaceId2, pluginId, key3);
+    },
+    dropKv: (pluginId) => {
+      dropKv.run(workspaceId2, pluginId);
     },
     close: () => db.close()
   };
@@ -27704,6 +27735,7 @@ function createPluginRpc(deps) {
 // packages/server/src/domain/plugin-host.ts
 var PLUGIN_RESTART = { firstMs: 1e3, maxMs: 5 * 6e4, failCrashes: 5, failWindowMs: 10 * 6e4 };
 var PLUGIN_STDERR = { bytesPerMinute: 64 * 1024, keepBytes: 256 * 1024 };
+var PLUGIN_KV = { keyBytes: 256 };
 var LINK_STATE = { ttlMs: 10 * 6e4, max: 1e3 };
 var PERSON_REF_PURPOSE = "orcie-plugin-person-ref/v1";
 var STDERR_LINE_MAX = 4096;
@@ -27869,9 +27901,20 @@ ${personId}`).digest("base64url");
       }
       case "kv.get":
       case "kv.put":
-      case "kv.delete":
-        throw new PluginRpcError("not_implemented");
-      // slice 3
+      case "kv.delete": {
+        if (s.run !== r || r.rpc.closed) throw new PluginRpcError("closed");
+        const key3 = p.key;
+        if (typeof key3 !== "string" || key3 === "" || Buffer.byteLength(key3, "utf8") > PLUGIN_KV.keyBytes) throw new PluginRpcError("bad_key");
+        const id2 = s.plugin.pluginId;
+        if (method === "kv.get") return { value: deps.store.kvGet(id2, key3) ?? null };
+        if (method === "kv.delete") {
+          deps.store.kvDelete(id2, key3);
+          return { ok: true };
+        }
+        if (typeof p.value !== "string") throw new PluginRpcError("bad_value");
+        if (!deps.store.kvPut(id2, key3, p.value, PLUGIN_LIMITS.kvBytes)) throw new PluginRpcError("kv_full");
+        return { ok: true };
+      }
       default:
         throw new PluginRpcError("unknown_method");
     }
@@ -28003,6 +28046,7 @@ ${personId}`).digest("base64url");
       }
       for (const [k, v] of states) if (v.pluginId === pluginId) states.delete(k);
       deps.store.dropLinks(pluginId);
+      deps.store.dropKv(pluginId);
       deps.store.dropQueue(pluginId);
       deps.store.dropInstall(pluginId);
       slots.delete(pluginId);
