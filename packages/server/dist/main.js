@@ -2478,7 +2478,7 @@ function openSqliteAudit(dataDir2, workspaceId2) {
 
 // packages/server/src/main.ts
 import { accessSync, constants as fsConstants, existsSync as existsSync22, mkdirSync as mkdirSync56, readFileSync as readFileSync22 } from "node:fs";
-import { dirname as dirname9, join as join65, resolve as resolve6 } from "node:path";
+import { dirname as dirname10, join as join65, resolve as resolve7 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/server/src/domain/memory-block.ts
@@ -3446,7 +3446,7 @@ var mayContinueToken = (tail) => {
   if (!/^sk-ant[A-Za-z0-9_-]*$/.test(lines[0])) return false;
   return lines.every((l, i) => i === 0 || (i === lines.length - 1 ? /^[A-Za-z0-9_-]*$/ : /^[A-Za-z0-9_-]+$/).test(l));
 };
-var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve7, reject) => {
+var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve8, reject) => {
   const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
   let out = "";
   let pending = "";
@@ -3483,7 +3483,7 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
     cut4 = "";
     if (pending) echo(pending);
     pending = "";
-    return code === 0 ? resolve7(out) : reject(new Error(`claude sign-in exited with code ${code}`));
+    return code === 0 ? resolve8(out) : reject(new Error(`claude sign-in exited with code ${code}`));
   });
 });
 function createClaudeProvider(opts) {
@@ -3852,7 +3852,7 @@ function canonicalIp(ip) {
   if (!g) return void 0;
   return embedded(g) ?? g.map((x) => x.toString(16)).join(":");
 }
-async function checkLocalAddress(baseUrl, resolve7) {
+async function checkLocalAddress(baseUrl, resolve8) {
   let u;
   try {
     u = new URL(baseUrl);
@@ -3867,7 +3867,7 @@ async function checkLocalAddress(baseUrl, resolve7) {
   if (isIP2(host)) ips = [host];
   else {
     try {
-      ips = await resolve7(host);
+      ips = await resolve8(host);
     } catch {
       return BAD;
     }
@@ -3880,10 +3880,10 @@ async function checkLocalAddress(baseUrl, resolve7) {
 }
 
 // packages/server/src/adapters/local-fetch.ts
-function createLocalFetch(resolve7) {
+function createLocalFetch(resolve8) {
   return async (url, init = {}) => {
     const u = new URL(url);
-    const a = await checkLocalAddress(`${u.protocol}//${u.host}`, resolve7);
+    const a = await checkLocalAddress(`${u.protocol}//${u.host}`, resolve8);
     if (!a.ok) throw new Error("local_bad_url");
     return pinnedRequest(a, u, init);
   };
@@ -5690,10 +5690,10 @@ function findTailscale(env2 = process.env, platform2 = process.platform, exists 
   return void 0;
 }
 function runTailscale(bin, args, timeoutMs = 5e3) {
-  return new Promise((resolve7) => {
+  return new Promise((resolve8) => {
     execFile(bin, [...args], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, encoding: "utf8" }, (err2, stdout, stderr) => {
-      if (err2) resolve7({ ok: false, code: err2.code, stderr: String(stderr ?? "") });
-      else resolve7({ ok: true, stdout: String(stdout) });
+      if (err2) resolve8({ ok: false, code: err2.code, stderr: String(stderr ?? "") });
+      else resolve8({ ok: true, stdout: String(stdout) });
     });
   });
 }
@@ -6027,10 +6027,10 @@ function createDisks(opts) {
 // packages/server/src/adapters/docker-runtime.ts
 var LOG_LIMIT = ["--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"];
 var cliSpawn = (argv) => nodeSpawn("docker", [...argv], { stdio: ["pipe", "pipe", "ignore"] });
-var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resolve7) => {
+var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resolve8) => {
   const child = execFile2(bin, [...argv], { maxBuffer: 32 * 1024 * 1024, ...timeoutMs ? { timeout: timeoutMs } : {} }, (err2, stdout, stderr) => {
     const code = err2 ? typeof err2.code === "number" ? err2.code : 1 : 0;
-    resolve7({ code, stdout: String(stdout), stderr: String(stderr) });
+    resolve8({ code, stdout: String(stdout), stderr: String(stderr) });
   });
   if (input !== void 0) child.stdin?.end(input);
   else child.stdin?.end();
@@ -7493,8 +7493,8 @@ var PROVIDERS2 = {
   openai: { file: "packages/agent/Dockerfile.codex", key: "codex" },
   gemini: { file: "packages/agent/Dockerfile.gemini", key: "gemini" }
 };
-var docker = (args, cwd, timeoutMs) => new Promise((resolve7) => {
-  execFile3("docker", args, { cwd, timeout: timeoutMs, maxBuffer: 1 << 20 }, (e) => resolve7(!e ? "ok" : e.killed ? "killed" : "failed"));
+var docker = (args, cwd, timeoutMs) => new Promise((resolve8) => {
+  execFile3("docker", args, { cwd, timeout: timeoutMs, maxBuffer: 1 << 20 }, (e) => resolve8(!e ? "ok" : e.killed ? "killed" : "failed"));
 });
 function createImageBuilder(o) {
   return async (id2, report) => {
@@ -8440,13 +8440,13 @@ function openPeerRelay(relay, name2, auth, nameDomain = NAME_DOMAIN) {
   }
   const host = `${name2}.${nameDomain}`;
   const tlsOuter = base.protocol === "https:";
-  return new Promise((resolve7) => {
+  return new Promise((resolve8) => {
     let done = false;
     const finish = (v) => {
       if (!done) {
         done = true;
         clearTimeout(timer);
-        resolve7(v);
+        resolve8(v);
       } else v?.destroy();
     };
     const headers = { host, connection: "Upgrade", upgrade: PEER_RELAY_UPGRADE, [PEER_RELAY_AUTH_HEADER]: auth };
@@ -8526,9 +8526,9 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash35, createPrivateKey as createPrivateKey7, randomBytes as randomBytes39, sign as edSign, timingSafeEqual as timingSafeEqual7, verify as edVerify, createPublicKey as createPublicKey15, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash36, createPrivateKey as createPrivateKey7, randomBytes as randomBytes39, sign as edSign, timingSafeEqual as timingSafeEqual7, verify as edVerify, createPublicKey as createPublicKey15, randomUUID as randomUUID6 } from "node:crypto";
 import { chmodSync as chmodSync14, createReadStream as createReadStream4, existsSync as existsSync19, mkdirSync as mkdirSync54, readFileSync as readFileSync19, realpathSync as realpathSync6, rmSync as rmSync16, statSync as statSync9, statfsSync as statfsSync2, writeFileSync as writeFileSync17 } from "node:fs";
-import { extname, isAbsolute as isAbsolute7, join as join60, resolve as resolve5, sep as sep5 } from "node:path";
+import { extname, isAbsolute as isAbsolute7, join as join60, resolve as resolve6, sep as sep6 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
 
 // packages/server/src/adapters/bundle-export.ts
@@ -8567,7 +8567,7 @@ function kdfOk(k) {
   const n2 = o["N"], r = o["r"], p = o["p"], salt = o["salt"];
   return o["name"] === "scrypt" && Object.keys(o).length === 5 && typeof n2 === "number" && Number.isInteger(n2) && n2 >= KDF_LIMITS.minN && n2 <= KDF_LIMITS.maxN && (n2 & n2 - 1) === 0 && r === KDF_LIMITS.r && typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= KDF_LIMITS.maxP && typeof salt === "string" && /^[A-Za-z0-9_-]{22}$/.test(salt) && Buffer.from(salt, "base64url").length === KDF.saltBytes;
 }
-var scrypt = (pass, salt, k) => new Promise((resolve7, reject) => scryptCb(pass.normalize("NFC"), salt, 32, { N: k.N, r: k.r, p: k.p, maxmem: KDF_LIMITS.maxmemBytes }, (e, key3) => e ? reject(e) : resolve7(key3)));
+var scrypt = (pass, salt, k) => new Promise((resolve8, reject) => scryptCb(pass.normalize("NFC"), salt, 32, { N: k.N, r: k.r, p: k.p, maxmem: KDF_LIMITS.maxmemBytes }, (e, key3) => e ? reject(e) : resolve8(key3)));
 async function deriveKeys(passphrase, kdf) {
   if (!kdfOk(kdf)) throw new BundleError("kdf_out_of_bounds");
   const salt = Buffer.from(kdf.salt, "base64url");
@@ -9054,7 +9054,7 @@ async function exportAgents(i) {
       bytes += b.length;
       if (!w.write(b)) await new Promise((r) => w.once("drain", () => r()));
     });
-    await new Promise((resolve7, reject) => w.end((e) => e ? reject(e) : resolve7()));
+    await new Promise((resolve8, reject) => w.end((e) => e ? reject(e) : resolve8()));
     renameSync2(part3, i.out);
   } catch (e) {
     await new Promise((r) => {
@@ -9835,12 +9835,12 @@ function createImports(o) {
       mkdirSync10(dir, { mode: 448 });
       const w = createWriteStream2(join12(dir, "bundle"), { flags: "wx", mode: 384 });
       let n2 = 0;
-      const ok4 = await new Promise((resolve7) => {
+      const ok4 = await new Promise((resolve8) => {
         req.on("data", (c) => {
           n2 += c.length;
           if (n2 > max) {
             req.removeAllListeners("data");
-            resolve7("too_large");
+            resolve8("too_large");
             return;
           }
           if (!w.write(c)) {
@@ -9848,9 +9848,9 @@ function createImports(o) {
             w.once("drain", () => req.resume());
           }
         });
-        req.on("end", () => resolve7(true));
-        req.on("error", () => resolve7(false));
-        req.on("aborted", () => resolve7(false));
+        req.on("end", () => resolve8(true));
+        req.on("error", () => resolve8(false));
+        req.on("aborted", () => resolve8(false));
       });
       await new Promise((r) => w.end(() => r()));
       if (ok4 !== true) {
@@ -11857,428 +11857,9 @@ var derive = (key3, purpose) => createHmac2("sha256", key3).update(`orcie/${purp
 var keyFingerprint = (key3) => createHash11("sha256").update(derive(key3, "fingerprint")).digest("hex").slice(0, 32);
 
 // packages/server/src/adapters/plugin-store.ts
+import { createHash as createHash13 } from "node:crypto";
 import { chmodSync as chmodSync6, existsSync as existsSync11, mkdirSync as mkdirSync18, readFileSync as readFileSync8, renameSync as renameSync4, rmSync as rmSync8, writeFileSync as writeFileSync8 } from "node:fs";
-import { join as join20 } from "node:path";
-
-// packages/server/src/adapters/sqlite-vault.ts
-import { createRequire as createRequire6 } from "node:module";
-import { chmodSync as chmodSync5, existsSync as existsSync10, mkdirSync as mkdirSync17 } from "node:fs";
-import { join as join19 } from "node:path";
-import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, randomBytes as randomBytes11 } from "node:crypto";
-var { DatabaseSync: DatabaseSync9 } = createRequire6(import.meta.url)("node:sqlite");
-var VaultRefused = class extends Error {
-  constructor(code) {
-    super(code);
-    this.code = code;
-    this.name = "VaultRefused";
-  }
-  code;
-};
-var VaultUnavailable = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "VaultUnavailable";
-  }
-};
-var VAULT_ID_MISSING = "vault id missing while entries exist; restore the data folder";
-var VAULT_FP_MISSING = "vault key fingerprint missing while entries exist; restore the data folder";
-var VAULT_KEY_CHANGED = "the server key is not the one the vault was sealed with; restore the server key";
-var VAULT_ENTRY_UNREADABLE = "a vault entry could not be decrypted";
-var SERVICE = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,63}$/;
-var URL_RE = /^https:\/\/[^\s/@?#]{1,253}(\/.*)?$/;
-var SEAL_VERSION = "v1";
-var aad = (vaultId, entryId) => Buffer.from(`orcie/vault/${SEAL_VERSION}\0${vaultId}\0${entryId}`, "utf8");
-function sealSecret(key3, vaultId, entryId, secret) {
-  const iv = randomBytes11(12);
-  const c = createCipheriv2("aes-256-gcm", key3, iv);
-  c.setAAD(aad(vaultId, entryId));
-  const body = Buffer.concat([c.update(secret, "utf8"), c.final()]);
-  return [SEAL_VERSION, iv.toString("base64"), c.getAuthTag().toString("base64"), body.toString("base64")].join(".");
-}
-function openSecret(key3, vaultId, entryId, sealed) {
-  try {
-    const parts = sealed.split(".");
-    if (parts.length !== 4 || parts[0] !== SEAL_VERSION) throw new Error();
-    const [iv, tag, body] = parts.slice(1).map((p) => Buffer.from(p, "base64"));
-    if (iv.length !== 12 || tag.length !== 16) throw new Error();
-    const d = createDecipheriv2("aes-256-gcm", key3, iv, { authTagLength: 16 });
-    d.setAAD(aad(vaultId, entryId));
-    d.setAuthTag(tag);
-    return Buffer.concat([d.update(body), d.final()]).toString("utf8");
-  } catch {
-    throw new VaultUnavailable(VAULT_ENTRY_UNREADABLE);
-  }
-}
-var newEntryId = () => "v_" + randomBytes11(12).toString("base64url");
-var serviceKey = (service) => service.toLowerCase();
-function plusTagBase(requested) {
-  const m = /^([^@+\s]+)\+([^@+\s]+)@([^@\s]+)$/.exec(requested);
-  return m ? `${m[1]}@${m[3]}` : void 0;
-}
-var vaultDbPath = (dataDir2) => join19(dataDir2, "vault.db");
-function lockDown(dataDir2) {
-  for (const f of [vaultDbPath(dataDir2), `${vaultDbPath(dataDir2)}-wal`, `${vaultDbPath(dataDir2)}-shm`, `${vaultDbPath(dataDir2)}-journal`]) {
-    if (existsSync10(f)) chmodSync5(f, 384);
-  }
-}
-var prefixList = (raw) => {
-  try {
-    const v = JSON.parse(raw);
-    return Array.isArray(v) ? v.filter(isAgentPrefix) : [];
-  } catch {
-    return [];
-  }
-};
-var cleanPrefixes = (v) => {
-  if (v === void 0) return [];
-  if (!Array.isArray(v) || v.length > 100 || !v.every(isAgentPrefix)) return void 0;
-  return [...new Set(v.map((p) => p.trim()))];
-};
-function openSqliteVault(opts) {
-  const { dataDir: dataDir2, workspaceId: workspaceId2 } = opts;
-  const now = () => (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString();
-  mkdirSync17(dataDir2, { recursive: true, mode: 448 });
-  const path = vaultDbPath(dataDir2);
-  const oldUmask = process.umask(63);
-  let db;
-  let setupDone;
-  try {
-    db = new DatabaseSync9(path);
-    setupDone = beginSetup(db);
-    db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA busy_timeout = 5000;
-      PRAGMA secure_delete = ON;
-      CREATE TABLE IF NOT EXISTS vault_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS vault_entries (
-        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, service TEXT NOT NULL, service_lc TEXT NOT NULL, account TEXT NOT NULL,
-        url TEXT, secret_enc TEXT NOT NULL, short INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-        UNIQUE (workspace_id, service_lc));
-      CREATE TABLE IF NOT EXISTS vault_grants (
-        entry_id TEXT NOT NULL REFERENCES vault_entries(id) ON DELETE CASCADE, agent_id TEXT NOT NULL, PRIMARY KEY (entry_id, agent_id));
-      PRAGMA foreign_keys = ON;
-    `);
-    const cols = new Set(db.prepare("PRAGMA table_info(vault_entries)").all().map((c) => c.name));
-    if (!cols.has("kind")) db.exec("ALTER TABLE vault_entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'login'");
-    if (!cols.has("host")) db.exec("ALTER TABLE vault_entries ADD COLUMN host TEXT");
-    if (!cols.has("access")) db.exec("ALTER TABLE vault_entries ADD COLUMN access TEXT");
-    if (!cols.has("grant_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN grant_prefixes TEXT NOT NULL DEFAULT '[]'");
-    if (!cols.has("exclude_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN exclude_prefixes TEXT NOT NULL DEFAULT '[]'");
-    if (!cols.has("last_used_at")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_at TEXT");
-    if (!cols.has("last_used_by")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_by TEXT");
-    if (!cols.has("allow_api")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_api INTEGER NOT NULL DEFAULT 0");
-    if (!cols.has("repo_scope")) db.exec("ALTER TABLE vault_entries ADD COLUMN repo_scope TEXT");
-    if (!cols.has("allow_unscoped")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_unscoped INTEGER NOT NULL DEFAULT 0");
-    if (!cols.has("unscoped_agents")) db.exec("ALTER TABLE vault_entries ADD COLUMN unscoped_agents TEXT NOT NULL DEFAULT '[]'");
-  } finally {
-    process.umask(oldUmask);
-  }
-  lockDown(dataDir2);
-  const q = (sql) => db.prepare(sql);
-  const tx = (f) => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const r = f();
-      db.exec("COMMIT");
-      return r;
-    } catch (e) {
-      try {
-        db.exec("ROLLBACK");
-      } catch {
-      }
-      throw e;
-    }
-  };
-  const meta = (k) => q("SELECT v FROM vault_meta WHERE k=?").get(k)?.v;
-  const entryCount = () => Number(q("SELECT COUNT(*) AS n FROM vault_entries").get().n);
-  let vaultId = meta("vault_id");
-  if (!vaultId) {
-    if (entryCount() > 0) {
-      db.close();
-      throw new VaultUnavailable(VAULT_ID_MISSING);
-    }
-    vaultId = randomBytes11(16).toString("hex");
-    q("INSERT INTO vault_meta (k, v) VALUES ('vault_id', ?)").run(vaultId);
-  }
-  let sealKey;
-  const key3 = () => {
-    if (sealKey) return sealKey;
-    const k = opts.serverKey.load(true);
-    if (!k) throw new VaultUnavailable(VAULT_KEY_CHANGED);
-    const fp = keyFingerprint(k), stored = meta("key_fp");
-    if (stored && stored !== fp) throw new VaultUnavailable(VAULT_KEY_CHANGED);
-    if (!stored) q("INSERT INTO vault_meta (k, v) VALUES ('key_fp', ?)").run(fp);
-    return sealKey = derive(k, "vault");
-  };
-  if (entryCount() > 0 && !meta("key_fp")) {
-    db.close();
-    throw new VaultUnavailable(VAULT_FP_MISSING);
-  }
-  if (entryCount() > 0) {
-    try {
-      key3();
-    } catch (e) {
-      db.close();
-      throw e;
-    }
-  }
-  lockDown(dataDir2);
-  const grantsOf = (id2) => q("SELECT agent_id FROM vault_grants WHERE entry_id=? ORDER BY agent_id").all(id2).map((r) => r.agent_id);
-  const coveredOf = (r) => {
-    if (r.kind !== "code_host" || Number(r.allow_unscoped) !== 1) return [];
-    try {
-      const l = JSON.parse(r.unscoped_agents);
-      return Array.isArray(l) ? l.filter((a) => typeof a === "string") : [];
-    } catch {
-      return [];
-    }
-  };
-  const view = (r) => {
-    const code = r.kind === "code_host";
-    return {
-      id: r.id,
-      service: r.service,
-      account: r.account,
-      ...r.url ? { url: r.url } : {},
-      grantedTo: grantsOf(r.id),
-      short: Number(r.short) === 1,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-      kind: code ? "code_host" : "login",
-      ...code && r.host ? { host: r.host } : {},
-      ...code ? { access: r.access === "write" ? "write" : "read", allowApi: Number(r.allow_api) === 1 } : {},
-      ...code && r.repo_scope ? { repoScope: r.repo_scope } : {},
-      ...code && Number(r.allow_unscoped) === 1 ? { allowUnscoped: true } : {},
-      unscopedAgents: coveredOf(r),
-      grantPrefixes: code ? prefixList(r.grant_prefixes) : [],
-      excludePrefixes: code ? prefixList(r.exclude_prefixes) : [],
-      ...r.last_used_at && r.last_used_by ? { lastUsedAt: r.last_used_at, lastUsedBy: r.last_used_by } : {}
-    };
-  };
-  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by, allow_api, repo_scope, allow_unscoped, unscoped_agents";
-  const row = (id2) => q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND id=?`).get(workspaceId2, id2);
-  const must = (id2) => {
-    const r = row(id2);
-    if (!r) throw new VaultRefused("not_found");
-    return r;
-  };
-  const text5 = (v, max = 512) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\0\r\n]/.test(v);
-  setupDone();
-  return {
-    list() {
-      return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? ORDER BY service_lc`).all(workspaceId2).map(view);
-    },
-    get(id2) {
-      const r = row(id2);
-      return r ? view(r) : void 0;
-    },
-    create(e) {
-      const code = e?.kind === "code_host";
-      if (e && e.kind !== void 0 && e.kind !== "login" && !code) throw new VaultRefused("bad_request");
-      if (e && code && (!isCodeHost(e.host) || e.url !== void 0 || e.access !== void 0 && e.access !== "read" && e.access !== "write")) throw new VaultRefused("bad_request");
-      if (e && !code && (e.host !== void 0 || e.access !== void 0 || e.allowApi !== void 0 || e.repoScope !== void 0)) throw new VaultRefused("bad_request");
-      const scope = e?.repoScope === void 0 ? void 0 : codeHostRepoPath(e.repoScope);
-      if (e && e.repoScope !== void 0 && scope === void 0) throw new VaultRefused("bad_request");
-      if (e && e.allowApi !== void 0 && typeof e.allowApi !== "boolean") throw new VaultRefused("bad_request");
-      if (e && code && (e.account === void 0 || e.account === "")) e = { ...e, account: codeHostDefaultAccount(typeof e.secret === "string" ? e.secret : "") };
-      if (e && code && typeof e.secret === "string" && e.secret.length > 0 && !codeHostSecretOk(e.host, e.secret)) throw new VaultRefused("not_a_token");
-      if (!e || !SERVICE.test(e.service ?? "") || !text5(e.account) || typeof e.secret !== "string" || e.secret.length === 0 || e.secret.length > VAULT_SECRET_MAX || e.url !== void 0 && !URL_RE.test(e.url)) throw new VaultRefused("bad_request");
-      const k = key3();
-      return tx(() => {
-        if (q("SELECT 1 FROM vault_entries WHERE workspace_id=? AND service_lc=?").get(workspaceId2, serviceKey(e.service))) throw new VaultRefused("duplicate_service");
-        const id2 = newEntryId(), at2 = now();
-        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access, allow_api, repo_scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
-          id2,
-          workspaceId2,
-          e.service,
-          serviceKey(e.service),
-          e.account,
-          e.url ?? null,
-          sealSecret(k, vaultId, id2, e.secret),
-          e.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0,
-          at2,
-          at2,
-          code ? "code_host" : "login",
-          code ? e.host : null,
-          code ? e.access ?? "read" : null,
-          code && e.allowApi === true ? 1 : 0,
-          code ? scope ?? null : null
-        );
-        lockDown(dataDir2);
-        return view(must(id2));
-      });
-    },
-    update(id2, p) {
-      if (!p || p.account !== void 0 && !text5(p.account) || p.secret !== void 0 && (typeof p.secret !== "string" || p.secret.length === 0 || p.secret.length > VAULT_SECRET_MAX) || p.url !== void 0 && p.url !== "" && !URL_RE.test(p.url)) throw new VaultRefused("bad_request");
-      if (p.access !== void 0 && p.access !== "read" && p.access !== "write") throw new VaultRefused("bad_request");
-      if (p.allowApi !== void 0 && typeof p.allowApi !== "boolean") throw new VaultRefused("bad_request");
-      const scope = p.repoScope === void 0 || p.repoScope === "" ? void 0 : codeHostRepoPath(p.repoScope);
-      if (p.repoScope !== void 0 && p.repoScope !== "" && scope === void 0) throw new VaultRefused("bad_request");
-      const k = p.secret !== void 0 ? key3() : void 0;
-      return tx(() => {
-        const r = must(id2);
-        if ((p.access !== void 0 || p.allowApi !== void 0 || p.repoScope !== void 0) && r.kind !== "code_host") throw new VaultRefused("bad_request");
-        if (p.url !== void 0 && p.url !== "" && r.kind === "code_host") throw new VaultRefused("bad_request");
-        if (p.secret !== void 0 && r.kind === "code_host" && !codeHostSecretOk(r.host ?? "", p.secret)) throw new VaultRefused("not_a_token");
-        if (p.secret !== void 0 && p.secret.length < VAULT_MIN_GRANTABLE && (grantsOf(id2).length > 0 || prefixList(r.grant_prefixes).length > 0)) throw new VaultRefused("secret_too_short");
-        const at2 = now();
-        if (p.account !== void 0) q("UPDATE vault_entries SET account=? WHERE id=?").run(p.account, id2);
-        if (p.url !== void 0) q("UPDATE vault_entries SET url=? WHERE id=?").run(p.url === "" ? null : p.url, id2);
-        if (p.access !== void 0) q("UPDATE vault_entries SET access=? WHERE id=?").run(p.access, id2);
-        if (p.allowApi !== void 0) q("UPDATE vault_entries SET allow_api=? WHERE id=?").run(p.allowApi ? 1 : 0, id2);
-        if (p.repoScope !== void 0) q("UPDATE vault_entries SET repo_scope=? WHERE id=?").run(scope ?? null, id2);
-        if (p.secret !== void 0) q("UPDATE vault_entries SET allow_unscoped=0, unscoped_agents='[]' WHERE id=?").run(id2);
-        if (p.secret !== void 0) q("UPDATE vault_entries SET secret_enc=?, short=? WHERE id=?").run(sealSecret(k, vaultId, id2, p.secret), p.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0, id2);
-        q("UPDATE vault_entries SET updated_at=? WHERE id=?").run(at2, r.id);
-        return view(must(id2));
-      });
-    },
-    remove(id2) {
-      tx(() => {
-        must(id2);
-        q("DELETE FROM vault_grants WHERE entry_id=?").run(id2);
-        q("DELETE FROM vault_entries WHERE id=?").run(id2);
-      });
-    },
-    setGrants(id2, agentIds, prefixes) {
-      if (!Array.isArray(agentIds) || agentIds.some((a) => !text5(a, 128))) throw new VaultRefused("bad_request");
-      const grantP = cleanPrefixes(prefixes?.grantPrefixes), excludeP = cleanPrefixes(prefixes?.excludePrefixes);
-      if (grantP === void 0 || excludeP === void 0) throw new VaultRefused("bad_request");
-      if (prefixes?.allowUnscoped !== void 0 && typeof prefixes.allowUnscoped !== "boolean") throw new VaultRefused("bad_request");
-      const unscoped = prefixes?.allowUnscoped === true;
-      const covered = prefixes?.unscopedAgents ?? [];
-      if (!Array.isArray(covered) || covered.some((a) => !text5(a, 128)) || covered.length > 0 && !unscoped) throw new VaultRefused("bad_request");
-      return tx(() => {
-        const r = must(id2);
-        const ids = [...new Set(agentIds)];
-        if (r.kind !== "code_host" && (grantP.length > 0 || excludeP.length > 0 || unscoped)) throw new VaultRefused("bad_request");
-        if ((ids.length > 0 || grantP.length > 0) && Number(r.short) === 1) throw new VaultRefused("secret_too_short");
-        q("DELETE FROM vault_grants WHERE entry_id=?").run(id2);
-        for (const a of ids) q("INSERT INTO vault_grants (entry_id, agent_id) VALUES (?, ?)").run(id2, a);
-        if (r.kind === "code_host") q("UPDATE vault_entries SET grant_prefixes=?, exclude_prefixes=?, allow_unscoped=?, unscoped_agents=? WHERE id=?").run(JSON.stringify(grantP), JSON.stringify(excludeP), unscoped ? 1 : 0, JSON.stringify([...new Set(covered)].sort()), id2);
-        return view(must(id2));
-      });
-    },
-    removeAgentGrants(agentId) {
-      return Number(q("DELETE FROM vault_grants WHERE agent_id=? AND entry_id IN (SELECT id FROM vault_entries WHERE workspace_id=?)").run(agentId, workspaceId2).changes);
-    },
-    grantedTo(agentId) {
-      return q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' ORDER BY e.service_lc`).all(workspaceId2, agentId).map(view);
-    },
-    grantedEntry(agentId, service) {
-      if (typeof service !== "string" || service.length === 0 || service.length > 256) return void 0;
-      const find = (name2) => q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' AND e.service_lc=?`).all(workspaceId2, agentId, serviceKey(name2));
-      let rows = find(service);
-      if (rows.length === 0) {
-        const base = plusTagBase(service);
-        if (base !== void 0) rows = find(base);
-      }
-      return rows.length === 1 ? view(rows[0]) : void 0;
-    },
-    unscopedAgents(id2) {
-      const r = row(id2);
-      return r ? coveredOf(r) : [];
-    },
-    codeHostEntries(host) {
-      if (!isCodeHost(host)) return [];
-      return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND kind='code_host' AND host=? ORDER BY service_lc`).all(workspaceId2, host).map(view);
-    },
-    markUsed(id2, agentId) {
-      q("UPDATE vault_entries SET last_used_at=?, last_used_by=? WHERE workspace_id=? AND id=?").run(now(), agentId, workspaceId2, id2);
-    },
-    secretFor(id2) {
-      const r = q("SELECT secret_enc FROM vault_entries WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
-      if (!r) throw new VaultRefused("not_found");
-      return openSecret(key3(), vaultId, id2, r.secret_enc);
-    },
-    redactionSecrets(agentId) {
-      const rows = q("SELECT e.id, e.service, e.secret_enc, EXISTS (SELECT 1 FROM vault_grants g WHERE g.entry_id=e.id AND g.agent_id=?) AS granted FROM vault_entries e WHERE e.workspace_id=? AND e.short=0").all(agentId, workspaceId2);
-      const out = [];
-      for (const r of rows) {
-        try {
-          out.push({ service: r.service, secret: openSecret(key3(), vaultId, r.id, r.secret_enc), granted: Number(r.granted) === 1 });
-        } catch {
-        }
-      }
-      return out;
-    },
-    close() {
-      db.close();
-    }
-  };
-}
-
-// packages/server/src/adapters/plugin-store.ts
-var VAULT_NS = (id2) => `plugin:${id2}`;
-function writeAtomic(path, data) {
-  const t = `${path}.${process.pid}.tmp`;
-  writeFileSync8(t, data, { mode: 384 });
-  chmodSync6(t, 384);
-  renameSync4(t, path);
-}
-function readJsonFile(path, empty) {
-  if (!existsSync11(path)) return empty;
-  return JSON.parse(readFileSync8(path, "utf8"));
-}
-function openPluginStore(dataDir2, workspaceId2, key3) {
-  const root = join20(dataDir2, "plugins", workspaceId2);
-  mkdirSync18(root, { recursive: true, mode: 448 });
-  const statePath = join20(root, "state.json"), secretsPath = join20(root, "secrets.json");
-  const recs = new Map(readJsonFile(statePath, []).map((r) => [r.id, r]));
-  const sealed = readJsonFile(secretsPath, {});
-  const saveState = () => writeAtomic(statePath, JSON.stringify([...recs.values()]));
-  const saveSecrets = () => writeAtomic(secretsPath, JSON.stringify(sealed));
-  const dirOf = (id2) => join20(root, id2);
-  return {
-    list: () => [...recs.values()].sort((a, b) => a.id.localeCompare(b.id)),
-    get: (id2) => recs.get(id2),
-    put(r) {
-      recs.set(r.id, r);
-      saveState();
-    },
-    packagePath: (id2, version) => join20(dirOf(id2), `${version}.orcieplugin`),
-    savePackage(id2, version, bytes, signature) {
-      mkdirSync18(dirOf(id2), { recursive: true, mode: 448 });
-      const p = join20(dirOf(id2), `${version}.orcieplugin`);
-      writeAtomic(p, bytes);
-      if (signature) writeAtomic(`${p}.sig`, signature);
-      else rmSync8(`${p}.sig`, { force: true });
-      return p;
-    },
-    dropPackage(id2, version) {
-      const p = join20(dirOf(id2), `${version}.orcieplugin`);
-      rmSync8(p, { force: true });
-      rmSync8(`${p}.sig`, { force: true });
-    },
-    setSecret(id2, name2, value, at2) {
-      (sealed[id2] ??= {})[name2] = { v: sealSecret(key3(), VAULT_NS(id2), name2, value), at: at2.toISOString() };
-      saveSecrets();
-    },
-    secret(id2, name2) {
-      const s = sealed[id2]?.[name2];
-      return s === void 0 ? void 0 : openSecret(key3(), VAULT_NS(id2), name2, s.v);
-    },
-    secretNames: (id2) => Object.keys(sealed[id2] ?? {}).sort(),
-    secretSetAt: (id2, name2) => sealed[id2]?.[name2]?.at,
-    dropSecret(id2, name2) {
-      if (!sealed[id2] || !(name2 in sealed[id2])) return;
-      delete sealed[id2][name2];
-      saveSecrets();
-    },
-    remove(id2) {
-      if (sealed[id2]) {
-        delete sealed[id2];
-        saveSecrets();
-      }
-      recs.delete(id2);
-      saveState();
-      rmSync8(dirOf(id2), { recursive: true, force: true });
-    }
-  };
-}
-
-// packages/server/src/domain/plugins.ts
-import { randomBytes as randomBytes12 } from "node:crypto";
+import { dirname as dirname3, join as join20, relative as relative3, resolve as resolve3, sep as sep2 } from "node:path";
 
 // packages/plugin-sdk/src/semver.ts
 var NUM = "(0|[1-9][0-9]{0,8})";
@@ -12752,6 +12333,500 @@ function checkPackage(bytes, o = {}) {
   };
 }
 
+// packages/server/src/adapters/sqlite-vault.ts
+import { createRequire as createRequire6 } from "node:module";
+import { chmodSync as chmodSync5, existsSync as existsSync10, mkdirSync as mkdirSync17 } from "node:fs";
+import { join as join19 } from "node:path";
+import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, randomBytes as randomBytes11 } from "node:crypto";
+var { DatabaseSync: DatabaseSync9 } = createRequire6(import.meta.url)("node:sqlite");
+var VaultRefused = class extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+    this.name = "VaultRefused";
+  }
+  code;
+};
+var VaultUnavailable = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "VaultUnavailable";
+  }
+};
+var VAULT_ID_MISSING = "vault id missing while entries exist; restore the data folder";
+var VAULT_FP_MISSING = "vault key fingerprint missing while entries exist; restore the data folder";
+var VAULT_KEY_CHANGED = "the server key is not the one the vault was sealed with; restore the server key";
+var VAULT_ENTRY_UNREADABLE = "a vault entry could not be decrypted";
+var SERVICE = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,63}$/;
+var URL_RE = /^https:\/\/[^\s/@?#]{1,253}(\/.*)?$/;
+var SEAL_VERSION = "v1";
+var aad = (vaultId, entryId) => Buffer.from(`orcie/vault/${SEAL_VERSION}\0${vaultId}\0${entryId}`, "utf8");
+function sealSecret(key3, vaultId, entryId, secret) {
+  const iv = randomBytes11(12);
+  const c = createCipheriv2("aes-256-gcm", key3, iv);
+  c.setAAD(aad(vaultId, entryId));
+  const body = Buffer.concat([c.update(secret, "utf8"), c.final()]);
+  return [SEAL_VERSION, iv.toString("base64"), c.getAuthTag().toString("base64"), body.toString("base64")].join(".");
+}
+function openSecret(key3, vaultId, entryId, sealed) {
+  try {
+    const parts = sealed.split(".");
+    if (parts.length !== 4 || parts[0] !== SEAL_VERSION) throw new Error();
+    const [iv, tag, body] = parts.slice(1).map((p) => Buffer.from(p, "base64"));
+    if (iv.length !== 12 || tag.length !== 16) throw new Error();
+    const d = createDecipheriv2("aes-256-gcm", key3, iv, { authTagLength: 16 });
+    d.setAAD(aad(vaultId, entryId));
+    d.setAuthTag(tag);
+    return Buffer.concat([d.update(body), d.final()]).toString("utf8");
+  } catch {
+    throw new VaultUnavailable(VAULT_ENTRY_UNREADABLE);
+  }
+}
+var newEntryId = () => "v_" + randomBytes11(12).toString("base64url");
+var serviceKey = (service) => service.toLowerCase();
+function plusTagBase(requested) {
+  const m = /^([^@+\s]+)\+([^@+\s]+)@([^@\s]+)$/.exec(requested);
+  return m ? `${m[1]}@${m[3]}` : void 0;
+}
+var vaultDbPath = (dataDir2) => join19(dataDir2, "vault.db");
+function lockDown(dataDir2) {
+  for (const f of [vaultDbPath(dataDir2), `${vaultDbPath(dataDir2)}-wal`, `${vaultDbPath(dataDir2)}-shm`, `${vaultDbPath(dataDir2)}-journal`]) {
+    if (existsSync10(f)) chmodSync5(f, 384);
+  }
+}
+var prefixList = (raw) => {
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter(isAgentPrefix) : [];
+  } catch {
+    return [];
+  }
+};
+var cleanPrefixes = (v) => {
+  if (v === void 0) return [];
+  if (!Array.isArray(v) || v.length > 100 || !v.every(isAgentPrefix)) return void 0;
+  return [...new Set(v.map((p) => p.trim()))];
+};
+function openSqliteVault(opts) {
+  const { dataDir: dataDir2, workspaceId: workspaceId2 } = opts;
+  const now = () => (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString();
+  mkdirSync17(dataDir2, { recursive: true, mode: 448 });
+  const path = vaultDbPath(dataDir2);
+  const oldUmask = process.umask(63);
+  let db;
+  let setupDone;
+  try {
+    db = new DatabaseSync9(path);
+    setupDone = beginSetup(db);
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA secure_delete = ON;
+      CREATE TABLE IF NOT EXISTS vault_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS vault_entries (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, service TEXT NOT NULL, service_lc TEXT NOT NULL, account TEXT NOT NULL,
+        url TEXT, secret_enc TEXT NOT NULL, short INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        UNIQUE (workspace_id, service_lc));
+      CREATE TABLE IF NOT EXISTS vault_grants (
+        entry_id TEXT NOT NULL REFERENCES vault_entries(id) ON DELETE CASCADE, agent_id TEXT NOT NULL, PRIMARY KEY (entry_id, agent_id));
+      PRAGMA foreign_keys = ON;
+    `);
+    const cols = new Set(db.prepare("PRAGMA table_info(vault_entries)").all().map((c) => c.name));
+    if (!cols.has("kind")) db.exec("ALTER TABLE vault_entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'login'");
+    if (!cols.has("host")) db.exec("ALTER TABLE vault_entries ADD COLUMN host TEXT");
+    if (!cols.has("access")) db.exec("ALTER TABLE vault_entries ADD COLUMN access TEXT");
+    if (!cols.has("grant_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN grant_prefixes TEXT NOT NULL DEFAULT '[]'");
+    if (!cols.has("exclude_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN exclude_prefixes TEXT NOT NULL DEFAULT '[]'");
+    if (!cols.has("last_used_at")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_at TEXT");
+    if (!cols.has("last_used_by")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_by TEXT");
+    if (!cols.has("allow_api")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_api INTEGER NOT NULL DEFAULT 0");
+    if (!cols.has("repo_scope")) db.exec("ALTER TABLE vault_entries ADD COLUMN repo_scope TEXT");
+    if (!cols.has("allow_unscoped")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_unscoped INTEGER NOT NULL DEFAULT 0");
+    if (!cols.has("unscoped_agents")) db.exec("ALTER TABLE vault_entries ADD COLUMN unscoped_agents TEXT NOT NULL DEFAULT '[]'");
+  } finally {
+    process.umask(oldUmask);
+  }
+  lockDown(dataDir2);
+  const q = (sql) => db.prepare(sql);
+  const tx = (f) => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const r = f();
+      db.exec("COMMIT");
+      return r;
+    } catch (e) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+      }
+      throw e;
+    }
+  };
+  const meta = (k) => q("SELECT v FROM vault_meta WHERE k=?").get(k)?.v;
+  const entryCount = () => Number(q("SELECT COUNT(*) AS n FROM vault_entries").get().n);
+  let vaultId = meta("vault_id");
+  if (!vaultId) {
+    if (entryCount() > 0) {
+      db.close();
+      throw new VaultUnavailable(VAULT_ID_MISSING);
+    }
+    vaultId = randomBytes11(16).toString("hex");
+    q("INSERT INTO vault_meta (k, v) VALUES ('vault_id', ?)").run(vaultId);
+  }
+  let sealKey;
+  const key3 = () => {
+    if (sealKey) return sealKey;
+    const k = opts.serverKey.load(true);
+    if (!k) throw new VaultUnavailable(VAULT_KEY_CHANGED);
+    const fp = keyFingerprint(k), stored = meta("key_fp");
+    if (stored && stored !== fp) throw new VaultUnavailable(VAULT_KEY_CHANGED);
+    if (!stored) q("INSERT INTO vault_meta (k, v) VALUES ('key_fp', ?)").run(fp);
+    return sealKey = derive(k, "vault");
+  };
+  if (entryCount() > 0 && !meta("key_fp")) {
+    db.close();
+    throw new VaultUnavailable(VAULT_FP_MISSING);
+  }
+  if (entryCount() > 0) {
+    try {
+      key3();
+    } catch (e) {
+      db.close();
+      throw e;
+    }
+  }
+  lockDown(dataDir2);
+  const grantsOf = (id2) => q("SELECT agent_id FROM vault_grants WHERE entry_id=? ORDER BY agent_id").all(id2).map((r) => r.agent_id);
+  const coveredOf = (r) => {
+    if (r.kind !== "code_host" || Number(r.allow_unscoped) !== 1) return [];
+    try {
+      const l = JSON.parse(r.unscoped_agents);
+      return Array.isArray(l) ? l.filter((a) => typeof a === "string") : [];
+    } catch {
+      return [];
+    }
+  };
+  const view = (r) => {
+    const code = r.kind === "code_host";
+    return {
+      id: r.id,
+      service: r.service,
+      account: r.account,
+      ...r.url ? { url: r.url } : {},
+      grantedTo: grantsOf(r.id),
+      short: Number(r.short) === 1,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      kind: code ? "code_host" : "login",
+      ...code && r.host ? { host: r.host } : {},
+      ...code ? { access: r.access === "write" ? "write" : "read", allowApi: Number(r.allow_api) === 1 } : {},
+      ...code && r.repo_scope ? { repoScope: r.repo_scope } : {},
+      ...code && Number(r.allow_unscoped) === 1 ? { allowUnscoped: true } : {},
+      unscopedAgents: coveredOf(r),
+      grantPrefixes: code ? prefixList(r.grant_prefixes) : [],
+      excludePrefixes: code ? prefixList(r.exclude_prefixes) : [],
+      ...r.last_used_at && r.last_used_by ? { lastUsedAt: r.last_used_at, lastUsedBy: r.last_used_by } : {}
+    };
+  };
+  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by, allow_api, repo_scope, allow_unscoped, unscoped_agents";
+  const row = (id2) => q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND id=?`).get(workspaceId2, id2);
+  const must = (id2) => {
+    const r = row(id2);
+    if (!r) throw new VaultRefused("not_found");
+    return r;
+  };
+  const text5 = (v, max = 512) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\0\r\n]/.test(v);
+  setupDone();
+  return {
+    list() {
+      return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? ORDER BY service_lc`).all(workspaceId2).map(view);
+    },
+    get(id2) {
+      const r = row(id2);
+      return r ? view(r) : void 0;
+    },
+    create(e) {
+      const code = e?.kind === "code_host";
+      if (e && e.kind !== void 0 && e.kind !== "login" && !code) throw new VaultRefused("bad_request");
+      if (e && code && (!isCodeHost(e.host) || e.url !== void 0 || e.access !== void 0 && e.access !== "read" && e.access !== "write")) throw new VaultRefused("bad_request");
+      if (e && !code && (e.host !== void 0 || e.access !== void 0 || e.allowApi !== void 0 || e.repoScope !== void 0)) throw new VaultRefused("bad_request");
+      const scope = e?.repoScope === void 0 ? void 0 : codeHostRepoPath(e.repoScope);
+      if (e && e.repoScope !== void 0 && scope === void 0) throw new VaultRefused("bad_request");
+      if (e && e.allowApi !== void 0 && typeof e.allowApi !== "boolean") throw new VaultRefused("bad_request");
+      if (e && code && (e.account === void 0 || e.account === "")) e = { ...e, account: codeHostDefaultAccount(typeof e.secret === "string" ? e.secret : "") };
+      if (e && code && typeof e.secret === "string" && e.secret.length > 0 && !codeHostSecretOk(e.host, e.secret)) throw new VaultRefused("not_a_token");
+      if (!e || !SERVICE.test(e.service ?? "") || !text5(e.account) || typeof e.secret !== "string" || e.secret.length === 0 || e.secret.length > VAULT_SECRET_MAX || e.url !== void 0 && !URL_RE.test(e.url)) throw new VaultRefused("bad_request");
+      const k = key3();
+      return tx(() => {
+        if (q("SELECT 1 FROM vault_entries WHERE workspace_id=? AND service_lc=?").get(workspaceId2, serviceKey(e.service))) throw new VaultRefused("duplicate_service");
+        const id2 = newEntryId(), at2 = now();
+        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access, allow_api, repo_scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+          id2,
+          workspaceId2,
+          e.service,
+          serviceKey(e.service),
+          e.account,
+          e.url ?? null,
+          sealSecret(k, vaultId, id2, e.secret),
+          e.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0,
+          at2,
+          at2,
+          code ? "code_host" : "login",
+          code ? e.host : null,
+          code ? e.access ?? "read" : null,
+          code && e.allowApi === true ? 1 : 0,
+          code ? scope ?? null : null
+        );
+        lockDown(dataDir2);
+        return view(must(id2));
+      });
+    },
+    update(id2, p) {
+      if (!p || p.account !== void 0 && !text5(p.account) || p.secret !== void 0 && (typeof p.secret !== "string" || p.secret.length === 0 || p.secret.length > VAULT_SECRET_MAX) || p.url !== void 0 && p.url !== "" && !URL_RE.test(p.url)) throw new VaultRefused("bad_request");
+      if (p.access !== void 0 && p.access !== "read" && p.access !== "write") throw new VaultRefused("bad_request");
+      if (p.allowApi !== void 0 && typeof p.allowApi !== "boolean") throw new VaultRefused("bad_request");
+      const scope = p.repoScope === void 0 || p.repoScope === "" ? void 0 : codeHostRepoPath(p.repoScope);
+      if (p.repoScope !== void 0 && p.repoScope !== "" && scope === void 0) throw new VaultRefused("bad_request");
+      const k = p.secret !== void 0 ? key3() : void 0;
+      return tx(() => {
+        const r = must(id2);
+        if ((p.access !== void 0 || p.allowApi !== void 0 || p.repoScope !== void 0) && r.kind !== "code_host") throw new VaultRefused("bad_request");
+        if (p.url !== void 0 && p.url !== "" && r.kind === "code_host") throw new VaultRefused("bad_request");
+        if (p.secret !== void 0 && r.kind === "code_host" && !codeHostSecretOk(r.host ?? "", p.secret)) throw new VaultRefused("not_a_token");
+        if (p.secret !== void 0 && p.secret.length < VAULT_MIN_GRANTABLE && (grantsOf(id2).length > 0 || prefixList(r.grant_prefixes).length > 0)) throw new VaultRefused("secret_too_short");
+        const at2 = now();
+        if (p.account !== void 0) q("UPDATE vault_entries SET account=? WHERE id=?").run(p.account, id2);
+        if (p.url !== void 0) q("UPDATE vault_entries SET url=? WHERE id=?").run(p.url === "" ? null : p.url, id2);
+        if (p.access !== void 0) q("UPDATE vault_entries SET access=? WHERE id=?").run(p.access, id2);
+        if (p.allowApi !== void 0) q("UPDATE vault_entries SET allow_api=? WHERE id=?").run(p.allowApi ? 1 : 0, id2);
+        if (p.repoScope !== void 0) q("UPDATE vault_entries SET repo_scope=? WHERE id=?").run(scope ?? null, id2);
+        if (p.secret !== void 0) q("UPDATE vault_entries SET allow_unscoped=0, unscoped_agents='[]' WHERE id=?").run(id2);
+        if (p.secret !== void 0) q("UPDATE vault_entries SET secret_enc=?, short=? WHERE id=?").run(sealSecret(k, vaultId, id2, p.secret), p.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0, id2);
+        q("UPDATE vault_entries SET updated_at=? WHERE id=?").run(at2, r.id);
+        return view(must(id2));
+      });
+    },
+    remove(id2) {
+      tx(() => {
+        must(id2);
+        q("DELETE FROM vault_grants WHERE entry_id=?").run(id2);
+        q("DELETE FROM vault_entries WHERE id=?").run(id2);
+      });
+    },
+    setGrants(id2, agentIds, prefixes) {
+      if (!Array.isArray(agentIds) || agentIds.some((a) => !text5(a, 128))) throw new VaultRefused("bad_request");
+      const grantP = cleanPrefixes(prefixes?.grantPrefixes), excludeP = cleanPrefixes(prefixes?.excludePrefixes);
+      if (grantP === void 0 || excludeP === void 0) throw new VaultRefused("bad_request");
+      if (prefixes?.allowUnscoped !== void 0 && typeof prefixes.allowUnscoped !== "boolean") throw new VaultRefused("bad_request");
+      const unscoped = prefixes?.allowUnscoped === true;
+      const covered = prefixes?.unscopedAgents ?? [];
+      if (!Array.isArray(covered) || covered.some((a) => !text5(a, 128)) || covered.length > 0 && !unscoped) throw new VaultRefused("bad_request");
+      return tx(() => {
+        const r = must(id2);
+        const ids = [...new Set(agentIds)];
+        if (r.kind !== "code_host" && (grantP.length > 0 || excludeP.length > 0 || unscoped)) throw new VaultRefused("bad_request");
+        if ((ids.length > 0 || grantP.length > 0) && Number(r.short) === 1) throw new VaultRefused("secret_too_short");
+        q("DELETE FROM vault_grants WHERE entry_id=?").run(id2);
+        for (const a of ids) q("INSERT INTO vault_grants (entry_id, agent_id) VALUES (?, ?)").run(id2, a);
+        if (r.kind === "code_host") q("UPDATE vault_entries SET grant_prefixes=?, exclude_prefixes=?, allow_unscoped=?, unscoped_agents=? WHERE id=?").run(JSON.stringify(grantP), JSON.stringify(excludeP), unscoped ? 1 : 0, JSON.stringify([...new Set(covered)].sort()), id2);
+        return view(must(id2));
+      });
+    },
+    removeAgentGrants(agentId) {
+      return Number(q("DELETE FROM vault_grants WHERE agent_id=? AND entry_id IN (SELECT id FROM vault_entries WHERE workspace_id=?)").run(agentId, workspaceId2).changes);
+    },
+    grantedTo(agentId) {
+      return q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' ORDER BY e.service_lc`).all(workspaceId2, agentId).map(view);
+    },
+    grantedEntry(agentId, service) {
+      if (typeof service !== "string" || service.length === 0 || service.length > 256) return void 0;
+      const find = (name2) => q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' AND e.service_lc=?`).all(workspaceId2, agentId, serviceKey(name2));
+      let rows = find(service);
+      if (rows.length === 0) {
+        const base = plusTagBase(service);
+        if (base !== void 0) rows = find(base);
+      }
+      return rows.length === 1 ? view(rows[0]) : void 0;
+    },
+    unscopedAgents(id2) {
+      const r = row(id2);
+      return r ? coveredOf(r) : [];
+    },
+    codeHostEntries(host) {
+      if (!isCodeHost(host)) return [];
+      return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND kind='code_host' AND host=? ORDER BY service_lc`).all(workspaceId2, host).map(view);
+    },
+    markUsed(id2, agentId) {
+      q("UPDATE vault_entries SET last_used_at=?, last_used_by=? WHERE workspace_id=? AND id=?").run(now(), agentId, workspaceId2, id2);
+    },
+    secretFor(id2) {
+      const r = q("SELECT secret_enc FROM vault_entries WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
+      if (!r) throw new VaultRefused("not_found");
+      return openSecret(key3(), vaultId, id2, r.secret_enc);
+    },
+    redactionSecrets(agentId) {
+      const rows = q("SELECT e.id, e.service, e.secret_enc, EXISTS (SELECT 1 FROM vault_grants g WHERE g.entry_id=e.id AND g.agent_id=?) AS granted FROM vault_entries e WHERE e.workspace_id=? AND e.short=0").all(agentId, workspaceId2);
+      const out = [];
+      for (const r of rows) {
+        try {
+          out.push({ service: r.service, secret: openSecret(key3(), vaultId, r.id, r.secret_enc), granted: Number(r.granted) === 1 });
+        } catch {
+        }
+      }
+      return out;
+    },
+    close() {
+      db.close();
+    }
+  };
+}
+
+// packages/server/src/adapters/plugin-store.ts
+var VAULT_NS = (id2) => `plugin:${id2}`;
+function writeAtomic(path, data) {
+  const t = `${path}.${process.pid}.tmp`;
+  writeFileSync8(t, data, { mode: 384 });
+  chmodSync6(t, 384);
+  renameSync4(t, path);
+}
+function readJsonFile(path, empty) {
+  if (!existsSync11(path)) return empty;
+  return JSON.parse(readFileSync8(path, "utf8"));
+}
+function openPluginStore(dataDir2, workspaceId2, key3) {
+  const root = join20(dataDir2, "plugins", workspaceId2);
+  mkdirSync18(root, { recursive: true, mode: 448 });
+  const statePath = join20(root, "state.json"), secretsPath = join20(root, "secrets.json");
+  const recs = new Map(readJsonFile(statePath, []).map((r) => [r.id, r]));
+  const sealed = readJsonFile(secretsPath, {});
+  const saveState = () => writeAtomic(statePath, JSON.stringify([...recs.values()]));
+  const saveSecrets = () => writeAtomic(secretsPath, JSON.stringify(sealed));
+  const dirOf = (id2) => join20(root, id2);
+  return {
+    list: () => [...recs.values()].sort((a, b) => a.id.localeCompare(b.id)),
+    get: (id2) => recs.get(id2),
+    put(r) {
+      recs.set(r.id, r);
+      saveState();
+    },
+    packagePath: (id2, version) => join20(dirOf(id2), `${version}.orcieplugin`),
+    savePackage(id2, version, bytes, signature) {
+      mkdirSync18(dirOf(id2), { recursive: true, mode: 448 });
+      const p = join20(dirOf(id2), `${version}.orcieplugin`);
+      writeAtomic(p, bytes);
+      if (signature) writeAtomic(`${p}.sig`, signature);
+      else rmSync8(`${p}.sig`, { force: true });
+      return p;
+    },
+    dropPackage(id2, version) {
+      const p = join20(dirOf(id2), `${version}.orcieplugin`);
+      rmSync8(p, { force: true });
+      rmSync8(`${p}.sig`, { force: true });
+      rmSync8(join20(dirOf(id2), version), { recursive: true, force: true });
+    },
+    unpack(id2, version, digest2) {
+      const out = join20(dirOf(id2), version);
+      if (existsSync11(out)) return out;
+      const bytes = readFileSync8(join20(dirOf(id2), `${version}.orcieplugin`));
+      if (createHash13("sha256").update(bytes).digest("hex") !== digest2) throw new Error(`plugin ${id2} ${version}: the package doesn't match its digest`);
+      const tar = readTar(bytes);
+      if (!tar.ok) throw new Error(`plugin ${id2} ${version}: ${tar.code}`);
+      const tmp = `${out}.${process.pid}.unpacking`;
+      rmSync8(tmp, { recursive: true, force: true });
+      const inside3 = (path) => {
+        const to = resolve3(tmp, path), rel = relative3(tmp, to);
+        if (rel === "" || rel.startsWith("..") || rel.split(sep2).includes("..")) throw new Error(`plugin ${id2} ${version}: unsafe path`);
+        return to;
+      };
+      try {
+        mkdirSync18(tmp, { mode: 493 });
+        chmodSync6(tmp, 493);
+        const dir = (d) => {
+          mkdirSync18(d, { recursive: true, mode: 493 });
+        };
+        for (const d of tar.dirs) dir(inside3(d));
+        for (const f of tar.files) {
+          const to = inside3(f.path);
+          dir(dirname3(to));
+          writeFileSync8(to, f.data, { mode: 420 });
+          chmodSync6(to, 420);
+        }
+        for (const d of tar.dirs) chmodSync6(inside3(d), 493);
+        renameSync4(tmp, out);
+      } catch (e) {
+        rmSync8(tmp, { recursive: true, force: true });
+        throw e;
+      }
+      return out;
+    },
+    setSecret(id2, name2, value, at2) {
+      (sealed[id2] ??= {})[name2] = { v: sealSecret(key3(), VAULT_NS(id2), name2, value), at: at2.toISOString() };
+      saveSecrets();
+    },
+    secret(id2, name2) {
+      const s = sealed[id2]?.[name2];
+      return s === void 0 ? void 0 : openSecret(key3(), VAULT_NS(id2), name2, s.v);
+    },
+    secretNames: (id2) => Object.keys(sealed[id2] ?? {}).sort(),
+    secretSetAt: (id2, name2) => sealed[id2]?.[name2]?.at,
+    dropSecret(id2, name2) {
+      if (!sealed[id2] || !(name2 in sealed[id2])) return;
+      delete sealed[id2][name2];
+      saveSecrets();
+    },
+    remove(id2) {
+      if (sealed[id2]) {
+        delete sealed[id2];
+        saveSecrets();
+      }
+      recs.delete(id2);
+      saveState();
+      rmSync8(dirOf(id2), { recursive: true, force: true });
+    }
+  };
+}
+
+// packages/server/src/domain/plugin-supervisor-hooks.ts
+function runStatus(s) {
+  switch (s) {
+    case "starting":
+      return { state: "starting" };
+    case "running":
+      return { state: "running" };
+    case "stopped":
+      return { state: "restarting" };
+    // crashed, waiting for its restart timer
+    default:
+      return { state: "failing" };
+  }
+}
+function supervisorHooks(d) {
+  const { host } = d;
+  return {
+    async start(p) {
+      const packageDir = d.unpack(p.id, p.version, p.digest);
+      host.set({ pluginId: p.id, packageDir, entry: p.manifest.entry, grants: p.grants });
+      host.start(p.id);
+      try {
+        await host.ready(p.id);
+      } catch (e) {
+        host.disable(p.id);
+        throw e;
+      }
+    },
+    stop(id2) {
+      if (host.status(id2) !== void 0) host.disable(id2);
+    },
+    remove({ id: id2 }) {
+      if (host.status(id2) !== void 0) host.remove(id2);
+    },
+    status: (id2) => runStatus(host.status(id2))
+  };
+}
+
+// packages/server/src/domain/plugins.ts
+import { randomBytes as randomBytes12 } from "node:crypto";
+
 // packages/server/src/domain/notifications.ts
 var CHANNEL_ID = /^[a-z][a-z0-9-]{1,31}$/;
 var NOTICE_LIMITS = { title: 120, text: 500 };
@@ -12852,7 +12927,7 @@ import { isIP as isIP4 } from "node:net";
 import { networkInterfaces } from "node:os";
 
 // packages/server/src/domain/mcp-connectors.ts
-import { createHash as createHash13 } from "node:crypto";
+import { createHash as createHash14 } from "node:crypto";
 import { readFileSync as readFileSync9, lstatSync as lstatSync7 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { isAbsolute as isAbsolute3, join as join21 } from "node:path";
@@ -12902,7 +12977,7 @@ function stdioRefusal(command, args, envNames) {
   return void 0;
 }
 function stdioPin(command, args, envNames) {
-  return createHash13("sha256").update(JSON.stringify({ command, args: [...args], env: [...envNames].sort() })).digest("hex");
+  return createHash14("sha256").update(JSON.stringify({ command, args: [...args], env: [...envNames].sort() })).digest("hex");
 }
 function claudeJsonPath(env2 = process.env) {
   return env2["CLAUDE_CONFIG_DIR"] ? join21(env2["CLAUDE_CONFIG_DIR"], ".claude.json") : join21(homedir2(), ".claude.json");
@@ -13195,13 +13270,13 @@ function refusedAddress(ip, allowPrivate, own = ownAddresses2()) {
   if (isPrivateIp(ip) && !allowPrivate) return "a private address";
   return void 0;
 }
-async function checkMcpAddress(u, resolve7, allowPrivate, own) {
+async function checkMcpAddress(u, resolve8, allowPrivate, own) {
   const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   let ips;
   if (isIP4(host)) ips = [host];
   else {
     try {
-      ips = await resolve7(host);
+      ips = await resolve8(host);
     } catch {
       throw new McpError("the connector's name does not resolve", "unreachable");
     }
@@ -13477,6 +13552,7 @@ function createPluginHost(o) {
     id: r.id,
     installId: r.installId,
     version: v.version,
+    digest: v.digest,
     manifest: v.manifest,
     grants: v.grants,
     packagePath: store.packagePath(r.id, v.version),
@@ -14234,10 +14310,10 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
 import { createRequire as createRequire8 } from "node:module";
 import { mkdirSync as mkdirSync20 } from "node:fs";
 import { join as join23 } from "node:path";
-import { createHash as createHash14, randomBytes as randomBytes16, randomUUID } from "node:crypto";
+import { createHash as createHash15, randomBytes as randomBytes16, randomUUID } from "node:crypto";
 var { DatabaseSync: DatabaseSync11 } = createRequire8(import.meta.url)("node:sqlite");
 var INVITE_TTL_MS = 14 * 24 * 60 * 6e4;
-var hashInviteToken = (t) => createHash14("sha256").update(t).digest("hex");
+var hashInviteToken = (t) => createHash15("sha256").update(t).digest("hex");
 var normalizeEmail = (e) => e.trim().toLowerCase();
 function openSqliteInvites(dataDir2, workspaceId2) {
   mkdirSync20(dataDir2, { recursive: true, mode: 448 });
@@ -14369,7 +14445,7 @@ var dummyHash = (logN = SCRYPT.logN) => {
 import { createRequire as createRequire9 } from "node:module";
 import { mkdirSync as mkdirSync21 } from "node:fs";
 import { join as join24 } from "node:path";
-import { createHash as createHash15, randomBytes as randomBytes18, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash16, randomBytes as randomBytes18, randomUUID as randomUUID2 } from "node:crypto";
 var { DatabaseSync: DatabaseSync12 } = createRequire9(import.meta.url)("node:sqlite");
 var RESET_TTL_MS = 24 * 36e5;
 var EMAIL_FAILS = { max: 5, windowMs: 15 * 6e4 };
@@ -14378,7 +14454,7 @@ var BACKOFF_BASE_MS = 15 * 6e4;
 var BACKOFF_CAP_MS = 24 * 36e5;
 var BACKOFF_RESET_MS = 24 * 36e5;
 var normalizeLogin = (e) => e.trim().toLowerCase();
-var hashToken = (t) => createHash15("sha256").update(t).digest("hex");
+var hashToken = (t) => createHash16("sha256").update(t).digest("hex");
 var RESET_TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 function openSqlitePasswords(dataDir2, workspaceId2) {
   mkdirSync21(dataDir2, { recursive: true, mode: 448 });
@@ -14464,13 +14540,13 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
 import { createRequire as createRequire10 } from "node:module";
 import { mkdirSync as mkdirSync22 } from "node:fs";
 import { join as join25 } from "node:path";
-import { createHash as createHash16, randomBytes as randomBytes19, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash17, randomBytes as randomBytes19, randomUUID as randomUUID3 } from "node:crypto";
 var { DatabaseSync: DatabaseSync13 } = createRequire10(import.meta.url)("node:sqlite");
 var LINK_USES_MAX = 25;
 var LINK_DAYS_MAX = 30;
 var LINK_DAYS_DEFAULT = 7;
 var LINK_KEEP_MS = 30 * 864e5;
-var hashToken2 = (token) => createHash16("sha256").update(token).digest("hex");
+var hashToken2 = (token) => createHash17("sha256").update(token).digest("hex");
 var TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 function openSqliteInviteLinks(dataDir2, workspaceId2) {
   mkdirSync22(dataDir2, { recursive: true, mode: 448 });
@@ -14518,7 +14594,7 @@ function openSqliteInviteLinks(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/google-idp.ts
-import { createHash as createHash17, createPublicKey as createPublicKey3, randomBytes as randomBytes20, sign as sign3, verify as verify3 } from "node:crypto";
+import { createHash as createHash18, createPublicKey as createPublicKey3, randomBytes as randomBytes20, sign as sign3, verify as verify3 } from "node:crypto";
 
 // packages/server/src/adapters/test-rsa.ts
 import { generateKeyPairSync } from "node:crypto";
@@ -14534,7 +14610,7 @@ function testRsaKey(role2) {
 
 // packages/server/src/adapters/google-idp.ts
 var b64u2 = (b) => b.toString("base64url");
-var pkceChallenge = (verifier) => b64u2(createHash17("sha256").update(verifier).digest());
+var pkceChallenge = (verifier) => b64u2(createHash18("sha256").update(verifier).digest());
 async function verifyIdToken(idp, token, p) {
   const parts = token.split(".");
   if (parts.length !== 3) return void 0;
@@ -15752,7 +15828,7 @@ function openFileDisk(dataDir2) {
 import { cpus, homedir as homedir5, totalmem } from "node:os";
 
 // packages/server/src/domain/host-agents.ts
-import { isAbsolute as isAbsolute4, relative as relative3, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute4, relative as relative4, sep as sep3 } from "node:path";
 function expandHome(folder, home) {
   const f = folder.trim();
   if (f === "~") return home;
@@ -15764,13 +15840,13 @@ function hostFolderRefusal(folder, o) {
   if (real2 === void 0) return "folder_missing";
   const home = o.realpath(o.home) ?? o.home, data = o.realpath(o.dataDir) ?? o.dataDir;
   const inside3 = (child, parent) => {
-    const r = relative3(parent, child);
-    return r === "" || !r.startsWith("..") && !isAbsolute4(r) && r.split(sep2)[0] !== "..";
+    const r = relative4(parent, child);
+    return r === "" || !r.startsWith("..") && !isAbsolute4(r) && r.split(sep3)[0] !== "..";
   };
   if (real2 === home) return "folder_is_home";
   if (!inside3(real2, home)) return "folder_outside_home";
   if (inside3(real2, data) || inside3(data, real2)) return "folder_in_data";
-  const parts = relative3(home, real2).split(sep2).map((x) => x.toLowerCase());
+  const parts = relative4(home, real2).split(sep3).map((x) => x.toLowerCase());
   if (parts.some((x) => x.startsWith(".")) || parts[0] === "library" || parts[0] === "applications") return "folder_unsafe";
   return void 0;
 }
@@ -16172,9 +16248,9 @@ function createHostProvider(d) {
 }
 
 // packages/server/src/adapters/host-tunnel.ts
-import { createHash as createHash18, randomBytes as randomBytes23 } from "node:crypto";
+import { createHash as createHash19, randomBytes as randomBytes23 } from "node:crypto";
 var HOST_KEY_PREFIX = "orcie-host-";
-var digest = (k) => createHash18("sha256").update(k).digest("hex");
+var digest = (k) => createHash19("sha256").update(k).digest("hex");
 function createHostKeys() {
   const byHash = /* @__PURE__ */ new Map(), byAgent = /* @__PURE__ */ new Map();
   return {
@@ -16273,7 +16349,7 @@ async function hostModelCall(d, c, signal) {
 
 // packages/server/src/adapters/host-hook.ts
 import { existsSync as existsSync12, lstatSync as lstatSync9, readdirSync as readdirSync6, realpathSync as realpathSync5, statSync as statSync7 } from "node:fs";
-import { dirname as dirname3, isAbsolute as isAbsolute5, join as join28, relative as relative4, resolve as resolve3, sep as sep3 } from "node:path";
+import { dirname as dirname4, isAbsolute as isAbsolute5, join as join28, relative as relative5, resolve as resolve4, sep as sep4 } from "node:path";
 var HOST_FILE_TOOLS = ["Read", "Write", "Edit", "MultiEdit", "NotebookEdit"];
 var HOST_WRITE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 var HOST_SEARCH_TOOLS = ["Glob", "Grep"];
@@ -16332,7 +16408,7 @@ function createHostTurns() {
   };
 }
 var inside2 = (child, parent) => {
-  const r = relative4(parent, child);
+  const r = relative5(parent, child);
   return r === "" || !r.startsWith("..") && !isAbsolute5(r);
 };
 var realOr = (p) => {
@@ -16346,14 +16422,14 @@ function hostFileRefusal(path, o) {
   if (typeof path !== "string" || path.length === 0 || path.length > 4096 || path.includes("\0")) return "the file path could not be read";
   const folder = realOr(o.folder);
   if (!folder) return "this agent's folder is missing";
-  const data = realOr(o.dataDir) ?? resolve3(o.dataDir);
-  const want = resolve3(folder, path);
+  const data = realOr(o.dataDir) ?? resolve4(o.dataDir);
+  const want = resolve4(folder, path);
   let at2 = want;
   const rest = [];
   while (!existsSync12(at2) && !isLink(at2)) {
-    const up = dirname3(at2);
+    const up = dirname4(at2);
     if (up === at2) return "the file path could not be read";
-    rest.unshift(at2.slice(up.length + (up.endsWith(sep3) ? 0 : 1)));
+    rest.unshift(at2.slice(up.length + (up.endsWith(sep4) ? 0 : 1)));
     at2 = up;
   }
   const base = realOr(at2);
@@ -16372,7 +16448,7 @@ function hostFileRefusal(path, o) {
   return void 0;
 }
 function hostProtectedWrite(path, folder) {
-  const parts = relative4(realOr(folder) ?? folder, path).split(sep3).map((x) => x.toLowerCase());
+  const parts = relative5(realOr(folder) ?? folder, path).split(sep4).map((x) => x.toLowerCase());
   if (parts.slice(0, -1).some((x) => x === ".git" || x === ".claude") || parts.at(-1) === ".git" || parts.at(-1) === ".claude") return "files under .git or .claude are not available to agents on this Mac";
   if (parts.at(-1) === ".mcp.json") return ".mcp.json is not available to agents on this Mac";
   return void 0;
@@ -16390,8 +16466,8 @@ function hostSearchRefusal(input, tool, o, max = HOST_SEARCH_MAX) {
   const why = hostFileRefusal(dir, o);
   if (why) return why;
   const folder = realOr(o.folder);
-  const data = realOr(o.dataDir) ?? resolve3(o.dataDir);
-  const start = realOr(resolve3(folder, dir));
+  const data = realOr(o.dataDir) ?? resolve4(o.dataDir);
+  const start = realOr(resolve4(folder, dir));
   let seen = 0;
   const todo = [start];
   while (todo.length) {
@@ -16421,12 +16497,12 @@ function hostSearchRefusal(input, tool, o, max = HOST_SEARCH_MAX) {
   return void 0;
 }
 function resolvedTarget(path, folder) {
-  let at2 = resolve3(realOr(folder) ?? folder, path);
+  let at2 = resolve4(realOr(folder) ?? folder, path);
   const rest = [];
   while (!existsSync12(at2)) {
-    const up = dirname3(at2);
+    const up = dirname4(at2);
     if (up === at2) break;
-    rest.unshift(at2.slice(up.length + (up.endsWith(sep3) ? 0 : 1)));
+    rest.unshift(at2.slice(up.length + (up.endsWith(sep4) ? 0 : 1)));
     at2 = up;
   }
   return join28(realOr(at2) ?? at2, ...rest);
@@ -17474,13 +17550,13 @@ import { Readable as Readable2 } from "node:stream";
 
 // packages/server/src/adapters/sqlite-external.ts
 import { createRequire as createRequire12 } from "node:module";
-import { createHash as createHash19, randomBytes as randomBytes25 } from "node:crypto";
+import { createHash as createHash20, randomBytes as randomBytes25 } from "node:crypto";
 import { mkdirSync as mkdirSync27 } from "node:fs";
 import { join as join31 } from "node:path";
 var { DatabaseSync: DatabaseSync15 } = createRequire12(import.meta.url)("node:sqlite");
 var CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 var normCode = (c) => c.toUpperCase().replace(/[\s-]/g, "");
-var hash = (t) => createHash19("sha256").update(t, "utf8").digest("hex");
+var hash = (t) => createHash20("sha256").update(t, "utf8").digest("hex");
 function openSqliteExternal(dataDir2, workspaceId2) {
   mkdirSync27(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync15(join31(dataDir2, "orcie.db"));
@@ -17673,13 +17749,13 @@ function parseConnectorUrl(raw) {
   if (u.protocol !== "https:" || u.username || u.password || u.search || u.hash || !u.hostname) return void 0;
   return { url: u, host: u.host.toLowerCase() };
 }
-async function resolvePublic(host, resolve7) {
+async function resolvePublic(host, resolve8) {
   const bare = host.replace(/^\[|\]$/g, "");
   let ips;
   if (isIP6(bare)) ips = [bare];
   else {
     try {
-      ips = await resolve7(bare);
+      ips = await resolve8(bare);
     } catch {
       throw new ConnectorError("unreachable");
     }
@@ -18147,7 +18223,7 @@ function openSqliteRemoteDms(dataDir2, workspaceId2) {
 import { randomUUID as randomUUID5 } from "node:crypto";
 
 // packages/server/src/adapters/peer-identity.ts
-import { createHash as createHash20, createPrivateKey as createPrivateKey2, createPublicKey as createPublicKey4, generateKeyPairSync as generateKeyPairSync2, sign as sign4 } from "node:crypto";
+import { createHash as createHash21, createPrivateKey as createPrivateKey2, createPublicKey as createPublicKey4, generateKeyPairSync as generateKeyPairSync2, sign as sign4 } from "node:crypto";
 import { chmodSync as chmodSync10, existsSync as existsSync14, mkdirSync as mkdirSync31, readFileSync as readFileSync13, writeFileSync as writeFileSync12 } from "node:fs";
 import { join as join35 } from "node:path";
 var len = (n2) => n2 < 128 ? Buffer.from([n2]) : n2 < 256 ? Buffer.from([129, n2]) : Buffer.from([130, n2 >> 8, n2 & 255]);
@@ -18177,7 +18253,7 @@ ${der2.toString("base64").match(/.{1,64}/g).join("\n")}
 `;
 }
 var rawEd25519 = (k) => k.export({ type: "spki", format: "der" }).subarray(12);
-var instanceIdOf = (raw) => createHash20("sha256").update(raw).digest().subarray(0, 16).toString("hex");
+var instanceIdOf = (raw) => createHash21("sha256").update(raw).digest().subarray(0, 16).toString("hex");
 function loadPeerIdentity(dataDir2) {
   mkdirSync31(dataDir2, { recursive: true, mode: 448 });
   const file = join35(dataDir2, "peer-key.pem");
@@ -18426,7 +18502,7 @@ function createReview(d) {
 }
 
 // packages/server/src/domain/browser-downloads.ts
-import { createHash as createHash21 } from "node:crypto";
+import { createHash as createHash22 } from "node:crypto";
 var CHUNK = 2 * 1024 * 1024;
 var MB3 = 1024 * 1024;
 function humanSize(n2) {
@@ -18509,7 +18585,7 @@ function createDownloadPump(p) {
         overCap(name2, max, url, size);
         continue;
       }
-      const hash2 = createHash21("sha256");
+      const hash2 = createHash22("sha256");
       let off = 0;
       let over = false;
       async function* body() {
@@ -20378,14 +20454,14 @@ function createPeerLink(d) {
     socket.on("error", () => void 0);
     return c;
   }
-  const firstFrame = (c, ms = PEER_LIMITS.handshakeMs, keepOnTimeout = false) => new Promise((resolve7) => {
+  const firstFrame = (c, ms = PEER_LIMITS.handshakeMs, keepOnTimeout = false) => new Promise((resolve8) => {
     const t = setTimeout(() => {
-      resolve7(void 0);
+      resolve8(void 0);
       if (!keepOnTimeout) c.socket.destroy();
     }, ms);
     c.onFrame = (f) => {
       clearTimeout(t);
-      resolve7(f);
+      resolve8(f);
       c.onFrame = (g) => {
         if ((c.early ??= []).length < 16) c.early.push(g);
         else c.socket.destroy();
@@ -20393,7 +20469,7 @@ function createPeerLink(d) {
     };
     c.socket.once("close", () => {
       clearTimeout(t);
-      resolve7(void 0);
+      resolve8(void 0);
     });
   });
   function establish(c, p, first) {
@@ -20785,13 +20861,13 @@ orcie-auth: session\r
     const at2 = name2 ? void 0 : parsePeerAddress(address);
     if (!name2 && !at2) return Promise.resolve(void 0);
     if (name2 && (!d.relay || !auth)) return Promise.resolve(void 0);
-    return new Promise((resolve7) => {
+    return new Promise((resolve8) => {
       let done = false;
       const finish = (v) => {
         if (!done) {
           done = true;
           clearTimeout(timer);
-          resolve7(v);
+          resolve8(v);
         }
       };
       const timer = setTimeout(() => {
@@ -21233,10 +21309,10 @@ function openSqlitePairing(dataDir2, workspaceId2) {
 var cloudClockMs = (localCloud2, app, real2 = Date.now) => localCloud2 ? real2 : app;
 
 // packages/server/src/adapters/pairing-store.ts
-import { createHash as createHash23 } from "node:crypto";
+import { createHash as createHash24 } from "node:crypto";
 
 // packages/server/src/domain/pairing-code.ts
-import { createHash as createHash22 } from "node:crypto";
+import { createHash as createHash23 } from "node:crypto";
 var PAIR_CODE_LABEL = "orcie-pair-code-v1";
 var PAIR_COMMIT_LABEL = "orcie-pair-commit-v1";
 function frame2(parts) {
@@ -21250,13 +21326,13 @@ function frame2(parts) {
   return Buffer.concat(out);
 }
 function pairCommit(keyA, nonceA) {
-  return createHash22("sha256").update(frame2([PAIR_COMMIT_LABEL, keyA, nonceA])).digest("base64url");
+  return createHash23("sha256").update(frame2([PAIR_COMMIT_LABEL, keyA, nonceA])).digest("base64url");
 }
 function checkReveal(commit, keyA, nonceA) {
   return pairCommit(keyA, nonceA) === commit;
 }
 function pairTranscriptHash(t) {
-  return createHash22("sha256").update(frame2([PAIR_CODE_LABEL, t.nameA, t.nameB, t.keyA, t.keyB, t.nonceA, t.nonceB])).digest();
+  return createHash23("sha256").update(frame2([PAIR_CODE_LABEL, t.nameA, t.nameB, t.keyA, t.keyB, t.nonceA, t.nonceB])).digest();
 }
 function pairCode(t) {
   const n2 = pairTranscriptHash(t).readUInt32BE(0) % 1e6;
@@ -21484,7 +21560,7 @@ function createPairing(p) {
 // packages/server/src/adapters/pairing-store.ts
 var UNFINISHED_OUT = /* @__PURE__ */ new Set(["waiting", "code"]);
 var UNFINISHED_IN = /* @__PURE__ */ new Set(["code", "confirming"]);
-var fingerprint = (key3) => createHash23("sha256").update(key3).digest("hex");
+var fingerprint = (key3) => createHash24("sha256").update(key3).digest("hex");
 var asInviteError = (e) => {
   throw e instanceof PairingError ? new InviteError(e.code) : e;
 };
@@ -22227,14 +22303,14 @@ ${iat}`), o.instanceKey).toString("base64url")
 // packages/server/src/adapters/instance-tls-cert.ts
 import { X509Certificate as X509Certificate3, createPrivateKey as createPrivateKey4 } from "node:crypto";
 import { readFileSync as readFileSync15 } from "node:fs";
-import { dirname as dirname5, join as join38 } from "node:path";
+import { dirname as dirname6, join as join38 } from "node:path";
 
 // packages/server/src/adapters/instance-tls-key.ts
 import { createPrivateKey as createPrivateKey3, generateKeyPairSync as generateKeyPairSync3 } from "node:crypto";
 import { existsSync as existsSync15, mkdirSync as mkdirSync33, readFileSync as readFileSync14, writeFileSync as writeFileSync13 } from "node:fs";
-import { dirname as dirname4, join as join37 } from "node:path";
+import { dirname as dirname5, join as join37 } from "node:path";
 var TLS_KEY_FILE = "instance-tls.key";
-var defaultTlsKeyPath = (env2 = process.env) => join37(dirname4(defaultKeyPath(env2)), TLS_KEY_FILE);
+var defaultTlsKeyPath = (env2 = process.env) => join37(dirname5(defaultKeyPath(env2)), TLS_KEY_FILE);
 function ensureInstanceTlsKey(opts) {
   const path = opts.path ?? defaultTlsKeyPath();
   for (const [dir, what] of [[opts.dataDir, "data"], [opts.repoDir, "repository"]]) {
@@ -22253,7 +22329,7 @@ function ensureInstanceTlsKey(opts) {
     if (key3.asymmetricKeyType !== "ec" || d?.namedCurve !== "prime256v1") throw new Error(`${TLS_KEY_FILE} is not an ECDSA P-256 key`);
     return { key: key3, pem: pem2, created: false };
   }
-  mkdirSync33(dirname4(path), { recursive: true, mode: 448 });
+  mkdirSync33(dirname5(path), { recursive: true, mode: 448 });
   const { privateKey } = generateKeyPairSync3("ec", { namedCurve: "prime256v1" });
   const pem = privateKey.export({ type: "pkcs8", format: "pem" });
   writeFileSync13(path, pem, { mode: 384, flag: "wx" });
@@ -22263,7 +22339,7 @@ function ensureInstanceTlsKey(opts) {
 
 // packages/server/src/adapters/instance-tls-cert.ts
 var TLS_CERT_FILE = "instance-tls.crt";
-var defaultTlsDir = (env2 = process.env) => dirname5(defaultKeyPath(env2));
+var defaultTlsDir = (env2 = process.env) => dirname6(defaultKeyPath(env2));
 function instanceCertSource(dir = defaultTlsDir(), now = () => /* @__PURE__ */ new Date()) {
   return () => {
     try {
@@ -22281,7 +22357,7 @@ function instanceCertSource(dir = defaultTlsDir(), now = () => /* @__PURE__ */ n
 }
 
 // packages/server/src/adapters/instance-tls-order.ts
-import { X509Certificate as X509Certificate4, createHash as createHash24, createPrivateKey as createPrivateKey5, createPublicKey as createPublicKey9 } from "node:crypto";
+import { X509Certificate as X509Certificate4, createHash as createHash25, createPrivateKey as createPrivateKey5, createPublicKey as createPublicKey9 } from "node:crypto";
 import { chmodSync as chmodSync11, existsSync as existsSync16, readFileSync as readFileSync16, rmSync as rmSync13, writeFileSync as writeFileSync14 } from "node:fs";
 import { join as join39 } from "node:path";
 
@@ -22317,7 +22393,7 @@ ${b642}
 // packages/server/src/adapters/instance-tls-order.ts
 var GIVE_UP_MS = 20 * 6e4;
 var RETRY_MS = 36e5;
-var spkiFingerprint = (certPem) => createHash24("sha256").update(new X509Certificate4(certPem).publicKey.export({ type: "spki", format: "der" })).digest("hex");
+var spkiFingerprint = (certPem) => createHash25("sha256").update(new X509Certificate4(certPem).publicKey.export({ type: "spki", format: "der" })).digest("hex");
 function createCertOrderer(o) {
   const now = o.now ?? Date.now, pollMs = o.pollMs ?? 5e3;
   const sleep2 = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms).unref()));
@@ -22741,7 +22817,7 @@ function verifyGoogleIdToken(token, o) {
 }
 
 // packages/server/src/adapters/idp-checker.ts
-import { createHash as createHash25, createPublicKey as createPublicKey11, verify as verify7 } from "node:crypto";
+import { createHash as createHash26, createPublicKey as createPublicKey11, verify as verify7 } from "node:crypto";
 var IDP_PROJECT = "automapal-orcie";
 var isIdpToken = (token) => {
   const b = part2(token.split(".")[1] ?? "");
@@ -22799,7 +22875,7 @@ function createReplaySet(max = 1e5) {
         if (exp > nowS) break;
         seen.delete(k2);
       }
-      const k = createHash25("sha256").update(token).digest("base64url");
+      const k = createHash26("sha256").update(token).digest("base64url");
       if (seen.has(k)) return false;
       while (seen.size >= max) seen.delete(seen.keys().next().value);
       seen.set(k, expS);
@@ -24616,7 +24692,7 @@ function createOwnActivity(d) {
 }
 
 // packages/server/src/domain/gitlab-token-check.ts
-import { createHash as createHash26 } from "node:crypto";
+import { createHash as createHash27 } from "node:crypto";
 var rec = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : void 0;
 var MAX_BODY = 64 * 1024;
 var BOT_USERNAME = /^(project|group)_\d+_bot(_[0-9a-z]+)?\d*$/;
@@ -24754,7 +24830,7 @@ function createGitlabChecks(o) {
   const done = /* @__PURE__ */ new Map();
   const running = /* @__PURE__ */ new Map();
   const pathOf = (host) => o.paths?.get(host.toLowerCase()) ?? "";
-  const keyOf3 = (host, secret, allowApi) => createHash26("sha256").update(`${host}\0${pathOf(host)}\0${allowApi ? 1 : 0}\0${secret}`).digest("hex");
+  const keyOf3 = (host, secret, allowApi) => createHash27("sha256").update(`${host}\0${pathOf(host)}\0${allowApi ? 1 : 0}\0${secret}`).digest("hex");
   const status = (id2, host, secret, allowApi) => {
     const d = done.get(id2);
     return d && d.key === keyOf3(host, secret, allowApi) && o.now() - d.at < ttl ? d.outcome : "pending";
@@ -24892,7 +24968,7 @@ function localCloudCerts(lc) {
 }
 
 // packages/server/src/adapters/http/ws.ts
-import { createHash as createHash27 } from "node:crypto";
+import { createHash as createHash28 } from "node:crypto";
 var GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 var MAX_FRAME2 = 1024 * 1024;
 var WsConn = class {
@@ -25004,7 +25080,7 @@ function acceptUpgrade(headers, sock, head, protocol, extra = "") {
     refuseUpgrade(sock, 400);
     return void 0;
   }
-  const accept = createHash27("sha1").update(key3 + GUID).digest("base64");
+  const accept = createHash28("sha1").update(key3 + GUID).digest("base64");
   sock.write(`HTTP/1.1 101 Switching Protocols\r
 Upgrade: websocket\r
 Connection: Upgrade\r
@@ -25974,7 +26050,7 @@ import { mkdirSync as mkdirSync42 } from "node:fs";
 import { join as join48 } from "node:path";
 
 // packages/server/src/domain/mcp-openapi.ts
-import { createHash as createHash28 } from "node:crypto";
+import { createHash as createHash29 } from "node:crypto";
 
 // packages/server/src/domain/openapi-yaml.ts
 var YamlError = class extends Error {
@@ -26502,7 +26578,7 @@ function parseOpenApi(text5, opts = {}) {
   return {
     version,
     title: cut3(info.title) ?? "",
-    specHash: createHash28("sha256").update(text5).digest("hex"),
+    specHash: createHash29("sha256").update(text5).digest("hex"),
     servers: readServers(doc.servers, opts.specUrl),
     operations,
     queryApiKeys
@@ -27207,7 +27283,7 @@ function openSqliteMcpConnectors(dataDir2) {
 }
 
 // packages/server/src/domain/mcp-oauth.ts
-import { createHash as createHash29, randomBytes as randomBytes32 } from "node:crypto";
+import { createHash as createHash30, randomBytes as randomBytes32 } from "node:crypto";
 var OAUTH_LIMITS = { flowTtlMs: 10 * 6e4, answerBytes: 64 * 1024, flows: 100, expirySkewMs: 3e4, clientIdChars: 256, scopes: 32 };
 var McpOAuthError = class extends Error {
   constructor(code, message) {
@@ -27219,7 +27295,7 @@ var McpOAuthError = class extends Error {
 };
 var oauthEntryName = (connector, which) => `mcp-oauth.${connector}.${which}`;
 var b64url3 = (b) => b.toString("base64url");
-var challengeOf = (verifier) => b64url3(createHash29("sha256").update(verifier).digest());
+var challengeOf = (verifier) => b64url3(createHash30("sha256").update(verifier).digest());
 var TOKEN3 = /^[A-Za-z0-9\-._~+/]+=*$/;
 var SCOPE2 = /^[\x21\x23-\x5b\x5d-\x7e]{1,128}$/;
 var CLIENT_ID2 = /^[\x21-\x7e]+$/;
@@ -27491,10 +27567,10 @@ function createMcpOAuth(o) {
 }
 
 // packages/server/src/domain/connector-sidecars.ts
-import { createHash as createHash30 } from "node:crypto";
+import { createHash as createHash31 } from "node:crypto";
 var CONNECTORS_IDLE_MS_DEFAULT = 10 * 6e4;
 var CONNECTORS_FAILED_NOTE = "Your local connectors are not available in this turn: their sidecar could not start. Their tools are left out; tell the owner if you need them.";
-var hashOf = (fp) => createHash30("sha256").update(JSON.stringify(Object.keys(fp).sort().map((k) => [k, fp[k]]))).digest("hex");
+var hashOf = (fp) => createHash31("sha256").update(JSON.stringify(Object.keys(fp).sort().map((k) => [k, fp[k]]))).digest("hex");
 function createConnectorSidecars(d) {
   const idleMs = d.idleMs ?? CONNECTORS_IDLE_MS_DEFAULT;
   const all = /* @__PURE__ */ new Map();
@@ -27599,10 +27675,10 @@ function createConnectorSidecars(d) {
 }
 
 // packages/server/src/domain/skills.ts
-import { createHash as createHash31, randomBytes as randomBytes33 } from "node:crypto";
+import { createHash as createHash32, randomBytes as randomBytes33 } from "node:crypto";
 import { chmodSync as chmodSync13, closeSync as closeSync4, constants as fsc, existsSync as existsSync18, fstatSync as fstatSync2, lstatSync as lstatSync11, mkdirSync as mkdirSync43, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync18, readSync, renameSync as renameSync7, rmSync as rmSync15, writeFileSync as writeFileSync16 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { isAbsolute as isAbsolute6, join as join49, relative as relative5, resolve as resolve4, sep as sep4 } from "node:path";
+import { isAbsolute as isAbsolute6, join as join49, relative as relative6, resolve as resolve5, sep as sep5 } from "node:path";
 var SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 var SKILL_LIMITS = { filesPerSkill: 200, bytesPerSkill: 5 * 1024 * 1024, skillsPerAgent: 50, descriptionMax: 300 };
 var SNAPSHOT_HASH2 = /^[0-9a-f]{64}$/;
@@ -27638,7 +27714,7 @@ function walk2(dir) {
         dropped2++;
         continue;
       }
-      files.push({ rel: relative5(dir, abs).split(sep4).join("/"), abs, size: st.size });
+      files.push({ rel: relative6(dir, abs).split(sep5).join("/"), abs, size: st.size });
       bytes += st.size;
       if (files.length > SKILL_LIMITS.filesPerSkill) return { files, dropped: dropped2, over: `more than ${SKILL_LIMITS.filesPerSkill} files`, overCode: "too_many_files" };
       if (bytes > SKILL_LIMITS.bytesPerSkill) return { files, dropped: dropped2, over: `more than ${SKILL_LIMITS.bytesPerSkill / 1024 / 1024} MB`, overCode: "too_large" };
@@ -27694,7 +27770,7 @@ function skillsIn(skillsDir, source) {
   });
 }
 function pluginRoots(configDir) {
-  const pluginsDir = resolve4(configDir, "plugins");
+  const pluginsDir = resolve5(configDir, "plugins");
   let installed = {};
   try {
     const j = JSON.parse(readFileSync18(join49(pluginsDir, "installed_plugins.json"), "utf8"));
@@ -27714,8 +27790,8 @@ function pluginRoots(configDir) {
     for (const e of entries) {
       const p = e && typeof e === "object" ? e.installPath : void 0;
       if (typeof p !== "string" || !isAbsolute6(p)) continue;
-      const root = resolve4(p);
-      if (root !== pluginsDir && !root.startsWith(pluginsDir + sep4)) continue;
+      const root = resolve5(p);
+      if (root !== pluginsDir && !root.startsWith(pluginsDir + sep5)) continue;
       out.push({ plugin: id2.split("@")[0].slice(0, 64), root });
     }
   }
@@ -27790,7 +27866,7 @@ function buildSnapshot(dataDir2, agentId, picked) {
   }
   if (refused.length) throw new SkillsRefused(refused);
   walks.sort((a, b) => a.name < b.name ? -1 : 1);
-  const h = createHash31("sha256");
+  const h = createHash32("sha256");
   h.update(`.claude-plugin/plugin.json\0${PLUGIN_JSON.length}\0`).update(PLUGIN_JSON);
   const contents = [];
   for (const w of walks) {
@@ -27839,7 +27915,7 @@ function snapshotFiles(dir) {
       if (st.isDirectory()) stack.push(abs);
       else if (st.isFile()) {
         const data = readRegular(abs, Infinity);
-        if (data) out.set(relative5(skillsDir, abs).split(sep4).join("/"), createHash31("sha256").update(data).digest("hex"));
+        if (data) out.set(relative6(skillsDir, abs).split(sep5).join("/"), createHash32("sha256").update(data).digest("hex"));
       }
     }
   }
@@ -27853,7 +27929,7 @@ function pickFiles(picked) {
     if (w.over) continue;
     for (const f of w.files) {
       const data = readRegular(f.abs);
-      if (data) out.set(`${p.name}/${f.rel}`, createHash31("sha256").update(data).digest("hex"));
+      if (data) out.set(`${p.name}/${f.rel}`, createHash32("sha256").update(data).digest("hex"));
     }
   }
   return out;
@@ -28342,7 +28418,7 @@ import { mkdirSync as mkdirSync46 } from "node:fs";
 import { join as join52 } from "node:path";
 
 // packages/server/src/domain/requests.ts
-import { createHash as createHash32 } from "node:crypto";
+import { createHash as createHash33 } from "node:crypto";
 var APPROVAL_OPTIONS = ["approve", "deny"];
 var APPROVAL_TTL_MS = REQUEST_LIMITS.approvalHours * 36e5;
 var FYI_LIMITS = { perMinute: 1, kept: 20 };
@@ -28435,7 +28511,7 @@ function parseSnooze(v) {
   if (keys.length !== 1 || keys[0] !== "minutes" || typeof m !== "number" || !Number.isInteger(m)) return void 0;
   return m >= REQUEST_LIMITS.snoozeMinMinutes && m <= REQUEST_LIMITS.snoozeMaxMinutes ? m : void 0;
 }
-var actionHash = (action) => createHash32("sha256").update(action, "utf8").digest("hex");
+var actionHash = (action) => createHash33("sha256").update(action, "utf8").digest("hex");
 var urgencyRank = (u) => u === "high" ? 0 : u === "normal" ? 1 : 2;
 var openOrder = (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency) || a.id - b.id;
 function agentRequestView(r) {
@@ -28799,7 +28875,7 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/domain/plugin-host.ts
-import { createHash as createHash33, createHmac as createHmac6, randomBytes as randomBytes37 } from "node:crypto";
+import { createHash as createHash34, createHmac as createHmac6, randomBytes as randomBytes37 } from "node:crypto";
 
 // packages/server/src/domain/plugin-rpc.ts
 var PluginRpcError = class extends Error {
@@ -28886,12 +28962,12 @@ function createPluginRpc(deps) {
     call(method, params) {
       if (closed2) return Promise.reject(new PluginRpcError("closed"));
       const id2 = nextId++;
-      return new Promise((resolve7, reject) => {
+      return new Promise((resolve8, reject) => {
         const timer = setTimeout(() => {
           pending.delete(id2);
           reject(new PluginRpcError("timeout"));
         }, timeoutMs);
-        pending.set(id2, { resolve: resolve7, reject, timer });
+        pending.set(id2, { resolve: resolve8, reject, timer });
         try {
           send({ jsonrpc: "2.0", id: id2, method, params });
         } catch (e) {
@@ -28926,7 +29002,7 @@ var UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u
 function escapeLogText(text5) {
   return text5.replace(UNSAFE, (c) => c === "\\" ? "\\\\" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
-var sha256 = (s) => createHash33("sha256").update(s).digest("hex");
+var sha256 = (s) => createHash34("sha256").update(s).digest("hex");
 var CORE_LINK_CODES = /* @__PURE__ */ new Set(["state_expired", "state_used", "other_session", "plugin_unavailable"]);
 var errCode = (e) => e instanceof PluginRpcError ? e.code : "error";
 function createPluginHost2(deps) {
@@ -29008,6 +29084,10 @@ ${personId}`).digest("base64url");
     for (const id2 of r.channels) deps.notifier.unregister(id2);
     r.channels.clear();
   };
+  const settle = (r, e) => {
+    for (const w of r.waiters.splice(0)) if (e) w.fail(e);
+    else w.ok();
+  };
   const sendForget = async (s, ref, queued) => {
     const id2 = s.plugin.pluginId;
     const rpc = s.run?.rpc;
@@ -29069,6 +29149,7 @@ ${personId}`).digest("base64url");
         r.ready = true;
         s.status = "running";
         audit("plugin.started", s.plugin.pluginId);
+        settle(r);
         return { ok: true };
       }
       case "log": {
@@ -29135,7 +29216,7 @@ ${personId}`).digest("base64url");
         proc.kill();
       }
     });
-    r = { proc, rpc, channels: /* @__PURE__ */ new Set(), signin: /* @__PURE__ */ new Map(), hooks: /* @__PURE__ */ new Map(), ready: false, stderrTail: "" };
+    r = { proc, rpc, channels: /* @__PURE__ */ new Set(), signin: /* @__PURE__ */ new Map(), hooks: /* @__PURE__ */ new Map(), ready: false, waiters: [], stderrTail: "" };
     s.run = r;
     proc.onStdout((c) => rpc.feed(c));
     proc.onStderr((c) => appendStderr(s, r, c));
@@ -29146,8 +29227,10 @@ ${personId}`).digest("base64url");
       rpc.close();
       dropChannels(r);
       s.run = void 0;
+      const reason = r.crashReason ?? (code === null ? "signal" : String(code));
+      settle(r, new Error(`plugin ${pluginId} exited before ready: ${reason}`));
       if (s.status === "disabled") return;
-      audit("plugin.crashed", `${pluginId} ${r.crashReason ?? (code === null ? "signal" : String(code))}`);
+      audit("plugin.crashed", `${pluginId} ${reason}`);
       s.crashes.push(now());
       scheduleRestart(s);
     });
@@ -29176,6 +29259,7 @@ ${personId}`).digest("base64url");
     if (r.readyTimer) clearTimeout(r.readyTimer);
     r.rpc.close();
     dropChannels(r);
+    settle(r, new Error(`plugin ${s.plugin.pluginId} stopped before ready`));
     r.proc.kill();
   };
   const linkTarget = (channelId) => {
@@ -29203,17 +29287,36 @@ ${personId}`).digest("base64url");
     if (!host || new URL(url).port !== "") return false;
     return grants.net.some((h) => h.toLowerCase() === host);
   };
+  const add = (p, enabled = true) => {
+    if (slots.has(p.pluginId)) throw new Error(`plugin ${p.pluginId} is already added`);
+    pluginChannelId2(p.pluginId, "x");
+    slots.set(p.pluginId, { plugin: p, status: enabled ? "stopped" : "disabled", crashes: [], log: "", window: { start: now(), bytes: 0, capped: false } });
+    if (enabled) start(p.pluginId);
+  };
   return {
-    add(p, enabled = true) {
-      if (slots.has(p.pluginId)) throw new Error(`plugin ${p.pluginId} is already added`);
-      pluginChannelId2(p.pluginId, "x");
-      slots.set(p.pluginId, { plugin: p, status: enabled ? "stopped" : "disabled", crashes: [], log: "", window: { start: now(), bytes: 0, capped: false } });
-      if (enabled) start(p.pluginId);
+    add,
+    set(p) {
+      const s = slots.get(p.pluginId);
+      if (!s) {
+        add(p, false);
+        return;
+      }
+      stop2(s, "disabled");
+      s.plugin = p;
+      s.crashes = [];
     },
     start(pluginId) {
       const s = slotOf(pluginId);
       s.crashes = [];
       start(pluginId);
+    },
+    ready(pluginId) {
+      const r = slots.get(pluginId)?.run;
+      if (!r) return Promise.reject(new Error(`plugin ${pluginId} is not running`));
+      if (r.ready) return Promise.resolve();
+      return new Promise((ok4, fail2) => {
+        r.waiters.push({ ok: ok4, fail: fail2 });
+      });
     },
     disable(pluginId) {
       stop2(slotOf(pluginId), "disabled");
@@ -29337,7 +29440,7 @@ ${personId}`).digest("base64url");
 }
 
 // packages/server/src/adapters/plugin-routes.ts
-import { createHash as createHash34, randomBytes as randomBytes38, timingSafeEqual as timingSafeEqual6 } from "node:crypto";
+import { createHash as createHash35, randomBytes as randomBytes38, timingSafeEqual as timingSafeEqual6 } from "node:crypto";
 var PLUGIN_ROUTES = [
   { method: "POST", pattern: "/plugins/:id/hook/:path", access: "public" },
   { method: "GET", pattern: "/plugins/:id/signin/start", access: "public" },
@@ -29428,7 +29531,7 @@ function pluginSigninProvider(p, entry, timeoutMs = PLUGIN_ROUTE_LIMITS.timeoutM
 var OURS = new Set(PLUGIN_ROUTES.map((r) => `${r.method} ${r.pattern}`));
 var STRIPPED = /* @__PURE__ */ new Set(["cookie", "authorization", "proxy-authorization", "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer", "proxy-connection", "host"]);
 var COOKIE = "orcie_plugin_signin";
-var sha = (v) => createHash34("sha256").update(v).digest();
+var sha = (v) => createHash35("sha256").update(v).digest();
 function createPluginRoutes(o) {
   for (const p of PLUGIN_ROUTES) o.registry.register(p);
   const now = o.now ?? Date.now;
@@ -31315,25 +31418,25 @@ var REPLAY_WINDOW = 1e3;
 var noBox = (a) => a.providerId === EXTERNAL_PROVIDER || a.providerId === CONNECTED_PROVIDER;
 var agentViewOf = (a, browserOn, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: a.providerId === CONNECTED_PROVIDER ? "connected" : a.providerId === EXTERNAL_PROVIDER ? "external" : a.providerId === HOST_PROVIDER ? "host" : "container", providerId: a.providerId, ...a.providerAccountId && !noBox(a) && a.providerId !== HOST_PROVIDER ? { providerAccountId: a.providerAccountId } : {}, model: a.model, status, workingIn, ...lastReplyAt ? { lastReplyAt } : {}, role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web, browser: a.browser && browserOn, ...a.sudo ? { sudo: true } : {}, ...a.noSharedRooms ? { sharedRooms: false } : {}, org: a.org, ...a.profileBy ? { profileBy: a.profileBy } : {} });
 function packArchive(dir, out) {
-  return new Promise((resolve7) => {
+  return new Promise((resolve8) => {
     const tar = tarCommand();
     if (!tar) {
-      resolve7(false);
+      resolve8(false);
       return;
     }
     execFile5(tar, ["-czf", out, "--exclude=./.cache", "--exclude=.cache", "--exclude=*/.cache", "-C", dir, "."], { timeout: 12e4, windowsHide: true }, (err2) => {
       if (err2) {
-        resolve7(false);
+        resolve8(false);
         return;
       }
-      execFile5(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e2) => resolve7(!e2));
+      execFile5(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e2) => resolve8(!e2));
     });
   });
 }
 function listsBack(out) {
   const tar = tarCommand();
   if (!tar) return Promise.resolve(false);
-  return new Promise((resolve7) => execFile5(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e) => resolve7(!e)));
+  return new Promise((resolve8) => execFile5(tar, ["-tzf", out], { timeout: 6e4, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (e) => resolve8(!e)));
 }
 var refusal4 = (p) => ({ error: p.error, ...p.code ? { code: p.code } : {}, ...p.field ? { field: p.field } : {} });
 var LOCAL_SIGNIN = { method: "GET", pattern: "/api/local-signin", access: "local" };
@@ -31786,7 +31889,7 @@ async function startServer(given) {
     }
     return { env: out, secrets };
   };
-  const stdioPrint = (def, env2) => createHash35("sha256").update(JSON.stringify([def.pin, Object.keys(env2).sort().map((k) => [k, env2[k]])])).digest("hex");
+  const stdioPrint = (def, env2) => createHash36("sha256").update(JSON.stringify([def.pin, Object.keys(env2).sort().map((k) => [k, env2[k]])])).digest("hex");
   const stdioRun = async (agentId, def, e, fn) => {
     let session;
     try {
@@ -32285,7 +32388,7 @@ async function startServer(given) {
     }
   });
   const lastRetry = /* @__PURE__ */ new Map();
-  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash35("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
+  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash36("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
   const roomFiles = createRoomFiles({
     peer: c4Peer,
     audit: c4Audit,
@@ -32458,16 +32561,6 @@ async function startServer(given) {
   for (const ch of opts.notificationChannels ?? []) notifier.register(ch);
   const pluginStore = openPluginStore(opts.dataDir, workspaceId2, () => derive(serverKey.load(true), "plugin-secrets"));
   const pluginResolve = opts.plugins?.resolve ?? (async (h) => (await dnsLookup(h, { all: true })).map((a) => a.address));
-  const plugins = createPluginHost({
-    store: pluginStore,
-    audit,
-    notifier,
-    prefs: notifyPrefs,
-    now: () => clock.now(),
-    urlSlot: { resolve: pluginResolve },
-    ...opts.pluginOrcieKeys ? { orcieKeys: opts.pluginOrcieKeys } : {},
-    ...opts.pluginHooks ? { hooks: opts.pluginHooks } : {}
-  });
   const pluginRuntimeStore = openSqlitePlugins(opts.dataDir, workspaceId2);
   const pluginHost = createPluginHost2({
     notifier,
@@ -32488,6 +32581,28 @@ async function startServer(given) {
     })
   });
   for (const p of opts.plugins?.installed ?? []) pluginHost.add(p);
+  const pluginHooks = opts.pluginHooks ?? (opts.plugins ? supervisorHooks({ host: pluginHost, unpack: pluginStore.unpack }) : void 0);
+  if (opts.plugins && !opts.pluginHooks) {
+    for (const r of pluginStore.list()) {
+      if (!r.current?.grants) continue;
+      try {
+        const packageDir = pluginStore.unpack(r.id, r.current.version, r.current.digest);
+        pluginHost.add({ pluginId: r.id, packageDir, entry: r.current.manifest.entry, grants: r.current.grants }, r.enabled);
+      } catch {
+        audit.record({ kind: "plugin.failing", detail: `${r.id} unpack_failed` }, clock.now());
+      }
+    }
+  }
+  const plugins = createPluginHost({
+    store: pluginStore,
+    audit,
+    notifier,
+    prefs: notifyPrefs,
+    now: () => clock.now(),
+    urlSlot: { resolve: pluginResolve },
+    ...opts.pluginOrcieKeys ? { orcieKeys: opts.pluginOrcieKeys } : {},
+    ...pluginHooks ? { hooks: pluginHooks } : {}
+  });
   const invites = openSqliteInvites(opts.dataDir, workspaceId2);
   const inviteLinks = openSqliteInviteLinks(opts.dataDir, workspaceId2);
   const passwords = openSqlitePasswords(opts.dataDir, workspaceId2);
@@ -33813,7 +33928,7 @@ async function startServer(given) {
   const sessions = openSqliteWebSessions(opts.dataDir, workspaceId2);
   sessions.purge(clock.now().getTime(), sessionIdleMs, sessionMaxMs);
   const touchEvery = Math.min(6e4, Math.floor(sessionIdleMs / 100));
-  const hash2 = (t) => createHash35("sha256").update(t).digest("hex");
+  const hash2 = (t) => createHash36("sha256").update(t).digest("hex");
   mkdirSync54(opts.dataDir, { recursive: true, mode: 448 });
   const serviceToken = randomBytes39(32).toString("base64url");
   let drainSkip = false;
@@ -34107,7 +34222,7 @@ async function startServer(given) {
   const SETUP_CODE_MS = 10 * 6e4, SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   let setupCode;
   let enrollingSession;
-  const setupHash = (c) => createHash35("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
+  const setupHash = (c) => createHash36("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
   const tsLocked = (res, until) => send(res, 429, {
     error: `Sign-in over Tailscale is locked until ${new Date(until).toISOString().slice(11, 16)} UTC after too many failed attempts. This computer and your cloud address still work.`,
     code: "tailscale_locked",
@@ -34223,10 +34338,10 @@ async function startServer(given) {
     if (!webRoot || req.method !== "GET" && req.method !== "HEAD") return notFound(res);
     let file;
     if (isSafeStaticPath(path)) {
-      const candidate = resolve5(join60(webRoot, decodeURIComponent(path)));
-      if (candidate.startsWith(webRoot + sep5) && existsSync19(candidate) && statSync9(candidate).isFile()) {
+      const candidate = resolve6(join60(webRoot, decodeURIComponent(path)));
+      if (candidate.startsWith(webRoot + sep6) && existsSync19(candidate) && statSync9(candidate).isFile()) {
         const real2 = realpathSync6.native(candidate);
-        if (real2.startsWith(webRoot + sep5)) file = real2;
+        if (real2.startsWith(webRoot + sep6)) file = real2;
       }
     }
     const hashed = file !== void 0 && isHashedAsset(path);
@@ -41583,7 +41698,7 @@ function parseCloudProfile(env2) {
 }
 
 // packages/server/src/cli/update.ts
-import { basename as basename3, dirname as dirname6, join as join63 } from "node:path";
+import { basename as basename3, dirname as dirname7, join as join63 } from "node:path";
 var NPM_NAME = "@automapal/orcie";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
@@ -41637,12 +41752,12 @@ function startUpdateChecks(d) {
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile7, spawn as spawn2 } from "node:child_process";
 import { existsSync as existsSync21, mkdirSync as mkdirSync55, readFileSync as readFileSync21, writeFileSync as writeFileSync18 } from "node:fs";
-import { dirname as dirname8, join as join64 } from "node:path";
+import { dirname as dirname9, join as join64 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // packages/server/src/cli/self-spawn.ts
 import { createRequire as createRequire35 } from "node:module";
-import { basename as basename4, dirname as dirname7 } from "node:path";
+import { basename as basename4, dirname as dirname8 } from "node:path";
 function runningAsBinary() {
   try {
     return createRequire35(import.meta.url)("node:sea").isSea();
@@ -41652,7 +41767,7 @@ function runningAsBinary() {
 }
 function entryName(script2) {
   const name2 = basename4(script2.replace(/\\/g, "/"), ".js");
-  return basename4(dirname7(script2.replace(/\\/g, "/"))) === "cli" ? `cli/${name2}` : name2;
+  return basename4(dirname8(script2.replace(/\\/g, "/"))) === "cli" ? `cli/${name2}` : name2;
 }
 function selfArgs(script2, args = [], binary = runningAsBinary()) {
   return binary ? ["__entry", entryName(script2), ...args] : ["--no-warnings", script2, ...args];
@@ -41666,7 +41781,7 @@ function readCacheText(dataDir2) {
     return void 0;
   }
 }
-function refreshInBackground(dataDir2, script2 = join64(dirname8(fileURLToPath(import.meta.url)), "update-check.js")) {
+function refreshInBackground(dataDir2, script2 = join64(dirname9(fileURLToPath(import.meta.url)), "update-check.js")) {
   try {
     const p = spawn2(process.execPath, selfArgs(script2, [dataDir2]), { detached: true, stdio: "ignore", windowsHide: true });
     p.on("error", () => {
@@ -41676,15 +41791,127 @@ function refreshInBackground(dataDir2, script2 = join64(dirname8(fileURLToPath(i
   }
 }
 
+// packages/server/src/adapters/plugin-docker.ts
+import { spawn as spawn3 } from "node:child_process";
+import { randomBytes as randomBytes40 } from "node:crypto";
+var PLUGIN_CONTAINER_PREFIX = "orcie-plugin-";
+var PLUGIN_NODE20_IMAGE = "node:20-bookworm-slim";
+var PLUGIN_USER = "1000:1000";
+var PLUGIN_RM_WAIT_MS = 1e4;
+function pluginContainerName(pluginId, runId) {
+  return `${PLUGIN_CONTAINER_PREFIX}${pluginId}-${runId}`;
+}
+function pluginDockerArgs(spec, o, runId) {
+  if (spec.entry.startsWith("/") || spec.entry.split("/").includes("..")) throw new Error("plugin entry must stay inside the package");
+  return [
+    "run",
+    "-i",
+    "--rm",
+    "--init",
+    ...LOG_LIMIT,
+    "--name",
+    pluginContainerName(spec.pluginId, runId),
+    "--label",
+    `${WORKSPACE_LABEL}=${o.workspaceId}`,
+    "--label",
+    `com.automapal.orcie.plugin=${spec.pluginId}`,
+    "--network",
+    "none",
+    "--user",
+    PLUGIN_USER,
+    "--cap-drop",
+    "ALL",
+    "--security-opt",
+    "no-new-privileges",
+    "--read-only",
+    "--tmpfs",
+    "/tmp:rw,nosuid,nodev,size=16m",
+    "--cpus",
+    "1",
+    "--memory",
+    "256m",
+    "--memory-swap",
+    "256m",
+    "--pids-limit",
+    "64",
+    "--mount",
+    `type=bind,source=${spec.packageDir},target=/plugin,readonly`,
+    "--workdir",
+    "/plugin",
+    "--env",
+    `ORCIE_PLUGIN_ID=${spec.pluginId}`,
+    "--env",
+    `ORCIE_API=${PLUGIN_API_VERSION}`,
+    "--",
+    o.image ?? PLUGIN_NODE20_IMAGE,
+    "node",
+    `/plugin/${spec.entry}`
+  ];
+}
+function dockerPluginProcesses(o) {
+  return (spec) => {
+    const env2 = { PATH: process.env.PATH };
+    for (const k of ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "HOME"]) if (process.env[k]) env2[k] = process.env[k];
+    const runId = randomBytes40(4).toString("hex");
+    const name2 = pluginContainerName(spec.pluginId, runId);
+    const child = spawn3(o.docker ?? "docker", pluginDockerArgs(spec, o, runId), { stdio: ["pipe", "pipe", "pipe"], env: env2 });
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdin.on("error", () => {
+    });
+    let exited = false, killed = false;
+    let removed;
+    const exitCbs = [];
+    const report = (c) => {
+      if (exited) return;
+      exited = true;
+      for (const cb of exitCbs) cb(c);
+    };
+    const done = (c) => {
+      if (removed) void removed.then(() => report(c));
+      else report(c);
+    };
+    child.on("exit", (code) => done(code));
+    child.on("error", () => done(null));
+    return {
+      write: (line3) => {
+        if (!exited) child.stdin.write(line3);
+      },
+      onStdout: (cb) => {
+        child.stdout.on("data", cb);
+      },
+      onStderr: (cb) => {
+        child.stderr.on("data", cb);
+      },
+      onExit: (cb) => {
+        exitCbs.push(cb);
+      },
+      kill: () => {
+        if (exited || killed) return;
+        killed = true;
+        removed = new Promise((res) => {
+          const t = setTimeout(res, PLUGIN_RM_WAIT_MS);
+          const end = () => {
+            clearTimeout(t);
+            res();
+          };
+          spawn3(o.docker ?? "docker", ["rm", "--force", name2], { stdio: "ignore", env: env2 }).on("exit", end).on("error", end);
+        });
+        child.kill("SIGKILL");
+      }
+    };
+  };
+}
+
 // packages/server/src/main.ts
 var env = process.env;
-var releaseRoot = resolve6(dirname9(fileURLToPath2(import.meta.url)), "../../..");
+var releaseRoot = resolve7(dirname10(fileURLToPath2(import.meta.url)), "../../..");
 var testSwitches = Object.keys(env).filter((k) => k.startsWith("ORCIE_TEST_")).sort();
 if (testSwitches.length > 0 && existsSync22(join65(releaseRoot, "RELEASE"))) {
   console.error(`orcie: not starting: ${testSwitches.join(", ")} ${testSwitches.length === 1 ? "is a test-only setting" : "are test-only settings"}, and this is a release build. Unset ${testSwitches.length === 1 ? "it" : "them"} and start again.`);
   process.exit(1);
 }
-var dataDir = resolve6(env["ORCIE_DATA_DIR"] ?? ".data/local");
+var dataDir = resolve7(env["ORCIE_DATA_DIR"] ?? ".data/local");
 var workspaceId = env["ORCIE_WORKSPACE"] ?? "default";
 mkdirSync56(dataDir, { recursive: true });
 var dataLock;
@@ -41810,7 +42037,7 @@ if (image) {
   const notSetUp = [...codexImage ? [] : ["openai"], ...geminiImage ? [] : ["gemini"]];
   const buildProviderImage = createImageBuilder({
     // #643 [automapal-orcie-be-4]: the single binary builds from the files it carries (it has no checkout).
-    root: imageContextOf(env, resolve6(dirname9(fileURLToPath2(import.meta.url)), "../../..")),
+    root: imageContextOf(env, resolve7(dirname10(fileURLToPath2(import.meta.url)), "../../..")),
     dataDir,
     ...env["ORCIE_BUILD"] ? { buildId: env["ORCIE_BUILD"] } : {},
     onBuilt: (pid, img) => {
@@ -41821,7 +42048,16 @@ if (image) {
     }
   });
   const localProvider = (d) => createLocalProvider({ runtime, credentials, accountOf: d.accountOf, endpointOf: d.endpointOf, resolve: d.resolve, allModels: d.allModels, agentToken: containers.token, modelAudit: audited, modelLog: (line3) => console.log(line3) });
-  real = { providers, containers, providerKeys, localProvider, hostCooldown: claudeCooldown, hostModelAudit: audited, ...notSetUp.length ? { notSetUp, buildProviderImage } : {} };
+  real = {
+    providers,
+    containers,
+    providerKeys,
+    localProvider,
+    hostCooldown: claudeCooldown,
+    hostModelAudit: audited,
+    plugins: { processes: dockerPluginProcesses({ workspaceId: dockerNamespace }) },
+    ...notSetUp.length ? { notSetUp, buildProviderImage } : {}
+  };
 }
 var testOpenAI = !real && openaiIssuer ? (() => {
   const credentials = openFileCredentials(dataDir, workspaceId);
@@ -41945,7 +42181,7 @@ var server = await startServer({
   // ORCIE_HR=1 (set by `orcie up`): the platform starts with its HR agent, on Claude in Docker mode and on the fake provider otherwise (D33).
   // Docker mode starts with HR only (lead's decision); the owner hires everyone else through HR or the form.
   ...env["ORCIE_HR"] === "1" ? { hrProviderId: hrStart.providerId, ...real ? { hrModel: hrStart.model } : {} } : {},
-  ...env["ORCIE_WEB_DIR"] ? { webDir: resolve6(env["ORCIE_WEB_DIR"]) } : {},
+  ...env["ORCIE_WEB_DIR"] ? { webDir: resolve7(env["ORCIE_WEB_DIR"]) } : {},
   testLogin: env["ORCIE_TEST_LOGIN"] === "1",
   ...localCloud ? { localCloud } : {},
   ...testMcpEgress ? { testMcpEgress } : {},
@@ -41972,7 +42208,7 @@ var server = await startServer({
   // Optional pre-seed for setups without a screen: the first Google sign-in with this verified email becomes the owner (L2.2).
   ...env["ORCIE_OWNER_EMAIL"] ? { ownerEmail: env["ORCIE_OWNER_EMAIL"] } : {},
   ...env["ORCIE_SERVER_KEY"] ? { serverKey: env["ORCIE_SERVER_KEY"] } : {},
-  repoDir: resolve6(dirname9(fileURLToPath2(import.meta.url)), "../../.."),
+  repoDir: resolve7(dirname10(fileURLToPath2(import.meta.url)), "../../.."),
   // External agents' listener (spec 07.5): loopback by default; a private-network address to reach it from other machines. "off" disables it.
   // Peer listener for direct pairing (C2, D44): same rules; "off" disables it. It opens only while a code waits or a pairing exists.
   ...env["ORCIE_PEER_HOST"] === "off" ? {} : { peer: { host: defaultPeerHost(env, networkInterfaces3()), port: Number(env["ORCIE_PEER_PORT"] ?? 7792) } },
