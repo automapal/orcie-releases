@@ -3935,6 +3935,11 @@ function pointsHere(status2, name2, port) {
 }
 var TAILSCALE_NAME_RE = /^(?=.{8,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2,}ts\.net$/;
 
+// packages/server/src/domain/disk-cleanup.ts
+var CLEANUP_EVERY_MS = 7 * 24 * 60 * 60 * 1e3;
+var CHECK_EVERY_MS = 60 * 60 * 1e3;
+var EARLY_CLEANUP_MS = 24 * 60 * 60 * 1e3;
+
 // packages/server/src/domain/agent-containers.ts
 var IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
 
@@ -4593,7 +4598,7 @@ async function printStatus(d) {
   if (vm?.shared && vm.consent === true && vm.profile !== "loaded") d.log(`Warning:   the agents' browser is off (its security profile isn't loaded in your Colima VM). Run \`${orcieCmd(d, "doctor", "orcie")}\`.`);
   return st.running ? 0 : 1;
 }
-var SERVER_ENV_PASSTHROUGH = ["ORCIE_DISK_LIMIT", "ORCIE_DISK_GB", "ORCIE_BROWSER_DISK_GB", "XDG_CONFIG_HOME", "ORCIE_REQUIRE_2FA", "ORCIE_SERVER_KEY", "ORCIE_OWNER_EMAIL", "ORCIE_EXTERNAL_HOST", "ORCIE_EXTERNAL_PORT", "ORCIE_PEER_HOST", "ORCIE_PEER_PORT", "ORCIE_INSTANCE_NAME", "ORCIE_SERVER_MODE", "ORCIE_SHARED_AGENTS"];
+var SERVER_ENV_PASSTHROUGH = ["ORCIE_DISK_LIMIT", "ORCIE_DISK_GB", "ORCIE_BROWSER_DISK_GB", "XDG_CONFIG_HOME", "ORCIE_REQUIRE_2FA", "ORCIE_SERVER_KEY", "ORCIE_OWNER_EMAIL", "ORCIE_EXTERNAL_HOST", "ORCIE_EXTERNAL_PORT", "ORCIE_PEER_HOST", "ORCIE_PEER_PORT", "ORCIE_INSTANCE_NAME", "ORCIE_SERVER_MODE", "ORCIE_SHARED_AGENTS", "ORCIE_DISK_CLEANUP"];
 var passthroughEnv = (env) => Object.fromEntries(SERVER_ENV_PASSTHROUGH.flatMap((k) => env[k] ? [[k, env[k]]] : []));
 async function up(d, o = {}) {
   const s0 = readSettings(d);
@@ -4734,6 +4739,7 @@ async function up(d, o = {}) {
       ...s.dockerNamespace ? { ORCIE_DOCKER_NAMESPACE: s.dockerNamespace } : {}
     } : {},
     ...s.lanPort ? { ORCIE_LAN_PORT: String(s.lanPort) } : {},
+    ...s.diskCleanup === false ? { ORCIE_DISK_CLEANUP: "off" } : {},
     ...s.tailscalePort && s.tailscaleName ? { ORCIE_TAILSCALE_PORT: String(s.tailscalePort), ORCIE_TAILSCALE_NAME: s.tailscaleName } : {},
     ...s.publicHost && s.publicPort ? { ORCIE_PUBLIC_HOST: s.publicHost, ORCIE_PUBLIC_PORT: String(s.publicPort) } : {},
     // The server reports these in /api/status and refuses to start an agent from an image labelled with another build.
@@ -5810,6 +5816,34 @@ ${link}`);
     }
     default:
       d.log("Usage: orcie lan on [--port=N] [--wait] | off | status | link [--url]");
+      return 1;
+  }
+}
+function diskCleanupCommand(d, args) {
+  const s = readSettings(d);
+  if (!s) {
+    d.log("Not set up yet. Run `orcie setup` first.");
+    return 1;
+  }
+  const on = s.diskCleanup !== false;
+  switch (args[0] ?? "status") {
+    case "on":
+    case "off": {
+      const want = args[0] === "on";
+      if (want === on) {
+        d.log(`The weekly disk cleanup is already ${want ? "on" : "off"}.`);
+        return 0;
+      }
+      const { diskCleanup: _, ...rest2 } = s;
+      writeSettings(d, want ? rest2 : { ...rest2, diskCleanup: false });
+      d.log(`The weekly disk cleanup is ${want ? "on" : "off"} after \`${orcieCmd(d, "restart")}\`.${want ? "" : " Orcie still tells you when an agent's disk passes 85%."}`);
+      return 0;
+    }
+    case "status":
+      d.log(on ? "The weekly disk cleanup is on: each week Orcie removes the agents' npm and pip caches and the build and test output git ignores in checkouts with no uncommitted work. It never touches memory." : `The weekly disk cleanup is off. Run \`${orcieCmd(d, "disk-cleanup on")}\` to turn it on.`);
+      return 0;
+    default:
+      d.log("Usage: orcie disk-cleanup on | off | status");
       return 1;
   }
 }
@@ -8015,7 +8049,7 @@ async function update(d, o = {}) {
   d.log(`Orcie ${current} is reinstalled but did not start either. See: orcie doctor`);
   return 1;
 }
-var CHECK_EVERY_MS = 24 * 36e5;
+var CHECK_EVERY_MS2 = 24 * 36e5;
 var cacheFile = (dataDir2) => join20(dataDir2, "update-check.json");
 function parseCache(text) {
   try {
@@ -8028,7 +8062,7 @@ function parseCache(text) {
 function updateNotice(d) {
   if (d.kind !== "npm" || d.disabled || !d.current) return;
   const c = d.cache;
-  if (!c || d.now() - c.checkedAt >= CHECK_EVERY_MS || c.checkedAt > d.now()) d.refresh();
+  if (!c || d.now() - c.checkedAt >= CHECK_EVERY_MS2 || c.checkedAt > d.now()) d.refresh();
   if (c && newer(c.latest, d.current)) d.log(`Orcie ${c.latest} is available (this is ${d.current}). Update with: orcie update`);
 }
 async function waitHealthy(probe2, sleep, o = {}) {
@@ -8618,6 +8652,8 @@ var run = async () => {
       return imagesCommand(deps, rest);
     case "browser-profile":
       return browserProfileCommand(deps, rest);
+    case "disk-cleanup":
+      return diskCleanupCommand(deps, rest);
     // ORCIE_SERVER_KEY given: there is no key file of ours to offer.
     case "reset": {
       const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname9(process.execPath)];
@@ -8680,7 +8716,7 @@ var run = async () => {
       if (flag("--server")) return serverUninstall(serverIo(), serverFlags());
       return uninstall(deps, process.env["ORCIE_SERVER_KEY"] ? {} : { keyPath: defaultKeyPath() });
     default:
-      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor [--report] | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N] [--wait]|off|status|link | owner-password reset | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|signin deepseek|remove claude|openai|openrouter|deepseek | images [list|prune] | uninstall | reset [--offline]");
+      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | disk-cleanup [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor [--report] | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N] [--wait]|off|status|link | owner-password reset | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|signin deepseek|remove claude|openai|openrouter|deepseek | images [list|prune] | uninstall | reset [--offline]");
       return cmd === void 0 || cmd === "help" ? 0 : 1;
   }
 };

@@ -1028,20 +1028,20 @@ function parseRoomFrame(raw) {
     return void 0;
   }
   if (size > ROOM_LIMITS.frameMaxBytes) return void 0;
-  const base = ["t", "seq", "ts"];
+  const base2 = ["t", "seq", "ts"];
   const o = raw;
   switch (o["t"]) {
     case "room.invite":
-      if (!exactly(o, [...base, "roomId", "roomName", "orgs"]) || !id(o["roomId"]) || !label(o["roomName"], ROOM_LIMITS.nameMax) || !orgs(o["orgs"])) return void 0;
+      if (!exactly(o, [...base2, "roomId", "roomName", "orgs"]) || !id(o["roomId"]) || !label(o["roomName"], ROOM_LIMITS.nameMax) || !orgs(o["orgs"])) return void 0;
       return o;
     case "room.apply":
-      if (!exactly(o, [...base, "roomId"]) || !id(o["roomId"])) return void 0;
+      if (!exactly(o, [...base2, "roomId"]) || !id(o["roomId"])) return void 0;
       return o;
     case "room.answer":
-      if (!exactly(o, [...base, "roomId", "accept"]) || !id(o["roomId"]) || typeof o["accept"] !== "boolean") return void 0;
+      if (!exactly(o, [...base2, "roomId", "accept"]) || !id(o["roomId"]) || typeof o["accept"] !== "boolean") return void 0;
       return o;
     case "room.agents": {
-      if (!exactly(o, [...base, "roomId"], ["add", "remove"]) || !id(o["roomId"])) return void 0;
+      if (!exactly(o, [...base2, "roomId"], ["add", "remove"]) || !id(o["roomId"])) return void 0;
       const add = o["add"], rem = o["remove"];
       if (add === void 0 && rem === void 0) return void 0;
       if (add !== void 0) {
@@ -1056,7 +1056,7 @@ function parseRoomFrame(raw) {
       return o;
     }
     case "room.msg": {
-      if (!exactly(o, [...base, "roomId", "roomSeq", "sender", "text", "wake"], ["parentSeq", "files"]) || !id(o["roomId"]) || !nat(o["roomSeq"]) || !text(o["text"])) return void 0;
+      if (!exactly(o, [...base2, "roomId", "roomSeq", "sender", "text", "wake"], ["parentSeq", "files"]) || !id(o["roomId"]) || !nat(o["roomSeq"]) || !text(o["text"])) return void 0;
       const wake = o["wake"];
       if (!Array.isArray(wake) || wake.length > ROOM_LIMITS.remoteAgentsPerRoom || !wake.every(id) || new Set(wake).size !== wake.length) return void 0;
       if (o["parentSeq"] !== void 0 && !nat(o["parentSeq"])) return void 0;
@@ -1066,28 +1066,28 @@ function parseRoomFrame(raw) {
       return o;
     }
     case "room.reply":
-      if (!exactly(o, [...base, "roomId", "agentId", "text", "inReplyTo"], ["parentSeq"]) || !id(o["roomId"]) || !id(o["agentId"]) || !text(o["text"]) || !nat(o["inReplyTo"])) return void 0;
+      if (!exactly(o, [...base2, "roomId", "agentId", "text", "inReplyTo"], ["parentSeq"]) || !id(o["roomId"]) || !id(o["agentId"]) || !text(o["text"]) || !nat(o["inReplyTo"])) return void 0;
       if (o["parentSeq"] !== void 0 && !nat(o["parentSeq"])) return void 0;
       return o;
     case "room.post":
-      if (!exactly(o, [...base, "roomId", "postId", "text"], ["parentSeq", "name"]) || !id(o["roomId"]) || !id(o["postId"]) || !text(o["text"])) return void 0;
+      if (!exactly(o, [...base2, "roomId", "postId", "text"], ["parentSeq", "name"]) || !id(o["roomId"]) || !id(o["postId"]) || !text(o["text"])) return void 0;
       if (o["name"] !== void 0 && !label(o["name"], ROOM_LIMITS.labelMax)) return void 0;
       if (o["parentSeq"] !== void 0 && !nat(o["parentSeq"])) return void 0;
       return o;
     case "room.post_result":
-      if (!exactly(o, [...base, "roomId", "postId", "result"]) || !id(o["roomId"]) || !id(o["postId"]) || !ROOM_POST_RESULTS.includes(o["result"])) return void 0;
+      if (!exactly(o, [...base2, "roomId", "postId", "result"]) || !id(o["roomId"]) || !id(o["postId"]) || !ROOM_POST_RESULTS.includes(o["result"])) return void 0;
       return o;
     case "room.ack":
-      if (!exactly(o, [...base, "roomId", "upTo"]) || !id(o["roomId"]) || !nat(o["upTo"])) return void 0;
+      if (!exactly(o, [...base2, "roomId", "upTo"]) || !id(o["roomId"]) || !nat(o["upTo"])) return void 0;
       return o;
     case "room.slow":
-      if (!exactly(o, [...base, "roomId"]) || !id(o["roomId"])) return void 0;
+      if (!exactly(o, [...base2, "roomId"]) || !id(o["roomId"])) return void 0;
       return o;
     case "room.orgs":
-      if (!exactly(o, [...base, "roomId", "orgs"]) || !id(o["roomId"]) || !orgs(o["orgs"])) return void 0;
+      if (!exactly(o, [...base2, "roomId", "orgs"]) || !id(o["roomId"]) || !orgs(o["orgs"])) return void 0;
       return o;
     case "room.roster": {
-      if (!exactly(o, [...base, "roomId", "roster"]) || !id(o["roomId"]) || !Array.isArray(o["roster"])) return void 0;
+      if (!exactly(o, [...base2, "roomId", "roster"]) || !id(o["roomId"]) || !Array.isArray(o["roster"])) return void 0;
       const roster = o["roster"];
       if (roster.length > ROOM_LIMITS.orgsMax * (ROOM_LIMITS.agentsPerFrame + 1)) return void 0;
       const seenOrgs = /* @__PURE__ */ new Set(), agents = /* @__PURE__ */ new Map(), persons = /* @__PURE__ */ new Set();
@@ -1110,10 +1110,10 @@ function parseRoomFrame(raw) {
       return o;
     }
     case "room.file_get":
-      if (!exactly(o, [...base, "roomId", "fileId"]) || !id(o["roomId"]) || !id(o["fileId"])) return void 0;
+      if (!exactly(o, [...base2, "roomId", "fileId"]) || !id(o["roomId"]) || !id(o["fileId"])) return void 0;
       return o;
     case "room.file": {
-      if (!exactly(o, [...base, "roomId", "fileId", "result"], ["size", "chunks"]) || !id(o["roomId"]) || !id(o["fileId"])) return void 0;
+      if (!exactly(o, [...base2, "roomId", "fileId", "result"], ["size", "chunks"]) || !id(o["roomId"]) || !id(o["fileId"])) return void 0;
       if (o["result"] === "ok") {
         const size2 = o["size"], chunks = o["chunks"];
         if (typeof size2 !== "number" || !Number.isSafeInteger(size2) || size2 < 0 || size2 > ROOM_LIMITS.fileMaxBytes) return void 0;
@@ -1124,14 +1124,14 @@ function parseRoomFrame(raw) {
       return o;
     }
     case "room.file_chunk":
-      if (!exactly(o, [...base, "roomId", "fileId", "n", "data"]) || !id(o["roomId"]) || !id(o["fileId"]) || typeof o["n"] !== "number" || !Number.isSafeInteger(o["n"]) || o["n"] < 0) return void 0;
+      if (!exactly(o, [...base2, "roomId", "fileId", "n", "data"]) || !id(o["roomId"]) || !id(o["fileId"]) || typeof o["n"] !== "number" || !Number.isSafeInteger(o["n"]) || o["n"] < 0) return void 0;
       if (typeof o["data"] !== "string" || o["data"].length > Math.ceil(ROOM_LIMITS.fileChunkBytes / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(o["data"]) || o["data"].length % 4 !== 0) return void 0;
       return o;
     case "room.leave":
-      if (!exactly(o, [...base, "roomId"], ["agentId", "ended"]) || !id(o["roomId"]) || o["agentId"] !== void 0 && !id(o["agentId"]) || o["ended"] !== void 0 && (o["ended"] !== true || o["agentId"] !== void 0)) return void 0;
+      if (!exactly(o, [...base2, "roomId"], ["agentId", "ended"]) || !id(o["roomId"]) || o["agentId"] !== void 0 && !id(o["agentId"]) || o["ended"] !== void 0 && (o["ended"] !== true || o["agentId"] !== void 0)) return void 0;
       return o;
     case "room.activity":
-      if (!exactly(o, [...base, "roomId", "agentId", "state"], ["tool", "displayName"]) || !id(o["roomId"]) || !id(o["agentId"]) || !ROOM_ACTIVITY_STATES.includes(o["state"])) return void 0;
+      if (!exactly(o, [...base2, "roomId", "agentId", "state"], ["tool", "displayName"]) || !id(o["roomId"]) || !id(o["agentId"]) || !ROOM_ACTIVITY_STATES.includes(o["state"])) return void 0;
       if (o["tool"] !== void 0 && (typeof o["tool"] !== "string" || o["tool"].length > ROOM_LIMITS.activityToolMax || !TOOL_LABEL.test(o["tool"]) || o["state"] === "idle")) return void 0;
       if (o["displayName"] !== void 0 && !label(o["displayName"], ROOM_LIMITS.labelMax)) return void 0;
       return o;
@@ -1255,14 +1255,14 @@ function parseSharedAgentFrame(raw) {
     return void 0;
   }
   if (size > SHARED_AGENT_LIMITS.frameMaxBytes) return void 0;
-  const o = raw, base = ["t", "seq", "ts"];
+  const o = raw, base2 = ["t", "seq", "ts"];
   switch (o["t"]) {
     case "agents.list":
     case "agents.changed":
-      return exactly3(o, base) ? o : void 0;
+      return exactly3(o, base2) ? o : void 0;
     case "agents.listed": {
       const a = o["agents"];
-      if (!exactly3(o, [...base, "agents"]) || !Array.isArray(a) || a.length > SHARED_AGENT_LIMITS.sharesPerPeerMax) return void 0;
+      if (!exactly3(o, [...base2, "agents"]) || !Array.isArray(a) || a.length > SHARED_AGENT_LIMITS.sharesPerPeerMax) return void 0;
       const refs = /* @__PURE__ */ new Set();
       for (const x of a) {
         if (!isObj3(x) || !exactly3(x, SHARED_AGENT_REF_KEYS) || !isSharedAgentRef(x["ref"]) || !isRoomLabel(x["name"]) || !role(x["role"]) || refs.has(x["ref"])) return void 0;
@@ -1271,11 +1271,11 @@ function parseSharedAgentFrame(raw) {
       return o;
     }
     case "agent.dm":
-      return exactly3(o, [...base, "ref", "dmId", "text"]) && isSharedAgentRef(o["ref"]) && isDmId(o["dmId"]) && dmText(o["text"], SHARED_AGENT_LIMITS.textMaxBytes) ? o : void 0;
+      return exactly3(o, [...base2, "ref", "dmId", "text"]) && isSharedAgentRef(o["ref"]) && isDmId(o["dmId"]) && dmText(o["text"], SHARED_AGENT_LIMITS.textMaxBytes) ? o : void 0;
     case "agent.reply":
-      return exactly3(o, [...base, "dmId", "text"]) && isDmId(o["dmId"]) && dmText(o["text"], SHARED_AGENT_LIMITS.replyMaxBytes) ? o : void 0;
+      return exactly3(o, [...base2, "dmId", "text"]) && isDmId(o["dmId"]) && dmText(o["text"], SHARED_AGENT_LIMITS.replyMaxBytes) ? o : void 0;
     case "agent.refused":
-      return exactly3(o, [...base, "dmId", "reason"]) && isDmId(o["dmId"]) && REFUSALS.includes(o["reason"]) ? o : void 0;
+      return exactly3(o, [...base2, "dmId", "reason"]) && isDmId(o["dmId"]) && REFUSALS.includes(o["reason"]) ? o : void 0;
     default:
       return void 0;
   }
@@ -1530,6 +1530,7 @@ var NOTICE_REASONS = [
   "agent.switch_failed_kept",
   "agent.web_browser_default_on",
   "browser.no_capacity",
+  "agent.disk_nearly_full",
   "browser.wrong_profile",
   "browser.start_failed",
   "request.expired",
@@ -3137,21 +3138,21 @@ function upstreamHeaders(client, credential) {
   } else out["x-api-key"] = credential;
   return out;
 }
-function anthropicRules(base = ANTHROPIC_API) {
+function anthropicRules(base2 = ANTHROPIC_API) {
   return {
     provider: "anthropic",
     allowed: allowedAnthropic,
     headerRefusal: (h) => betaRefusal(h?.["anthropic-beta"]),
     bodyRefusal: (hired, raw, web) => bodyRefusal(hired, raw, web),
-    upstream: (path, client, credential) => ({ url: `${base}${path}`, headers: upstreamHeaders(client, credential) })
+    upstream: (path, client, credential) => ({ url: `${base2}${path}`, headers: upstreamHeaders(client, credential) })
   };
 }
 var OPENROUTER_API = "https://openrouter.ai/api";
 var OPENROUTER_KEY = /^sk-or-v1-[A-Za-z0-9_-]{20,200}$/;
-function openrouterRules(base = OPENROUTER_API) {
-  return bearerRules(base, OPENROUTER_KEY, "the OpenRouter key is not usable; sign in again");
+function openrouterRules(base2 = OPENROUTER_API) {
+  return bearerRules(base2, OPENROUTER_KEY, "the OpenRouter key is not usable; sign in again");
 }
-function bearerRules(base, keyShape, badKey) {
+function bearerRules(base2, keyShape, badKey) {
   return {
     provider: "anthropic",
     allowed: (method, path) => method === "POST" && /^\/v1\/messages(\?beta=true)?$/.test(path),
@@ -3165,18 +3166,18 @@ function bearerRules(base, keyShape, badKey) {
         const v = c[h];
         if (typeof v === "string" && v.length <= 200 && !/[\r\n\0]/.test(v)) headers[h] = v;
       }
-      return { url: `${base}${path}`, headers };
+      return { url: `${base2}${path}`, headers };
     }
   };
 }
 var DEEPSEEK_API = "https://api.deepseek.com/anthropic";
 var DEEPSEEK_KEY = /^sk-[A-Za-z0-9]{24,40}$/;
-function deepseekRules(base = DEEPSEEK_API) {
-  return bearerRules(base, DEEPSEEK_KEY, "the DeepSeek key is not usable; sign in again");
+function deepseekRules(base2 = DEEPSEEK_API) {
+  return bearerRules(base2, DEEPSEEK_KEY, "the DeepSeek key is not usable; sign in again");
 }
 var NO_LOCAL_KEY = "-";
-function localRules(base) {
-  const r = bearerRules(base, /^.{0,500}$/, "the local model's key is not usable");
+function localRules(base2) {
+  const r = bearerRules(base2, /^.{0,500}$/, "the local model's key is not usable");
   return { ...r, upstream: (path, client, credential) => {
     const t = r.upstream(path, client, credential);
     if ("refused" in t) return t;
@@ -3391,17 +3392,17 @@ function accountCredentialName(providerId, accountId) {
   return name2;
 }
 var scopedViews = /* @__PURE__ */ new WeakMap();
-function accountCredentials(base, accountId) {
-  if (!accountId || accountId === DEFAULT_ACCOUNT_ID) return base;
-  let m = scopedViews.get(base);
+function accountCredentials(base2, accountId) {
+  if (!accountId || accountId === DEFAULT_ACCOUNT_ID) return base2;
+  let m = scopedViews.get(base2);
   if (!m) {
     m = /* @__PURE__ */ new Map();
-    scopedViews.set(base, m);
+    scopedViews.set(base2, m);
   }
   let v = m.get(accountId);
   if (!v) {
     const map = (kind, name2) => kind === "provider" ? accountCredentialName(name2, accountId) : name2;
-    v = { put: (k, n2, s) => base.put(k, map(k, n2), s), get: (k, n2) => base.get(k, map(k, n2)), remove: (k, n2) => base.remove(k, map(k, n2)), list: (k) => base.list(k) };
+    v = { put: (k, n2, s) => base2.put(k, map(k, n2), s), get: (k, n2) => base2.get(k, map(k, n2)), remove: (k, n2) => base2.remove(k, map(k, n2)), list: (k) => base2.list(k) };
     m.set(accountId, v);
   }
   return v;
@@ -3586,8 +3587,8 @@ function runContainerTurn(t, input) {
         throw new Error(RESTRICTED_UNSUPPORTED);
       }
       let sessionValue = input.sessionRef?.value;
-      const base = `http://127.0.0.1:${info.hostPort}`;
-      const answer = (id2, body) => t.fetch(`${base}/toolresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id: id2, ...body }) }).catch(() => void 0);
+      const base2 = `http://127.0.0.1:${info.hostPort}`;
+      const answer = (id2, body) => t.fetch(`${base2}/toolresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id: id2, ...body }) }).catch(() => void 0);
       const modelCalls = /* @__PURE__ */ new Map();
       let lastUpstream = 0;
       let resumeAt;
@@ -3599,7 +3600,7 @@ function runContainerTurn(t, input) {
         const signal = AbortSignal.any([abort.signal, ac.signal]);
         void proxyModelCall({
           fetch: t.fetch,
-          base,
+          base: base2,
           agentToken: token,
           agentId: input.agentId,
           hiredModel: input.model,
@@ -3625,13 +3626,13 @@ function runContainerTurn(t, input) {
       const auth = { Authorization: `Bearer ${token}` };
       const io = {
         async push(id2, name2, bytes) {
-          const r2 = await t.fetch(`${base}/files/in/${encodeURIComponent(id2)}?name=${encodeURIComponent(name2)}`, { method: "PUT", headers: { ...auth, "Content-Type": "application/octet-stream" }, body: new Uint8Array(bytes), signal: abort.signal });
+          const r2 = await t.fetch(`${base2}/files/in/${encodeURIComponent(id2)}?name=${encodeURIComponent(name2)}`, { method: "PUT", headers: { ...auth, "Content-Type": "application/octet-stream" }, body: new Uint8Array(bytes), signal: abort.signal });
           const j = await r2.json().catch(() => ({}));
           if (r2.status !== 200 || typeof j.path !== "string") throw new Error(typeof j.error === "string" ? j.error.slice(0, 200) : "the file could not be saved in your storage");
           return j.path.slice(0, 400);
         },
         async pull(path, maxBytes) {
-          const r2 = await t.fetch(`${base}/files/out?path=${encodeURIComponent(path)}&max=${maxBytes}`, { headers: auth, signal: abort.signal });
+          const r2 = await t.fetch(`${base2}/files/out?path=${encodeURIComponent(path)}&max=${maxBytes}`, { headers: auth, signal: abort.signal });
           if (r2.status !== 200 || !r2.body) {
             const j = await r2.json().catch(() => ({}));
             throw new Error(typeof j.error === "string" ? j.error.slice(0, 200) : "the file could not be read");
@@ -3659,7 +3660,7 @@ function runContainerTurn(t, input) {
         } catch {
           d = { allow: false, reason: "the platform could not decide" };
         }
-        void t.fetch(`${base}/decideresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id: id2, allow: d.allow === true, ...d.reason ? { reason: d.reason.slice(0, 300) } : {} }) }).catch(() => void 0);
+        void t.fetch(`${base2}/decideresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id: id2, allow: d.allow === true, ...d.reason ? { reason: d.reason.slice(0, 300) } : {} }) }).catch(() => void 0);
       };
       const answerCredential = (id2, host, path) => {
         let c;
@@ -3669,7 +3670,7 @@ function runContainerTurn(t, input) {
           c = void 0;
         }
         const body = c && "password" in c ? { id: id2, username: c.username, password: c.password } : c ? { id: id2, refused: c.refused, ...c.entries?.length ? { entries: c.entries } : {} } : { id: id2 };
-        void t.fetch(`${base}/credentialresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => void 0);
+        void t.fetch(`${base2}/credentialresult`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => void 0);
       };
       const decoder = new TextDecoder();
       let buf = "";
@@ -4707,7 +4708,7 @@ function unwrapCodeAssistStream(sse) {
 }
 var GEMINI_FORWARD = ["content-type", "accept"];
 function geminiRules(o = {}) {
-  const base = o.base ?? CODE_ASSIST;
+  const base2 = o.base ?? CODE_ASSIST;
   const promptId = o.promptId ?? (() => crypto.randomUUID());
   return {
     provider: "gemini",
@@ -4725,7 +4726,7 @@ function geminiRules(o = {}) {
         const v = c[h];
         if (typeof v === "string" && v.length <= 200 && !/[\r\n\0]/.test(v)) headers[h] = v;
       }
-      return { url: `${base}/v1internal:${p.method}${p.method === "streamGenerateContent" ? "?alt=sse" : ""}`, headers: { ...headers, "content-type": "application/json", authorization: `Bearer ${cred.accessToken}` } };
+      return { url: `${base2}/v1internal:${p.method}${p.method === "streamGenerateContent" ? "?alt=sse" : ""}`, headers: { ...headers, "content-type": "application/json", authorization: `Bearer ${cred.accessToken}` } };
     },
     rewrite: (raw, path, stored) => wrapForCodeAssist(path, raw, parseGoogleCredential(stored)?.projectId ?? "", promptId()),
     transformResponse: (path) => unwrapCodeAssistStream(parseGeminiPath(path)?.method === "streamGenerateContent")
@@ -4758,18 +4759,18 @@ async function postJson(f, url, token, body) {
   }
   return { status: r.status, json: json3 };
 }
-async function resolveProject(f, accessToken, base = CODE_ASSIST) {
-  const load = await postJson(f, `${base}/v1internal:loadCodeAssist`, accessToken, { metadata: CLIENT_METADATA });
+async function resolveProject(f, accessToken, base2 = CODE_ASSIST) {
+  const load = await postJson(f, `${base2}/v1internal:loadCodeAssist`, accessToken, { metadata: CLIENT_METADATA });
   if (load.status !== 200 || !isObj6(load.json)) return void 0;
   const have = load.json["cloudaicompanionProject"];
   if (load.json["currentTier"] && typeof have === "string") return have;
   const tiers = Array.isArray(load.json["allowedTiers"]) ? load.json["allowedTiers"] : [];
   const pick2 = tiers.find((t) => isObj6(t) && t["isDefault"] === true) ?? tiers[0];
   const tierId = typeof pick2?.["id"] === "string" ? pick2["id"] : "free-tier";
-  let op = await postJson(f, `${base}/v1internal:onboardUser`, accessToken, { tierId, metadata: CLIENT_METADATA });
+  let op = await postJson(f, `${base2}/v1internal:onboardUser`, accessToken, { tierId, metadata: CLIENT_METADATA });
   for (let i = 0; i < 12 && op.status === 200 && isObj6(op.json) && op.json["done"] !== true && typeof op.json["name"] === "string"; i++) {
     await new Promise((r) => setTimeout(r, 2e3));
-    const g = await f(`${base}/v1internal/${op.json["name"]}`, { redirect: "manual", signal: AbortSignal.timeout(2e4), headers: { authorization: `Bearer ${accessToken}` } });
+    const g = await f(`${base2}/v1internal/${op.json["name"]}`, { redirect: "manual", signal: AbortSignal.timeout(2e4), headers: { authorization: `Bearer ${accessToken}` } });
     op = { status: g.status, json: await g.json().catch(() => void 0) };
   }
   const resp = isObj6(op.json) && isObj6(op.json["response"]) ? op.json["response"] : void 0;
@@ -5174,6 +5175,195 @@ import { execFile as execFile3 } from "node:child_process";
 import { readFileSync as readFileSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { join as join8 } from "node:path";
 
+// packages/server/src/domain/disk-cleanup.ts
+var AGENT_DATA = "/data";
+var CLEANUP_EVERY_MS = 7 * 24 * 60 * 60 * 1e3;
+var CHECK_EVERY_MS = 60 * 60 * 1e3;
+var DISK_FULL_PERCENT = 85;
+var DISK_CLEAR_PERCENT = 80;
+var EARLY_CLEANUP_MS = 24 * 60 * 60 * 1e3;
+var CACHE_DIRS = ["/data/.npm/_cacache", "/data/.npm/_logs", "/data/.cache/pip"];
+var OUTPUT_NAMES = ["test-results", "playwright-report", "coverage", ".nyc_output", "dist", "build", ".next", ".turbo", ".pytest_cache", "__pycache__"];
+var PROTECTED_DIRS = [
+  "/data/.claude",
+  "/data/.codex",
+  "/data/.gemini",
+  "/data/.gemini-home",
+  "/data/files",
+  "/data/downloads",
+  "/data/.npm",
+  "/data/.cache",
+  "/data/.npm-global",
+  "/data/.local",
+  "/data/go",
+  "/data/.cargo",
+  "/data/lost+found"
+];
+var PROTECTED_NAMES = ["memory", "node_modules"];
+var MAX_REPOS = 200;
+var under = (p, dir) => p === dir || p.startsWith(dir + "/");
+var parent = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
+var base = (p) => p.slice(p.lastIndexOf("/") + 1);
+function isProtected(p) {
+  if (PROTECTED_DIRS.some((d) => under(p, d) || under(d, p))) return true;
+  return p.split("/").some((s) => PROTECTED_NAMES.includes(s));
+}
+function cleanPath(p) {
+  if (!p.startsWith(AGENT_DATA + "/") || /[\u0000-\u001f\u007f]/.test(p)) return false;
+  return p.slice(1).split("/").every((s) => s !== "" && s !== "." && s !== "..");
+}
+function findArgv() {
+  const or = (xs) => xs.flatMap((x, i) => i === 0 ? x : ["-o", ...x]);
+  return [
+    "find",
+    AGENT_DATA,
+    "-xdev",
+    "(",
+    ...or([...PROTECTED_DIRS.map((d) => ["-path", d]), ...PROTECTED_NAMES.map((n2) => ["-name", n2])]),
+    ")",
+    "-prune",
+    "-o",
+    "-name",
+    ".git",
+    "-print0",
+    "-prune",
+    // Output folders are not pruned: a checkout inside one must be seen, so the folder holding it is kept.
+    "-o",
+    "-type",
+    "d",
+    "(",
+    ...or(OUTPUT_NAMES.map((n2) => ["-name", n2])),
+    ")",
+    "-print0"
+  ];
+}
+function parseFind(stdout) {
+  const repos = [], outputs = [];
+  for (const p of stdout.split("\0")) {
+    if (!cleanPath(p)) continue;
+    if (base(p) === ".git") {
+      const r = parent(p);
+      if (cleanPath(r)) repos.push(r);
+    } else outputs.push(p);
+  }
+  return { repos, outputs };
+}
+function repoOf(p, repos) {
+  let best;
+  for (const r of repos) if (under(p, r) && p !== r && (!best || r.length > best.length)) best = r;
+  return best;
+}
+function pickDeletes(found, facts) {
+  const out = [...CACHE_DIRS];
+  for (const p of found.outputs) {
+    if (!cleanPath(p) || isProtected(p)) continue;
+    const repo = repoOf(p, found.repos);
+    if (!repo) continue;
+    const f = facts.get(repo);
+    if (!f || f.dirty) continue;
+    if (!f.ignored.has(p)) continue;
+    if (f.tracked?.some((t) => under(t, p))) continue;
+    if (found.repos.some((r) => under(r, p))) continue;
+    if (out.some((q) => under(p, q))) continue;
+    out.push(p);
+  }
+  return out;
+}
+async function cleanAgentDisk(exec) {
+  const f = await exec(["timeout", "300", ...findArgv()]);
+  const found = f.code === 0 || f.code === 1 ? parseFind(f.stdout) : { repos: [], outputs: [] };
+  const facts = /* @__PURE__ */ new Map();
+  for (const repo of found.repos.slice(0, MAX_REPOS)) {
+    const mine = found.outputs.filter((p) => repoOf(p, found.repos) === repo && !isProtected(p));
+    if (mine.length === 0) continue;
+    const st = await exec(["timeout", "60", "git", "-C", repo, "status", "--porcelain"]).catch(() => void 0);
+    const dirty = !st || st.code !== 0 || st.stdout.trim() !== "";
+    let ignored = /* @__PURE__ */ new Set();
+    if (!dirty) {
+      const ci = await exec(["timeout", "60", "git", "-C", repo, "check-ignore", "--", ...mine.map((p) => p + "/")]).catch(() => void 0);
+      if (ci && (ci.code === 0 || ci.code === 1)) ignored = new Set(ci.stdout.split("\n").map((l) => l.replace(/\/$/, "")).filter((l) => mine.includes(l)));
+    }
+    let tracked = [];
+    if (ignored.size > 0) {
+      const ls = await exec(["timeout", "60", "git", "-C", repo, "ls-files", "-z", "--full-name", "--", ...ignored]).catch(() => void 0);
+      if (!ls || ls.code !== 0) ignored = /* @__PURE__ */ new Set();
+      else tracked = ls.stdout.split("\0").filter(Boolean).map((r) => repo + "/" + r);
+    }
+    facts.set(repo, { dirty, ignored, tracked });
+  }
+  const del = pickDeletes(found, facts);
+  for (let i = 0; i < del.length; i += 100) await exec(["timeout", "300", "rm", "-rf", "--", ...del.slice(i, i + 100)]);
+  return del;
+}
+function diskPercent(space) {
+  if (!space || space.diskGb === void 0 || space.diskUsedGb === void 0 || !(space.diskGb > 0)) return void 0;
+  return Math.round(space.diskUsedGb / space.diskGb * 100);
+}
+var EMPTY_STATE = { cleanedAt: {}, warned: [] };
+function parseState(v) {
+  if (!v || typeof v !== "object") return EMPTY_STATE;
+  const o = v;
+  const cleanedAt = {};
+  if (o.cleanedAt && typeof o.cleanedAt === "object") {
+    for (const [k, t] of Object.entries(o.cleanedAt)) if (typeof t === "number" && Number.isFinite(t)) cleanedAt[k] = t;
+  }
+  const warned = Array.isArray(o.warned) ? o.warned.filter((x) => typeof x === "string") : [];
+  return { cleanedAt, warned };
+}
+function createDiskCleanup(d) {
+  let running;
+  const full = /* @__PURE__ */ new Map();
+  const pass = async () => {
+    let st = d.load();
+    const agents = d.agents();
+    const ids = new Set(agents.map((a) => a.id));
+    st = { cleanedAt: Object.fromEntries(Object.entries(st.cleanedAt).filter(([k]) => ids.has(k))), warned: st.warned.filter((k) => ids.has(k)) };
+    for (const k of [...full.keys()]) if (!ids.has(k)) full.delete(k);
+    for (const a of agents) {
+      try {
+        const pct = async () => diskPercent(await d.space(a.id));
+        let p = await pct();
+        const last = st.cleanedAt[a.id];
+        const due = last === void 0 || d.now() - last >= CLEANUP_EVERY_MS || p !== void 0 && p > DISK_FULL_PERCENT && d.now() - last >= EARLY_CLEANUP_MS;
+        if (d.enabled && due && !d.busy(a.id)) {
+          const removed = await d.clean(a.id);
+          if (removed) {
+            st = { ...st, cleanedAt: { ...st.cleanedAt, [a.id]: d.now() } };
+            d.onCleaned?.(a.id, removed);
+            if (p !== void 0) p = await pct();
+          }
+        }
+        if (p === void 0) {
+          full.delete(a.id);
+          continue;
+        }
+        if (p > DISK_FULL_PERCENT) {
+          full.set(a.id, p);
+          if (!st.warned.includes(a.id)) {
+            st = { ...st, warned: [...st.warned, a.id] };
+            d.onFull(a.id, p);
+          }
+        } else {
+          full.delete(a.id);
+          if (p < DISK_CLEAR_PERCENT && st.warned.includes(a.id)) st = { ...st, warned: st.warned.filter((k) => k !== a.id) };
+        }
+      } catch (e) {
+        console.error("disk cleanup failed:", e instanceof Error ? e.message.slice(0, 200) : "unknown error");
+      }
+    }
+    d.save(st);
+  };
+  return {
+    tick() {
+      if (!running) running = pass().finally(() => {
+        running = void 0;
+      });
+      return running;
+    },
+    full: () => [...full].map(([id2, percent]) => ({ id: id2, percent }))
+  };
+}
+
 // packages/server/src/domain/relaxed.ts
 var RELAXED_VAULT_ALL_PROVIDERS = true;
 var RELAXED_LINKED_ORCIES = true;
@@ -5268,6 +5458,10 @@ function createAgentContainers(opts) {
       } catch {
         return void 0;
       }
+    },
+    async cleanDisk(agentId) {
+      if (shrinking.has(agentId) || (await opts.runtime.inspect(agentId)).state !== "running") return void 0;
+      return cleanAgentDisk((argv) => opts.runtime.exec(agentId, argv));
     },
     resizeDisk(agentId, gb, saved) {
       if (!opts.disks || !opts.runtime.resizeDisk) return Promise.reject(new Error("the disk limit is off"));
@@ -6617,7 +6811,7 @@ function createDockerRuntime(opts) {
     if (!IMAGE_REF.test(b.image)) throw new Error("invalid browser image reference");
     if (!hostPathOk(b.storageDir, platform2)) throw new Error("invalid browser storage folder");
     if (!hostPathOk(b.seccompProfile, platform2)) throw new Error("invalid seccomp profile path");
-    const base = nameOf(spec.agentId), sc = `${base}-browser`, net = `${base}-browser-net`, vol = `${base}-browser-sock`;
+    const base2 = nameOf(spec.agentId), sc = `${base2}-browser`, net = `${base2}-browser-net`, vol = `${base2}-browser-sock`;
     const l = await lookup(spec.agentId, "-browser");
     if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
     const want = await exec(["image", "inspect", "--format", "{{.Id}}", b.image]);
@@ -6832,24 +7026,24 @@ function createDockerRuntime(opts) {
     return serial(`b:${agentId}`, () => removeBrowserAllNow(agentId));
   }
   async function removeBrowserAllNow(agentId) {
-    const base = nameOf(agentId);
+    const base2 = nameOf(agentId);
     const l = await lookup(agentId, "-browser");
     if (l.kind === "ours") {
       forget(l.j.Id);
-      await stopGracefully(`${base}-browser`);
-      await exec(["rm", "--force", `${base}-browser`]);
+      await stopGracefully(`${base2}-browser`);
+      await exec(["rm", "--force", `${base2}-browser`]);
     }
     await serial("egress", async () => {
-      if ((await lookupName(egressName)).kind === "ours") await exec(["network", "disconnect", "--force", `${base}-browser-net`, egressName]);
+      if ((await lookupName(egressName)).kind === "ours") await exec(["network", "disconnect", "--force", `${base2}-browser-net`, egressName]);
     });
-    for (const [kind, n2] of [["network", `${base}-browser-net`], ["volume", `${base}-browser-sock`]]) {
+    for (const [kind, n2] of [["network", `${base2}-browser-net`], ["volume", `${base2}-browser-sock`]]) {
       const r = await exec([kind, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n2]);
       if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind, "rm", n2]);
     }
   }
   async function ensureConnectorsNow(spec, user) {
     if (!IMAGE_REF.test(spec.image) || !IMAGE_REF.test(spec.egressImage)) throw new Error("invalid connectors image reference");
-    const base = nameOf(spec.agentId), sc = `${base}-connectors`, net = `${base}-connectors-net`, vol = `${base}-connectors-cache`;
+    const base2 = nameOf(spec.agentId), sc = `${base2}-connectors`, net = `${base2}-connectors-net`, vol = `${base2}-connectors-cache`;
     const l = await lookup(spec.agentId, "-connectors");
     if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
     const want = await exec(["image", "inspect", "--format", "{{.Id}}", spec.image]);
@@ -6944,16 +7138,16 @@ function createDockerRuntime(opts) {
     if (!ok4) throw new Error("the egress proxy didn't take the connector sidecar's address");
   }
   async function removeConnectorsNow(agentId) {
-    const base = nameOf(agentId);
+    const base2 = nameOf(agentId);
     const l = await lookup(agentId, "-connectors");
     if (l.kind === "ours") {
       forget(l.j.Id);
-      await exec(["rm", "--force", l.j.Id ?? `${base}-connectors`]);
+      await exec(["rm", "--force", l.j.Id ?? `${base2}-connectors`]);
     }
     await serial("egress", async () => {
-      if ((await lookupName(egressName)).kind === "ours") await exec(["network", "disconnect", "--force", `${base}-connectors-net`, egressName]);
+      if ((await lookupName(egressName)).kind === "ours") await exec(["network", "disconnect", "--force", `${base2}-connectors-net`, egressName]);
     });
-    for (const [kind, n2] of [["network", `${base}-connectors-net`], ["volume", `${base}-connectors-cache`]]) {
+    for (const [kind, n2] of [["network", `${base2}-connectors-net`], ["volume", `${base2}-connectors-cache`]]) {
       const r = await exec([kind, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n2]);
       if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind, "rm", n2]);
     }
@@ -8434,14 +8628,14 @@ import { createServer as createServer4 } from "node:http";
 import { request as httpRequest2 } from "node:http";
 import { request as httpsRequest2 } from "node:https";
 function openPeerRelay(relay, name2, auth, nameDomain = NAME_DOMAIN) {
-  let base;
+  let base2;
   try {
-    base = new URL(relay.url);
+    base2 = new URL(relay.url);
   } catch {
     return Promise.resolve(void 0);
   }
   const host = `${name2}.${nameDomain}`;
-  const tlsOuter = base.protocol === "https:";
+  const tlsOuter = base2.protocol === "https:";
   return new Promise((resolve8) => {
     let done = false;
     const finish = (v) => {
@@ -8453,8 +8647,8 @@ function openPeerRelay(relay, name2, auth, nameDomain = NAME_DOMAIN) {
     };
     const headers = { host, connection: "Upgrade", upgrade: PEER_RELAY_UPGRADE, [PEER_RELAY_AUTH_HEADER]: auth };
     const o = {
-      host: base.hostname,
-      port: base.port ? Number(base.port) : tlsOuter ? 443 : 80,
+      host: base2.hostname,
+      port: base2.port ? Number(base2.port) : tlsOuter ? 443 : 80,
       method: "GET",
       path: PEER_RELAY_PATH,
       headers,
@@ -9431,10 +9625,10 @@ var within = (t, r, k, max) => {
 var oneOf = (t, r, k, ok4) => {
   if (r[k] !== void 0 && !ok4.includes(r[k])) refuse(`${t}.${k} is not one of ${ok4.join(", ")}`);
 };
-function freeId(base, taken) {
+function freeId(base2, taken) {
   for (let n2 = 1; ; n2++) {
     const suffix = n2 === 1 ? "" : `-${n2}`;
-    const id2 = `${base.slice(0, 64 - suffix.length)}${suffix}`;
+    const id2 = `${base2.slice(0, 64 - suffix.length)}${suffix}`;
     if (!taken.has(id2)) {
       taken.add(id2);
       return id2;
@@ -9521,9 +9715,9 @@ function planImport(dataDir2, workspaceId2, unpacked, h) {
       let newName = name2;
       if (names2.has(agentNameKey(newName))) {
         warnings.add("names_changed");
-        const base = name2.slice(0, 28).trimEnd();
+        const base2 = name2.slice(0, 28).trimEnd();
         for (let n2 = 1; ; n2++) {
-          newName = n2 === 1 ? `${base} imported` : `${base} imported ${n2}`;
+          newName = n2 === 1 ? `${base2} imported` : `${base2} imported ${n2}`;
           if (!names2.has(agentNameKey(newName))) break;
         }
       }
@@ -10065,6 +10259,7 @@ function doctorChecks(f) {
       ...gb < 10 ? { fix: "Free some disk space; agents and their browsers write under the data folder." } : {}
     });
   }
+  if (f.agentDisks) out.push(agentDisksCheck(f.agentDisks.full));
   if (f.logBytes !== void 0 && f.logBytes > 200 * MB2) {
     out.push({ id: "server-log", code: "server-log.big", params: { mb: Math.round(f.logBytes / MB2) }, name: "Server log", level: "warn", detail: `${Math.round(f.logBytes / MB2)} MB`, fix: "It is safe to empty the server log in the data folder while Orcie is stopped." });
   }
@@ -10177,6 +10372,19 @@ function reachChecks(r) {
     });
   }
   return out;
+}
+function agentDisksCheck(full) {
+  if (full.length === 0) return { id: "agent-disks", code: "agent-disks.ok", params: {}, name: "Agent disks", level: "ok", detail: "every agent's disk is under 85% full" };
+  const percent = Math.max(...full.map((a) => a.percent));
+  return {
+    id: "agent-disks",
+    code: "agent-disks.full",
+    params: { agents: full.map((a) => a.name), percents: full.map((a) => String(a.percent)), percent },
+    name: "Agent disks",
+    level: "warn",
+    detail: `past 85% full: ${full.map((a) => `${a.name} (${a.percent}%)`).join(", ")}`,
+    fix: "Orcie already removed caches and build output; ask the agent to delete files it no longer needs, or give it a bigger disk in its Resources."
+  };
 }
 
 // packages/server/src/domain/start-tracking.ts
@@ -10646,9 +10854,9 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   const accountOf = (r) => ({ id: String(r.id), providerId: String(r.provider_id), label: String(r.label), signedIn: false, kind: r.kind === "key" ? "key" : "oauth", addedAt: String(r.added_at) });
   const labelTaken = (providerId, label3, except) => q("SELECT id, label FROM provider_accounts WHERE workspace_id=? AND provider_id=?").all(workspaceId2, providerId).some((r) => r.id !== except && String(r.label).toLowerCase() === label3.toLowerCase());
   const slug = (name2) => name2.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "agent";
-  const uniqueId = (table, base, prefix = "") => {
+  const uniqueId = (table, base2, prefix = "") => {
     for (let n2 = 1; ; n2++) {
-      const id2 = n2 === 1 ? base : `${base}-${n2}`.slice(-64);
+      const id2 = n2 === 1 ? base2 : `${base2}-${n2}`.slice(-64);
       const taken = q(`SELECT 1 FROM ${table} WHERE workspace_id=? AND id=?`).get(workspaceId2, prefix + id2);
       if (!taken) return id2;
     }
@@ -11055,14 +11263,14 @@ ${line3}`;
             return { status: "existing", message: view(ex, counts(m.conversationId, ex.seq)) };
           }
         }
-        let parent;
+        let parent2;
         if (m.parentSeq !== void 0) {
           const p = q("SELECT parent_seq FROM messages WHERE workspace_id=? AND conversation_id=? AND seq=?").get(workspaceId2, m.conversationId, m.parentSeq);
           if (!p) {
             db.exec("ROLLBACK");
             return { status: "no-parent" };
           }
-          parent = p.parent_seq === null ? m.parentSeq : p.parent_seq;
+          parent2 = p.parent_seq === null ? m.parentSeq : p.parent_seq;
         }
         const ids = m.attachmentIds ?? [];
         if (new Set(ids).size !== ids.length) {
@@ -11089,7 +11297,7 @@ ${line3}`;
           m.senderRole,
           m.text,
           createdAt,
-          parent ?? null,
+          parent2 ?? null,
           m.clientMessageId ?? null,
           tainted ? 1 : 0,
           m.senderRole === "system" ? m.noticeCode ?? null : null,
@@ -11104,10 +11312,10 @@ ${line3}`;
         );
         for (const fid of ids) q("UPDATE files SET message_seq=? WHERE workspace_id=? AND id=?").run(next, workspaceId2, fid);
         const row = q("SELECT * FROM messages WHERE workspace_id=? AND conversation_id=? AND seq=?").get(workspaceId2, m.conversationId, next);
-        const thread = parent !== void 0 ? { parentSeq: parent, ...counts(m.conversationId, parent) } : void 0;
+        const thread = parent2 !== void 0 ? { parentSeq: parent2, ...counts(m.conversationId, parent2) } : void 0;
         const message = view(row, counts(m.conversationId, next));
         publish({ type: "message", message, ...thread ? { thread } : {} });
-        if (parent === void 0) {
+        if (parent2 === void 0) {
           const c = this.conversation(m.conversationId);
           publish({ type: "conversation", conversationId: c.id, unread: c.unread });
         }
@@ -11818,11 +12026,11 @@ function defaultKeyPath(env2 = process.env, os = platform()) {
   const local = env2["LOCALAPPDATA"];
   if (os === "win32" && !env2["XDG_CONFIG_HOME"] && local && win322.isAbsolute(local)) return win322.join(local, "Orcie", "config", "server.key");
   const xdg = env2["XDG_CONFIG_HOME"];
-  const base = xdg && isAbsolute2(xdg) ? xdg : os === "darwin" ? join18(homedir(), "Library", "Application Support") : join18(homedir(), ".config");
-  return join18(base, "automapal-orcie", "server.key");
+  const base2 = xdg && isAbsolute2(xdg) ? xdg : os === "darwin" ? join18(homedir(), "Library", "Application Support") : join18(homedir(), ".config");
+  return join18(base2, "automapal-orcie", "server.key");
 }
-var inside = (child, parent) => {
-  const r = relative2(resolve2(parent), resolve2(child));
+var inside = (child, parent2) => {
+  const r = relative2(resolve2(parent2), resolve2(child));
   return r === "" || !r.startsWith("..") && !isAbsolute2(r);
 };
 function openServerKey(opts) {
@@ -12150,11 +12358,11 @@ function readTar(input) {
   const addParents = (p) => {
     const segs = p.split("/");
     for (let i = 1; i < segs.length; i++) {
-      const parent = segs.slice(0, i).join("/");
-      if (fileSet.has(parent)) return no("path_conflict", `"${p}" is inside "${parent}", which is a file`);
-      const c = claim(parent);
+      const parent2 = segs.slice(0, i).join("/");
+      if (fileSet.has(parent2)) return no("path_conflict", `"${p}" is inside "${parent2}", which is a file`);
+      const c = claim(parent2);
       if (c) return c;
-      dirSet.add(parent);
+      dirSet.add(parent2);
     }
     return void 0;
   };
@@ -12201,9 +12409,9 @@ function readTar(input) {
     let name2;
     if (paxPath !== void 0) name2 = paxPath;
     else {
-      const base = field(h, 0, 100), prefix = magic === "ustar" ? field(h, 345, 155) : "";
-      if (base === void 0 || prefix === void 0) return no("path_invalid", `the path at byte ${off} isn't UTF-8`);
-      name2 = prefix ? `${prefix}/${base}` : base;
+      const base2 = field(h, 0, 100), prefix = magic === "ustar" ? field(h, 345, 155) : "";
+      if (base2 === void 0 || prefix === void 0) return no("path_invalid", `the path at byte ${off} isn't UTF-8`);
+      name2 = prefix ? `${prefix}/${base2}` : base2;
     }
     if (type === "1" || type === "2") return no("link", `"${name2}" is a link; links aren't allowed in a package`);
     if (type === "L" || type === "K") return no("tar_unsupported", "GNU long names aren't supported; use pax (the default of modern tar)");
@@ -12645,8 +12853,8 @@ function openSqliteVault(opts) {
       const find = (name2) => q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' AND e.service_lc=?`).all(workspaceId2, agentId, serviceKey(name2));
       let rows = find(service);
       if (rows.length === 0) {
-        const base = plusTagBase(service);
-        if (base !== void 0) rows = find(base);
+        const base2 = plusTagBase(service);
+        if (base2 !== void 0) rows = find(base2);
       }
       return rows.length === 1 ? view(rows[0]) : void 0;
     },
@@ -13034,22 +13242,22 @@ function oneServer(name2, def, source) {
   const type = typeof d["type"] === "string" ? d["type"] : d["url"] !== void 0 ? "http" : "stdio";
   const transport = type === "sse" ? "sse" : type === "http" || type === "streamable-http" ? "http" : "stdio";
   const envNames = names(d["env"]), headerNames = names(d["headers"]);
-  const base = { name: name2, transport, envNames, headerNames, source };
+  const base2 = { name: name2, transport, envNames, headerNames, source };
   const no5 = (refusedCode, refused) => ({ refused, refusedCode });
   const nameRefused = !CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") ? no5("bad_name", "a name must be lower-case letters, digits, - or _ (at most 32)") : RESERVED_CONNECTORS.has(name2) ? no5("reserved_name", "this name is Orcie's own") : void 0;
   if (transport === "stdio") {
     const rawArgs = Array.isArray(d["args"]) ? d["args"] : [];
     const command = typeof d["command"] === "string" ? d["command"].slice(0, 256) : void 0;
     const shownArgs = rawArgs.slice(0, STDIO_LIMITS.args).map((a) => typeof a === "string" ? a.slice(0, STDIO_LIMITS.argChars) : String(a).slice(0, 40));
-    const shown2 = { ...base, ...command !== void 0 ? { command } : {}, args: shownArgs };
+    const shown2 = { ...base2, ...command !== void 0 ? { command } : {}, args: shownArgs };
     const stdioNo = stdioRefusal(d["command"], rawArgs, envNames);
     const refused = nameRefused ?? (stdioNo !== void 0 ? no5(stdioRefusedCode(stdioNo), stdioNo) : void 0);
     if (refused) return { ...shown2, ...refused };
     return { ...shown2, pin: stdioPin(command, shownArgs, envNames) };
   }
   const u = connectorUrl(d["url"]);
-  if (!u) return { ...base, ...nameRefused ?? no5("bad_url", "the URL must be https, without a user name or password") };
-  const withHost = { ...base, host: u.hostname.toLowerCase(), url: u.toString() };
+  if (!u) return { ...base2, ...nameRefused ?? no5("bad_url", "the URL must be https, without a user name or password") };
+  const withHost = { ...base2, host: u.hostname.toLowerCase(), url: u.toString() };
   if (nameRefused) return { ...withHost, ...nameRefused };
   if (transport === "sse") return { ...withHost, ...no5("sse", "the older SSE transport isn't supported yet: use the server's streamable http URL") };
   if (headerNames.length > MCP_LIMITS.headers) return { ...withHost, ...no5("too_many_headers", `more than ${MCP_LIMITS.headers} headers`) };
@@ -15452,8 +15660,8 @@ var LOOKALIKE = {
 };
 var INVISIBLE2 = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u2028\u2029]/gu;
 function nameKey3(name2) {
-  const base = name2.normalize("NFKD").replace(new RegExp("\\p{M}", "gu"), "").replace(INVISIBLE2, "").toLowerCase();
-  return [...base].map((c) => LOOKALIKE[c] ?? c).join("").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const base2 = name2.normalize("NFKD").replace(new RegExp("\\p{M}", "gu"), "").replace(INVISIBLE2, "").toLowerCase();
+  return [...base2].map((c) => LOOKALIKE[c] ?? c).join("").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 var script = (c) => new RegExp("\\p{Script=Latin}", "u").test(c) ? "latin" : new RegExp("\\p{Script=Cyrillic}", "u").test(c) ? "cyrillic" : new RegExp("\\p{Script=Greek}", "u").test(c) ? "greek" : void 0;
 function mixedScript(name2) {
@@ -15871,8 +16079,8 @@ function hostFolderRefusal(folder, o) {
   const real2 = o.realpath(folder);
   if (real2 === void 0) return "folder_missing";
   const home = o.realpath(o.home) ?? o.home, data = o.realpath(o.dataDir) ?? o.dataDir;
-  const inside3 = (child, parent) => {
-    const r = relative4(parent, child);
+  const inside3 = (child, parent2) => {
+    const r = relative4(parent2, child);
     return r === "" || !r.startsWith("..") && !isAbsolute4(r) && r.split(sep3)[0] !== "..";
   };
   if (real2 === home) return "folder_is_home";
@@ -16439,8 +16647,8 @@ function createHostTurns() {
     current: (agentId) => running.get(agentId)
   };
 }
-var inside2 = (child, parent) => {
-  const r = relative5(parent, child);
+var inside2 = (child, parent2) => {
+  const r = relative5(parent2, child);
   return r === "" || !r.startsWith("..") && !isAbsolute5(r);
 };
 var realOr = (p) => {
@@ -16464,9 +16672,9 @@ function hostFileRefusal(path, o) {
     rest.unshift(at2.slice(up.length + (up.endsWith(sep4) ? 0 : 1)));
     at2 = up;
   }
-  const base = realOr(at2);
-  if (!base) return "the file path leads nowhere";
-  const real2 = rest.length ? join29(base, ...rest) : base;
+  const base2 = realOr(at2);
+  if (!base2) return "the file path leads nowhere";
+  const real2 = rest.length ? join29(base2, ...rest) : base2;
   if (!inside2(real2, folder)) return "files outside this agent's folder are not available to it";
   if (inside2(real2, data)) return "Orcie's data folder is not available to agents";
   if (rest.length === 0) {
@@ -22002,7 +22210,7 @@ var SIGN_D84_REGISTER = "orcie-d84-register\n";
 var REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
 var CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 function createCloudSignIn(o) {
-  const base = (o.base ?? CLOUD_URL).replace(/\/+$/, "");
+  const base2 = (o.base ?? CLOUD_URL).replace(/\/+$/, "");
   const doFetch = o.fetch ?? fetch;
   let parsed;
   let lastTry = -Infinity;
@@ -22020,7 +22228,7 @@ function createCloudSignIn(o) {
     lastTry = o.nowMs();
     let token;
     try {
-      const r = await doFetch(`${base}/api/v1/keys`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(1e4), headers: { accept: "application/jose" } });
+      const r = await doFetch(`${base2}/api/v1/keys`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(1e4), headers: { accept: "application/jose" } });
       if (r.status !== 200) {
         await r.body?.cancel().catch(() => void 0);
         return;
@@ -22048,7 +22256,7 @@ function createCloudSignIn(o) {
   const signedPost = async (path, body, label3 = SIGN_CLAIM) => {
     const raw = JSON.stringify(body);
     try {
-      const r = await doFetch(`${base}${path}`, {
+      const r = await doFetch(`${base2}${path}`, {
         method: "POST",
         redirect: "manual",
         signal: AbortSignal.timeout(15e3),
@@ -22072,7 +22280,7 @@ function createCloudSignIn(o) {
     async nameAvailable(name2, opts) {
       const q = new URLSearchParams(opts?.anonymous ? { name: name2 } : { name: name2, key: o.instancePublic.toString("base64url") });
       try {
-        const r = await doFetch(`${base}/api/v1/name-check?${q}`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(5e3) });
+        const r = await doFetch(`${base2}/api/v1/name-check?${q}`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(5e3) });
         const text5 = await capped(r);
         if (r.status !== 200 || !text5) return void 0;
         const j = JSON.parse(text5);
@@ -22087,7 +22295,7 @@ function createCloudSignIn(o) {
     available: () => api.instanceId() !== void 0 && liveKeys(held(), o.nowS()).length > 0,
     authorizeUrl(p) {
       const q = new URLSearchParams({ instance: api.instanceId() ?? "", purpose: p.purpose, state: p.state, nonce: p.nonce, redirect_uri: p.redirectUri });
-      return `${base}/signin?${q}`;
+      return `${base2}/signin?${q}`;
     },
     async refreshKeys() {
       if (pending) return pending;
@@ -22099,7 +22307,7 @@ function createCloudSignIn(o) {
     },
     async register(name2) {
       const post = async (path, body) => {
-        const r = await doFetch(`${base}${path}`, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15e3), headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        const r = await doFetch(`${base2}${path}`, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15e3), headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
         if (r.status !== 200) {
           await r.body?.cancel().catch(() => void 0);
           return { status: r.status };
@@ -22127,7 +22335,7 @@ function createCloudSignIn(o) {
       } catch {
         approveUrl = void 0;
       }
-      if (typeof requestId !== "string" || !REQUEST_ID.test(requestId) || typeof challenge !== "string" || !CHALLENGE.test(challenge) || !approveUrl || approveUrl.origin !== new URL(base).origin) return { ok: false, reason: "refused" };
+      if (typeof requestId !== "string" || !REQUEST_ID.test(requestId) || typeof challenge !== "string" || !CHALLENGE.test(challenge) || !approveUrl || approveUrl.origin !== new URL(base2).origin) return { ok: false, reason: "refused" };
       const signature = sign6(null, Buffer.from(SIGN_REGISTER + challenge), o.instanceKey).toString("base64url");
       return {
         ok: true,
@@ -22158,7 +22366,7 @@ ${nonce}
 ${iat}`), o.instanceKey).toString("base64url");
       const post = async (path, body) => {
         try {
-          const r = await doFetch(`${base}${path}`, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15e3), headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+          const r = await doFetch(`${base2}${path}`, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15e3), headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
           const text5 = await capped(r);
           let json3;
           try {
@@ -22181,14 +22389,14 @@ ${iat}`), o.instanceKey).toString("base64url");
       } catch {
         approveUrl = void 0;
       }
-      if (start.status !== 200 || typeof requestId !== "string" || !REQUEST_ID.test(requestId) || typeof challenge !== "string" || !CHALLENGE.test(challenge) || !approveUrl || approveUrl.origin !== new URL(base).origin || !approveUrl.searchParams.get("t")) return { ok: false, reason: "refused" };
+      if (start.status !== 200 || typeof requestId !== "string" || !REQUEST_ID.test(requestId) || typeof challenge !== "string" || !CHALLENGE.test(challenge) || !approveUrl || approveUrl.origin !== new URL(base2).origin || !approveUrl.searchParams.get("t")) return { ok: false, reason: "refused" };
       const signature = sign6(null, Buffer.from(SIGN_REGISTER + challenge), o.instanceKey).toString("base64url");
       const uc = start.json?.["user_code"];
       const userCode = typeof uc === "string" && /^[BCDFGHJKMNPQRSTVWXZ]{4}-[BCDFGHJKMNPQRSTVWXZ]{4}$/.test(uc) ? uc : void 0;
       return {
         ok: true,
         approveUrl: approveUrl.toString(),
-        ...userCode ? { userCode, linkUrl: `${new URL(base).origin}/link` } : {},
+        ...userCode ? { userCode, linkUrl: `${new URL(base2).origin}/link` } : {},
         async finish() {
           const r = await post(`/api/v1/instances/${requestId}/complete`, { signature });
           if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
@@ -22216,7 +22424,7 @@ ${iat}`), o.instanceKey).toString("base64url");
       } catch {
         approveUrl = void 0;
       }
-      if (r.status !== 200 || typeof requestId !== "string" || !REQUEST_ID.test(requestId) || !approveUrl || approveUrl.origin !== new URL(base).origin) return { ok: false, code: "refused" };
+      if (r.status !== 200 || typeof requestId !== "string" || !REQUEST_ID.test(requestId) || !approveUrl || approveUrl.origin !== new URL(base2).origin) return { ok: false, code: "refused" };
       return { ok: true, requestId, approveUrl: approveUrl.toString() };
     },
     async reportLanAddresses(name2, addresses) {
@@ -22251,7 +22459,7 @@ ${iat}`), o.instanceKey).toString("base64url");
       if (!instanceId || !/^[0-9a-f-]{36}$/.test(orderId)) return { kind: "unknown" };
       const iat = String(o.nowS());
       try {
-        const r = await doFetch(`${base}/api/v1/certs/${orderId}`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(15e3), headers: {
+        const r = await doFetch(`${base2}/api/v1/certs/${orderId}`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(15e3), headers: {
           "orcie-instance-id": instanceId,
           "orcie-instance-iat": iat,
           "orcie-instance-signature": sign6(null, Buffer.from(`${SIGN_CERT_GET}${instanceId}
@@ -22301,7 +22509,7 @@ ${iat}`), o.instanceKey).toString("base64url")
       const body = JSON.stringify({ instance_id: instanceId, code: p.code, nonce: p.nonce, iat: o.nowS() });
       let assertion, idToken;
       try {
-        const r2 = await doFetch(`${base}/api/v1/signin/exchange`, {
+        const r2 = await doFetch(`${base2}/api/v1/signin/exchange`, {
           method: "POST",
           redirect: "manual",
           signal: AbortSignal.timeout(15e3),
@@ -23061,7 +23269,7 @@ function createInProcessCloud(nowS, keep, opts = {}) {
   const nameRequests = /* @__PURE__ */ new Map();
   const nonces = /* @__PURE__ */ new Set();
   const state = { holdNames: false, failDelete: false, oldCloud: false };
-  const base = opts.base ?? "https://cloud.test.invalid";
+  const base2 = opts.base ?? "https://cloud.test.invalid";
   const inviteNonces = /* @__PURE__ */ new Set();
   const invites = /* @__PURE__ */ new Map();
   const frames = [];
@@ -23107,10 +23315,10 @@ ${name2}
 ${nonce}
 ${iat}`), key3, Buffer.from(sig, "base64url"))) return Response.json({ error: "bad_request" }, { status: 400 });
         requests.set(id2, { pk, challenge, d94: { name: name2, nonce } });
-        return Response.json({ request_id: id2, challenge, user_code: "BCDF-GHJK", link_url: `${base}/link`, approve_url: `${base}/approve?t=${randomBytes29(32).toString("base64url")}`, expires_in: 600, interval: 5 });
+        return Response.json({ request_id: id2, challenge, user_code: "BCDF-GHJK", link_url: `${base2}/link`, approve_url: `${base2}/approve?t=${randomBytes29(32).toString("base64url")}`, expires_in: 600, interval: 5 });
       }
       requests.set(id2, { pk, challenge });
-      return Response.json({ request_id: id2, challenge, approve_url: `${base}/approve/${id2}` });
+      return Response.json({ request_id: id2, challenge, approve_url: `${base2}/approve/${id2}` });
     }
     const m = /^\/api\/v1\/instances\/([A-Za-z0-9_-]+)\/complete$/.exec(u.pathname);
     if (m && init?.method === "POST") {
@@ -23177,7 +23385,7 @@ ${raw}`), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       if (owner && owner[0] !== b["instance_id"]) return Response.json({ error: "name_taken" }, { status: 409 });
       const id2 = randomBytes29(16).toString("base64url");
       nameRequests.set(id2, { instanceId: String(b["instance_id"]), name: name2 });
-      return Response.json({ request_id: id2, approve_url: `${base}/approve?request=${id2}&purpose=name` });
+      return Response.json({ request_id: id2, approve_url: `${base2}/approve?request=${id2}&purpose=name` });
     }
     if (u.pathname === "/api/v1/instances/delete" && init?.method === "POST") {
       if (state.oldCloud) return Response.json({ error: "not_found" }, { status: 404 });
@@ -23344,7 +23552,7 @@ ${iat}`), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
   });
   return {
     cloud,
-    base,
+    base: base2,
     fetch: fetchFn,
     names: {
       /** Claims wait (202) while set, as if the owner hadn't approved yet. */
@@ -24790,8 +24998,8 @@ async function checkGitlabTokenDetail(o) {
   if (r.outcome !== "ok" && r.outcome !== "scopes" || r.username === void 0) return { outcome: r.outcome };
   const m = /^(project|group)_(\d+)_bot/.exec(r.username);
   if (!m) return { outcome: r.outcome };
-  const base = `https://${o.host}${o.path ?? ""}/api/v4`, t = o.timeoutMs ?? 1e4;
-  const [url, field2] = m[1] === "project" ? [`${base}/projects/${m[2]}`, "path_with_namespace"] : [`${base}/groups/${m[2]}`, "full_path"];
+  const base2 = `https://${o.host}${o.path ?? ""}/api/v4`, t = o.timeoutMs ?? 1e4;
+  const [url, field2] = m[1] === "project" ? [`${base2}/projects/${m[2]}`, "path_with_namespace"] : [`${base2}/groups/${m[2]}`, "full_path"];
   for (const token of [o.token, void 0]) {
     const g = await getJson(o.fetch, url, token, t);
     const b = ok2(g) && g.status === 200 ? rec(g.body) : void 0;
@@ -24805,9 +25013,9 @@ async function checkBot(o) {
   const fail2 = (outcome) => ({ outcome });
   const path = o.path ?? "";
   if (path !== "" && !isGitlabPath(path)) return fail2("unverified");
-  const base = `https://${o.host}${path}/api/v4`;
+  const base2 = `https://${o.host}${path}/api/v4`;
   const t = o.timeoutMs ?? 1e4;
-  const self = await getJson(o.fetch, `${base}/personal_access_tokens/self`, o.token, t);
+  const self = await getJson(o.fetch, `${base2}/personal_access_tokens/self`, o.token, t);
   if (!ok2(self)) return fail2(self);
   if (self.status >= 300 && self.status < 400) return fail2("redirect");
   if (self.status >= 500) return fail2("unreachable");
@@ -24830,12 +25038,12 @@ async function checkBot(o) {
   const badScopes = !scopes.every((x) => allowed2.has(x)) || (Array.isArray(s["granular_scopes"]) ? s["granular_scopes"].length > 0 : s["granular_scopes"] != null);
   const userId = s["user_id"];
   if (typeof userId !== "number" || !Number.isInteger(userId) || userId <= 0) return fail2(badScopes ? "scopes" : "unverified");
-  const me = await getJson(o.fetch, `${base}/user`, o.token, t);
+  const me = await getJson(o.fetch, `${base2}/user`, o.token, t);
   let user = ok2(me) && me.status === 200 ? rec(me.body) : void 0;
   let verdict = botVerdict(user, userId);
   if (verdict === void 0) {
     for (const token of [o.token, void 0]) {
-      const u = await getJson(o.fetch, `${base}/users/${userId}`, token, t);
+      const u = await getJson(o.fetch, `${base2}/users/${userId}`, token, t);
       user = ok2(u) && u.status === 200 ? rec(u.body) : void 0;
       verdict = botVerdict(user, userId);
       if (verdict !== void 0) break;
@@ -26794,8 +27002,8 @@ function readOperation(resolver, pathTemplate, item, m, names2, extraHeaders, qu
       const rb = resolver.resolve(op.requestBody);
       const content = isObj12(rb) && isObj12(rb.content) ? rb.content : {};
       const json3 = Object.keys(content).find((t) => {
-        const base = t.split(";")[0].trim().toLowerCase();
-        return base === "application/json" || base.endsWith("+json");
+        const base2 = t.split(";")[0].trim().toLowerCase();
+        return base2 === "application/json" || base2.endsWith("+json");
       });
       if (json3 === void 0) refuse3("the request body isn't JSON");
       else {
@@ -26852,10 +27060,10 @@ function checkTemplate(t, params) {
   return void 0;
 }
 function toolName(operationId, method, path, taken) {
-  let base = typeof operationId === "string" && CONNECTOR_TOOL.test(operationId) ? operationId : `${method}_${path}`.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "");
-  base = base.slice(0, TOOL_NAME_MAX) || method;
-  let name2 = base;
-  for (let n2 = 2; taken.has(name2); n2++) name2 = `${base.slice(0, TOOL_NAME_MAX - String(n2).length - 1)}_${n2}`;
+  let base2 = typeof operationId === "string" && CONNECTOR_TOOL.test(operationId) ? operationId : `${method}_${path}`.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "");
+  base2 = base2.slice(0, TOOL_NAME_MAX) || method;
+  let name2 = base2;
+  for (let n2 = 2; taken.has(name2); n2++) name2 = `${base2.slice(0, TOOL_NAME_MAX - String(n2).length - 1)}_${n2}`;
   taken.add(name2);
   return name2;
 }
@@ -26913,7 +27121,7 @@ function buildOpenApiCall(op, baseUrl, args, opts = {}) {
   const a = args ?? {};
   const extra = new Set(op.blocked.headers);
   if (opts.authHeader) extra.add(opts.authHeader.toLowerCase());
-  const base = checkedBase(baseUrl);
+  const base2 = checkedBase(baseUrl);
   const byName = new Map(op.params.map((p) => [p.name, p]));
   const hasBody = op.bodySchema !== void 0;
   for (const key3 of Object.keys(a)) {
@@ -26951,8 +27159,8 @@ function buildOpenApiCall(op, baseUrl, args, opts = {}) {
     if (h !== "Content-Type" && (reservedHeader(h, extra) || TRANSPORT_HEADERS.has(h.toLowerCase()))) throw new OpenApiCallError("header_not_allowed", `header not allowed: ${h}`);
   }
   const qs = query.toString();
-  const url = new URL(`${base.origin}${base.path}${path}${qs ? `?${qs}` : ""}`);
-  if (url.origin !== base.origin || !(url.pathname === base.path || url.pathname.startsWith(`${base.path}/`))) {
+  const url = new URL(`${base2.origin}${base2.path}${path}${qs ? `?${qs}` : ""}`);
+  if (url.origin !== base2.origin || !(url.pathname === base2.path || url.pathname.startsWith(`${base2.path}/`))) {
     throw new OpenApiCallError("bad_argument", "the call would leave the connector's base URL");
   }
   return { method: op.method, url: url.toString(), headers, ...body !== void 0 ? { body } : {} };
@@ -27036,9 +27244,9 @@ function opFields(o) {
     blocked: stableJson({ headers: [...o.blocked.headers].sort(), query: [...o.blocked.query].sort() })
   };
 }
-function diffOpenApiImport(oldOps, newOps, ticked = [], base) {
+function diffOpenApiImport(oldOps, newOps, ticked = [], base2) {
   const tickedSet = new Set(ticked);
-  const baseMoved = base !== void 0 && base.before !== base.after;
+  const baseMoved = base2 !== void 0 && base2.before !== base2.after;
   const before = new Map(oldOps.map((o) => [o.tool, o]));
   const after = new Set(newOps.map((o) => o.tool));
   const added = [];
@@ -27465,7 +27673,7 @@ function createMcpOAuth(o) {
     }
     return tokenAnswer(await readCappedJson(res));
   };
-  const store = (connector, base, t, prev, keepRefresh = true) => {
+  const store = (connector, base2, t, prev, keepRefresh = true) => {
     const accessEntry = put(connector, "access", t.access, prev?.accessEntry);
     let refreshEntry;
     try {
@@ -27475,7 +27683,7 @@ function createMcpOAuth(o) {
       throw e;
     }
     if (!keepRefresh && t.refresh === void 0) drop(prev?.refreshEntry);
-    return { ...base, accessEntry, ...refreshEntry !== void 0 ? { refreshEntry } : {}, ...t.expiresIn !== void 0 ? { expiresAt: now() + t.expiresIn * 1e3 } : {} };
+    return { ...base2, accessEntry, ...refreshEntry !== void 0 ? { refreshEntry } : {}, ...t.expiresIn !== void 0 ? { expiresAt: now() + t.expiresIn * 1e3 } : {} };
   };
   const forget = (auth) => {
     drop(auth.accessEntry);
@@ -27502,8 +27710,8 @@ function createMcpOAuth(o) {
           ...auth.scopes.length ? { scope: auth.scopes.join(" ") } : {}
         }, "needs_sign_in", fetch2);
         if (secret(auth.refreshEntry) !== token) throw needs();
-        const { accessEntry: _a, refreshEntry: _r, expiresAt: _e, ...base } = auth;
-        return store(connector, base, t, auth);
+        const { accessEntry: _a, refreshEntry: _r, expiresAt: _e, ...base2 } = auth;
+        return store(connector, base2, t, auth);
       } catch {
         throw needs();
       }
@@ -27547,7 +27755,7 @@ function createMcpOAuth(o) {
       if (p.iss !== void 0 ? p.iss !== flow.server.issuer : flow.server.issParameterSupported === true) throw new McpOAuthError("issuer_mismatch", "the sign-in came back from another authorization server");
       if (typeof p.code !== "string" || p.code === "" || p.code.length > 2048) throw new McpOAuthError("bad_request", "the sign-in came back without a code");
       const t = await tokenRequest(flow.server.tokenEndpoint, flow.client, { grant_type: "authorization_code", code: p.code, redirect_uri: flow.redirect, code_verifier: flow.verifier, resource: flow.resource }, "exchange_failed", p.fetch);
-      const base = {
+      const base2 = {
         kind: "oauth",
         issuer: flow.server.issuer,
         tokenEndpoint: flow.server.tokenEndpoint,
@@ -27557,11 +27765,11 @@ function createMcpOAuth(o) {
         ...flow.client.clientSecretEntry !== void 0 ? { clientSecretEntry: flow.client.clientSecretEntry } : {}
       };
       let prev = p.prev?.kind === "oauth" ? p.prev : void 0;
-      if (prev && (prev.issuer !== base.issuer || prev.tokenEndpoint !== base.tokenEndpoint)) {
+      if (prev && (prev.issuer !== base2.issuer || prev.tokenEndpoint !== base2.tokenEndpoint)) {
         forget(prev);
         prev = void 0;
       }
-      return { connector: flow.connector, auth: store(flow.connector, base, t, prev, false) };
+      return { connector: flow.connector, auth: store(flow.connector, base2, t, prev, false) };
     },
     refresh,
     async withBearer(connector, auth, call, opt = {}) {
@@ -27768,8 +27976,8 @@ function skillDescription(skillMd) {
 function readSkill(dir, name2, source) {
   const st = lstatOrUndefined(dir);
   if (!st) return void 0;
-  const base = { name: name2, source, dir };
-  if (st.isSymbolicLink()) return { ...base, description: "", files: 0, bytes: 0, refused: "the folder is a symlink (symlinks are never followed)", refusedCode: "symlink" };
+  const base2 = { name: name2, source, dir };
+  if (st.isSymbolicLink()) return { ...base2, description: "", files: 0, bytes: 0, refused: "the folder is a symlink (symlinks are never followed)", refusedCode: "symlink" };
   if (!st.isDirectory()) return void 0;
   const md = lstatOrUndefined(join50(dir, "SKILL.md"));
   if (!md?.isFile()) return void 0;
@@ -27781,7 +27989,7 @@ function readSkill(dir, name2, source) {
   } catch {
   }
   const refused = !SKILL_NAME.test(name2) ? { refused: "the name is not lower-case letters, digits and dashes (at most 64)", refusedCode: "bad_name" } : w.over ? { refused: w.over, refusedCode: w.overCode } : {};
-  return { ...base, description, files: w.files.length, bytes, ...refused };
+  return { ...base2, description, files: w.files.length, bytes, ...refused };
 }
 function skillsIn(skillsDir, source) {
   const st = lstatOrUndefined(skillsDir);
@@ -28548,11 +28756,11 @@ var urgencyRank = (u) => u === "high" ? 0 : u === "normal" ? 1 : 2;
 var openOrder = (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency) || a.id - b.id;
 function agentRequestView(r) {
   const { answeredByMember, ...rest } = r;
-  const base = answeredByMember !== void 0 ? { ...rest, answeredByMember: true } : rest;
+  const base2 = answeredByMember !== void 0 ? { ...rest, answeredByMember: true } : rest;
   const a = r.answer;
-  if (!a || !("option" in a)) return base;
+  if (!a || !("option" in a)) return base2;
   const label3 = r.kind === "approval" ? APPROVAL_OPTIONS[a.option] : r.options?.[a.option];
-  return { ...base, answer: { option: a.option + 1, ...label3 !== void 0 ? { label: label3 } : {} } };
+  return { ...base2, answer: { option: a.option + 1, ...label3 !== void 0 ? { label: label3 } : {} } };
 }
 function answerMessage(r, a) {
   const head = `[Answer to request #${r.id}`;
@@ -30872,13 +31080,13 @@ var RECEIVER = ["code", "confirming", "paired", "failed", "declined"];
 var CODE2 = /^\d{6}$/;
 function ownerInviteView(v, now) {
   const expiresAt = typeof v.expiresAt === "string" && !Number.isNaN(Date.parse(v.expiresAt)) ? new Date(Date.parse(v.expiresAt)).toISOString() : void 0;
-  const base = { id: String(v.id), name: String(v.name), ...expiresAt !== void 0 ? { expiresAt } : {} };
+  const base2 = { id: String(v.id), name: String(v.name), ...expiresAt !== void 0 ? { expiresAt } : {} };
   if (v.direction === "out") {
     const state2 = SENDER.includes(v.state) ? v.state : expiresAt !== void 0 && Date.parse(expiresAt) <= now.getTime() ? "not_accepted" : "waiting";
-    return { ...base, direction: "out", state: state2, ...state2 === "code" && typeof v.code === "string" && CODE2.test(v.code) ? { code: v.code } : {} };
+    return { ...base2, direction: "out", state: state2, ...state2 === "code" && typeof v.code === "string" && CODE2.test(v.code) ? { code: v.code } : {} };
   }
   const state = RECEIVER.includes(v.state) ? v.state : "failed";
-  return { ...base, direction: "in", state, ...state === "code" && typeof v.code === "string" && CODE2.test(v.code) ? { code: v.code } : {} };
+  return { ...base2, direction: "in", state, ...state === "code" && typeof v.code === "string" && CODE2.test(v.code) ? { code: v.code } : {} };
 }
 function invitesWaiting(list2) {
   return list2.filter((v) => v.direction === "in" && v.state === "code").length;
@@ -32679,13 +32887,13 @@ async function startServer(given) {
   const pairingRecord = !opts.pairing && (wiring.root === "pinned" || wiring.root === "local" || wiring.root === "profile") ? openSqlitePairing(opts.dataDir, workspaceId2) : void 0;
   let nameStatementOf;
   const pairingStore = opts.pairing ?? (pairingRecord ? (() => {
-    const base = localCloud2 ? localCloud2.base : profile ? profile.cloud : CLOUD_URL;
+    const base2 = localCloud2 ? localCloud2.base : profile ? profile.cloud : CLOUD_URL;
     const root = localCloud2 ? localCloud2.root : profile ? profile.root : pinnedCloudRoot();
     const key3 = createPrivateKey7(peerId.keyPem);
     const nowS = () => Math.floor(cloudMs() / 1e3);
     const p = createPairingStore({
       record: pairingRecord,
-      client: createInviteClient({ base, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key3), nowS, nonce: () => randomBytes39(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
+      client: createInviteClient({ base: base2, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key3), nowS, nonce: () => randomBytes39(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
       myName: () => cloudStore.nameState().active,
       myKey: () => peerId.publicKey,
       sign: (m) => edSign(null, m, key3),
@@ -32696,7 +32904,7 @@ async function startServer(given) {
           return false;
         }
       },
-      statement: nameStatementOf = createNameStatement({ base, fetch, root, ...profile ? { issuer: profile.cloud } : {}, keyList: () => cloudStore.keyList(), refreshKeys: () => cloud.refreshKeys(), nowS }),
+      statement: nameStatementOf = createNameStatement({ base: base2, fetch, root, ...profile ? { issuer: profile.cloud } : {}, keyList: () => cloudStore.keyList(), refreshKeys: () => cloud.refreshKeys(), nowS }),
       now: () => clock.now().getTime(),
       random: (n2) => randomBytes39(n2),
       newId: () => randomBytes39(12).toString("base64url"),
@@ -32861,10 +33069,10 @@ async function startServer(given) {
     if (!raw && !(p.email ?? "").split("@")[0]) return "Owner";
     const owners = people.list().filter((o) => o.role === "owner");
     const taken = [...store.agents().map((a) => a.name), ...store.conversations().map((c) => c.title), ...people.list().filter((o) => o.role !== "owner").map((o) => o.displayName)];
-    const base = sanitizeDisplayName(raw, taken, p.email ?? "").replace(/ \(member\)$/, " (name)");
+    const base2 = sanitizeDisplayName(raw, taken, p.email ?? "").replace(/ \(member\)$/, " (name)");
     const same = owners.filter((o) => nameKey2(sanitizeDisplayName(o.displayName.trim().toLowerCase() === "owner" ? "" : o.displayName, taken, o.email ?? "")) === nameKey2(sanitizeDisplayName(raw, taken, p.email ?? "")));
     const n2 = same.findIndex((o) => o.id === p.id);
-    return n2 > 0 ? `${base.slice(0, 34)} #${n2 + 1}` : base;
+    return n2 > 0 ? `${base2.slice(0, 34)} #${n2 + 1}` : base2;
   };
   const ownerName = (p) => {
     const l = ownerLabel(p);
@@ -33234,6 +33442,10 @@ async function startServer(given) {
       } } : {},
       diskFreeBytes,
       logBytes,
+      ...agents.some((a) => hasContainer(a) && opts.containers?.diskInfo?.(a.id)) ? { agentDisks: { full: diskCleanup.full().flatMap((x) => {
+        const a = store.agent(x.id);
+        return a ? [{ name: a.name, percent: x.percent }] : [];
+      }) } } : {},
       ...(() => {
         const lanTls = lanTlsFacts();
         return lanTls ? { lanTls } : {};
@@ -33947,6 +34159,51 @@ async function startServer(given) {
   }, 5e3);
   reminderTimer.unref();
   fireDue();
+  const cleanupFile = join61(opts.dataDir, "disk-cleanup.json");
+  const diskCleanup = createDiskCleanup({
+    enabled: opts.diskCleanup !== false,
+    agents: () => store.agents().filter(hasContainer),
+    busy: (id2) => control.paused() || control.agentPausedSince(id2) !== void 0 || router.workingIn(id2).length > 0 || ["working", "browsing", "queued"].includes(router.status(id2)),
+    clean: async (id2) => opts.containers?.cleanDisk?.(id2),
+    space: async (id2) => {
+      const info = opts.containers?.diskInfo?.(id2);
+      return info ? { diskGb: info.diskGb, diskUsedGb: await opts.containers?.diskUsedGb?.(id2) } : void 0;
+    },
+    load: () => {
+      try {
+        return parseState(JSON.parse(readFileSync19(cleanupFile, "utf8")));
+      } catch {
+        return EMPTY_STATE;
+      }
+    },
+    save: (s) => {
+      try {
+        writeFileSync17(cleanupFile, JSON.stringify(s) + "\n", { mode: 384 });
+      } catch (e) {
+        console.error("disk cleanup state not saved:", e instanceof Error ? e.message.slice(0, 200) : "unknown error");
+      }
+    },
+    now: () => Date.now(),
+    onCleaned: (id2, removed) => {
+      audit.record({ kind: "agent.disk_cleaned", agentId: id2, detail: `weekly cleanup: ${removed.length} folders removed` }, clock.now());
+    },
+    onFull: (id2, percent) => {
+      const a = store.agent(id2);
+      audit.record({ kind: "agent.disk_nearly_full", agentId: id2, detail: `disk ${percent}% full` }, clock.now());
+      if (a) store.append({
+        conversationId: a.dmId,
+        senderId: "system",
+        senderName: "System",
+        senderRole: "system",
+        ...reasonFields(["agent.disk_nearly_full", { agent: a.name, percent }]),
+        text: `${a.name}'s disk is ${percent}% full. Orcie already removed caches and build output; ask ${a.name} to delete files it no longer needs, or give it a bigger disk in its Resources.`
+      });
+    }
+  });
+  const diskCleanupTimer = setInterval(() => {
+    void diskCleanup.tick();
+  }, CHECK_EVERY_MS);
+  diskCleanupTimer.unref();
   router.recover();
   const registry = createRouteRegistry();
   for (const p of M1_ROUTES) registry.register(p);
@@ -34783,14 +35040,14 @@ async function startServer(given) {
     pushRoster(roomId);
   };
   const memberRoomView = (me, c) => {
-    const base = { ...c, unread: 0 };
-    if (c.kind === "member-dm") return { ...base, owners: people.list().filter((p) => p.role === "owner").length };
-    if (c.kind !== "room") return base;
+    const base2 = { ...c, unread: 0 };
+    if (c.kind === "member-dm") return { ...base2, owners: people.list().filter((p) => p.role === "owner").length };
+    if (c.kind !== "room") return base2;
     const answers = canPost(me);
     const agents = c.memberIds.map((id2) => ({ id: id2, name: store.agent(id2)?.name ?? "" })).filter((a) => a.name !== "").map((a) => ({ name: a.name, answersYou: answers, id: a.id }));
     const named = roomReaders(c.id);
     const folk = [...people.list().filter((p) => p.role === "owner").map((p) => ({ name: ownerName(p) })), ...named.map((n2) => n2.p.id === me.id ? { name: n2.name, you: true } : { name: n2.name })];
-    return { ...base, memberIds: [...c.memberIds], people: folk, agents };
+    return { ...base2, memberIds: [...c.memberIds], people: folk, agents };
   };
   const canPost = (p) => p.role === "member" && p.state === "approved" && p.canSend;
   const addressableFor = (p, cid) => {
@@ -34919,8 +35176,8 @@ data: ${json3}
     while (lanSignInTokens.size >= MAX_PENDING_LINKS) lanSignInTokens.delete(lanSignInTokens.keys().next().value);
     const token = randomBytes39(32).toString("base64url");
     lanSignInTokens.set(hash2(token), { exp: now + PUBLIC_SIGNIN_TTL_MS, tls: tls2 });
-    const base = tls2 ? `https://${st.tls.name}:${st.port}` : first;
-    return `${base}/api/lan-signin?token=${token}`;
+    const base2 = tls2 ? `https://${st.tls.name}:${st.port}` : first;
+    return `${base2}/api/lan-signin?token=${token}`;
   };
   let linkHost = () => "127.0.0.1";
   const recentModelMismatch = () => {
@@ -36235,8 +36492,8 @@ data: ${json3}
           const made2 = inviteLinks.create({ uses, days, letInWithoutAsking: b["letInWithoutAsking"] === true, grants }, clock.now());
           audit.record({ kind: "invite.link_created", detail: `${made2.row.id}: ${made2.row.uses} use(s), ${days} day(s), role ${grants.role}, ${grants.rooms.length} room(s), ${grants.agents.length} agent(s)${grants.ownerScope ? ", scoped" : ""}${made2.row.letInWithoutAsking ? ", let in without asking" : ""}` }, clock.now());
           recordSensitive(session, "invite_created");
-          const base = publicHost ? `https://${publicHost}` : `http://${linkHost()}`;
-          return send(res, 201, { ...linkView(made2.row), url: `${base}/join/${made2.token}` });
+          const base2 = publicHost ? `https://${publicHost}` : `http://${linkHost()}`;
+          return send(res, 201, { ...linkView(made2.row), url: `${base2}/join/${made2.token}` });
         }
         case "GET /api/invite-links":
           return send(res, 200, { links: inviteLinks.list(clock.now()).map(linkView) });
@@ -41040,7 +41297,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       if (netRooms.sharedWith(l.roomId, clock.now()).includes(l.peerId)) roomLink.sendRoster(l.peerId, { roomId: l.roomId, roster: roomRosterOf(l.roomId) });
     }, reply: (r) => {
       const name2 = netRooms.member(r.roomId, r.peerId, r.agentRef)?.name ?? "Remote agent";
-      const base = {
+      const base2 = {
         conversationId: r.roomId,
         senderId: "remote",
         senderName: cleanPeerName(name2).slice(0, 60),
@@ -41052,15 +41309,15 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       };
       appendingFromPeer = r.peerId;
       try {
-        const res = store.append({ ...base, ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {} });
-        if (res.status === "no-parent") store.append(base);
+        const res = store.append({ ...base2, ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {} });
+        if (res.status === "no-parent") store.append(base2);
       } finally {
         appendingFromPeer = void 0;
       }
     }, seen: (r) => store.messageByClientId?.(r.roomId, "remote", `room.post:${r.peerId}:${r.postId}`) !== void 0, post: (r) => {
       const given2 = r.name !== void 0 ? cleanPeerName(r.name).slice(0, 60).trim() : "";
       const shownName = !given2 || given2.toLowerCase() === "owner (peer)" ? "Owner" : given2;
-      const base = {
+      const base2 = {
         conversationId: r.roomId,
         senderId: "remote",
         senderName: shownName,
@@ -41074,8 +41331,8 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       appendingFromPeer = r.peerId;
       let res;
       try {
-        res = store.append({ ...base, ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {} });
-        if (res.status === "no-parent") res = store.append(base);
+        res = store.append({ ...base2, ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {} });
+        if (res.status === "no-parent") res = store.append(base2);
       } finally {
         appendingFromPeer = void 0;
       }
@@ -41366,6 +41623,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       }
       ;
       clearInterval(reminderTimer);
+      clearInterval(diskCleanupTimer);
       clearInterval(fileSweep);
       clearInterval(appliedSweep);
       await peers?.stop();
@@ -41770,7 +42028,7 @@ function currentVersion(read, root) {
   const v = (read(join64(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
   return validVersion(v) ? v : void 0;
 }
-var CHECK_EVERY_MS = 24 * 36e5;
+var CHECK_EVERY_MS2 = 24 * 36e5;
 var cacheFile = (dataDir2) => join64(dataDir2, "update-check.json");
 function parseCache(text5) {
   try {
@@ -41792,7 +42050,7 @@ function startUpdateChecks(d) {
   };
   const tick = () => {
     const c = d.cache();
-    if (!c || d.now() - c.checkedAt >= CHECK_EVERY_MS || c.checkedAt > d.now()) d.refresh();
+    if (!c || d.now() - c.checkedAt >= CHECK_EVERY_MS2 || c.checkedAt > d.now()) d.refresh();
   };
   tick();
   return d.every(tick, 36e5);
@@ -42242,6 +42500,8 @@ var server = await startServer({
   ...env["ORCIE_TEST_BLOCK_FIRST_TURN"] === "1" ? { fakeBlockFirstTurn: true } : {},
   ...testMaxAgents !== void 0 || testPerHour !== void 0 ? { hireCaps: { ...HIRE_CAPS, ...testMaxAgents !== void 0 ? { maxAgents: testMaxAgents } : {}, ...testPerHour !== void 0 ? { perHour: testPerHour } : {} } } : {},
   publicMode: env["ORCIE_PUBLIC_MODE"] === "1",
+  // #1470: `orcie disk-cleanup off` (or ORCIE_DISK_CLEANUP=off in a server install's env file) skips the agents' weekly disk cleanup.
+  ...env["ORCIE_DISK_CLEANUP"] === "off" ? { diskCleanup: false } : {},
   // L2.5: the public name and the loopback port a tunnel points at; both or neither (the server refuses one without the other).
   ...env["ORCIE_PUBLIC_HOST"] ? { publicHost: env["ORCIE_PUBLIC_HOST"] } : {},
   ...env["ORCIE_PUBLIC_PORT"] ? { publicPort: Number(env["ORCIE_PUBLIC_PORT"]) } : {},
