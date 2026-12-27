@@ -436,6 +436,10 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/mcp-connectors", access: "owner" },
   // #1364 slice 3: add a connector by URL (workspace source)
   { method: "PATCH", pattern: "/api/mcp-connectors/:name", access: "owner" },
+  { method: "GET", pattern: "/api/mcp-connectors/:name/labels", access: "owner" },
+  // #1364: every tool's label and who set it [automapal-orcie-be-4]
+  { method: "PUT", pattern: "/api/mcp-connectors/:name/tools/:tool/label", access: "owner" },
+  // #1364 slice 1: the owner's read/write label for a tool
   { method: "POST", pattern: "/api/mcp-connectors/openapi/parse", access: "owner" },
   // #1364 slice 5 [automapal-orcie-be-4]: read a spec, store nothing
   { method: "GET", pattern: "/api/settings/mcp-allow-private", access: "owner" },
@@ -12774,6 +12778,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "POST /api/mcp-connectors/:name/refresh",
   "POST /api/mcp-connectors",
   "PATCH /api/mcp-connectors/:name",
+  "PUT /api/mcp-connectors/:name/tools/:tool/label",
   "POST /api/mcp-connectors/openapi/parse",
   "PUT /api/settings/mcp-allow-private",
   "DELETE /api/local/mcp/:server",
@@ -12903,6 +12908,7 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/safety/host-agents",
   "GET /api/settings/room-name",
   "GET /api/settings/mcp-allow-private",
+  "GET /api/mcp-connectors/:name/labels",
   "POST /api/pause",
   "POST /api/resume",
   "GET /api/audit",
@@ -24305,518 +24311,16 @@ function openSqliteSkills(dataDir2) {
 // packages/server/src/adapters/sqlite-mcp-connectors.ts
 import { createRequire as createRequire24 } from "node:module";
 import { mkdirSync as mkdirSync41 } from "node:fs";
-import { join as join46 } from "node:path";
+import { join as join47 } from "node:path";
 
-// packages/server/src/domain/mcp-permissions.ts
-function annotationLabel(annotations) {
-  const a = typeof annotations === "object" && annotations !== null ? annotations : {};
-  return a["readOnlyHint"] === true && a["destructiveHint"] !== true ? "read" : "write";
-}
-function toolLabel2(annotations, override) {
-  return override ? { label: override, labelSource: "owner" } : { label: annotationLabel(annotations), labelSource: "annotation" };
-}
-var defaultWho = (label3) => label3 === "read" ? "owners_and_members" : "owners";
-function parseWho(v) {
-  if (v === "owners" || v === "owners_and_members") return v;
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return void 0;
-  const o = v;
-  const people = o["people"];
-  if (Object.keys(o).length !== 1 || !Array.isArray(people) || people.length === 0 || people.length > WHO_PEOPLE_MAX) return void 0;
-  if (people.some((p) => typeof p !== "string" || p.length === 0 || p.length > 64)) return void 0;
-  return { people: [...new Set(people)].sort() };
-}
-var WHO_PEOPLE_MAX = 50;
-function whoAllows(who, t) {
-  if (who === "owners_and_members") return true;
-  if (who === "owners") return t.owner;
-  return t.id !== void 0 && who.people.includes(t.id);
-}
-var notAllowed = (t) => `not allowed for ${t.owner ? "owner" : "member"}`;
-
-// packages/server/src/adapters/sqlite-mcp-connectors.ts
-var { DatabaseSync: DatabaseSync27 } = createRequire24(import.meta.url)("node:sqlite");
-var json2 = (t, fallback) => {
-  try {
-    return JSON.parse(t);
-  } catch {
-    return fallback;
-  }
-};
-var SOURCES = /* @__PURE__ */ new Set(["config", "workspace", "openapi"]);
-var toAuth = (t) => {
-  const v = t ? json2(t, void 0) : void 0;
-  const k = typeof v === "object" && v !== null ? v["kind"] : void 0;
-  if (k === "none" || k === "header") return { kind: k };
-  return k === "oauth" ? toOAuth(v) : void 0;
-};
-var toOAuth = (d) => {
-  const str4 = (x) => typeof x === "string" && x !== "";
-  const { issuer, tokenEndpoint, resource, scopes, accessEntry, refreshEntry, expiresAt, clientId, clientSecretEntry } = d;
-  if (!str4(issuer) || !str4(tokenEndpoint) || !str4(resource) || !str4(accessEntry) || !str4(clientId)) return void 0;
-  if (!Array.isArray(scopes) || !scopes.every((x) => typeof x === "string")) return void 0;
-  if (refreshEntry !== void 0 && !str4(refreshEntry) || clientSecretEntry !== void 0 && !str4(clientSecretEntry)) return void 0;
-  if (expiresAt !== void 0 && (typeof expiresAt !== "number" || !Number.isFinite(expiresAt))) return void 0;
-  return {
-    kind: "oauth",
-    issuer,
-    tokenEndpoint,
-    resource,
-    scopes,
-    accessEntry,
-    clientId,
-    ...refreshEntry !== void 0 ? { refreshEntry } : {},
-    ...expiresAt !== void 0 ? { expiresAt } : {},
-    ...clientSecretEntry !== void 0 ? { clientSecretEntry } : {}
-  };
-};
-var toOpenApi = (t) => {
-  const v = t ? json2(t, void 0) : void 0;
-  if (typeof v !== "object" || v === null) return void 0;
-  const d = v;
-  if (typeof d["specHash"] !== "string" || typeof d["baseUrl"] !== "string" || !Array.isArray(d["ops"])) return void 0;
-  const ops = d["ops"].filter((o) => typeof o === "object" && o !== null && typeof o["tool"] === "string" && typeof o["method"] === "string" && typeof o["pathTemplate"] === "string" && Array.isArray(o["params"]) && typeof o["blocked"] === "object");
-  return { specHash: d["specHash"], baseUrl: d["baseUrl"], ops };
-};
-var toStdio = (t) => {
-  const v = t ? json2(t, void 0) : void 0;
-  if (typeof v !== "object" || v === null) return void 0;
-  const d = v;
-  if (typeof d["command"] !== "string" || typeof d["pin"] !== "string" || !Array.isArray(d["args"]) || d["args"].some((a) => typeof a !== "string")) return void 0;
-  const env2 = typeof d["env"] === "object" && d["env"] !== null && !Array.isArray(d["env"]) ? d["env"] : {};
-  return { command: d["command"], args: d["args"], pin: d["pin"], env: Object.fromEntries(Object.entries(env2).filter(([, e]) => typeof e?.entry === "string")) };
-};
-var toRow2 = (r) => {
-  const tools = json2(r.tools, []);
-  const headers = json2(r.headers, {});
-  return {
-    name: r.name,
-    url: r.url,
-    refreshedAt: r.refreshed_at,
-    tools: Array.isArray(tools) ? tools.filter((t) => typeof t?.name === "string") : [],
-    headers: typeof headers === "object" && headers !== null && !Array.isArray(headers) ? headers : {},
-    ...toStdio(r.stdio) ? { stdio: toStdio(r.stdio) } : {},
-    ...r.source && r.source !== "config" && SOURCES.has(r.source) ? { source: r.source } : {},
-    ...toAuth(r.auth) ? { auth: toAuth(r.auth) } : {},
-    ...r.added_by ? { addedBy: r.added_by } : {},
-    ...r.allow_private === 1 ? { allowPrivate: true } : {},
-    ...r.from_config === 1 ? { fromConfig: true } : {},
-    ...toOpenApi(r.openapi) ? { openapi: toOpenApi(r.openapi) } : {}
-  };
-};
-function openSqliteMcpConnectors(dataDir2) {
-  mkdirSync41(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync27(join46(dataDir2, "orcie.db"));
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA busy_timeout = 5000;
-    CREATE TABLE IF NOT EXISTS mcp_connectors (name TEXT PRIMARY KEY, url TEXT NOT NULL, headers TEXT NOT NULL DEFAULT '{}', tools TEXT NOT NULL DEFAULT '[]',
-      refreshed_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS agent_mcp (agent_id TEXT NOT NULL, server TEXT NOT NULL, tools TEXT NOT NULL, PRIMARY KEY (agent_id, server));
-  `);
-  const cols = () => new Set(db.prepare("PRAGMA table_info(mcp_connectors)").all().map((c) => c.name));
-  for (const [c, def] of [["stdio", "TEXT"], ["source", "TEXT NOT NULL DEFAULT 'config'"], ["auth", "TEXT"], ["added_by", "TEXT"], ["allow_private", "INTEGER NOT NULL DEFAULT 0"], ["from_config", "INTEGER NOT NULL DEFAULT 0"], ["openapi", "TEXT"]]) {
-    if (!cols().has(c)) db.exec(`ALTER TABLE mcp_connectors ADD COLUMN ${c} ${def}`);
-  }
-  db.exec("CREATE TABLE IF NOT EXISTS mcp_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-  const COLS = "name, url, headers, tools, refreshed_at, stdio, source, auth, added_by, allow_private, from_config, openapi";
-  const getQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors WHERE name=?`);
-  const listQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors ORDER BY name`);
-  const agentQ = db.prepare("SELECT server, tools FROM agent_mcp WHERE agent_id=? ORDER BY server");
-  return {
-    get: (n) => {
-      const r = getQ.get(n);
-      return r ? toRow2(r) : void 0;
-    },
-    list: () => listQ.all().map(toRow2),
-    put: (row) => {
-      db.prepare(`INSERT OR REPLACE INTO mcp_connectors (${COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-        row.name,
-        row.url,
-        JSON.stringify(row.headers),
-        JSON.stringify(row.tools),
-        row.refreshedAt,
-        row.stdio ? JSON.stringify(row.stdio) : null,
-        row.source ?? "config",
-        row.auth ? JSON.stringify(row.auth) : null,
-        row.addedBy ?? null,
-        row.allowPrivate ? 1 : 0,
-        row.fromConfig ? 1 : 0,
-        row.openapi ? JSON.stringify(row.openapi) : null
-      );
-    },
-    agent: (a) => agentQ.all(a).map((r) => {
-      const t = json2(r.tools, []);
-      const names2 = /* @__PURE__ */ new Set();
-      const who = {};
-      for (const x of Array.isArray(t) ? t : []) {
-        if (typeof x === "string") {
-          names2.add(x);
-          continue;
-        }
-        const n = typeof x === "object" && x !== null ? x["name"] : void 0;
-        if (typeof n !== "string") continue;
-        names2.add(n);
-        who[n] = parseWho(x["who"]) ?? "owners";
-      }
-      return { server: r.server, tools: [...names2].sort(), ...Object.keys(who).length > 0 ? { who } : {} };
-    }).filter((c) => c.tools.length > 0),
-    setAgent: (a, pick2) => {
-      db.exec("BEGIN");
-      try {
-        db.prepare("DELETE FROM agent_mcp WHERE agent_id=?").run(a);
-        const ins = db.prepare("INSERT INTO agent_mcp (agent_id, server, tools) VALUES (?,?,?)");
-        for (const c of pick2) {
-          if (c.tools.length === 0) continue;
-          const ticks = [...new Set(c.tools)].sort().map((n) => c.who?.[n] !== void 0 ? { name: n, who: c.who[n] } : n);
-          ins.run(a, c.server, JSON.stringify(ticks));
-        }
-        db.exec("COMMIT");
-      } catch (e) {
-        db.exec("ROLLBACK");
-        throw e;
-      }
-    },
-    removeAgent: (a) => {
-      db.prepare("DELETE FROM agent_mcp WHERE agent_id=?").run(a);
-    },
-    remove: (n) => {
-      db.exec("BEGIN");
-      try {
-        if (!getQ.get(n)) {
-          db.exec("ROLLBACK");
-          return void 0;
-        }
-        const had = db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n).filter((r) => {
-          const t = json2(r.tools, []);
-          return Array.isArray(t) && t.length > 0;
-        }).map((r) => r.agent_id);
-        db.prepare("DELETE FROM agent_mcp WHERE server=?").run(n);
-        db.prepare("DELETE FROM mcp_connectors WHERE name=?").run(n);
-        db.exec("COMMIT");
-        return had;
-      } catch (e) {
-        db.exec("ROLLBACK");
-        throw e;
-      }
-    },
-    keepTicks: (n, keep) => {
-      const k = new Set(keep), changed = [];
-      db.exec("BEGIN");
-      try {
-        for (const r of db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n)) {
-          const t = json2(r.tools, []);
-          const tickName = (x) => typeof x === "string" ? x : typeof x === "object" && x !== null && typeof x["name"] === "string" ? x["name"] : void 0;
-          const was = Array.isArray(t) ? t.filter((x) => tickName(x) !== void 0) : [];
-          const now = was.filter((x) => k.has(tickName(x)));
-          if (now.length === was.length) continue;
-          if (now.length) db.prepare("UPDATE agent_mcp SET tools=? WHERE agent_id=? AND server=?").run(JSON.stringify(now.sort((a, b) => tickName(a).localeCompare(tickName(b)))), r.agent_id, n);
-          else db.prepare("DELETE FROM agent_mcp WHERE agent_id=? AND server=?").run(r.agent_id, n);
-          changed.push(r.agent_id);
-        }
-        db.exec("COMMIT");
-        return changed;
-      } catch (e) {
-        db.exec("ROLLBACK");
-        throw e;
-      }
-    },
-    allowPrivate: () => db.prepare("SELECT value FROM mcp_settings WHERE key='allowPrivate'").get()?.value === "1",
-    setAllowPrivate: (on) => {
-      db.prepare("INSERT OR REPLACE INTO mcp_settings (key, value) VALUES ('allowPrivate', ?)").run(on ? "1" : "0");
-    },
-    close: () => db.close()
-  };
-}
-
-// packages/server/src/domain/mcp-oauth.ts
-import { createHash as createHash26, randomBytes as randomBytes31 } from "node:crypto";
-var OAUTH_LIMITS = { flowTtlMs: 10 * 6e4, answerBytes: 64 * 1024, flows: 100, expirySkewMs: 3e4, clientIdChars: 256, scopes: 32 };
-var McpOAuthError = class extends Error {
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-    this.name = "McpOAuthError";
-  }
-  code;
-};
-var oauthEntryName = (connector, which) => `mcp-oauth.${connector}.${which}`;
-var b64url3 = (b) => b.toString("base64url");
-var challengeOf = (verifier) => b64url3(createHash26("sha256").update(verifier).digest());
-var TOKEN3 = /^[A-Za-z0-9\-._~+/]+=*$/;
-var SCOPE2 = /^[\x21\x23-\x5b\x5d-\x7e]{1,128}$/;
-var CLIENT_ID2 = /^[\x21-\x7e]+$/;
-function httpsUrl(raw) {
-  let u;
-  try {
-    u = new URL(raw);
-  } catch {
-    throw new McpOAuthError("bad_endpoint", "an OAuth address is not a valid URL");
-  }
-  if (u.protocol !== "https:" || u.username || u.password || u.hash) throw new McpOAuthError("bad_endpoint", "an OAuth address must be a plain https URL");
-  return u;
-}
-var LOOPBACK4 = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]"]);
-function redirectUrl(raw) {
-  let u;
-  try {
-    u = new URL(raw);
-  } catch {
-    throw new McpOAuthError("bad_endpoint", "the redirect URI is not a valid URL");
-  }
-  const ok4 = u.protocol === "https:" || u.protocol === "http:" && LOOPBACK4.has(u.hostname);
-  if (!ok4 || u.username || u.password || u.hash || u.search) throw new McpOAuthError("bad_endpoint", "the redirect URI must be https, or http on this machine");
-  return u.href;
-}
-var hideTokens = (text4, secrets) => secrets.filter((x) => x.length >= 4).reduce((t, x) => t.split(x).join("[hidden]"), text4);
-async function readCappedJson(res, failCode = "bad_token_answer") {
-  const reader = res.body?.getReader();
-  if (!reader) return void 0;
-  const parts = [];
-  let size = 0;
-  for (; ; ) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > OAUTH_LIMITS.answerBytes) {
-      void reader.cancel();
-      throw new McpOAuthError(failCode, "the authorization server's answer is too large");
-    }
-    parts.push(value);
-  }
-  try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(parts)));
-  } catch {
-    throw new McpOAuthError(failCode, "the authorization server's answer is not JSON");
-  }
-}
-async function discoverOAuthServer(fetch2, resource) {
-  const origin = httpsUrl(resource).origin;
-  const bad2 = (why) => new McpOAuthError("bad_metadata", `the connector's OAuth metadata ${why}`);
-  let res;
-  try {
-    res = await fetch2(`${origin}/.well-known/oauth-authorization-server`, { method: "GET", headers: { accept: "application/json" }, redirect: "error" });
-  } catch {
-    throw bad2("can't be reached");
-  }
-  if (res.status !== 200) {
-    void res.body?.cancel().catch(() => void 0);
-    throw bad2(`answered HTTP ${res.status}`);
-  }
-  const v = await readCappedJson(res, "bad_metadata");
-  const m = v !== null && typeof v === "object" && !Array.isArray(v) ? v : {};
-  const issuer = m["issuer"], authz = m["authorization_endpoint"], token = m["token_endpoint"], methods = m["code_challenge_methods_supported"];
-  if (typeof issuer !== "string" || issuer.replace(/\/$/, "") !== origin) throw bad2("names another issuer");
-  if (typeof authz !== "string" || typeof token !== "string") throw bad2("has no authorization or token endpoint");
-  try {
-    httpsUrl(authz);
-    httpsUrl(token);
-  } catch {
-    throw bad2("has an endpoint that is not plain https");
-  }
-  if (!Array.isArray(methods) || !methods.includes("S256")) throw bad2("does not offer PKCE S256");
-  return { issuer, authorizationEndpoint: authz, tokenEndpoint: token, ...m["authorization_response_iss_parameter_supported"] === true ? { issParameterSupported: true } : {} };
-}
-function tokenAnswer(v) {
-  const o = v !== null && typeof v === "object" && !Array.isArray(v) ? v : void 0;
-  const access = o?.["access_token"], refresh = o?.["refresh_token"], type = o?.["token_type"], exp = o?.["expires_in"];
-  const okToken = (t) => typeof t === "string" && t.length <= VAULT_SECRET_MAX && TOKEN3.test(t);
-  if (!okToken(access) || typeof type !== "string" || type.toLowerCase() !== "bearer") throw new McpOAuthError("bad_token_answer", "the authorization server sent no usable bearer token");
-  if (refresh !== void 0 && !okToken(refresh)) throw new McpOAuthError("bad_token_answer", "the authorization server sent an unusable refresh token");
-  if (exp !== void 0 && (typeof exp !== "number" || !Number.isFinite(exp) || exp <= 0)) throw new McpOAuthError("bad_token_answer", "the authorization server sent a bad expiry");
-  return { access, ...refresh !== void 0 ? { refresh } : {}, ...typeof exp === "number" ? { expiresIn: exp } : {} };
-}
-function sameAuth(a, b) {
-  return a.kind === b.kind && a.issuer === b.issuer && a.tokenEndpoint === b.tokenEndpoint && a.resource === b.resource && a.clientId === b.clientId && a.accessEntry === b.accessEntry && a.refreshEntry === b.refreshEntry && a.expiresAt === b.expiresAt;
-}
-var defaultRefused = (e) => e !== null && typeof e === "object" && e.code === "secret_refused";
-function createMcpOAuth(o) {
-  const now = o.now ?? Date.now;
-  const flows = /* @__PURE__ */ new Map();
-  const refreshing2 = /* @__PURE__ */ new Map();
-  const fallbackRedirect = o.redirectUri !== void 0 ? redirectUrl(o.redirectUri) : void 0;
-  const secret = (id2) => {
-    try {
-      return o.vault.secretFor(id2);
-    } catch {
-      throw new McpOAuthError("vault_unusable", "a vault entry for this connector can't be used");
-    }
-  };
-  const put = (connector, which, value, known) => {
-    if (known !== void 0) {
-      try {
-        o.vault.update(known, { secret: value });
-        return known;
-      } catch {
-      }
-    }
-    try {
-      return o.vault.create({ service: oauthEntryName(connector, which), account: connector, secret: value }).id;
-    } catch {
-      throw new McpOAuthError("vault_unusable", "the connector's tokens can't be stored in the vault");
-    }
-  };
-  const drop = (id2) => {
-    if (id2 !== void 0) {
-      try {
-        o.vault.remove(id2);
-      } catch {
-      }
-    }
-  };
-  const tokenRequest = async (endpoint, client, form, failCode, fetch2 = o.fetch) => {
-    const url = httpsUrl(endpoint).href;
-    const body = new URLSearchParams({ ...form, client_id: client.clientId });
-    if (client.clientSecretEntry !== void 0) body.set("client_secret", secret(client.clientSecretEntry));
-    let res;
-    try {
-      res = await fetch2(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: body.toString(), redirect: "error" });
-    } catch {
-      throw new McpOAuthError(failCode, "the authorization server can't be reached");
-    }
-    if (res.status !== 200) {
-      void res.body?.cancel().catch(() => void 0);
-      throw new McpOAuthError(failCode, `the authorization server answered HTTP ${res.status}`);
-    }
-    return tokenAnswer(await readCappedJson(res));
-  };
-  const store = (connector, base, t, prev, keepRefresh = true) => {
-    const accessEntry = put(connector, "access", t.access, prev?.accessEntry);
-    let refreshEntry;
-    try {
-      refreshEntry = t.refresh !== void 0 ? put(connector, "refresh", t.refresh, prev?.refreshEntry) : keepRefresh ? prev?.refreshEntry : void 0;
-    } catch (e) {
-      if (accessEntry !== prev?.accessEntry) drop(accessEntry);
-      throw e;
-    }
-    if (!keepRefresh && t.refresh === void 0) drop(prev?.refreshEntry);
-    return { ...base, accessEntry, ...refreshEntry !== void 0 ? { refreshEntry } : {}, ...t.expiresIn !== void 0 ? { expiresAt: now() + t.expiresIn * 1e3 } : {} };
-  };
-  const forget = (auth) => {
-    drop(auth.accessEntry);
-    drop(auth.refreshEntry);
-  };
-  const refresh = (connector, auth, fetch2) => {
-    const needs = () => new McpOAuthError("needs_sign_in", "connector needs sign-in");
-    let token;
-    try {
-      if (auth.refreshEntry === void 0) throw needs();
-      token = secret(auth.refreshEntry);
-    } catch {
-      return Promise.reject(needs());
-    }
-    const key3 = `${connector}\0${auth.tokenEndpoint}\0${token}`;
-    const running = refreshing2.get(key3);
-    if (running) return running;
-    const p = (async () => {
-      try {
-        const t = await tokenRequest(auth.tokenEndpoint, auth, {
-          grant_type: "refresh_token",
-          refresh_token: token,
-          resource: auth.resource,
-          ...auth.scopes.length ? { scope: auth.scopes.join(" ") } : {}
-        }, "needs_sign_in", fetch2);
-        if (secret(auth.refreshEntry) !== token) throw needs();
-        const { accessEntry: _a, refreshEntry: _r, expiresAt: _e, ...base } = auth;
-        return store(connector, base, t, auth);
-      } catch {
-        throw needs();
-      }
-    })().finally(() => refreshing2.delete(key3));
-    refreshing2.set(key3, p);
-    return p;
-  };
-  return {
-    start(p) {
-      if (!CONNECTOR_SERVER.test(p.connector) || typeof p.sessionKey !== "string" || p.sessionKey === "") throw new McpOAuthError("bad_request", "bad connector or session");
-      const scopes = p.scopes ?? [];
-      if (scopes.length > OAUTH_LIMITS.scopes || !scopes.every((s) => SCOPE2.test(s))) throw new McpOAuthError("bad_request", "bad scopes");
-      if (p.client.clientId.length > OAUTH_LIMITS.clientIdChars || !CLIENT_ID2.test(p.client.clientId)) throw new McpOAuthError("bad_request", "bad client id");
-      const redirect = p.redirectUri !== void 0 ? redirectUrl(p.redirectUri) : fallbackRedirect;
-      if (redirect === void 0) throw new McpOAuthError("bad_endpoint", "no redirect URI");
-      const auth = httpsUrl(p.server.authorizationEndpoint);
-      httpsUrl(p.server.tokenEndpoint);
-      httpsUrl(p.server.issuer);
-      httpsUrl(p.resource);
-      const t = now();
-      for (const [k, f] of flows) if (f.until <= t) flows.delete(k);
-      for (const [k, f] of flows) if (f.sessionKey === p.sessionKey && f.connector === p.connector) flows.delete(k);
-      if (flows.size >= OAUTH_LIMITS.flows) flows.delete(flows.keys().next().value);
-      const state = b64url3(randomBytes31(32)), verifier = b64url3(randomBytes31(32));
-      flows.set(state, { sessionKey: p.sessionKey, connector: p.connector, verifier, until: t + OAUTH_LIMITS.flowTtlMs, redirect, server: p.server, client: p.client, resource: p.resource, scopes });
-      const q = auth.searchParams;
-      q.set("response_type", "code");
-      q.set("client_id", p.client.clientId);
-      q.set("redirect_uri", redirect);
-      q.set("state", state);
-      q.set("code_challenge", challengeOf(verifier));
-      q.set("code_challenge_method", "S256");
-      q.set("resource", p.resource);
-      if (scopes.length) q.set("scope", scopes.join(" "));
-      return { authorizeUrl: auth.href };
-    },
-    async callback(p) {
-      const flow = typeof p.state === "string" ? flows.get(p.state) : void 0;
-      if (flow) flows.delete(p.state);
-      if (!flow || flow.until <= now() || flow.sessionKey !== p.sessionKey) throw new McpOAuthError("bad_state", "this sign-in link is not valid any more: start again");
-      if (p.iss !== void 0 ? p.iss !== flow.server.issuer : flow.server.issParameterSupported === true) throw new McpOAuthError("issuer_mismatch", "the sign-in came back from another authorization server");
-      if (typeof p.code !== "string" || p.code === "" || p.code.length > 2048) throw new McpOAuthError("bad_request", "the sign-in came back without a code");
-      const t = await tokenRequest(flow.server.tokenEndpoint, flow.client, { grant_type: "authorization_code", code: p.code, redirect_uri: flow.redirect, code_verifier: flow.verifier, resource: flow.resource }, "exchange_failed", p.fetch);
-      const base = {
-        kind: "oauth",
-        issuer: flow.server.issuer,
-        tokenEndpoint: flow.server.tokenEndpoint,
-        resource: flow.resource,
-        scopes: flow.scopes,
-        clientId: flow.client.clientId,
-        ...flow.client.clientSecretEntry !== void 0 ? { clientSecretEntry: flow.client.clientSecretEntry } : {}
-      };
-      let prev = p.prev?.kind === "oauth" ? p.prev : void 0;
-      if (prev && (prev.issuer !== base.issuer || prev.tokenEndpoint !== base.tokenEndpoint)) {
-        forget(prev);
-        prev = void 0;
-      }
-      return { connector: flow.connector, auth: store(flow.connector, base, t, prev, false) };
-    },
-    refresh,
-    async withBearer(connector, auth, call, opt = {}) {
-      const isRefused = opt.isRefused ?? defaultRefused;
-      const known = /* @__PURE__ */ new Set();
-      const run = async (a) => {
-        const token = secret(a.accessEntry);
-        known.add(token);
-        return hideTokens(await call({ authorization: `Bearer ${token}` }), [...known]);
-      };
-      const renew = async (a) => {
-        const n = await refresh(connector, a, opt.fetch);
-        opt.saved?.(n, a);
-        return n;
-      };
-      try {
-        let a = auth;
-        if (a.expiresAt !== void 0 && a.expiresAt - OAUTH_LIMITS.expirySkewMs <= now()) a = await renew(a);
-        try {
-          return await run(a);
-        } catch (e) {
-          if (!isRefused(e)) throw e;
-          return await run(await renew(a));
-        }
-      } catch (e) {
-        if (e instanceof McpOAuthError) throw e;
-        const msg = e instanceof Error ? e.message : "the connector did not answer";
-        const out = new Error(hideTokens(msg, [...known]));
-        if (e !== null && typeof e === "object" && "code" in e) Object.assign(out, { code: e.code });
-        throw out;
-      }
-    },
-    forget
-  };
-}
+// packages/server/src/domain/mcp-openapi.ts
+import { createHash as createHash27 } from "node:crypto";
 
 // packages/server/src/domain/mcp-connectors.ts
-import { createHash as createHash27 } from "node:crypto";
+import { createHash as createHash26 } from "node:crypto";
 import { readFileSync as readFileSync16, lstatSync as lstatSync10 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { isAbsolute as isAbsolute5, join as join47 } from "node:path";
+import { isAbsolute as isAbsolute5, join as join46 } from "node:path";
 var MCP_LIMITS = { configBytes: 4 * 1024 * 1024, answerBytes: 4 * 1024 * 1024, tools: 500, pages: 10, schemaBytes: 32 * 1024, descriptionMax: 1024, outputChars: 1e5, headers: 8 };
 var MCP_PROTOCOL = "2025-06-18";
 var STDIO_COMMANDS = /* @__PURE__ */ new Set(["npx", "uvx", "uv", "node", "python3", "python"]);
@@ -24863,10 +24367,10 @@ function stdioRefusal(command, args, envNames) {
   return void 0;
 }
 function stdioPin(command, args, envNames) {
-  return createHash27("sha256").update(JSON.stringify({ command, args: [...args], env: [...envNames].sort() })).digest("hex");
+  return createHash26("sha256").update(JSON.stringify({ command, args: [...args], env: [...envNames].sort() })).digest("hex");
 }
 function claudeJsonPath(env2 = process.env) {
-  return env2["CLAUDE_CONFIG_DIR"] ? join47(env2["CLAUDE_CONFIG_DIR"], ".claude.json") : join47(homedir3(), ".claude.json");
+  return env2["CLAUDE_CONFIG_DIR"] ? join46(env2["CLAUDE_CONFIG_DIR"], ".claude.json") : join46(homedir3(), ".claude.json");
 }
 var obj3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
 function readJsonFile(path) {
@@ -24933,7 +24437,7 @@ function discoverMcp(src = {}) {
   for (const folder of src.folders ?? []) {
     if (!isAbsolute5(folder)) continue;
     add(obj3(obj3(cj?.["projects"])?.[folder])?.["mcpServers"], { kind: "folder", folder });
-    add(readJsonFile(join47(folder, ".mcp.json"))?.["mcpServers"], { kind: "folder", folder });
+    add(readJsonFile(join46(folder, ".mcp.json"))?.["mcpServers"], { kind: "folder", folder });
   }
   return out;
 }
@@ -25138,117 +24642,6 @@ function openStdioMcp(pipe, signal) {
     throw e;
   });
 }
-
-// packages/server/src/domain/connector-sidecars.ts
-import { createHash as createHash28 } from "node:crypto";
-var CONNECTORS_IDLE_MS_DEFAULT = 10 * 6e4;
-var CONNECTORS_FAILED_NOTE = "Your local connectors are not available in this turn: their sidecar could not start. Their tools are left out; tell the owner if you need them.";
-var hashOf = (fp) => createHash28("sha256").update(JSON.stringify(Object.keys(fp).sort().map((k) => [k, fp[k]]))).digest("hex");
-function createConnectorSidecars(d) {
-  const idleMs = d.idleMs ?? CONNECTORS_IDLE_MS_DEFAULT;
-  const all = /* @__PURE__ */ new Map();
-  const now = () => d.clock.now().getTime();
-  const of = (id2) => {
-    let s = all.get(id2);
-    if (!s) {
-      s = { running: false, leases: 0, lastUsed: now(), told: false };
-      all.set(id2, s);
-    }
-    return s;
-  };
-  const removeNow = (id2, s) => {
-    if (s.removing) return s.removing;
-    s.removing = (async () => {
-      try {
-        await d.port.removeConnectors(id2);
-      } catch (e) {
-        console.error("connector sidecar removal failed:", e instanceof Error ? e.message : "unknown error");
-      }
-      s.running = false;
-      s.hash = void 0;
-    })().finally(() => {
-      s.removing = void 0;
-    });
-    return s.removing;
-  };
-  const start = (id2, s, fp, hash2) => {
-    if (s.starting && s.startingHash === hash2) return s.starting;
-    const before = s.starting;
-    const p = (async () => {
-      if (before) await before.catch(() => false);
-      if (s.removing) await s.removing;
-      try {
-        await d.port.startConnectors(id2, fp);
-      } catch (e) {
-        s.running = false;
-        s.hash = void 0;
-        console.error("connector sidecar start failed:", e instanceof Error ? e.message : "unknown error");
-        return false;
-      }
-      s.running = true;
-      s.hash = hash2;
-      s.told = false;
-      s.lastUsed = now();
-      return true;
-    })().finally(() => {
-      if (s.starting === p) {
-        s.starting = void 0;
-        s.startingHash = void 0;
-      }
-    });
-    s.starting = p;
-    s.startingHash = hash2;
-    return p;
-  };
-  return {
-    async lease(id2, fp) {
-      const s = of(id2);
-      s.leases++;
-      let released = false;
-      const release = () => {
-        if (released) return;
-        released = true;
-        s.leases--;
-        s.lastUsed = now();
-      };
-      const hash2 = hashOf(fp);
-      if (s.running && !s.removing && !s.starting && s.hash === hash2) {
-        s.lastUsed = now();
-        return { ok: true, release };
-      }
-      const ok4 = await start(id2, s, fp, hash2);
-      if (ok4) return { ok: ok4, release };
-      if (s.told) return { ok: ok4, release };
-      s.told = true;
-      return { ok: ok4, release, note: CONNECTORS_FAILED_NOTE };
-    },
-    async sweep() {
-      const t = now();
-      for (const [id2, s] of all) {
-        if (!s.running || s.starting) continue;
-        if (s.leases > 0) {
-          s.lastUsed = t;
-          continue;
-        }
-        if (t - s.lastUsed >= idleMs) await removeNow(id2, s);
-      }
-    },
-    async remove(id2) {
-      const s = all.get(id2);
-      if (!s) {
-        await d.port.removeConnectors(id2).catch(() => void 0);
-        return;
-      }
-      if (s.starting) await s.starting.catch(() => false);
-      await removeNow(id2, s);
-      all.delete(id2);
-    },
-    running: () => [...all].filter(([, s]) => s.running).map(([id2]) => id2)
-  };
-}
-
-// packages/server/src/domain/mcp-openapi.ts
-import { createHash as createHash29 } from "node:crypto";
 
 // packages/server/src/domain/openapi-yaml.ts
 var YamlError = class extends Error {
@@ -25776,7 +25169,7 @@ function parseOpenApi(text4, opts = {}) {
   return {
     version,
     title: cut2(info.title) ?? "",
-    specHash: createHash29("sha256").update(text4).digest("hex"),
+    specHash: createHash27("sha256").update(text4).digest("hex"),
     servers: readServers(doc.servers, opts.specUrl),
     operations,
     queryApiKeys
@@ -26232,6 +25625,644 @@ function diffOpenApiImport(oldOps, newOps, ticked = [], base) {
   }
   const removed = oldOps.filter((o) => !after.has(o.tool)).map((o) => o.tool);
   return { added, removed, changed, unchanged, ops };
+}
+
+// packages/server/src/domain/mcp-permissions.ts
+function annotationLabel(annotations) {
+  const a = typeof annotations === "object" && annotations !== null ? annotations : {};
+  return a["readOnlyHint"] === true && a["destructiveHint"] !== true ? "read" : "write";
+}
+function defaultLabel(annotations, method) {
+  return method !== void 0 ? { label: openApiLabel(method), labelSource: "openapi" } : { label: annotationLabel(annotations), labelSource: "annotation" };
+}
+var LABEL_HELD_BY = "orcie:tool_changed";
+function toolLabel2(annotations, override, method) {
+  if (override?.setBy === LABEL_HELD_BY) return { label: "write", labelSource: defaultLabel(annotations, method).labelSource, labelHeld: true };
+  return override ? { label: override.label, labelSource: "owner" } : defaultLabel(annotations, method);
+}
+var canonicalJson = (v) => Array.isArray(v) ? `[${v.map(canonicalJson).join(",")}]` : v && typeof v === "object" ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(",")}}` : JSON.stringify(v) ?? "null";
+var isRead = (t) => defaultLabel(t.annotations, t.method).label === "read";
+function toolsToHold(before, after, rows) {
+  const was = new Map((before ?? []).map((t) => [t.name, t]));
+  return after.filter((t) => {
+    const o = was.get(t.name);
+    return !!o && !Object.hasOwn(rows, t.name) && isRead(t) && (canonicalJson(o.annotations) !== canonicalJson(t.annotations) || canonicalJson(o.inputSchema) !== canonicalJson(t.inputSchema) || (o.method ?? "").toUpperCase() !== (t.method ?? "").toUpperCase());
+  }).map((t) => t.name);
+}
+function toolsGone(before, after, rows) {
+  const now = new Set(after.map((t) => t.name));
+  return (before ?? []).filter((t) => !now.has(t.name) && !Object.hasOwn(rows, t.name) && isRead(t)).map((t) => t.name);
+}
+var defaultWho = (label3) => label3 === "read" ? "owners_and_members" : "owners";
+function parseWho(v) {
+  if (v === "owners" || v === "owners_and_members") return v;
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return void 0;
+  const o = v;
+  const people = o["people"];
+  if (Object.keys(o).length !== 1 || !Array.isArray(people) || people.length === 0 || people.length > WHO_PEOPLE_MAX) return void 0;
+  if (people.some((p) => typeof p !== "string" || p.length === 0 || p.length > 64)) return void 0;
+  return { people: [...new Set(people)].sort() };
+}
+var WHO_PEOPLE_MAX = 50;
+function whoAllows(who, t) {
+  if (who === "owners_and_members") return true;
+  if (who === "owners") return t.owner;
+  return t.id !== void 0 && who.people.includes(t.id);
+}
+var notAllowed = (t) => `not allowed for ${t.owner ? "owner" : "member"}`;
+
+// packages/server/src/adapters/sqlite-mcp-connectors.ts
+var { DatabaseSync: DatabaseSync27 } = createRequire24(import.meta.url)("node:sqlite");
+var json2 = (t, fallback) => {
+  try {
+    return JSON.parse(t);
+  } catch {
+    return fallback;
+  }
+};
+var SOURCES = /* @__PURE__ */ new Set(["config", "workspace", "openapi"]);
+var toAuth = (t) => {
+  const v = t ? json2(t, void 0) : void 0;
+  const k = typeof v === "object" && v !== null ? v["kind"] : void 0;
+  if (k === "none" || k === "header") return { kind: k };
+  return k === "oauth" ? toOAuth(v) : void 0;
+};
+var toOAuth = (d) => {
+  const str4 = (x) => typeof x === "string" && x !== "";
+  const { issuer, tokenEndpoint, resource, scopes, accessEntry, refreshEntry, expiresAt, clientId, clientSecretEntry } = d;
+  if (!str4(issuer) || !str4(tokenEndpoint) || !str4(resource) || !str4(accessEntry) || !str4(clientId)) return void 0;
+  if (!Array.isArray(scopes) || !scopes.every((x) => typeof x === "string")) return void 0;
+  if (refreshEntry !== void 0 && !str4(refreshEntry) || clientSecretEntry !== void 0 && !str4(clientSecretEntry)) return void 0;
+  if (expiresAt !== void 0 && (typeof expiresAt !== "number" || !Number.isFinite(expiresAt))) return void 0;
+  return {
+    kind: "oauth",
+    issuer,
+    tokenEndpoint,
+    resource,
+    scopes,
+    accessEntry,
+    clientId,
+    ...refreshEntry !== void 0 ? { refreshEntry } : {},
+    ...expiresAt !== void 0 ? { expiresAt } : {},
+    ...clientSecretEntry !== void 0 ? { clientSecretEntry } : {}
+  };
+};
+var toOpenApi = (t) => {
+  const v = t ? json2(t, void 0) : void 0;
+  if (typeof v !== "object" || v === null) return void 0;
+  const d = v;
+  if (typeof d["specHash"] !== "string" || typeof d["baseUrl"] !== "string" || !Array.isArray(d["ops"])) return void 0;
+  const ops = d["ops"].filter((o) => typeof o === "object" && o !== null && typeof o["tool"] === "string" && typeof o["method"] === "string" && typeof o["pathTemplate"] === "string" && Array.isArray(o["params"]) && typeof o["blocked"] === "object");
+  return { specHash: d["specHash"], baseUrl: d["baseUrl"], ops };
+};
+var toStdio = (t) => {
+  const v = t ? json2(t, void 0) : void 0;
+  if (typeof v !== "object" || v === null) return void 0;
+  const d = v;
+  if (typeof d["command"] !== "string" || typeof d["pin"] !== "string" || !Array.isArray(d["args"]) || d["args"].some((a) => typeof a !== "string")) return void 0;
+  const env2 = typeof d["env"] === "object" && d["env"] !== null && !Array.isArray(d["env"]) ? d["env"] : {};
+  return { command: d["command"], args: d["args"], pin: d["pin"], env: Object.fromEntries(Object.entries(env2).filter(([, e]) => typeof e?.entry === "string")) };
+};
+var toRow2 = (r) => {
+  const tools = json2(r.tools, []);
+  const headers = json2(r.headers, {});
+  return {
+    name: r.name,
+    url: r.url,
+    refreshedAt: r.refreshed_at,
+    tools: Array.isArray(tools) ? tools.filter((t) => typeof t?.name === "string") : [],
+    headers: typeof headers === "object" && headers !== null && !Array.isArray(headers) ? headers : {},
+    ...toStdio(r.stdio) ? { stdio: toStdio(r.stdio) } : {},
+    ...r.source && r.source !== "config" && SOURCES.has(r.source) ? { source: r.source } : {},
+    ...toAuth(r.auth) ? { auth: toAuth(r.auth) } : {},
+    ...r.added_by ? { addedBy: r.added_by } : {},
+    ...r.allow_private === 1 ? { allowPrivate: true } : {},
+    ...r.from_config === 1 ? { fromConfig: true } : {},
+    ...toOpenApi(r.openapi) ? { openapi: toOpenApi(r.openapi) } : {}
+  };
+};
+function openSqliteMcpConnectors(dataDir2) {
+  mkdirSync41(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync27(join47(dataDir2, "orcie.db"));
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS mcp_connectors (name TEXT PRIMARY KEY, url TEXT NOT NULL, headers TEXT NOT NULL DEFAULT '{}', tools TEXT NOT NULL DEFAULT '[]',
+      refreshed_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS agent_mcp (agent_id TEXT NOT NULL, server TEXT NOT NULL, tools TEXT NOT NULL, PRIMARY KEY (agent_id, server));
+  `);
+  const cols = () => new Set(db.prepare("PRAGMA table_info(mcp_connectors)").all().map((c) => c.name));
+  for (const [c, def] of [["stdio", "TEXT"], ["source", "TEXT NOT NULL DEFAULT 'config'"], ["auth", "TEXT"], ["added_by", "TEXT"], ["allow_private", "INTEGER NOT NULL DEFAULT 0"], ["from_config", "INTEGER NOT NULL DEFAULT 0"], ["openapi", "TEXT"]]) {
+    if (!cols().has(c)) db.exec(`ALTER TABLE mcp_connectors ADD COLUMN ${c} ${def}`);
+  }
+  db.exec("CREATE TABLE IF NOT EXISTS mcp_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS mcp_tool_labels (server TEXT NOT NULL, tool TEXT NOT NULL, label TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, PRIMARY KEY (server, tool))");
+  const COLS = "name, url, headers, tools, refreshed_at, stdio, source, auth, added_by, allow_private, from_config, openapi";
+  const getQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors WHERE name=?`);
+  const listQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors ORDER BY name`);
+  const agentQ = db.prepare("SELECT server, tools FROM agent_mcp WHERE agent_id=? ORDER BY server");
+  return {
+    get: (n) => {
+      const r = getQ.get(n);
+      return r ? toRow2(r) : void 0;
+    },
+    list: () => listQ.all().map(toRow2),
+    put: (row) => {
+      db.prepare(`INSERT OR REPLACE INTO mcp_connectors (${COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        row.name,
+        row.url,
+        JSON.stringify(row.headers),
+        JSON.stringify(row.tools),
+        row.refreshedAt,
+        row.stdio ? JSON.stringify(row.stdio) : null,
+        row.source ?? "config",
+        row.auth ? JSON.stringify(row.auth) : null,
+        row.addedBy ?? null,
+        row.allowPrivate ? 1 : 0,
+        row.fromConfig ? 1 : 0,
+        row.openapi ? JSON.stringify(row.openapi) : null
+      );
+    },
+    agent: (a) => agentQ.all(a).map((r) => {
+      const t = json2(r.tools, []);
+      const names2 = /* @__PURE__ */ new Set();
+      const who = {};
+      for (const x of Array.isArray(t) ? t : []) {
+        if (typeof x === "string") {
+          names2.add(x);
+          continue;
+        }
+        const n = typeof x === "object" && x !== null ? x["name"] : void 0;
+        if (typeof n !== "string") continue;
+        names2.add(n);
+        who[n] = parseWho(x["who"]) ?? "owners";
+      }
+      return { server: r.server, tools: [...names2].sort(), ...Object.keys(who).length > 0 ? { who } : {} };
+    }).filter((c) => c.tools.length > 0),
+    setAgent: (a, pick2) => {
+      db.exec("BEGIN");
+      try {
+        db.prepare("DELETE FROM agent_mcp WHERE agent_id=?").run(a);
+        const ins = db.prepare("INSERT INTO agent_mcp (agent_id, server, tools) VALUES (?,?,?)");
+        for (const c of pick2) {
+          if (c.tools.length === 0) continue;
+          const ticks = [...new Set(c.tools)].sort().map((n) => c.who?.[n] !== void 0 ? { name: n, who: c.who[n] } : n);
+          ins.run(a, c.server, JSON.stringify(ticks));
+        }
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    removeAgent: (a) => {
+      db.prepare("DELETE FROM agent_mcp WHERE agent_id=?").run(a);
+    },
+    remove: (n) => {
+      db.exec("BEGIN");
+      try {
+        if (!getQ.get(n)) {
+          db.exec("ROLLBACK");
+          return void 0;
+        }
+        const had = db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n).filter((r) => {
+          const t = json2(r.tools, []);
+          return Array.isArray(t) && t.length > 0;
+        }).map((r) => r.agent_id);
+        db.prepare("DELETE FROM agent_mcp WHERE server=?").run(n);
+        db.prepare("DELETE FROM mcp_tool_labels WHERE server=?").run(n);
+        db.prepare("DELETE FROM mcp_connectors WHERE name=?").run(n);
+        db.exec("COMMIT");
+        return had;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    keepTicks: (n, keep) => {
+      const k = new Set(keep), changed = [];
+      db.exec("BEGIN");
+      try {
+        for (const r of db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n)) {
+          const t = json2(r.tools, []);
+          const tickName = (x) => typeof x === "string" ? x : typeof x === "object" && x !== null && typeof x["name"] === "string" ? x["name"] : void 0;
+          const was = Array.isArray(t) ? t.filter((x) => tickName(x) !== void 0) : [];
+          const now = was.filter((x) => k.has(tickName(x)));
+          if (now.length === was.length) continue;
+          if (now.length) db.prepare("UPDATE agent_mcp SET tools=? WHERE agent_id=? AND server=?").run(JSON.stringify(now.sort((a, b) => tickName(a).localeCompare(tickName(b)))), r.agent_id, n);
+          else db.prepare("DELETE FROM agent_mcp WHERE agent_id=? AND server=?").run(r.agent_id, n);
+          changed.push(r.agent_id);
+        }
+        db.exec("COMMIT");
+        return changed;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    allowPrivate: () => db.prepare("SELECT value FROM mcp_settings WHERE key='allowPrivate'").get()?.value === "1",
+    setAllowPrivate: (on) => {
+      db.prepare("INSERT OR REPLACE INTO mcp_settings (key, value) VALUES ('allowPrivate', ?)").run(on ? "1" : "0");
+    },
+    labels: (server2) => Object.fromEntries(db.prepare("SELECT tool, label, set_by, set_at FROM mcp_tool_labels WHERE server=? ORDER BY tool").all(server2).filter((r) => r.label === "read" || r.label === "write").map((r) => [r.tool, { label: r.label, setBy: r.set_by, setAt: r.set_at }])),
+    setLabel: (server2, tool, label3, by, at2) => {
+      if (label3 === null) db.prepare("DELETE FROM mcp_tool_labels WHERE server=? AND tool=?").run(server2, tool);
+      else db.prepare("INSERT OR REPLACE INTO mcp_tool_labels (server, tool, label, set_by, set_at) VALUES (?,?,?,?,?)").run(server2, tool, label3, by, at2);
+    },
+    close: () => db.close()
+  };
+}
+
+// packages/server/src/domain/mcp-oauth.ts
+import { createHash as createHash28, randomBytes as randomBytes31 } from "node:crypto";
+var OAUTH_LIMITS = { flowTtlMs: 10 * 6e4, answerBytes: 64 * 1024, flows: 100, expirySkewMs: 3e4, clientIdChars: 256, scopes: 32 };
+var McpOAuthError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+    this.name = "McpOAuthError";
+  }
+  code;
+};
+var oauthEntryName = (connector, which) => `mcp-oauth.${connector}.${which}`;
+var b64url3 = (b) => b.toString("base64url");
+var challengeOf = (verifier) => b64url3(createHash28("sha256").update(verifier).digest());
+var TOKEN3 = /^[A-Za-z0-9\-._~+/]+=*$/;
+var SCOPE2 = /^[\x21\x23-\x5b\x5d-\x7e]{1,128}$/;
+var CLIENT_ID2 = /^[\x21-\x7e]+$/;
+function httpsUrl(raw) {
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new McpOAuthError("bad_endpoint", "an OAuth address is not a valid URL");
+  }
+  if (u.protocol !== "https:" || u.username || u.password || u.hash) throw new McpOAuthError("bad_endpoint", "an OAuth address must be a plain https URL");
+  return u;
+}
+var LOOPBACK4 = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]"]);
+function redirectUrl(raw) {
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new McpOAuthError("bad_endpoint", "the redirect URI is not a valid URL");
+  }
+  const ok4 = u.protocol === "https:" || u.protocol === "http:" && LOOPBACK4.has(u.hostname);
+  if (!ok4 || u.username || u.password || u.hash || u.search) throw new McpOAuthError("bad_endpoint", "the redirect URI must be https, or http on this machine");
+  return u.href;
+}
+var hideTokens = (text4, secrets) => secrets.filter((x) => x.length >= 4).reduce((t, x) => t.split(x).join("[hidden]"), text4);
+async function readCappedJson(res, failCode = "bad_token_answer") {
+  const reader = res.body?.getReader();
+  if (!reader) return void 0;
+  const parts = [];
+  let size = 0;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > OAUTH_LIMITS.answerBytes) {
+      void reader.cancel();
+      throw new McpOAuthError(failCode, "the authorization server's answer is too large");
+    }
+    parts.push(value);
+  }
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(parts)));
+  } catch {
+    throw new McpOAuthError(failCode, "the authorization server's answer is not JSON");
+  }
+}
+async function discoverOAuthServer(fetch2, resource) {
+  const origin = httpsUrl(resource).origin;
+  const bad2 = (why) => new McpOAuthError("bad_metadata", `the connector's OAuth metadata ${why}`);
+  let res;
+  try {
+    res = await fetch2(`${origin}/.well-known/oauth-authorization-server`, { method: "GET", headers: { accept: "application/json" }, redirect: "error" });
+  } catch {
+    throw bad2("can't be reached");
+  }
+  if (res.status !== 200) {
+    void res.body?.cancel().catch(() => void 0);
+    throw bad2(`answered HTTP ${res.status}`);
+  }
+  const v = await readCappedJson(res, "bad_metadata");
+  const m = v !== null && typeof v === "object" && !Array.isArray(v) ? v : {};
+  const issuer = m["issuer"], authz = m["authorization_endpoint"], token = m["token_endpoint"], methods = m["code_challenge_methods_supported"];
+  if (typeof issuer !== "string" || issuer.replace(/\/$/, "") !== origin) throw bad2("names another issuer");
+  if (typeof authz !== "string" || typeof token !== "string") throw bad2("has no authorization or token endpoint");
+  try {
+    httpsUrl(authz);
+    httpsUrl(token);
+  } catch {
+    throw bad2("has an endpoint that is not plain https");
+  }
+  if (!Array.isArray(methods) || !methods.includes("S256")) throw bad2("does not offer PKCE S256");
+  return { issuer, authorizationEndpoint: authz, tokenEndpoint: token, ...m["authorization_response_iss_parameter_supported"] === true ? { issParameterSupported: true } : {} };
+}
+function tokenAnswer(v) {
+  const o = v !== null && typeof v === "object" && !Array.isArray(v) ? v : void 0;
+  const access = o?.["access_token"], refresh = o?.["refresh_token"], type = o?.["token_type"], exp = o?.["expires_in"];
+  const okToken = (t) => typeof t === "string" && t.length <= VAULT_SECRET_MAX && TOKEN3.test(t);
+  if (!okToken(access) || typeof type !== "string" || type.toLowerCase() !== "bearer") throw new McpOAuthError("bad_token_answer", "the authorization server sent no usable bearer token");
+  if (refresh !== void 0 && !okToken(refresh)) throw new McpOAuthError("bad_token_answer", "the authorization server sent an unusable refresh token");
+  if (exp !== void 0 && (typeof exp !== "number" || !Number.isFinite(exp) || exp <= 0)) throw new McpOAuthError("bad_token_answer", "the authorization server sent a bad expiry");
+  return { access, ...refresh !== void 0 ? { refresh } : {}, ...typeof exp === "number" ? { expiresIn: exp } : {} };
+}
+function sameAuth(a, b) {
+  return a.kind === b.kind && a.issuer === b.issuer && a.tokenEndpoint === b.tokenEndpoint && a.resource === b.resource && a.clientId === b.clientId && a.accessEntry === b.accessEntry && a.refreshEntry === b.refreshEntry && a.expiresAt === b.expiresAt;
+}
+var defaultRefused = (e) => e !== null && typeof e === "object" && e.code === "secret_refused";
+function createMcpOAuth(o) {
+  const now = o.now ?? Date.now;
+  const flows = /* @__PURE__ */ new Map();
+  const refreshing2 = /* @__PURE__ */ new Map();
+  const fallbackRedirect = o.redirectUri !== void 0 ? redirectUrl(o.redirectUri) : void 0;
+  const secret = (id2) => {
+    try {
+      return o.vault.secretFor(id2);
+    } catch {
+      throw new McpOAuthError("vault_unusable", "a vault entry for this connector can't be used");
+    }
+  };
+  const put = (connector, which, value, known) => {
+    if (known !== void 0) {
+      try {
+        o.vault.update(known, { secret: value });
+        return known;
+      } catch {
+      }
+    }
+    try {
+      return o.vault.create({ service: oauthEntryName(connector, which), account: connector, secret: value }).id;
+    } catch {
+      throw new McpOAuthError("vault_unusable", "the connector's tokens can't be stored in the vault");
+    }
+  };
+  const drop = (id2) => {
+    if (id2 !== void 0) {
+      try {
+        o.vault.remove(id2);
+      } catch {
+      }
+    }
+  };
+  const tokenRequest = async (endpoint, client, form, failCode, fetch2 = o.fetch) => {
+    const url = httpsUrl(endpoint).href;
+    const body = new URLSearchParams({ ...form, client_id: client.clientId });
+    if (client.clientSecretEntry !== void 0) body.set("client_secret", secret(client.clientSecretEntry));
+    let res;
+    try {
+      res = await fetch2(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: body.toString(), redirect: "error" });
+    } catch {
+      throw new McpOAuthError(failCode, "the authorization server can't be reached");
+    }
+    if (res.status !== 200) {
+      void res.body?.cancel().catch(() => void 0);
+      throw new McpOAuthError(failCode, `the authorization server answered HTTP ${res.status}`);
+    }
+    return tokenAnswer(await readCappedJson(res));
+  };
+  const store = (connector, base, t, prev, keepRefresh = true) => {
+    const accessEntry = put(connector, "access", t.access, prev?.accessEntry);
+    let refreshEntry;
+    try {
+      refreshEntry = t.refresh !== void 0 ? put(connector, "refresh", t.refresh, prev?.refreshEntry) : keepRefresh ? prev?.refreshEntry : void 0;
+    } catch (e) {
+      if (accessEntry !== prev?.accessEntry) drop(accessEntry);
+      throw e;
+    }
+    if (!keepRefresh && t.refresh === void 0) drop(prev?.refreshEntry);
+    return { ...base, accessEntry, ...refreshEntry !== void 0 ? { refreshEntry } : {}, ...t.expiresIn !== void 0 ? { expiresAt: now() + t.expiresIn * 1e3 } : {} };
+  };
+  const forget = (auth) => {
+    drop(auth.accessEntry);
+    drop(auth.refreshEntry);
+  };
+  const refresh = (connector, auth, fetch2) => {
+    const needs = () => new McpOAuthError("needs_sign_in", "connector needs sign-in");
+    let token;
+    try {
+      if (auth.refreshEntry === void 0) throw needs();
+      token = secret(auth.refreshEntry);
+    } catch {
+      return Promise.reject(needs());
+    }
+    const key3 = `${connector}\0${auth.tokenEndpoint}\0${token}`;
+    const running = refreshing2.get(key3);
+    if (running) return running;
+    const p = (async () => {
+      try {
+        const t = await tokenRequest(auth.tokenEndpoint, auth, {
+          grant_type: "refresh_token",
+          refresh_token: token,
+          resource: auth.resource,
+          ...auth.scopes.length ? { scope: auth.scopes.join(" ") } : {}
+        }, "needs_sign_in", fetch2);
+        if (secret(auth.refreshEntry) !== token) throw needs();
+        const { accessEntry: _a, refreshEntry: _r, expiresAt: _e, ...base } = auth;
+        return store(connector, base, t, auth);
+      } catch {
+        throw needs();
+      }
+    })().finally(() => refreshing2.delete(key3));
+    refreshing2.set(key3, p);
+    return p;
+  };
+  return {
+    start(p) {
+      if (!CONNECTOR_SERVER.test(p.connector) || typeof p.sessionKey !== "string" || p.sessionKey === "") throw new McpOAuthError("bad_request", "bad connector or session");
+      const scopes = p.scopes ?? [];
+      if (scopes.length > OAUTH_LIMITS.scopes || !scopes.every((s) => SCOPE2.test(s))) throw new McpOAuthError("bad_request", "bad scopes");
+      if (p.client.clientId.length > OAUTH_LIMITS.clientIdChars || !CLIENT_ID2.test(p.client.clientId)) throw new McpOAuthError("bad_request", "bad client id");
+      const redirect = p.redirectUri !== void 0 ? redirectUrl(p.redirectUri) : fallbackRedirect;
+      if (redirect === void 0) throw new McpOAuthError("bad_endpoint", "no redirect URI");
+      const auth = httpsUrl(p.server.authorizationEndpoint);
+      httpsUrl(p.server.tokenEndpoint);
+      httpsUrl(p.server.issuer);
+      httpsUrl(p.resource);
+      const t = now();
+      for (const [k, f] of flows) if (f.until <= t) flows.delete(k);
+      for (const [k, f] of flows) if (f.sessionKey === p.sessionKey && f.connector === p.connector) flows.delete(k);
+      if (flows.size >= OAUTH_LIMITS.flows) flows.delete(flows.keys().next().value);
+      const state = b64url3(randomBytes31(32)), verifier = b64url3(randomBytes31(32));
+      flows.set(state, { sessionKey: p.sessionKey, connector: p.connector, verifier, until: t + OAUTH_LIMITS.flowTtlMs, redirect, server: p.server, client: p.client, resource: p.resource, scopes });
+      const q = auth.searchParams;
+      q.set("response_type", "code");
+      q.set("client_id", p.client.clientId);
+      q.set("redirect_uri", redirect);
+      q.set("state", state);
+      q.set("code_challenge", challengeOf(verifier));
+      q.set("code_challenge_method", "S256");
+      q.set("resource", p.resource);
+      if (scopes.length) q.set("scope", scopes.join(" "));
+      return { authorizeUrl: auth.href };
+    },
+    async callback(p) {
+      const flow = typeof p.state === "string" ? flows.get(p.state) : void 0;
+      if (flow) flows.delete(p.state);
+      if (!flow || flow.until <= now() || flow.sessionKey !== p.sessionKey) throw new McpOAuthError("bad_state", "this sign-in link is not valid any more: start again");
+      if (p.iss !== void 0 ? p.iss !== flow.server.issuer : flow.server.issParameterSupported === true) throw new McpOAuthError("issuer_mismatch", "the sign-in came back from another authorization server");
+      if (typeof p.code !== "string" || p.code === "" || p.code.length > 2048) throw new McpOAuthError("bad_request", "the sign-in came back without a code");
+      const t = await tokenRequest(flow.server.tokenEndpoint, flow.client, { grant_type: "authorization_code", code: p.code, redirect_uri: flow.redirect, code_verifier: flow.verifier, resource: flow.resource }, "exchange_failed", p.fetch);
+      const base = {
+        kind: "oauth",
+        issuer: flow.server.issuer,
+        tokenEndpoint: flow.server.tokenEndpoint,
+        resource: flow.resource,
+        scopes: flow.scopes,
+        clientId: flow.client.clientId,
+        ...flow.client.clientSecretEntry !== void 0 ? { clientSecretEntry: flow.client.clientSecretEntry } : {}
+      };
+      let prev = p.prev?.kind === "oauth" ? p.prev : void 0;
+      if (prev && (prev.issuer !== base.issuer || prev.tokenEndpoint !== base.tokenEndpoint)) {
+        forget(prev);
+        prev = void 0;
+      }
+      return { connector: flow.connector, auth: store(flow.connector, base, t, prev, false) };
+    },
+    refresh,
+    async withBearer(connector, auth, call, opt = {}) {
+      const isRefused = opt.isRefused ?? defaultRefused;
+      const known = /* @__PURE__ */ new Set();
+      const run = async (a) => {
+        const token = secret(a.accessEntry);
+        known.add(token);
+        return hideTokens(await call({ authorization: `Bearer ${token}` }), [...known]);
+      };
+      const renew = async (a) => {
+        const n = await refresh(connector, a, opt.fetch);
+        opt.saved?.(n, a);
+        return n;
+      };
+      try {
+        let a = auth;
+        if (a.expiresAt !== void 0 && a.expiresAt - OAUTH_LIMITS.expirySkewMs <= now()) a = await renew(a);
+        try {
+          return await run(a);
+        } catch (e) {
+          if (!isRefused(e)) throw e;
+          return await run(await renew(a));
+        }
+      } catch (e) {
+        if (e instanceof McpOAuthError) throw e;
+        const msg = e instanceof Error ? e.message : "the connector did not answer";
+        const out = new Error(hideTokens(msg, [...known]));
+        if (e !== null && typeof e === "object" && "code" in e) Object.assign(out, { code: e.code });
+        throw out;
+      }
+    },
+    forget
+  };
+}
+
+// packages/server/src/domain/connector-sidecars.ts
+import { createHash as createHash29 } from "node:crypto";
+var CONNECTORS_IDLE_MS_DEFAULT = 10 * 6e4;
+var CONNECTORS_FAILED_NOTE = "Your local connectors are not available in this turn: their sidecar could not start. Their tools are left out; tell the owner if you need them.";
+var hashOf = (fp) => createHash29("sha256").update(JSON.stringify(Object.keys(fp).sort().map((k) => [k, fp[k]]))).digest("hex");
+function createConnectorSidecars(d) {
+  const idleMs = d.idleMs ?? CONNECTORS_IDLE_MS_DEFAULT;
+  const all = /* @__PURE__ */ new Map();
+  const now = () => d.clock.now().getTime();
+  const of = (id2) => {
+    let s = all.get(id2);
+    if (!s) {
+      s = { running: false, leases: 0, lastUsed: now(), told: false };
+      all.set(id2, s);
+    }
+    return s;
+  };
+  const removeNow = (id2, s) => {
+    if (s.removing) return s.removing;
+    s.removing = (async () => {
+      try {
+        await d.port.removeConnectors(id2);
+      } catch (e) {
+        console.error("connector sidecar removal failed:", e instanceof Error ? e.message : "unknown error");
+      }
+      s.running = false;
+      s.hash = void 0;
+    })().finally(() => {
+      s.removing = void 0;
+    });
+    return s.removing;
+  };
+  const start = (id2, s, fp, hash2) => {
+    if (s.starting && s.startingHash === hash2) return s.starting;
+    const before = s.starting;
+    const p = (async () => {
+      if (before) await before.catch(() => false);
+      if (s.removing) await s.removing;
+      try {
+        await d.port.startConnectors(id2, fp);
+      } catch (e) {
+        s.running = false;
+        s.hash = void 0;
+        console.error("connector sidecar start failed:", e instanceof Error ? e.message : "unknown error");
+        return false;
+      }
+      s.running = true;
+      s.hash = hash2;
+      s.told = false;
+      s.lastUsed = now();
+      return true;
+    })().finally(() => {
+      if (s.starting === p) {
+        s.starting = void 0;
+        s.startingHash = void 0;
+      }
+    });
+    s.starting = p;
+    s.startingHash = hash2;
+    return p;
+  };
+  return {
+    async lease(id2, fp) {
+      const s = of(id2);
+      s.leases++;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        s.leases--;
+        s.lastUsed = now();
+      };
+      const hash2 = hashOf(fp);
+      if (s.running && !s.removing && !s.starting && s.hash === hash2) {
+        s.lastUsed = now();
+        return { ok: true, release };
+      }
+      const ok4 = await start(id2, s, fp, hash2);
+      if (ok4) return { ok: ok4, release };
+      if (s.told) return { ok: ok4, release };
+      s.told = true;
+      return { ok: ok4, release, note: CONNECTORS_FAILED_NOTE };
+    },
+    async sweep() {
+      const t = now();
+      for (const [id2, s] of all) {
+        if (!s.running || s.starting) continue;
+        if (s.leases > 0) {
+          s.lastUsed = t;
+          continue;
+        }
+        if (t - s.lastUsed >= idleMs) await removeNow(id2, s);
+      }
+    },
+    async remove(id2) {
+      const s = all.get(id2);
+      if (!s) {
+        await d.port.removeConnectors(id2).catch(() => void 0);
+        return;
+      }
+      if (s.starting) await s.starting.catch(() => false);
+      await removeNow(id2, s);
+      all.delete(id2);
+    },
+    running: () => [...all].filter(([, s]) => s.running).map(([id2]) => id2)
+  };
 }
 
 // packages/server/src/adapters/mcp-egress.ts
@@ -29290,8 +29321,15 @@ async function startServer(given) {
     const tools = (row?.tools ?? []).filter((t) => p.tools.includes(t.name)).map((t) => ({ name: t.name, inputSchema: t.inputSchema, ...t.description ? { description: t.description } : {} }));
     return tools.length ? [{ server: p.server, tools }] : [];
   });
-  const mcpLabelOverride = (_server, _tool) => void 0;
-  const mcpLabelOf = (server3, tool) => toolLabel2(mcpStore.get(server3)?.tools.find((t) => t.name === tool)?.annotations, mcpLabelOverride(server3, tool));
+  const opMethodOf = (r, tool) => r?.openapi?.ops.find((o) => o.tool === tool)?.method;
+  const withMethods = (r) => r?.tools.map((t) => {
+    const m = opMethodOf(r, t.name);
+    return m !== void 0 ? { ...t, method: m } : t;
+  });
+  const mcpLabelOf = (server3, tool) => {
+    const r = mcpStore.get(server3);
+    return toolLabel2(r?.tools.find((t) => t.name === tool)?.annotations, mcpStore.labels(server3)[tool], opMethodOf(r, tool));
+  };
   const mcpAllowed = (agentId, server3, tool, senders) => {
     const pick2 = mcpStore.agent(agentId).find((p) => p.server === server3);
     const who = pick2?.who?.[tool] ?? defaultWho(mcpLabelOf(server3, tool).label);
@@ -29485,15 +29523,27 @@ async function startServer(given) {
       throw new Error(hideSecrets(e instanceof OpenApiCallError || e instanceof McpError ? e.message : "the connector did not answer", secrets));
     }
   };
-  const mcpConnectorView = (r, changed) => ({
-    name: r.name,
-    host: r.stdio ? "" : new URL(r.url).hostname,
-    headers: r.headers,
-    refreshedAt: r.refreshedAt,
-    ...r.stdio ? { transport: "stdio", command: r.stdio.command, args: hideArgSecrets(r.stdio.args), env: r.stdio.env, ...changed ? { changed: true } : {} } : { transport: "http" },
-    ...r.source === "workspace" || r.source === "openapi" ? { source: r.source, ...r.source === "workspace" ? { url: hideArgSecrets([r.url])[0] } : {}, auth: { kind: r.auth?.kind ?? (Object.keys(r.headers).length ? "header" : "none") } } : {},
-    tools: r.tools.map((t) => ({ name: t.name, ...t.description ? { description: t.description } : {}, ...t.annotations ? { annotations: t.annotations } : {} }))
-  });
+  const mcpPut = (row) => {
+    const was = withMethods(mcpStore.get(row.name)), now = withMethods(row), rows = mcpStore.labels(row.name);
+    const held = toolsToHold(was, now, rows), gone = toolsGone(was, now, rows);
+    mcpStore.put(row);
+    for (const [tool, why] of [...held.map((t) => [t, "the tool changed"]), ...gone.map((t) => [t, "the tool went away"])]) {
+      mcpStore.setLabel(row.name, tool, "write", LABEL_HELD_BY, clock.now().toISOString());
+      audit.record({ kind: "connector.label_changed", detail: `${row.name}.${tool}: write (${why})` }, clock.now());
+    }
+  };
+  const mcpConnectorView = (r, changed) => {
+    const labels = mcpStore.labels(r.name);
+    return {
+      name: r.name,
+      host: r.stdio ? "" : new URL(r.url).hostname,
+      headers: r.headers,
+      refreshedAt: r.refreshedAt,
+      ...r.stdio ? { transport: "stdio", command: r.stdio.command, args: hideArgSecrets(r.stdio.args), env: r.stdio.env, ...changed ? { changed: true } : {} } : { transport: "http" },
+      ...r.source === "workspace" || r.source === "openapi" ? { source: r.source, ...r.source === "workspace" ? { url: hideArgSecrets([r.url])[0] } : {}, auth: { kind: r.auth?.kind ?? (Object.keys(r.headers).length ? "header" : "none") } } : {},
+      tools: r.tools.map((t) => ({ name: t.name, ...t.description ? { description: t.description } : {}, ...t.annotations ? { annotations: t.annotations } : {}, ...toolLabel2(t.annotations, labels[t.name], opMethodOf(r, t.name)) }))
+    };
+  };
   const oauthVaultNeed = () => {
     if (!vault) throw new Error("the vault is not open");
     return vault;
@@ -31627,7 +31677,7 @@ async function startServer(given) {
       ...allowPrivate ? { allowPrivate: true } : {},
       openapi: imp
     };
-    mcpStore.put(row);
+    mcpPut(row);
     if (keep) for (const agentId of mcpStore.keepTicks(name2, keep)) audit.record({ kind: "connector.removed", agentId, detail: `${name2}: ticks on changed or removed operations dropped` }, clock.now());
     audit.record({ kind: adding ? "connector.added" : "connector.changed", detail: `${name2} (${host2}): openapi, auth ${kind}, ${imp.ops.length} ops` }, clock.now());
     const view = { ...mcpConnectorView(row), dropped: [], ...diff ? { diff } : {} };
@@ -35409,7 +35459,7 @@ data: ${json3}
               lease?.release();
             }
             const row2 = { name: name2, url: "", headers: {}, tools: listed2.tools, refreshedAt: clock.now().toISOString(), stdio: def };
-            mcpStore.put(row2);
+            mcpPut(row2);
             audit.record({ kind: "connector.refreshed", detail: `${name2} (local ${def.command}): ${listed2.tools.length} tools${listed2.dropped.length ? `, ${listed2.dropped.length} dropped` : ""}` }, clock.now());
             const view2 = { ...mcpConnectorView(row2), dropped: listed2.dropped };
             return send(res, 200, view2);
@@ -35436,7 +35486,7 @@ data: ${json3}
             }
             const now0 = mcpStore.get(name2) ?? before;
             const row2 = { ...now0, tools: listed2.tools, refreshedAt: clock.now().toISOString() };
-            mcpStore.put(row2);
+            mcpPut(row2);
             audit.record({ kind: "connector.refreshed", detail: `${name2} (${new URL(target2).hostname}): ${listed2.tools.length} tools${listed2.dropped.length ? `, ${listed2.dropped.length} dropped` : ""}` }, clock.now());
             const view2 = { ...mcpConnectorView(row2), dropped: listed2.dropped };
             return send(res, 200, view2);
@@ -35474,7 +35524,7 @@ data: ${json3}
             ...workspace ? { source: "workspace", auth: { kind: Object.keys(mapped).length ? "header" : "none" }, ...before.addedBy ? { addedBy: before.addedBy } : {}, ...before.allowPrivate ? { allowPrivate: true } : {} } : {},
             ...found ? { fromConfig: true } : {}
           };
-          mcpStore.put(row);
+          mcpPut(row);
           audit.record({ kind: "connector.refreshed", detail: `${name2} (${new URL(target2).hostname}): ${listed.tools.length} tools${listed.dropped.length ? `, ${listed.dropped.length} dropped` : ""}` }, clock.now());
           const view = { ...mcpConnectorView(row), dropped: listed.dropped };
           return send(res, 200, view);
@@ -35588,7 +35638,7 @@ data: ${json3}
             addedBy: before?.addedBy ?? session.person.id,
             ...allowPrivate ? { allowPrivate: true } : {}
           };
-          mcpStore.put(row);
+          mcpPut(row);
           if (oauthBefore && !keepOAuth) oauth.forget(oauthBefore);
           audit.record({ kind: adding ? "connector.added" : "connector.changed", detail: `${name2} (${host2}): workspace, auth ${kind}, ${listed.tools.length} tools` }, clock.now());
           const view = { ...mcpConnectorView(row), dropped: listed.dropped };
@@ -35772,13 +35822,47 @@ data: ${json3}
             addedBy: before?.addedBy ?? session.person.id,
             ...p.allowPrivate ? { allowPrivate: true } : {}
           };
-          mcpStore.put(row);
+          mcpPut(row);
           audit.record({ kind: "connector.oauth_signed_in", detail: `${name2} (${host2}): ${listed.tools.length} tools` }, clock.now());
           const view = { ...mcpConnectorView(row), dropped: listed.dropped };
           return send(res, before ? 200 : 201, view);
         }
         // #642 slice 2: which connector tools an agent may use (every tool starts unticked). Takes effect at the next turn: the
         // tools travel on the turn, so the container doesn't restart.
+        // #1364 slice 1 [automapal-orcie-be-2] (docs/design/agent-skills-mcp.md §10.2): the owner's read/write label for one tool,
+        // over its annotations; null goes back to them. A tick's default who follows the label at the next call. Audited.
+        // [automapal-orcie-be-4] #1364: every tool's effective label, with who set an owner's label and when.
+        case "GET /api/mcp-connectors/:name/labels": {
+          if (!secondStepPassed(session)) return exportNeeds2fa(res);
+          const row = mcpStore.get(hit.params["name"] ?? "");
+          if (!row) return send(res, 404, { error: "not_found", code: "not_found" });
+          const rows = mcpStore.labels(row.name);
+          const view = { tools: mcpConnectorView(row).tools.map((t) => {
+            const r = rows[t.name];
+            return {
+              name: t.name,
+              label: t.label,
+              labelSource: t.labelSource,
+              ...t.labelHeld ? { labelHeld: true, ...r ? { heldAt: r.setAt } : {} } : t.labelSource === "owner" && r ? { setBy: r.setBy, setAt: r.setAt } : {}
+            };
+          }) };
+          return send(res, 200, view);
+        }
+        case "PUT /api/mcp-connectors/:name/tools/:tool/label": {
+          if (!secondStepPassed(session)) return exportNeeds2fa(res);
+          const body = await readJson(req);
+          if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
+          const b = body.value;
+          const label3 = b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).join() === "label" ? b["label"] : void 0;
+          if (label3 !== null && label3 !== "read" && label3 !== "write") return send(res, 400, { error: 'send {label: "read" | "write" | null}', code: "bad_body" });
+          const name2 = hit.params["name"] ?? "", tool = hit.params["tool"] ?? "";
+          const row = mcpStore.get(name2);
+          const t = row?.tools.find((x) => x.name === tool);
+          if (!row || !t) return send(res, 404, { error: "not_found", code: "not_found" });
+          mcpStore.setLabel(name2, tool, label3, session.person.id, clock.now().toISOString());
+          audit.record({ kind: "connector.label_changed", detail: `${name2}.${tool}: ${label3 ?? "default"}` }, clock.now());
+          return send(res, 200, mcpConnectorView(mcpStore.get(name2)).tools.find((x) => x.name === tool));
+        }
         case "PUT /api/agents/:id/mcp-connectors": {
           if (!secondStepPassed(session)) return exportNeeds2fa(res);
           const body = await readJson(req);
@@ -35804,7 +35888,7 @@ data: ${json3}
             const missing = names2.filter((t) => !row.tools.some((x) => x.name === t));
             if (missing.length) return send(res, 409, { error: `${c.server} doesn't list these tools: refresh it`, code: "tool_unknown", tools: missing });
             const who = {};
-            for (const t of c.tools) if (typeof t !== "string") who[t.name] = t.who !== void 0 ? parseWho(t.who) : defaultWho(mcpLabelOf(c.server, t.name).label);
+            for (const t of c.tools) if (typeof t !== "string" && t.who !== void 0) who[t.name] = parseWho(t.who);
             const unknown = Object.values(who).flatMap((w) => typeof w === "object" ? w.people.filter((pid) => !people.get(pid)) : []);
             if (unknown.length) return send(res, 409, { error: "a person in who is not in this workspace", code: "person_unknown" });
             pick2.push({ server: c.server, tools: names2, ...Object.keys(who).length > 0 ? { who } : {} });
