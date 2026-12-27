@@ -513,7 +513,10 @@ var M1_ROUTES = [
   { method: "PUT", pattern: "/api/plugins/:id/secrets/:name", access: "owner" },
   { method: "DELETE", pattern: "/api/plugins/:id/secrets/:name", access: "owner" },
   /** #1538 [automapal-orcie-be-4] (plugin-store.md §5.2): body exactly {on: boolean}; answers {autoUpdate}. Two-step required. */
-  { method: "PUT", pattern: "/api/plugins/store/auto-update", access: "owner" }
+  { method: "PUT", pattern: "/api/plugins/store/auto-update", access: "owner" },
+  /** #1538 [automapal-orcie-be-4] (plugin-store.md §5): body {version?} or none; answers an upload's {pendingId, manifest, badge,
+   *  update?} plus store {version, seq}. Two-step required; approve as for an upload, which marks the install source "store". */
+  { method: "POST", pattern: "/api/plugins/store/:id/install", access: "owner" }
 ];
 
 // packages/contract/src/conversations.ts
@@ -3894,7 +3897,7 @@ function createLocalFetch(resolve8) {
 function pinnedRequest(a, u, init = {}, tls2) {
   const mod = a.https ? https : http;
   const body = init.body === void 0 ? void 0 : typeof init.body === "string" ? Buffer.from(init.body) : Buffer.from(init.body);
-  return new Promise((ok4, fail2) => {
+  return new Promise((ok4, fail3) => {
     const req = mod.request({
       host: a.ip,
       port: a.port,
@@ -3920,7 +3923,7 @@ function pinnedRequest(a, u, init = {}, tls2) {
         }
       }), { status, headers: h }));
     });
-    req.on("error", fail2);
+    req.on("error", fail3);
     req.end(body);
   });
 }
@@ -4176,8 +4179,8 @@ async function startChatGPTLogin(o) {
   const challenge = b64url(createHash2("sha256").update(verifier).digest());
   const state = b64url(randomBytes2(32));
   let settle;
-  const done = new Promise((ok4, fail2) => {
-    settle = { ok: ok4, fail: (why) => fail2(new Error(why)) };
+  const done = new Promise((ok4, fail3) => {
+    settle = { ok: ok4, fail: (why) => fail3(new Error(why)) };
   });
   done.catch(() => void 0);
   let finished = false;
@@ -4220,8 +4223,8 @@ async function startChatGPTLogin(o) {
       finish();
     })();
   });
-  await new Promise((ok4, fail2) => {
-    server2.once("error", fail2);
+  await new Promise((ok4, fail3) => {
+    server2.once("error", fail3);
     server2.listen(o.port ?? CALLBACK_PORT, "127.0.0.1", () => ok4());
   }).catch((e) => {
     finish("port in use");
@@ -6022,16 +6025,16 @@ function createDisks(opts) {
   const fileName = (agentId, kind) => `${id2(agentId)}-${kind}.disk`;
   const file = (agentId, kind, dir) => join5(dirOk(dir), fileName(agentId, kind));
   const volume = (agentId, kind) => `${opts.containerName(id2(agentId))}-${kind}-disk`;
-  const fail2 = (r, what) => new Error(`${what} failed (${r.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""})`);
+  const fail3 = (r, what) => new Error(`${what} failed (${r.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""})`);
   const must = async (argv, what) => {
     const r = await exec(argv, void 0, 6e5);
-    if (r.code !== 0) throw fail2(r, what);
+    if (r.code !== 0) throw fail3(r, what);
     return r;
   };
   const oneShot = (rest, timeoutMs = 6e5) => runProbe((a) => exec(a, void 0, timeoutMs), rest);
   const mustShot = async (rest, what) => {
     const r = await oneShot(rest);
-    if (r.code !== 0) throw fail2(r, what);
+    if (r.code !== 0) throw fail3(r, what);
     return r;
   };
   const imageId = async (image2) => {
@@ -7994,8 +7997,8 @@ function createBrowserSidecars(d) {
     for (; ; ) {
       const up = [...all].filter(([id2, s]) => id2 !== forId && (s.running || s.starting));
       const free = await d.port.freeMemoryMb().catch(() => void 0);
-      const fits = up.length < max && (free === void 0 || free >= SIDECAR_MB * (up.length + 1));
-      if (fits) return true;
+      const fits2 = up.length < max && (free === void 0 || free >= SIDECAR_MB * (up.length + 1));
+      if (fits2) return true;
       const idle2 = up.filter(([id2, s]) => s.running && !isBusy(id2, s)).sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
       if (!idle2) return false;
       await removeNow(idle2[0], idle2[1]);
@@ -11533,7 +11536,7 @@ var FakeProvider = class _FakeProvider {
     const self = this;
     const early = gate ? void 0 : this.takeFor(input.agentId);
     const plan = (next) => {
-      const fail2 = typeof next === "object" && "fail" in next ? next.fail : void 0;
+      const fail3 = typeof next === "object" && "fail" in next ? next.fail : void 0;
       const reply = typeof next === "string" ? next : (next && "text" in next ? next.text : void 0) ?? defaultEcho(lastMessageText(input.prompt));
       const calls = typeof next === "object" && next !== null && "tools" in next && Array.isArray(next.tools) ? next.tools : [];
       const blocks = typeof next === "object" && next !== null && "blocks" in next ? next.blocks : [reply];
@@ -11547,21 +11550,21 @@ var FakeProvider = class _FakeProvider {
         ...split ? [{ type: "models", models: split.map((m) => ({ model: m.model, inputTokens: m.inputTokens ?? 0, cacheWriteTokens: m.cacheWriteTokens ?? 0, cacheReadTokens: m.cacheReadTokens ?? 0, outputTokens: m.outputTokens ?? 0 })) }] : []
       ];
       const resumeAt = typeof next === "object" && next !== null && "resumeAt" in next ? next.resumeAt : void 0;
-      return { fail: fail2, calls, events, resumeAt };
+      return { fail: fail3, calls, events, resumeAt };
     };
     const holds = this.holds;
     return {
       session: Promise.resolve(session),
       async *[Symbol.asyncIterator]() {
         if (gate) await gate.promise;
-        const { fail: fail2, calls, events, resumeAt } = plan(gate ? self.takeFor(input.agentId) : early);
-        if (fail2 === "model_not_found") throw new ProviderTurnError("the provider reports that this model doesn't exist", "model_not_found");
-        if (fail2 === "stopped_vault") throw new ProviderTurnError("stopped: another turn signed in with a password", "stopped_vault");
-        if (fail2 === "container_down") throw new ProviderTurnError("agent container is not running", "container_down");
-        if (fail2 === "provider_limit") throw new ProviderTurnError("the provider answered 429", "provider_limit", void 0, resumeAt);
-        if (fail2 === "host_folder_shared" || fail2 === "host_not_claude") throw new ProviderTurnError("scripted host session refusal", fail2);
-        if (fail2 === "restricted_unsupported") throw new Error(RESTRICTED_UNSUPPORTED);
-        if (fail2 === "transient") throw new Error("the provider is overloaded (scripted transient failure)");
+        const { fail: fail3, calls, events, resumeAt } = plan(gate ? self.takeFor(input.agentId) : early);
+        if (fail3 === "model_not_found") throw new ProviderTurnError("the provider reports that this model doesn't exist", "model_not_found");
+        if (fail3 === "stopped_vault") throw new ProviderTurnError("stopped: another turn signed in with a password", "stopped_vault");
+        if (fail3 === "container_down") throw new ProviderTurnError("agent container is not running", "container_down");
+        if (fail3 === "provider_limit") throw new ProviderTurnError("the provider answered 429", "provider_limit", void 0, resumeAt);
+        if (fail3 === "host_folder_shared" || fail3 === "host_not_claude") throw new ProviderTurnError("scripted host session refusal", fail3);
+        if (fail3 === "restricted_unsupported") throw new Error(RESTRICTED_UNSUPPORTED);
+        if (fail3 === "transient") throw new Error("the provider is overloaded (scripted transient failure)");
         for (const c of calls) {
           if (c.name === "WebSearch" || c.name === "WebFetch" || c.name.startsWith("mcp__browser__")) {
             if (input.web !== true) {
@@ -12510,6 +12513,8 @@ function verifyPackageSignatures(o) {
   }
   return { ok: true, badge: "verified", authorKey: f.author.key, orcieKid: kid };
 }
+var encodeSignatureFile = (f) => Buffer.from(`${JSON.stringify(f)}
+`);
 
 // packages/plugin-sdk/src/package.ts
 function checkPackage(bytes, o = {}) {
@@ -13021,44 +13026,6 @@ function openStoreSettings(dataDir2, workspaceId2) {
   };
 }
 
-// packages/server/src/domain/plugin-supervisor-hooks.ts
-function runStatus(s) {
-  switch (s) {
-    case "starting":
-      return { state: "starting" };
-    case "running":
-      return { state: "running" };
-    case "stopped":
-      return { state: "restarting" };
-    // crashed, waiting for its restart timer
-    default:
-      return { state: "failing" };
-  }
-}
-function supervisorHooks(d) {
-  const { host } = d;
-  return {
-    async start(p) {
-      const packageDir = d.unpack(p.id, p.version, p.digest);
-      host.set({ pluginId: p.id, packageDir, entry: p.manifest.entry, grants: p.grants });
-      host.start(p.id);
-      try {
-        await host.ready(p.id);
-      } catch (e) {
-        host.disable(p.id);
-        throw e;
-      }
-    },
-    stop(id2) {
-      if (host.status(id2) !== void 0) host.disable(id2);
-    },
-    remove({ id: id2 }) {
-      if (host.status(id2) !== void 0) host.remove(id2);
-    },
-    status: (id2) => runStatus(host.status(id2))
-  };
-}
-
 // packages/server/src/domain/plugins.ts
 import { randomBytes as randomBytes12 } from "node:crypto";
 
@@ -13383,8 +13350,8 @@ async function listToolsOn(s, server2) {
       const o = obj3(t);
       const name2 = typeof o?.["name"] === "string" ? o["name"] : "";
       const schema = obj3(o?.["inputSchema"]) ?? { type: "object" };
-      const fits = CONNECTOR_TOOL.test(name2) && `mcp__${server2}__${name2}`.length <= TOOL_NAME_MAX && JSON.stringify(schema).length <= MCP_LIMITS.schemaBytes;
-      if (!fits || tools.some((x) => x.name === name2) || tools.length >= MCP_LIMITS.tools) {
+      const fits2 = CONNECTOR_TOOL.test(name2) && `mcp__${server2}__${name2}`.length <= TOOL_NAME_MAX && JSON.stringify(schema).length <= MCP_LIMITS.schemaBytes;
+      if (!fits2 || tools.some((x) => x.name === name2) || tools.length >= MCP_LIMITS.tools) {
         dropped2.push(cutChars(name2.replace(/[^\x20-\x7e]/g, "?"), 80));
         continue;
       }
@@ -13462,13 +13429,13 @@ function openStdioMcp(pipe, signal) {
     if (!dead) pipe.write(`${JSON.stringify({ jsonrpc: "2.0", ...payload })}
 `);
   };
-  const request = (method, params) => new Promise((ok4, fail2) => {
+  const request = (method, params) => new Promise((ok4, fail3) => {
     if (dead) {
-      fail2(dead);
+      fail3(dead);
       return;
     }
     const id2 = nextId++;
-    waiting.set(id2, { ok: ok4, fail: fail2 });
+    waiting.set(id2, { ok: ok4, fail: fail3 });
     send({ id: id2, method, params });
   });
   const close = () => {
@@ -13712,11 +13679,11 @@ function createPluginHost(o) {
   const audit = (kind, detail) => {
     o.audit.record({ kind, detail }, o.now());
   };
-  const fail2 = (status, code, extra) => ({ ok: false, status, code, ...extra });
+  const fail3 = (status, code, extra) => ({ ok: false, status, code, ...extra });
   const urlDeps = o.urlSlot ?? { resolve: async () => [] };
   const refuse3 = (id2, status, code, extra) => {
     audit("plugin.refused", `${id2 ?? "-"} ${code}`);
-    return fail2(status, code, extra);
+    return fail3(status, code, extra);
   };
   const docker2 = () => hooks.docker?.() !== false;
   const isHeld = (r) => !!(r.pending && r.current?.grants && !grantsWithin(requestedGrants(r.pending.manifest), r.current.grants));
@@ -13830,7 +13797,7 @@ function createPluginHost(o) {
     };
   };
   const exclusive = async (id2, fn) => {
-    if (busy.has(id2)) return fail2(409, "busy");
+    if (busy.has(id2)) return fail3(409, "busy");
     busy.add(id2);
     try {
       return await fn();
@@ -13849,7 +13816,7 @@ function createPluginHost(o) {
       const c = check(bytes, signature);
       if (!c.ok) {
         audit("plugin.refused", `- ${c.code}`);
-        return fail2(c.code === "too_large" ? 413 : 400, uploadRefusal(c).code, uploadRefusal(c));
+        return fail3(c.code === "too_large" ? 413 : 400, uploadRefusal(c).code, uploadRefusal(c));
       }
       const m = c.manifest;
       if (!docker2()) return refuse3(m.id, 400, "needs_docker");
@@ -13857,7 +13824,7 @@ function createPluginHost(o) {
         const r = store.get(m.id);
         if (r?.current && r.authorKey && c.authorKey !== r.authorKey) {
           audit("plugin.refused", `${m.id} ${c.authorKey ? "author_key_changed" : "author_key_missing"}`);
-          return fail2(400, c.authorKey ? "author_changed" : "bad_signature");
+          return fail3(400, c.authorKey ? "author_changed" : "bad_signature");
         }
         if (r?.current && compareVersions(m.version, r.current.version) === 0) return refuse3(m.id, 409, "same_version");
         if (r?.pending && r.pending.version !== m.version && r.pending.version !== r.current?.version) store.dropPackage(m.id, r.pending.version);
@@ -13883,7 +13850,7 @@ function createPluginHost(o) {
     getPending: (pendingId) => {
       expire();
       const r = byPendingId(pendingId);
-      if (!r?.pending) return fail2(410, "expired");
+      if (!r?.pending) return fail3(410, "expired");
       return { ok: true, status: 200, value: uploadView(r, r.pending) };
     },
     cancel: async (pendingId) => {
@@ -13903,27 +13870,27 @@ function createPluginHost(o) {
       expire();
       return exclusive(id2, async () => {
         const r = store.get(id2);
-        if (!r) return fail2(404, "not_found");
-        if (!isObj9(body) || Object.keys(body).some((k) => !APPROVE_KEYS.has(k)) || typeof body.pendingId !== "string") return fail2(400, "bad_body");
-        if (body.acceptUnsigned !== void 0 && typeof body.acceptUnsigned !== "boolean") return fail2(400, "bad_body");
+        if (!r) return fail3(404, "not_found");
+        if (!isObj9(body) || Object.keys(body).some((k) => !APPROVE_KEYS.has(k)) || typeof body.pendingId !== "string") return fail3(400, "bad_body");
+        if (body.acceptUnsigned !== void 0 && typeof body.acceptUnsigned !== "boolean") return fail3(400, "bad_body");
         const p = r.pending;
-        if (!p || p.pendingId !== body.pendingId) return fail2(410, "expired");
+        if (!p || p.pendingId !== body.pendingId) return fail3(410, "expired");
         if (!docker2()) return refuse3(id2, 409, "needs_docker");
-        if (p.badge === "unsigned" && body.acceptUnsigned !== true) return fail2(400, "unsigned_not_accepted");
+        if (p.badge === "unsigned" && body.acceptUnsigned !== true) return fail3(400, "unsigned_not_accepted");
         const g = pickGrants(p.manifest, body.grants);
-        if (typeof g === "string") return fail2(400, g);
+        if (typeof g === "string") return fail3(400, g);
         const secrets = body.secrets ?? {};
-        if (!isObj9(secrets)) return fail2(400, "bad_body");
+        if (!isObj9(secrets)) return fail3(400, "bad_body");
         for (const [name2, v] of Object.entries(secrets)) {
-          if (!PLUGIN_SECRET_NAME.test(name2) || typeof v !== "string" || v === "" || v.length > SECRET_VALUE_MAX) return fail2(400, "bad_body");
-          if (!g.secrets.includes(name2)) return fail2(400, "secret_not_granted");
+          if (!PLUGIN_SECRET_NAME.test(name2) || typeof v !== "string" || v === "" || v.length > SECRET_VALUE_MAX) return fail3(400, "bad_body");
+          if (!g.secrets.includes(name2)) return fail3(400, "secret_not_granted");
         }
         const urlHosts = {};
         for (const slot of p.manifest.secrets ?? []) {
           if (slot.url !== true || !g.secrets.includes(slot.name)) continue;
           if (Object.hasOwn(secrets, slot.name)) {
             const c = await checkUrlSlot(secrets[slot.name], urlDeps);
-            if (!c.ok) return fail2(400, "url_refused", { field: slot.name, reason: c.reason });
+            if (!c.ok) return fail3(400, "url_refused", { field: slot.name, reason: c.reason });
             urlHosts[slot.name] = c.host;
           } else {
             const was = r.current?.urlHosts?.[slot.name];
@@ -13957,8 +13924,8 @@ function createPluginHost(o) {
     },
     enable: (id2, by) => exclusive(id2, async () => {
       const r = store.get(id2);
-      if (!r) return fail2(404, "not_found");
-      if (!r.current) return fail2(409, "not_approved");
+      if (!r) return fail3(404, "not_found");
+      if (!r.current) return fail3(409, "not_approved");
       if (!docker2()) return refuse3(id2, 409, "needs_docker");
       const failing = r.enabled && hooks.status?.(id2)?.state === "failing";
       if (r.enabled && !failing) return { ok: true, status: 200, value: row(r) };
@@ -13974,7 +13941,7 @@ function createPluginHost(o) {
     }),
     disable: (id2, by) => exclusive(id2, async () => {
       const r = store.get(id2);
-      if (!r) return fail2(404, "not_found");
+      if (!r) return fail3(404, "not_found");
       if (!r.enabled) return { ok: true, status: 200, value: row(r) };
       await stopRunning(r);
       hooks.revokeSessions?.(id2);
@@ -13985,7 +13952,7 @@ function createPluginHost(o) {
     }),
     remove: (id2) => exclusive(id2, async () => {
       const r = store.get(id2);
-      if (!r) return fail2(404, "not_found");
+      if (!r) return fail3(404, "not_found");
       if (r.enabled) {
         await hooks.stop?.(id2);
         hooks.revokeSessions?.(id2);
@@ -14003,12 +13970,12 @@ function createPluginHost(o) {
     }),
     setSecret: async (id2, name2, body) => {
       const r = store.get(id2);
-      if (!r) return fail2(404, "not_found");
-      if (!r.current?.grants?.secrets.includes(name2)) return fail2(404, "not_found");
+      if (!r) return fail3(404, "not_found");
+      if (!r.current?.grants?.secrets.includes(name2)) return fail3(404, "not_found");
       const value = isObj9(body) && Object.keys(body).length === 1 ? body.value : void 0;
-      if (typeof value !== "string" || value === "" || value.length > SECRET_VALUE_MAX) return fail2(400, "bad_body");
+      if (typeof value !== "string" || value === "" || value.length > SECRET_VALUE_MAX) return fail3(400, "bad_body");
       const plan = await planSecretsPut({ slots: r.current.manifest.secrets ?? [], approved: r.current.urlHosts ?? {}, values: { [name2]: value } }, urlDeps);
-      if (plan.kind === "refused") return fail2(400, "url_refused", { field: plan.name, reason: plan.reason });
+      if (plan.kind === "refused") return fail3(400, "url_refused", { field: plan.name, reason: plan.reason });
       if (plan.kind === "held") {
         for (const h of plan.hosts) audit("plugin.secret.held", `${id2} ${h.name} ${h.host}`);
         return { ok: true, status: plan.status, value: { held: true } };
@@ -14020,8 +13987,8 @@ function createPluginHost(o) {
     },
     clearSecret: (id2, name2) => {
       const r = store.get(id2);
-      if (!r) return fail2(404, "not_found");
-      if (!PLUGIN_SECRET_NAME.test(name2)) return fail2(404, "not_found");
+      if (!r) return fail3(404, "not_found");
+      if (!PLUGIN_SECRET_NAME.test(name2)) return fail3(404, "not_found");
       if (store.secretNames(id2).includes(name2)) {
         store.dropSecret(id2, name2);
         audit("plugin.secret.cleared", `${id2} ${name2}`);
@@ -14046,6 +14013,115 @@ function createPluginHost(o) {
       ].sort((a, b) => b.seq - a.seq).slice(0, PLUGIN_AUDIT_LINES);
       return { lines: merged.map(({ at: at2, kind, detail }) => ({ at: at2, kind, detail })) };
     }
+  };
+}
+
+// packages/server/src/domain/plugin-store-install.ts
+var StoreDownloadError = class extends Error {
+  constructor(code, host) {
+    super(code);
+    this.code = code;
+    this.host = host;
+    this.name = "StoreDownloadError";
+  }
+  code;
+  host;
+};
+var fits = (orcieApi) => {
+  const range = parseApiRange(orcieApi);
+  return range !== void 0 && apiSatisfies(range, PLUGIN_API_VERSION);
+};
+var RANGE = `^${PLUGIN_API_VERSION.split(".")[0]}`;
+var fail = (status, code, extra = {}) => ({ ok: false, status, code, ...extra });
+function wanted(body) {
+  if (body === void 0) return {};
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return false;
+  const keys = Object.keys(body);
+  if (keys.length === 0) return {};
+  const v = body.version;
+  return keys.length === 1 && typeof v === "string" && v !== "" ? { version: v } : false;
+}
+function createStoreInstaller(o) {
+  const now = o.now ?? Date.now;
+  const audit = (kind, detail) => o.audit.record({ kind, detail }, new Date(now()));
+  return {
+    install: async (id2, body) => {
+      const want = wanted(body);
+      if (!want) return fail(400, "bad_body");
+      const index = await o.index();
+      if (!index) return fail(503, "store_offline");
+      const entry = index.plugins.find((p) => p.id === id2);
+      if (!entry) return fail(404, "not_in_store");
+      let v;
+      if (want.version !== void 0) {
+        v = entry.versions.find((x) => x.version === want.version);
+        if (!v) return fail(404, "not_in_store");
+        if (!fits(v.orcieApi)) return fail(400, "api_mismatch", { range: RANGE });
+      } else {
+        v = entry.versions.filter((x) => fits(x.orcieApi)).sort((a, b) => compareVersions(b.version, a.version))[0];
+        if (!v) return fail(400, "api_mismatch", { range: RANGE });
+      }
+      if (!Number.isSafeInteger(v.size) || v.size <= 0 || v.size > PLUGIN_LIMITS.packageBytes) return fail(413, "too_big");
+      const mismatch = () => {
+        audit("plugin.refused", `${id2} digest_mismatch`);
+        return fail(502, "digest_mismatch");
+      };
+      const t0 = now();
+      let got;
+      try {
+        got = await o.download(v.url, v.size);
+      } catch (e) {
+        const code = e instanceof StoreDownloadError ? e.code : "unreachable";
+        const host = e instanceof StoreDownloadError && e.host ? e.host : "-";
+        audit("plugin.store.download", `${id2} ${v.version} ${host} ${code} ${now() - t0}`);
+        if (code === "too_big") return mismatch();
+        if (code === "store_host_refused" || code === "too_many_redirects") return fail(502, "store_host_refused");
+        return fail(502, "download_failed");
+      }
+      audit("plugin.store.download", `${id2} ${v.version} ${got.host} ${got.status} ${got.ms}`);
+      if (got.bytes.length !== v.size || sha256Hex(got.bytes) !== v.sha256.toLowerCase()) return mismatch();
+      const up = await o.host.upload(got.bytes, encodeSignatureFile(v.sig), "store");
+      if (!up.ok) return up;
+      return { ok: true, status: up.status, value: { ...up.value, store: { version: v.version, seq: index.seq } } };
+    }
+  };
+}
+
+// packages/server/src/domain/plugin-supervisor-hooks.ts
+function runStatus(s) {
+  switch (s) {
+    case "starting":
+      return { state: "starting" };
+    case "running":
+      return { state: "running" };
+    case "stopped":
+      return { state: "restarting" };
+    // crashed, waiting for its restart timer
+    default:
+      return { state: "failing" };
+  }
+}
+function supervisorHooks(d) {
+  const { host } = d;
+  return {
+    async start(p) {
+      const packageDir = d.unpack(p.id, p.version, p.digest);
+      host.set({ pluginId: p.id, packageDir, entry: p.manifest.entry, grants: p.grants });
+      host.start(p.id);
+      try {
+        await host.ready(p.id);
+      } catch (e) {
+        host.disable(p.id);
+        throw e;
+      }
+    },
+    stop(id2) {
+      if (host.status(id2) !== void 0) host.disable(id2);
+    },
+    remove({ id: id2 }) {
+      if (host.status(id2) !== void 0) host.remove(id2);
+    },
+    status: (id2) => runStatus(host.status(id2))
   };
 }
 
@@ -14172,7 +14248,7 @@ function createTwoFactor(d) {
     d.store.purgeAttempts(now() - 2 * LOCK_WINDOW_MS);
     return d.store.failures("account", "owner", since) >= LIMITS.account || d.store.failures("session", s.session, since) >= LIMITS.session || d.store.failures("client", s.client, since) >= LIMITS.client;
   };
-  const fail2 = (s, what) => {
+  const fail3 = (s, what) => {
     d.store.recordFailure([["account", "owner"], ["session", s.session], ["client", s.client]], now());
     audit("2fa.failed", what);
     if (locked(s)) audit("2fa.locked");
@@ -14215,7 +14291,7 @@ function createTwoFactor(d) {
       const secret = open(key3, row.pendingEnc);
       if (!secret) return { ok: false, refusal: "2fa_key_unavailable" };
       const step = typeof code === "string" ? matchStep(base32Decode(secret), code, now(), 0) : void 0;
-      if (step === void 0) return fail2(scopes, "confirm");
+      if (step === void 0) return fail3(scopes, "confirm");
       const codes = Array.from({ length: RECOVERY_COUNT }, newRecoveryCode);
       d.store.confirm(step, codes.map((c) => recoveryHash(key3, c)));
       audit("2fa.enrolled");
@@ -14236,7 +14312,7 @@ function createTwoFactor(d) {
         const secret = open(key3, row.secretEnc);
         if (!secret) return { ok: false, refusal: "2fa_key_unavailable" };
         const step = matchStep(base32Decode(secret), b["code"], now(), row.lastStep);
-        if (step === void 0 || !d.store.useStep(step)) return fail2(scopes, "code");
+        if (step === void 0 || !d.store.useStep(step)) return fail3(scopes, "code");
         audit("2fa.passed", "code");
         return { ok: true, method: "code" };
       }
@@ -14244,11 +14320,11 @@ function createTwoFactor(d) {
         const want = Buffer.from(recoveryHash(key3, b["recoveryCode"]));
         let match;
         for (const h of d.store.unusedRecovery()) if (timingSafeEqual3(Buffer.from(h), want) && match === void 0) match = h;
-        if (!match || !d.store.useRecovery(match, now())) return fail2(scopes, "recovery code");
+        if (!match || !d.store.useRecovery(match, now())) return fail3(scopes, "recovery code");
         audit("2fa.passed", `recovery code, ${d.store.unusedRecovery().length} left`);
         return { ok: true, method: "recovery" };
       }
-      return fail2(scopes, "malformed");
+      return fail3(scopes, "malformed");
     },
     reset() {
       d.store.reset();
@@ -15009,6 +15085,8 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "DELETE /api/plugins/:id/secrets/:name",
   "PUT /api/plugins/store/auto-update",
   // #1538 [automapal-orcie-be-4]: the store's automatic-updates switch installs code
+  "POST /api/plugins/store/:id/install",
+  // #1538 [automapal-orcie-be-4]: installing from the store is an upload
   "POST /api/agents/:id/browser/downloads/clear",
   "PUT /api/browser/download-cap",
   "POST /api/imports/:id/apply",
@@ -15984,7 +16062,7 @@ function openFileDisk(dataDir2) {
         let size = 0;
         let settled = false;
         let ended = false;
-        const fail2 = (code) => {
+        const fail3 = (code) => {
           if (settled) return;
           settled = true;
           body.unpipe?.(out);
@@ -15998,8 +16076,8 @@ function openFileDisk(dataDir2) {
         body.on("data", (c) => {
           if (settled) return;
           size += c.length;
-          if (size > maxBytes) return fail2("too_large");
-          if (!take(c.length)) return fail2("disk_quota");
+          if (size > maxBytes) return fail3("too_large");
+          if (!take(c.length)) return fail3("disk_quota");
           if (headLen < HEAD_BYTES) {
             const part3 = c.subarray(0, HEAD_BYTES - headLen);
             head.push(part3);
@@ -16019,11 +16097,11 @@ function openFileDisk(dataDir2) {
             done({ ok: true, tmp, size, head: Buffer.concat(head) });
           });
         });
-        body.on("error", () => fail2("aborted"));
+        body.on("error", () => fail3("aborted"));
         body.on("close", () => {
-          if (!settled && !ended && !body.complete) fail2("aborted");
+          if (!settled && !ended && !body.complete) fail3("aborted");
         });
-        out.on("error", () => fail2("aborted"));
+        out.on("error", () => fail3("aborted"));
       });
     },
     commit(tmp, id2) {
@@ -17747,26 +17825,26 @@ async function probeLocal(f, baseUrl, key3, timeoutMs = 6e4) {
     }
   };
   const notApi = { ok: false, code: "local_not_anthropic_api" };
-  const fail2 = (r) => ({ ok: false, code: r === "bad_url" ? "local_bad_url" : "local_unreachable" });
+  const fail3 = (r) => ({ ok: false, code: r === "bad_url" ? "local_bad_url" : "local_unreachable" });
   const list2 = await call("/v1/models");
-  if (typeof list2 === "string") return fail2(list2);
+  if (typeof list2 === "string") return fail3(list2);
   const data = list2.json?.data;
   if (list2.status !== 200 || !Array.isArray(data)) return notApi;
   const models = data.flatMap((m) => typeof m?.id === "string" ? [m.id] : []).slice(0, MAX_MODELS3);
   if (models.length === 0) return notApi;
   const isMessage = (j) => typeof j === "object" && j !== null && j.type === "message" && Array.isArray(j.content);
   const first = await call("/v1/messages", { model: models[0], max_tokens: 1, messages: [{ role: "user", content: "hi" }] });
-  if (typeof first === "string") return fail2(first);
+  if (typeof first === "string") return fail3(first);
   if (first.status !== 200 || !isMessage(first.json)) {
     const chat = await call("/v1/chat/completions", { model: models[0], max_tokens: 1, messages: [{ role: "user", content: "hi" }] });
-    if (typeof chat === "string") return chat === "bad_url" ? fail2(chat) : notApi;
+    if (typeof chat === "string") return chat === "bad_url" ? fail3(chat) : notApi;
     const choices = chat.json?.choices;
     return chat.status === 200 && Array.isArray(choices) ? { ok: false, code: "local_openai_only" } : notApi;
   }
   const toolsOk = {};
   for (const model of models) {
     const r = await call("/v1/messages", { model, max_tokens: 128, tools: [TOOL], tool_choice: { type: "any" }, messages: [{ role: "user", content: "What is the weather in Paris? Use the tool." }] });
-    if (typeof r === "string") return fail2(r);
+    if (typeof r === "string") return fail3(r);
     const use = isMessage(r.json) ? r.json.content.find((b) => b?.type === "tool_use") : void 0;
     if (!use || use.name !== TOOL.name) {
       toolsOk[model] = false;
@@ -17778,7 +17856,7 @@ async function probeLocal(f, baseUrl, key3, timeoutMs = 6e4) {
       { role: "assistant", content: [use] },
       { role: "user", content: [{ type: "tool_result", tool_use_id: id2, content: "Sunny, 21C" }] }
     ] });
-    if (typeof back === "string") return fail2(back);
+    if (typeof back === "string") return fail3(back);
     toolsOk[model] = back.status === 200 && isMessage(back.json);
   }
   return { ok: true, models, toolsOk };
@@ -18136,8 +18214,8 @@ async function* abortable(it, signal) {
   const src = Symbol.asyncIterator in it ? it[Symbol.asyncIterator]() : it[Symbol.iterator]();
   let onAbort = () => {
   };
-  const aborted = new Promise((_ok, fail2) => {
-    onAbort = () => fail2(new Error("aborted"));
+  const aborted = new Promise((_ok, fail3) => {
+    onAbort = () => fail3(new Error("aborted"));
     if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -18154,12 +18232,12 @@ async function* abortable(it, signal) {
   }
 }
 function pinnedRequest2(ip, u, method, headers, body, signal) {
-  return new Promise((ok4, fail2) => {
+  return new Promise((ok4, fail3) => {
     const req = https2.request({ host: ip, port: u.port ? Number(u.port) : 443, path: u.pathname, method, headers, servername: isIP6(u.hostname) ? void 0 : u.hostname.replace(/^\[|\]$/g, ""), signal }, (res) => {
       const ct = res.headers["content-type"];
       ok4({ status: res.statusCode ?? 502, ...typeof ct === "string" ? { contentType: ct } : {}, body: res });
     });
-    req.on("error", fail2);
+    req.on("error", fail3);
     req.end(method === "GET" ? void 0 : body);
   });
 }
@@ -20590,7 +20668,7 @@ var FRAME_TYPE = /^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$/;
 var shown = (raw, n2) => String(raw).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g, " ").slice(0, n2);
 var MAX_BAD_FRAMES = 10;
 var MAX_QUEUED_FRAMES = 64;
-var fail = (status, code, error2) => ({ ok: false, status, code, error: error2 });
+var fail2 = (status, code, error2) => ({ ok: false, status, code, error: error2 });
 function cleanPeerName(raw) {
   let s = raw.normalize("NFKC").replace(/[\t\n\r\u2028\u2029]/g, " ").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "").replace(/\s+/g, " ").trim();
   s = s.slice(0, PEER_LIMITS.nameMax).trim();
@@ -21220,18 +21298,18 @@ orcie-auth: session\r
   void syncListener();
   async function acceptOnce(raw) {
     const b = decodePairingCode(raw);
-    if (!b) return fail(400, "bad_code", "that is not a pairing code, or its address is neither a private-network address nor an Automapal cloud name");
+    if (!b) return fail2(400, "bad_code", "that is not a pairing code, or its address is neither a private-network address nor an Automapal cloud name");
     const at2 = parsePeerAddress(b.a), relayName = parseRelayAddress(b.a);
-    if (at2 && isLoopbackHost(at2.host) && !(d.listen && isLoopbackHost(d.listen.host))) return fail(400, "bad_code", "that code points at this machine's loopback address");
-    if (relayName && !d.relay) return fail(400, "bad_code", "that code is for the Automapal cloud, which this instance doesn't use");
-    if (relayName && relayName === d.relay?.name()) return fail(400, "bad_code", "that code is from this instance");
-    if (Date.parse(b.e) <= now().getTime()) return fail(410, "code_expired", "the code has expired; ask for a new one");
-    if (b.i === d.identity.instanceId) return fail(400, "bad_code", "that code is from this instance");
+    if (at2 && isLoopbackHost(at2.host) && !(d.listen && isLoopbackHost(d.listen.host))) return fail2(400, "bad_code", "that code points at this machine's loopback address");
+    if (relayName && !d.relay) return fail2(400, "bad_code", "that code is for the Automapal cloud, which this instance doesn't use");
+    if (relayName && relayName === d.relay?.name()) return fail2(400, "bad_code", "that code is from this instance");
+    if (Date.parse(b.e) <= now().getTime()) return fail2(410, "code_expired", "the code has expired; ask for a new one");
+    if (b.i === d.identity.instanceId) return fail2(400, "bad_code", "that code is from this instance");
     const key3 = fromBase64Url(b.k), secret = fromBase64Url(b.s);
-    if (instanceIdOf(key3) !== b.i) return fail(400, "bad_code", "the code's instance id does not match its key");
-    if (d.store.byKey(key3) || d.store.byInstance(b.i)) return fail(409, "already_paired", "this instance is already paired with that one");
+    if (instanceIdOf(key3) !== b.i) return fail2(400, "bad_code", "the code's instance id does not match its key");
+    if (d.store.byKey(key3) || d.store.byInstance(b.i)) return fail2(409, "already_paired", "this instance is already paired with that one");
     const c = await dial(b.a, key3, relayName ? pairAuth(b.c, secret, b.i) : void 0);
-    if (!c) return fail(502, "peer_unreachable", "could not reach that instance with the key in the code");
+    if (!c) return fail2(502, "peer_unreachable", "could not reach that instance with the key in the code");
     const proof = createHmac5("sha256", Buffer.from(secret)).update(c.socket.exportKeyingMaterial(32, PEER_EXPORTER_LABEL, Buffer.alloc(0))).digest();
     const reply = firstFrame(c);
     send(c, { t: "bind", code: b.c, proof: toBase64Url(proof), instanceId: d.identity.instanceId, name: d.name });
@@ -21240,11 +21318,11 @@ orcie-auth: session\r
       c.socket.destroy();
       const why = f?.t === "refused" ? f.reason : "unknown";
       audit("peer.refused", f ? `the instance at ${b.a} refused the pairing code (${why})` : `the instance at ${b.a} stopped answering after the key check (closed or timed out; are both clocks within 5 minutes?)`);
-      if (why === "spoiled") return fail(410, "code_spoiled", "a failed pairing attempt used this code up; ask for a new one");
-      if (why === "expired") return fail(410, "code_expired", "the code has expired; ask for a new one");
-      if (why === "already_paired") return fail(409, "already_paired", "that instance is already paired with this one");
-      if (!f) return fail(502, "peer_closed", "the other instance stopped answering; check that both clocks are within 5 minutes");
-      return fail(403, "peer_refused", "the other instance refused the code (used or cancelled)");
+      if (why === "spoiled") return fail2(410, "code_spoiled", "a failed pairing attempt used this code up; ask for a new one");
+      if (why === "expired") return fail2(410, "code_expired", "the code has expired; ask for a new one");
+      if (why === "already_paired") return fail2(409, "already_paired", "that instance is already paired with this one");
+      if (!f) return fail2(502, "peer_closed", "the other instance stopped answering; check that both clocks are within 5 minutes");
+      return fail2(403, "peer_refused", "the other instance refused the code (used or cancelled)");
     }
     const p = {
       id: `peer_${randomUUID4().replace(/-/g, "").slice(0, 20)}`,
@@ -21267,9 +21345,9 @@ orcie-auth: session\r
     listener: () => bound ? { ...bound } : null,
     async createCode(label3) {
       const relayName = d.listen ? void 0 : d.relay?.name();
-      if (!d.listen && !relayName) return fail(409, "no_listener", "the peer listener is turned off on this instance, and it has no Automapal cloud name");
-      if (d.store.codes(now()).length >= PEER_LIMITS.pendingCodesMax) return fail(429, "too_many", "too many codes are waiting; cancel one first");
-      if (d.store.peers().filter((p) => p.state !== "cut").length >= PEER_LIMITS.peersMax) return fail(429, "too_many", "too many pairings");
+      if (!d.listen && !relayName) return fail2(409, "no_listener", "the peer listener is turned off on this instance, and it has no Automapal cloud name");
+      if (d.store.codes(now()).length >= PEER_LIMITS.pendingCodesMax) return fail2(429, "too_many", "too many codes are waiting; cancel one first");
+      if (d.store.peers().filter((p) => p.state !== "cut").length >= PEER_LIMITS.peersMax) return fail2(429, "too_many", "too many pairings");
       const id2 = `code_${randomUUID4().replace(/-/g, "").slice(0, 16)}`, secret = randomBytes27(32);
       const expiresAt = new Date(now().getTime() + PEER_LIMITS.codeTtlMs).toISOString();
       d.store.addCode({ id: id2, label: label3, secret, expiresAt });
@@ -21279,7 +21357,7 @@ orcie-auth: session\r
       else {
         if (!bound) {
           d.store.cancelCode(id2, now());
-          return fail(503, "no_listener", "the peer listener could not open");
+          return fail2(503, "no_listener", "the peer listener could not open");
         }
         address = `${bound.host.includes(":") ? `[${bound.host}]` : bound.host}:${bound.port}`;
       }
@@ -21300,7 +21378,7 @@ orcie-auth: session\r
       while (acceptTimes.length && acceptTimes[0] <= t - 6e4) acceptTimes.shift();
       if (acceptTimes.length >= PEER_LIMITS.acceptsPerMinute) {
         audit("peer.accept_refused", "too many pairing attempts this minute");
-        return fail(429, "too_many", "too many pairing attempts; wait a minute");
+        return fail2(429, "too_many", "too many pairing attempts; wait a minute");
       }
       acceptTimes.push(t);
       const r = await acceptOnce(raw);
@@ -21310,9 +21388,9 @@ orcie-auth: session\r
     codeState: (id2) => d.store.codeState(id2, now()),
     async confirm(id2, fp) {
       const p = d.store.peer(id2);
-      if (!p) return fail(404, "not_found", "no such pairing");
-      if (p.state === "cut") return fail(409, "not_found", "that pairing was cut");
-      if (fp !== await fingerprint2(p)) return fail(409, "fingerprint_mismatch", "that is not the fingerprint this instance computed");
+      if (!p) return fail2(404, "not_found", "no such pairing");
+      if (p.state === "cut") return fail2(409, "not_found", "that pairing was cut");
+      if (fp !== await fingerprint2(p)) return fail2(409, "fingerprint_mismatch", "that is not the fingerprint this instance computed");
       if (!p.confirmedByMe) {
         d.store.update(id2, { confirmedByMe: true });
         audit("peer.confirmed", `the owner confirmed the fingerprint of pairing ${id2}`);
@@ -21324,7 +21402,7 @@ orcie-auth: session\r
     },
     async reject(id2) {
       const p = d.store.peer(id2);
-      if (!p) return fail(404, "not_found", "no such pairing");
+      if (!p) return fail2(404, "not_found", "no such pairing");
       await link.cut(id2);
       audit("peer.rejected", `the owner said the fingerprints of pairing ${id2} differ`);
       return { ok: true, value: d.store.peer(id2) };
@@ -21605,7 +21683,7 @@ function createPairing(p) {
     const mine = { name: p.myName() ?? "", key: p.myKey() };
     return r.dir === "out" ? { nameA: mine.name, nameB: r.peer.name, keyA: mine.key, keyB: r.peer.publicKey, nonceA: r.myNonce, nonceB: r.peerNonce } : { nameA: r.peer.name, nameB: mine.name, keyA: r.peer.publicKey, keyB: mine.key, nonceA: r.peerNonce, nonceB: r.myNonce };
   };
-  const fail2 = (r, why) => {
+  const fail3 = (r, why) => {
     if (r.state === "failed" || r.state === "paired") return;
     r.state = "failed";
     p.audit("pairing.failed", { id: r.id, why });
@@ -21664,7 +21742,7 @@ function createPairing(p) {
       try {
         await p.send(r.peer.name, "confirm", r.id, { sig: b64(sig) });
       } catch (e) {
-        fail2(r, "confirm_send");
+        fail3(r, "confirm_send");
         throw e;
       }
       return view(r);
@@ -21735,7 +21813,7 @@ function createPairing(p) {
       if (!want || r.dir !== want[0] || r.state !== want[1]) return;
       if (f.kind === "respond") {
         const key3 = unb64(f.payload.key, KEY_LEN), nonce = unb64(f.payload.nonce, NONCE_LEN);
-        if (!key3 || !nonce || Buffer.compare(Buffer.from(key3), Buffer.from(r.peer.publicKey)) !== 0) return fail2(r, "respond_key");
+        if (!key3 || !nonce || Buffer.compare(Buffer.from(key3), Buffer.from(r.peer.publicKey)) !== 0) return fail3(r, "respond_key");
         r.peerNonce = nonce;
         r.code = pairCode(transcript(r));
         r.hash = pairTranscriptHash(transcript(r));
@@ -21744,18 +21822,18 @@ function createPairing(p) {
         try {
           await p.send(r.peer.name, "reveal", r.id, { key: b64(p.myKey()), nonce: b64(r.myNonce) });
         } catch {
-          fail2(r, "reveal_send");
+          fail3(r, "reveal_send");
         }
         return;
       }
       if (f.kind === "reveal") {
         const key3 = unb64(f.payload.key, KEY_LEN), nonce = unb64(f.payload.nonce, NONCE_LEN);
-        if (!key3 || !nonce) return fail2(r, "reveal_shape");
+        if (!key3 || !nonce) return fail3(r, "reveal_shape");
         if (!checkReveal(r.commit, key3, nonce)) {
           p.audit("pairing.commit_mismatch", { id: r.id });
-          return fail2(r, "commit_mismatch");
+          return fail3(r, "commit_mismatch");
         }
-        if (Buffer.compare(Buffer.from(key3), Buffer.from(r.peer.publicKey)) !== 0) return fail2(r, "reveal_key");
+        if (Buffer.compare(Buffer.from(key3), Buffer.from(r.peer.publicKey)) !== 0) return fail3(r, "reveal_key");
         r.peerNonce = nonce;
         r.code = pairCode(transcript(r));
         r.hash = pairTranscriptHash(transcript(r));
@@ -21765,19 +21843,19 @@ function createPairing(p) {
       }
       if (f.kind === "confirm") {
         const sig = unb64(f.payload.sig, 64);
-        if (!sig || !p.verify(r.peer.publicKey, sigMsg("receiver", r.hash), sig)) return fail2(r, "confirm_sig");
+        if (!sig || !p.verify(r.peer.publicKey, sigMsg("receiver", r.hash), sig)) return fail3(r, "confirm_sig");
         r.state = "acked";
         try {
           await p.send(r.peer.name, "ack", r.id, { sig: b64(p.sign(sigMsg("sender", r.hash))) });
         } catch {
-          fail2(r, "ack_send");
+          fail3(r, "ack_send");
         }
         return;
       }
       if (f.kind === "ack") {
         const sig = unb64(f.payload.sig, 64);
-        if (!sig || !p.verify(r.peer.publicKey, sigMsg("sender", r.hash), sig)) return fail2(r, "ack_sig");
-        if (!p.pin(r.peer)) return fail2(r, "pin_conflict");
+        if (!sig || !p.verify(r.peer.publicKey, sigMsg("sender", r.hash), sig)) return fail3(r, "ack_sig");
+        if (!p.pin(r.peer)) return fail3(r, "pin_conflict");
         r.state = "paired";
         p.audit("peer.invite_accepted", { id: r.id, peer: r.peer.name });
         touch();
@@ -21788,7 +21866,7 @@ function createPairing(p) {
         return;
       }
       if (f.kind === "ready") {
-        if (!p.pin(r.peer)) return fail2(r, "pin_conflict");
+        if (!p.pin(r.peer)) return fail3(r, "pin_conflict");
         r.state = "paired";
         p.audit("peer.invite_accepted", { id: r.id, peer: r.peer.name });
         touch();
@@ -22655,7 +22733,7 @@ function createCertOrderer(o) {
     return t >= b || b - t <= (b - a) / 3;
   };
   const describe = (c) => ({ fingerprint: spkiFingerprint(c.pem), notAfter: new Date(c.x.validTo).toISOString() });
-  const fail2 = (why, waitMs) => {
+  const fail3 = (why, waitMs) => {
     failures++;
     const wait = waitMs ?? Math.min(RETRY_MS * 2 ** Math.min(failures - 1, 3), 6 * RETRY_MS);
     retryAt = now() + wait;
@@ -22676,10 +22754,10 @@ function createCertOrderer(o) {
       last = { state: have ? "renewing" : "ordering", ...have ? describe(have) : {} };
       const key3 = createPrivateKey5(readFileSync16(keyPath, "utf8"));
       const r = await o.cloud.orderCert(n2, buildCsr(key3, fqdn(n2)));
-      if (r.kind === "cloud_unreachable") return fail2("cloud_unreachable");
-      if (r.kind === "rate_limited") return fail2("rate_limited", r.retryAfterS * 1e3);
-      if (r.kind === "busy") return fail2("order_in_progress", 6e4);
-      if (r.kind === "refused") return fail2(r.code);
+      if (r.kind === "cloud_unreachable") return fail3("cloud_unreachable");
+      if (r.kind === "rate_limited") return fail3("rate_limited", r.retryAfterS * 1e3);
+      if (r.kind === "busy") return fail3("order_in_progress", 6e4);
+      if (r.kind === "refused") return fail3(r.code);
       const started = now();
       for (; ; ) {
         if (o.name() !== n2) return last = { state: "none" };
@@ -22688,7 +22766,7 @@ function createCertOrderer(o) {
           const x = new X509Certificate4(p.chainPem);
           const mine = createPublicKey9(createPrivateKey5(readFileSync16(keyPath, "utf8"))).export({ type: "spki", format: "der" });
           const t = now();
-          if (!x.checkHost(fqdn(n2)) || x.subjectAltName?.split(",").length !== 1 || !x.publicKey.export({ type: "spki", format: "der" }).equals(mine) || t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return fail2("cert_mismatch");
+          if (!x.checkHost(fqdn(n2)) || x.subjectAltName?.split(",").length !== 1 || !x.publicKey.export({ type: "spki", format: "der" }).equals(mine) || t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return fail3("cert_mismatch");
           const tmp = `${certPath}.${process.pid}.tmp`;
           writeFileSync14(tmp, p.chainPem, { mode: 384 });
           chmodSync11(tmp, 384);
@@ -22697,13 +22775,13 @@ function createCertOrderer(o) {
           retryAt = 0;
           return last = { state: "active", ...describe({ x, pem: p.chainPem }) };
         }
-        if (p.kind === "failed") return fail2(p.code);
-        if (p.kind === "unknown") return fail2("order_unknown");
-        if (now() - started > GIVE_UP_MS) return fail2("acme_timeout");
+        if (p.kind === "failed") return fail3(p.code);
+        if (p.kind === "unknown") return fail3("order_unknown");
+        if (now() - started > GIVE_UP_MS) return fail3("acme_timeout");
         await sleep2(pollMs);
       }
     } catch (e) {
-      return fail2(e instanceof Error ? e.message.slice(0, 40) : "error");
+      return fail3(e instanceof Error ? e.message.slice(0, 40) : "error");
     } finally {
       running = false;
     }
@@ -22769,7 +22847,7 @@ function createLanTlsOrderer(o) {
     }
   };
   const due = (x) => !x || new Date(x.validTo).getTime() - now() <= LAN_RENEW_BEFORE_MS;
-  const fail2 = (why, waitMs) => {
+  const fail3 = (why, waitMs) => {
     failures++;
     const wait = waitMs ?? Math.min(LAN_RETRY_MS * 2 ** Math.min(failures - 1, 3), 6 * LAN_RETRY_MS);
     retryAt = now() + wait;
@@ -22806,9 +22884,9 @@ function createLanTlsOrderer(o) {
       const rk = `${n2}|${addrs.join(",")}`;
       if (addrs.length > 0 && (!reported || reported.key !== rk || now() - reported.at >= LAN_HEARTBEAT_MS)) {
         const r = await o.cloud.reportLanAddresses(n2, addrs);
-        if (r.kind === "cloud_unreachable") return fail2("cloud_unreachable");
-        if (r.kind === "rate_limited") return fail2("rate_limited", r.retryAfterS * 1e3);
-        if (r.kind === "refused") return fail2(r.code);
+        if (r.kind === "cloud_unreachable") return fail3("cloud_unreachable");
+        if (r.kind === "rate_limited") return fail3("rate_limited", r.retryAfterS * 1e3);
+        if (r.kind === "refused") return fail3(r.code);
         reported = { key: rk, at: now() };
       }
       if (pending && pending.name !== n2) pending = void 0;
@@ -22829,15 +22907,15 @@ function createLanTlsOrderer(o) {
         if (!reported) return last = { state: "no_address", name: fqdn(n2) };
         const prev = Math.max(readSaved(n2)?.lastOrderAt ?? 0, lastOrderMem?.name === n2 ? lastOrderMem.at : 0);
         if (prev > 0 && now() - prev < LAN_MIN_REORDER_MS) {
-          return fail2("ordered_recently", Math.max(6e4, prev + LAN_MIN_REORDER_MS - now()));
+          return fail3("ordered_recently", Math.max(6e4, prev + LAN_MIN_REORDER_MS - now()));
         }
         last = { state: have ? "renewing" : "ordering", name: fqdn(n2) };
         const { privateKey } = generateKeyPairSync4("ec", { namedCurve: "prime256v1" });
         const r = await o.cloud.orderCert(n2, buildCsr(privateKey, fqdn(n2)), { lan: true });
-        if (r.kind === "cloud_unreachable") return fail2("cloud_unreachable");
-        if (r.kind === "rate_limited") return fail2("rate_limited", r.retryAfterS * 1e3);
-        if (r.kind === "busy") return fail2("order_in_progress", 6e4);
-        if (r.kind === "refused") return fail2(r.code);
+        if (r.kind === "cloud_unreachable") return fail3("cloud_unreachable");
+        if (r.kind === "rate_limited") return fail3("rate_limited", r.retryAfterS * 1e3);
+        if (r.kind === "busy") return fail3("order_in_progress", 6e4);
+        if (r.kind === "refused") return fail3(r.code);
         pending = { orderId: r.orderId, key: privateKey, name: n2 };
         lastOrderMem = { name: n2, at: now() };
         writeSaved({ name: n2, lastOrderAt: now(), orderId: r.orderId, keyPem: privateKey.export({ type: "pkcs8", format: "pem" }) });
@@ -22850,33 +22928,33 @@ function createLanTlsOrderer(o) {
       };
       for (; ; ) {
         const open2 = pending;
-        if (!open2) return fail2("order_forgotten", 6e4);
+        if (!open2) return fail3("order_forgotten", 6e4);
         const p = await o.cloud.pollCert(open2.orderId);
         if (p.kind === "done") {
           const key3 = open2.key;
           settle();
           const s = install(key3, p.chainPem, n2);
-          if (!s) return fail2("cert_mismatch");
+          if (!s) return fail3("cert_mismatch");
           failures = 0;
           retryAt = 0;
           return s;
         }
         if (p.kind === "failed") {
           settle();
-          return fail2(p.code);
+          return fail3(p.code);
         }
         if (p.kind === "unknown") {
           settle();
-          return fail2("order_unknown");
+          return fail3("order_unknown");
         }
-        if (p.kind === "cloud_unreachable") return fail2("cloud_unreachable");
+        if (p.kind === "cloud_unreachable") return fail3("cloud_unreachable");
         if (p.kind === "queued") return last = { state: "queued", name: fqdn(n2), readyBy: p.readyBy };
         last = { state: have ? "renewing" : "ordering", name: fqdn(n2) };
         if (now() - started >= firstWaitMs) return last;
         await sleep2(pollMs);
       }
     } catch (e) {
-      return fail2(e instanceof Error ? e.message.slice(0, 40) : "error");
+      return fail3(e instanceof Error ? e.message.slice(0, 40) : "error");
     } finally {
       running = false;
     }
@@ -25010,34 +25088,34 @@ async function checkGitlabTokenDetail(o) {
   return { outcome: r.outcome };
 }
 async function checkBot(o) {
-  const fail2 = (outcome) => ({ outcome });
+  const fail3 = (outcome) => ({ outcome });
   const path = o.path ?? "";
-  if (path !== "" && !isGitlabPath(path)) return fail2("unverified");
+  if (path !== "" && !isGitlabPath(path)) return fail3("unverified");
   const base2 = `https://${o.host}${path}/api/v4`;
   const t = o.timeoutMs ?? 1e4;
   const self = await getJson(o.fetch, `${base2}/personal_access_tokens/self`, o.token, t);
-  if (!ok2(self)) return fail2(self);
-  if (self.status >= 300 && self.status < 400) return fail2("redirect");
-  if (self.status >= 500) return fail2("unreachable");
-  if (!self.json) return fail2("not_gitlab");
-  if (self.status === 401) return fail2(expiredOrRevoked(self.body) ? "inactive" : "rejected");
-  if (self.status === 403 || self.status === 404) return fail2("unverified");
-  if (self.status !== 200) return fail2("unreachable");
+  if (!ok2(self)) return fail3(self);
+  if (self.status >= 300 && self.status < 400) return fail3("redirect");
+  if (self.status >= 500) return fail3("unreachable");
+  if (!self.json) return fail3("not_gitlab");
+  if (self.status === 401) return fail3(expiredOrRevoked(self.body) ? "inactive" : "rejected");
+  if (self.status === 403 || self.status === 404) return fail3("unverified");
+  if (self.status !== 200) return fail3("unreachable");
   const s = rec(self.body);
-  if (!s) return fail2("unverified");
-  if (s["revoked"] === true || s["active"] === false) return fail2("inactive");
+  if (!s) return fail3("unverified");
+  if (s["revoked"] === true || s["active"] === false) return fail3("inactive");
   if (typeof s["expires_at"] === "string" && s["expires_at"] !== "") {
     const exp = Date.parse(s["expires_at"].length === 10 ? `${s["expires_at"]}T23:59:59Z` : s["expires_at"]);
-    if (!Number.isFinite(exp)) return fail2("unverified");
-    if (exp < o.now()) return fail2("inactive");
+    if (!Number.isFinite(exp)) return fail3("unverified");
+    if (exp < o.now()) return fail3("inactive");
   }
-  if (s["active"] !== true) return fail2("unverified");
+  if (s["active"] !== true) return fail3("unverified");
   const scopes = s["scopes"];
-  if (!Array.isArray(scopes) || scopes.length === 0 || !scopes.every((x) => typeof x === "string")) return fail2("unverified");
+  if (!Array.isArray(scopes) || scopes.length === 0 || !scopes.every((x) => typeof x === "string")) return fail3("unverified");
   const allowed2 = /* @__PURE__ */ new Set([...GITLAB_SUDO_SCOPES, ...o.allowApi ? [GITLAB_API_SCOPE] : []]);
   const badScopes = !scopes.every((x) => allowed2.has(x)) || (Array.isArray(s["granular_scopes"]) ? s["granular_scopes"].length > 0 : s["granular_scopes"] != null);
   const userId = s["user_id"];
-  if (typeof userId !== "number" || !Number.isInteger(userId) || userId <= 0) return fail2(badScopes ? "scopes" : "unverified");
+  if (typeof userId !== "number" || !Number.isInteger(userId) || userId <= 0) return fail3(badScopes ? "scopes" : "unverified");
   const me = await getJson(o.fetch, `${base2}/user`, o.token, t);
   let user = ok2(me) && me.status === 200 ? rec(me.body) : void 0;
   let verdict = botVerdict(user, userId);
@@ -25049,9 +25127,9 @@ async function checkBot(o) {
       if (verdict !== void 0) break;
     }
   }
-  if (badScopes) return verdict === "bot" ? { outcome: "scopes", username: user["username"] } : fail2("scopes");
-  if (verdict === "person") return fail2("personal");
-  return verdict === "bot" ? { outcome: "ok", username: user["username"] } : fail2("unverified");
+  if (badScopes) return verdict === "bot" ? { outcome: "scopes", username: user["username"] } : fail3("scopes");
+  if (verdict === "person") return fail3("personal");
+  return verdict === "bot" ? { outcome: "ok", username: user["username"] } : fail3("unverified");
 }
 var isGitlabPath = (p) => /^(\/[A-Za-z0-9._~-]{1,64}){1,8}$/.test(p) && !p.split("/").some((x) => x === "." || x === "..");
 function parseGitlabPaths(raw, isHost) {
@@ -29142,7 +29220,7 @@ function createPluginRpc(deps) {
     deps.write(`${line3}
 `);
   };
-  const fail2 = (code) => {
+  const fail3 = (code) => {
     if (closed2) return;
     peer.close(code);
     deps.onProtocolError(code);
@@ -29159,19 +29237,19 @@ function createPluginRpc(deps) {
     let m;
     try {
       const v = JSON.parse(line3);
-      if (typeof v !== "object" || v === null || Array.isArray(v)) return fail2("bad_message");
+      if (typeof v !== "object" || v === null || Array.isArray(v)) return fail3("bad_message");
       m = v;
     } catch {
-      return fail2("bad_json");
+      return fail3("bad_json");
     }
-    if (m.jsonrpc !== "2.0") return fail2("bad_message");
+    if (m.jsonrpc !== "2.0") return fail3("bad_message");
     if (typeof m.method === "string") {
       const id2 = m.id;
-      if (id2 !== void 0 && typeof id2 !== "number" && typeof id2 !== "string") return fail2("bad_message");
+      if (id2 !== void 0 && typeof id2 !== "number" && typeof id2 !== "string") return fail3("bad_message");
       void answer(id2, m.method, m.params);
       return;
     }
-    if (typeof m.id !== "number") return fail2("bad_message");
+    if (typeof m.id !== "number") return fail3("bad_message");
     const p = pending.get(m.id);
     if (!p) return;
     pending.delete(m.id);
@@ -29193,11 +29271,11 @@ function createPluginRpc(deps) {
       while ((at2 = buf.indexOf("\n")) >= 0) {
         const line3 = buf.slice(0, at2);
         buf = buf.slice(at2 + 1);
-        if (Buffer.byteLength(line3) > maxBytes) return fail2("too_large");
+        if (Buffer.byteLength(line3) > maxBytes) return fail3("too_large");
         if (line3.trim() !== "") handle(line3);
         if (closed2) return;
       }
-      if (Buffer.byteLength(buf) > maxBytes) fail2("too_large");
+      if (Buffer.byteLength(buf) > maxBytes) fail3("too_large");
     },
     call(method, params) {
       if (closed2) return Promise.reject(new PluginRpcError("closed"));
@@ -29554,8 +29632,8 @@ ${personId}`).digest("base64url");
       const r = slots.get(pluginId)?.run;
       if (!r) return Promise.reject(new Error(`plugin ${pluginId} is not running`));
       if (r.ready) return Promise.resolve();
-      return new Promise((ok4, fail2) => {
-        r.waiters.push({ ok: ok4, fail: fail2 });
+      return new Promise((ok4, fail3) => {
+        r.waiters.push({ ok: ok4, fail: fail3 });
       });
     },
     disable(pluginId) {
@@ -30032,7 +30110,7 @@ function createPluginFetch(o) {
     calls.push(t0);
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), PLUGIN_FETCH_LIMITS.timeoutMs);
-    const aborted = new Promise((_ok, fail2) => ac.signal.addEventListener("abort", () => fail2(new Error("aborted")), { once: true }));
+    const aborted = new Promise((_ok, fail3) => ac.signal.addEventListener("abort", () => fail3(new Error("aborted")), { once: true }));
     aborted.catch(() => void 0);
     try {
       if (typeof req !== "object" || req === null || typeof req.url !== "string") refuse3("bad_request");
@@ -30829,7 +30907,7 @@ function createRoomPending(d) {
 ${roomId}`;
     if (inviteFlight.has(key3)) return;
     inviteFlight.add(key3);
-    const fail2 = (why) => {
+    const fail3 = (why) => {
       if (d.store.failApplied(identifier, roomId, d.now(), "invite") === 1) d.audit("room.invite_unsent", why);
     };
     try {
@@ -30840,14 +30918,14 @@ ${roomId}`;
         return;
       }
       const r = d.inviteOut?.(roomId, peerId) ?? "refused";
-      if (r === "retry") fail2(`pairing ${peerId}: invite not sent`);
+      if (r === "retry") fail3(`pairing ${peerId}: invite not sent`);
       else {
         d.store.takeApplied(identifier, roomId, d.now(), "invite");
         d.roomChanged?.(roomId);
         if (r === "refused") d.audit("room.refused", `invite to ${identifier} refused when the pairing became active`);
       }
     } catch {
-      fail2(`pairing ${peerId}: name not checked`);
+      fail3(`pairing ${peerId}: name not checked`);
     } finally {
       inviteFlight.delete(key3);
     }
@@ -32843,6 +32921,15 @@ async function startServer(given) {
     urlSlot: { resolve: pluginResolve },
     ...opts.pluginOrcieKeys ? { orcieKeys: opts.pluginOrcieKeys } : {},
     ...pluginHooks ? { hooks: pluginHooks } : {}
+  });
+  const storeInstaller = createStoreInstaller({
+    host: plugins,
+    audit,
+    now: () => clock.now().getTime(),
+    index: opts.pluginStoreInstall ? () => opts.pluginStoreInstall.index() : () => void 0,
+    download: opts.pluginStoreInstall?.download ?? (async () => {
+      throw new StoreDownloadError("unreachable");
+    })
   });
   const invites = openSqliteInvites(opts.dataDir, workspaceId2);
   const inviteLinks = openSqliteInviteLinks(opts.dataDir, workspaceId2);
@@ -36131,7 +36218,7 @@ data: ${json3}
             return res.end();
           };
           let owned = false;
-          const fail2 = (why, email) => {
+          const fail3 = (why, email) => {
             audit.record({ kind: "google.signin_failed", detail: why }, clock.now());
             if (owned) limited(`fail:${client0}`, 5, 15 * 6e4, true);
             if (email) limited(`failmail:${email}`, 5, 15 * 6e4, true);
@@ -36140,12 +36227,12 @@ data: ${json3}
           if (limited(`fail:${client0}`, 5, 15 * 6e4, false)) return land("/?signin=rate_limited");
           const state = url.searchParams.get("state") ?? "", code = url.searchParams.get("code") ?? "";
           const flow = flows.get(state);
-          if (!flow || flow.used || clock.now().getTime() - flow.created > FLOW_MS || !code) return fail2("unknown, used or expired state");
+          if (!flow || flow.used || clock.now().getTime() - flow.created > FLOW_MS || !code) return fail3("unknown, used or expired state");
           flow.used = true;
-          if (flow.via === "cloud" !== (key3 === "GET /api/auth/cloud/callback")) return fail2("the callback does not match the flow");
+          if (flow.via === "cloud" !== (key3 === "GET /api/auth/cloud/callback")) return fail3("the callback does not match the flow");
           if (flow.kind === "signin") {
             const pre = readCookie(req.headers.cookie, preSigninCookieName(isPub(req)));
-            if (!pre || !flow.preHash || !sameToken(hash2(pre), flow.preHash)) return fail2("the sign-in was started in another browser");
+            if (!pre || !flow.preHash || !sameToken(hash2(pre), flow.preHash)) return fail3("the sign-in was started in another browser");
           }
           owned = true;
           let claims;
@@ -36156,7 +36243,7 @@ data: ${json3}
               audit.record({ kind: "google.signin_failed", detail: "cloud_unreachable" }, clock.now());
               return land("/?signin=cloud_unreachable");
             }
-            if (!r.ok) return fail2(`cloud: ${r.reason}`);
+            if (!r.ok) return fail3(`cloud: ${r.reason}`);
             const { idToken, ...assertion } = r.value;
             claims = { ...assertion, sub: `cloud:${assertion.sub}` };
             cloudToken = void 0;
@@ -36178,7 +36265,7 @@ data: ${json3}
             }
           } else {
             const client = googleClient();
-            if (!client) return fail2("sign-in is not configured");
+            if (!client) return fail3("sign-in is not configured");
             try {
               const token = await idp.exchange({ code, codeVerifier: flow.verifier, clientId: client.clientId, clientSecret: client.clientSecret, redirectUri: flow.redirectUri });
               claims = await verifyIdToken(idp, token, { clientId: client.clientId, nonce: flow.nonce, now: clock.now() });
@@ -36186,8 +36273,8 @@ data: ${json3}
               claims = void 0;
             }
           }
-          if (!claims) return fail2("the code or the ID token did not check out");
-          if (!claims.emailVerified) return fail2("the email is not verified", claims.email);
+          if (!claims) return fail3("the code or the ID token did not check out");
+          if (!claims.emailVerified) return fail3("the email is not verified", claims.email);
           if (limited(`failmail:${claims.email}`, 5, 15 * 6e4, false)) return land("/?signin=rate_limited");
           if (flow.kind === "link") {
             flow.result = { sub: claims.sub, email: claims.email };
@@ -36205,13 +36292,13 @@ data: ${json3}
             const owner = people.get(OWNER_ID);
             const ownerEmail = opts.ownerEmail?.trim().toLowerCase();
             if (ownerEmail && claims.email === ownerEmail) {
-              if (owner.googleSub) return fail2("another Google account with the owner's email", claims.email);
+              if (owner.googleSub) return fail3("another Google account with the owner's email", claims.email);
               if (flow.via === "cloud" && cloudToken?.email !== ownerEmail) {
                 audit.record({ kind: "google.signin_refused", detail: "owner email through the cloud without Google's token" }, clock.now());
-                return fail2("the owner's email through the cloud needs Google's own token", claims.email);
+                return fail3("the owner's email through the cloud needs Google's own token", claims.email);
               }
               const bindSub = flow.via === "cloud" ? cloudToken.sub : claims.sub;
-              if (people.bySub(bindSub)) return fail2("another Google account with the owner's email", claims.email);
+              if (people.bySub(bindSub)) return fail3("another Google account with the owner's email", claims.email);
               people.setSub(OWNER_ID, bindSub, claims.email, claims.name);
               pushRosterAll();
               audit.record({ kind: "google.owner_bound", detail: "by the configured owner email" }, clock.now());
@@ -39174,7 +39261,7 @@ data: ${json3}
         case "POST /api/agents/:id/proposals/:pid/reject": {
           const a = store.agents().find((x) => x.id === id2);
           if (!a) return notFound(res);
-          const fail2 = (r) => send(res, r.status, { error: r.code, code: r.code });
+          const fail3 = (r) => send(res, r.status, { error: r.code, code: r.code });
           const closed2 = async (keys) => {
             const body = await readJson(req);
             const b = body.ok ? body.value ?? {} : void 0;
@@ -39188,7 +39275,7 @@ data: ${json3}
               const c = await closed2("v");
               if (!c.ok) return send(res, 400, { error: "bad_revert", code: "bad_revert" });
               const r = selfEdit.revert(a.id, c.b["v"]);
-              return r.ok ? send(res, 200, { version: r.value }) : fail2(r);
+              return r.ok ? send(res, 200, { version: r.value }) : fail3(r);
             }
             case "/api/agents/:id/runbooks GET":
               return send(res, 200, { runbooks: selfEdit.runbooks(a.id) });
@@ -39200,11 +39287,11 @@ data: ${json3}
               const c = await closed2("text");
               if (!c.ok) return send(res, 400, { error: "bad_runbook", code: "bad_runbook" });
               const r = selfEdit.putRunbook(a.id, name2, c.b["text"]);
-              return r.ok ? send(res, 200, r.value) : fail2(r);
+              return r.ok ? send(res, 200, r.value) : fail3(r);
             }
             case "/api/agents/:id/runbooks/:name DELETE": {
               const r = selfEdit.deleteRunbook(a.id, name2);
-              return r.ok ? send(res, 200, { ok: true }) : fail2(r);
+              return r.ok ? send(res, 200, { ok: true }) : fail3(r);
             }
             case "/api/agents/:id/proposals GET": {
               const st = url.searchParams.get("state") ?? "held";
@@ -39215,13 +39302,13 @@ data: ${json3}
               const c = await closed2("");
               if (!c.ok) return send(res, 400, { error: "bad_body" });
               const r = selfEdit.approve(a.id, pid);
-              return r.ok ? send(res, 200, r.value) : fail2(r);
+              return r.ok ? send(res, 200, r.value) : fail3(r);
             }
             default: {
               const c = await closed2("");
               if (!c.ok) return send(res, 400, { error: "bad_body" });
               const r = selfEdit.reject(a.id, pid, session && session.person.role !== "owner" ? ` (manager ${session.person.id})` : "");
-              return r.ok ? send(res, 200, { proposal: r.value }) : fail2(r);
+              return r.ok ? send(res, 200, { proposal: r.value }) : fail3(r);
             }
           }
         }
@@ -40487,6 +40574,17 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           pluginStoreSettings.setAutoUpdate(on);
           audit.record({ kind: "plugin.store.auto_update", detail: `${on ? "on" : "off"} by ${pluginBy(session)}` }, clock.now());
           return send(res, 200, { autoUpdate: on });
+        }
+        // #1538 [automapal-orcie-be-4] (plugin-store.md §5): body {version?} or none; answers the upload's {pendingId, ...} plus store.
+        case "POST /api/plugins/store/:id/install": {
+          if (!secondStepPassed(session)) {
+            req.resume();
+            return pluginNeeds2fa(res, id2);
+          }
+          const empty = !req.headers["content-type"] && (req.headers["content-length"] ?? "0") === "0" && !req.headers["transfer-encoding"];
+          const body = empty ? (req.resume(), { ok: true, value: void 0 }) : await readJson(req, 4 * 1024);
+          if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
+          return pluginSend(res, await storeInstaller.install(id2, body.value));
         }
         case "GET /api/lan": {
           const st = lanManager?.status();
