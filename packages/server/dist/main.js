@@ -13264,6 +13264,9 @@ async function checkUrlSlot(v, d) {
   if (ips.some((ip) => refusedAddress(ip, false, d.own) !== void 0)) return { ok: false, reason: "private_address" };
   return { ok: true, host: s.host };
 }
+function urlGrantText(name2, host) {
+  return `url: ${name2}=${host}`;
+}
 async function planSecretsPut(p, d) {
   const held = [];
   for (const slot of p.slots) {
@@ -13326,10 +13329,11 @@ function grantsBeyond(a, b) {
   };
 }
 var notifyChannels = (id2, g) => (g?.ports.notify ?? []).map((e) => pluginChannelId2(id2, e.id));
-function grantsLine(id2, version, g) {
+function grantsLine(id2, version, g, urlHosts = {}) {
   const ports = ["signin", "notify", "hooks"].filter((k) => (g.ports[k]?.length ?? 0) > 0);
   const list2 = (xs) => xs.length ? xs.join(", ") : "none";
-  return `${id2} ${version} net: ${list2(g.net)}; secrets: ${g.secrets.length}; ports: ${list2(ports)}${g.people.length ? `; people: ${g.people.join(", ")}` : ""}`;
+  const urls = Object.entries(urlHosts).map(([n2, h]) => urlGrantText(n2, h));
+  return `${id2} ${version} net: ${list2(g.net)}; secrets: ${g.secrets.length}; ${urls.length ? `${urls.join(", ")}; ` : ""}ports: ${list2(ports)}${g.people.length ? `; people: ${g.people.join(", ")}` : ""}`;
 }
 var BAD_TAR = /* @__PURE__ */ new Set(["gzip_invalid", "duplicate_path", "path_case_conflict", "path_conflict", "path_invalid", "link", "too_many_entries"]);
 var BAD_MANIFEST = /* @__PURE__ */ new Set(["manifest_missing", "manifest_json", "manifest_too_large", "entry_missing", "manifest_invalid"]);
@@ -13475,7 +13479,11 @@ function createPluginHost(o) {
     version: v.version,
     manifest: v.manifest,
     grants: v.grants,
-    packagePath: store.packagePath(r.id, v.version)
+    packagePath: store.packagePath(r.id, v.version),
+    secretSlots: (v.manifest.secrets ?? []).filter((s) => v.grants.secrets.includes(s.name)).map((s) => {
+      const host = s.url === true ? v.urlHosts?.[s.name] : void 0;
+      return { name: s.name, hosts: s.hosts ?? [], ...host ? { urlHost: host } : {} };
+    })
   });
   const start = async (r, v) => {
     try {
@@ -13597,14 +13605,33 @@ function createPluginHost(o) {
           if (!PLUGIN_SECRET_NAME.test(name2) || typeof v !== "string" || v === "" || v.length > SECRET_VALUE_MAX) return fail2(400, "bad_body");
           if (!g.secrets.includes(name2)) return fail2(400, "secret_not_granted");
         }
-        const next = { version: p.version, digest: p.digest, badge: p.badge, manifest: p.manifest, grants: g };
+        const urlHosts = {};
+        for (const slot of p.manifest.secrets ?? []) {
+          if (slot.url !== true || !g.secrets.includes(slot.name)) continue;
+          if (Object.hasOwn(secrets, slot.name)) {
+            const c = await checkUrlSlot(secrets[slot.name], urlDeps);
+            if (!c.ok) return fail2(400, "url_refused", { field: slot.name, reason: c.reason });
+            urlHosts[slot.name] = c.host;
+          } else {
+            const was = r.current?.urlHosts?.[slot.name];
+            if (was) urlHosts[slot.name] = was;
+          }
+        }
+        const next = {
+          version: p.version,
+          digest: p.digest,
+          badge: p.badge,
+          manifest: p.manifest,
+          grants: g,
+          ...Object.keys(urlHosts).length ? { urlHosts } : {}
+        };
         const undo = stageSecrets(id2, secrets, g);
         if (r.current && r.enabled && !await swap(r, next, undo)) return refuse3(id2, 502, "start_failed");
         for (const name2 of Object.keys(secrets)) audit("plugin.secret.set", `${id2} ${name2}`);
         const first = !r.current;
         let done = { ...r, current: next, pending: void 0 };
         store.put(done);
-        audit("plugin.approved", grantsLine(id2, next.version, g));
+        audit("plugin.approved", grantsLine(id2, next.version, g, urlHosts));
         if (first) {
           if (!await start(done, next)) return refuse3(id2, 502, "start_failed");
           done = { ...done, enabled: true };
