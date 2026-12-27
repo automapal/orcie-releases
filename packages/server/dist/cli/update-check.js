@@ -226,6 +226,8 @@ var PLUGIN_LIMITS = {
   portsPerKind: 8,
   netHosts: 32,
   secrets: 16,
+  /** #1440 slice 3b: of those, the most that may be `"url": true`. */
+  urlSlots: 4,
   /** §4 hooks: the default and the most a manifest may ask for. */
   hookBodyDefault: 64 * 1024,
   hookBodyMax: 1024 * 1024,

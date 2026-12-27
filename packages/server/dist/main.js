@@ -1590,6 +1590,8 @@ var PLUGIN_LIMITS = {
   portsPerKind: 8,
   netHosts: 32,
   secrets: 16,
+  /** #1440 slice 3b: of those, the most that may be `"url": true`. */
+  urlSlots: 4,
   /** §4 hooks: the default and the most a manifest may ask for. */
   hookBodyDefault: 64 * 1024,
   hookBodyMax: 1024 * 1024,
@@ -28232,8 +28234,8 @@ function pluginSigninProvider(p, entry, timeoutMs = PLUGIN_ROUTE_LIMITS.timeoutM
       if (name2 !== void 0 && !text4(name2, 200)) throw new PluginPortError("bad_identity");
       return { sub: r["sub"], ...email !== void 0 ? { email } : {}, ...name2 !== void 0 ? { name: name2 } : {} };
     },
-    linked(personRef) {
-      const params = { id: entry.id, personRef };
+    linked({ sub, personRef }) {
+      const params = { id: entry.id, sub, personRef };
       try {
         if (p.notify) p.notify("signin.linked", params);
         else void Promise.resolve().then(() => p.call("signin.linked", params)).catch(() => void 0);
@@ -28426,7 +28428,7 @@ function createPluginRoutes(o) {
       return true;
     }
     audit("plugin.signin", `${p.id} ok`);
-    if (done.personRef) provider.linked(done.personRef);
+    if (done.personRef) provider.linked({ sub: identity.sub, personRef: done.personRef });
     if (!res.headersSent) {
       appendCookie(res, clear);
       redirect(res, "/");
