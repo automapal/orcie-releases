@@ -4276,12 +4276,12 @@ async function removeOrcieImages(io) {
 
 // packages/server/src/cli/ops.ts
 var MIRROR_VARS = ["ORCIE_NODE_IMAGE", "ORCIE_NPM_REGISTRY", "ORCIE_APT_MIRROR", "ORCIE_PROTOC_BASE", "ORCIE_FFMPEG_BASE", "ORCIE_WHISPER_SRC_BASE", "ORCIE_WHISPER_BASE"];
-function imageRegistryOf(env, release2, testBuild) {
+function imageRegistryOf(env, release2, testBuild2) {
   const v = env.ORCIE_IMAGE_REGISTRY?.trim();
   if (v === "off") return { noRegistry: { why: "off" } };
   if (v) return /^[a-z0-9.-]+(:[0-9]+)?(\/[a-z0-9._-]+)*$/.test(v) ? { imageRegistry: v.replace(/\/+$/, "") } : { noRegistry: { why: "invalid", value: v } };
   if (!release2) return {};
-  if (testBuild) return { noRegistry: { why: "test-build" } };
+  if (testBuild2) return { noRegistry: { why: "test-build" } };
   const vars = MIRROR_VARS.filter((k) => env[k]);
   return vars.length > 0 ? { noRegistry: { why: "mirrors", vars } } : { imageRegistry: "ghcr.io/automapal" };
 }
@@ -7370,6 +7370,16 @@ function runningAsBinary() {
     return false;
   }
 }
+function binaryIsTestBuild(getAsset) {
+  try {
+    const get = getAsset ?? (runningAsBinary() ? createRequire4(import.meta.url)("node:sea").getAsset : null);
+    if (!get) return false;
+    get("test-build");
+    return true;
+  } catch {
+    return false;
+  }
+}
 function entryName(script) {
   const name2 = basename2(script.replace(/\\/g, "/"), ".js");
   return basename2(dirname5(script.replace(/\\/g, "/"))) === "cli" ? `cli/${name2}` : name2;
@@ -8082,6 +8092,7 @@ if (process.platform === "darwin") {
   const have = (process.env["PATH"] ?? "").split(delimiter2);
   process.env["PATH"] = [...have, ...BREW_BIN_DIRS.filter((d) => !have.includes(d))].filter(Boolean).join(delimiter2);
 }
+var testBuild = existsSync17(join22(root, "TEST-BUILD")) || binaryIsTestBuild();
 var workspaceId = process.env["ORCIE_WORKSPACE"] ?? "default";
 var mainDataDir = resolve3(process.env["ORCIE_DATA_DIR"] ?? join22(root, ".data/local"));
 var stack = (() => {
@@ -8148,13 +8159,14 @@ var deps = {
   ...stack ? { stack: { name: stack.name, port: stack.port, peerPort: stack.peerPort } } : {},
   mirrors: mirrorsFromEnv(process.env),
   // Owner #581: a release pulls its prebuilt images; ORCIE_IMAGE_REGISTRY moves it, `off` (or any mirror setting) builds here.
-  ...imageRegistryOf(process.env, existsSync17(join22(root, "RELEASE")), existsSync17(join22(root, "TEST-BUILD"))),
+  // #643 step 5: a test build is a package with a TEST-BUILD file, or a single binary with a test-build asset.
+  ...imageRegistryOf(process.env, existsSync17(join22(root, "RELEASE")), testBuild),
   // #643 [automapal-orcie-be-4]: the single binary's image build files (it has no checkout).
   imageContext: imageContextOf(process.env, root),
   ...process.env["ORCIE_IMAGE_CONTEXT"] ? { imageContextSet: process.env["ORCIE_IMAGE_CONTEXT"] } : {},
   root,
   prebuilt: existsSync17(join22(root, "RELEASE")),
-  testBuild: existsSync17(join22(root, "TEST-BUILD")),
+  testBuild,
   dataDir,
   workspaceId,
   credentials,
