@@ -495,7 +495,23 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/imports/:id/preview", access: "owner" },
   { method: "POST", pattern: "/api/imports/:id/apply", access: "owner" },
   { method: "DELETE", pattern: "/api/imports/:id", access: "owner" },
-  { method: "GET", pattern: "/api/files/:id", access: "viewer" }
+  { method: "GET", pattern: "/api/files/:id", access: "viewer" },
+  // #1440 slice 5: the plugin host's owner actions (docs/design/plugin-host.md §7); a co-owner may; a member gets the unknown-route 404 and a scoped owner 403 full_owner_only, both audited owner.refused (lead #6439).
+  // The routes as plugins-settings-ui.md §8 lists them (lead #6501). Every change but disable needs two-step passed (403 needs_2fa).
+  { method: "GET", pattern: "/api/plugins", access: "owner" },
+  // Before packages/:pendingId: a pendingId is 22 characters, so "audit" is never one, while a plugin may be called "packages".
+  { method: "GET", pattern: "/api/plugins/:id/audit", access: "owner" },
+  /** Multipart `file` and optional `sig`; answers {pendingId, manifest, badge, update?}. Nothing is applied until approve. */
+  { method: "POST", pattern: "/api/plugins/packages", access: "owner" },
+  { method: "GET", pattern: "/api/plugins/packages/:pendingId", access: "owner" },
+  { method: "DELETE", pattern: "/api/plugins/packages/:pendingId", access: "owner" },
+  /** Body {pendingId, grants?, secrets?, acceptUnsigned?}; 410 expired when pendingId isn't the upload waiting. */
+  { method: "POST", pattern: "/api/plugins/:id/approve", access: "owner" },
+  { method: "POST", pattern: "/api/plugins/:id/enable", access: "owner" },
+  { method: "POST", pattern: "/api/plugins/:id/disable", access: "owner" },
+  { method: "DELETE", pattern: "/api/plugins/:id", access: "owner" },
+  { method: "PUT", pattern: "/api/plugins/:id/secrets/:name", access: "owner" },
+  { method: "DELETE", pattern: "/api/plugins/:id/secrets/:name", access: "owner" }
 ];
 
 // packages/contract/src/conversations.ts
@@ -920,11 +936,11 @@ function decodePairingCode(raw) {
 }
 var FINGERPRINT_LABEL = "orcie-pair-v1";
 async function pairingFingerprint(keyA, keyB) {
-  const cmp = (x, y) => {
+  const cmp2 = (x, y) => {
     for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
     return x.length - y.length;
   };
-  const [a, b] = cmp(keyA, keyB) <= 0 ? [keyA, keyB] : [keyB, keyA];
+  const [a, b] = cmp2(keyA, keyB) <= 0 ? [keyA, keyB] : [keyB, keyA];
   const label3 = new TextEncoder().encode(FINGERPRINT_LABEL);
   const buf = new Uint8Array(label3.length + a.length + b.length);
   buf.set(label3, 0);
@@ -1084,9 +1100,9 @@ function parseRoomFrame(raw) {
           if (persons.has(k)) return void 0;
           persons.add(k);
         } else {
-          const n = (agents.get(k) ?? 0) + 1;
-          if (n > ROOM_LIMITS.agentsPerFrame) return void 0;
-          agents.set(k, n);
+          const n2 = (agents.get(k) ?? 0) + 1;
+          if (n2 > ROOM_LIMITS.agentsPerFrame) return void 0;
+          agents.set(k, n2);
         }
       }
       return o;
@@ -1212,10 +1228,10 @@ function capReply(text5, max = SHARED_AGENT_LIMITS.replyMaxBytes) {
   const room = max - utf8Len(REPLY_CUT_MARKER);
   let out = "", used = 0;
   for (const ch of text5) {
-    const n = utf8Len(ch);
-    if (used + n > room) break;
+    const n2 = utf8Len(ch);
+    if (used + n2 > room) break;
     out += ch;
-    used += n;
+    used += n2;
   }
   return out + REPLY_CUT_MARKER;
 }
@@ -1573,8 +1589,18 @@ var runbookBytes = (text5) => new TextEncoder().encode(text5).length;
 var mayWriteSelf = (level) => level === "autonomous";
 
 // packages/contract/src/plugins.ts
+var PLUGIN_MANIFEST_FILE = "orcie-plugin.json";
+var PLUGIN_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+var PLUGIN_ID_MIN = 2;
+var PLUGIN_ID_MAX = 32;
+var PLUGIN_PORT_ID = PLUGIN_ID;
+var PLUGIN_CHANNEL_ID = /^[a-z][a-z0-9-]{1,31}$/;
+var PLUGIN_CHANNEL_SEPARATOR = "--";
+var pluginChannelId = (pluginId, portId) => `${pluginId}${PLUGIN_CHANNEL_SEPARATOR}${portId}`;
 var PLUGIN_UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
 var PLUGIN_API_VERSION = "1.0.0";
+var PLUGIN_RUNTIMES = ["node20"];
+var PLUGIN_PEOPLE_GRANTS = ["link"];
 var PLUGIN_LIMITS = {
   /** §7: the package's files together, unpacked. */
   unpackedBytes: 20 * 1024 * 1024,
@@ -1601,6 +1627,17 @@ var PLUGIN_LIMITS = {
   messageBytes: 1024 * 1024,
   kvBytes: 1024 * 1024
 };
+var PLUGIN_SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+var PLUGIN_HOOK_PATH = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+var pluginAuthorMessage = (id2, version, sha256Hex2) => `orcie-plugin-author/v1
+${id2}
+${version}
+${sha256Hex2}`;
+var pluginOrcieMessage = (id2, version, sha256Hex2, authorKey) => `orcie-plugin-verified/v1
+${id2}
+${version}
+${sha256Hex2}
+${authorKey}`;
 
 // packages/relay/src/host.ts
 var hostCount = (raw) => raw.filter((_, i) => i % 2 === 0 && raw[i].toLowerCase() === "host").length;
@@ -2137,9 +2174,9 @@ function openTunnel(o) {
       }
       if (f.type === FRAME.READY) return set({ kind: "ready" });
       if (f.type === FRAME.NOTICE) {
-        const n = json(f.payload) ?? {};
-        if (n["kind"] === "refused") set({ kind: "refused", why: String(n["why"] ?? "refused") });
-        o.onNotice?.(n);
+        const n2 = json(f.payload) ?? {};
+        if (n2["kind"] === "refused") set({ kind: "refused", why: String(n2["why"] ?? "refused") });
+        o.onNotice?.(n2);
       }
       return;
     }
@@ -2311,8 +2348,8 @@ function findOnPath(name2, l, extra = []) {
     const exts = (l.pathext ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
     const names2 = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
     const dirs2 = [...l.path.split(";").filter((d) => d !== "" && win32.isAbsolute(d) && /^([A-Za-z]:\\|\\\\)/.test(d)), ...extra];
-    for (const d of dirs2) for (const n of names2) {
-      const p = win32.join(d, n);
+    for (const d of dirs2) for (const n2 of names2) {
+      const p = win32.join(d, n2);
       if (l.exists(p)) return p;
     }
     return void 0;
@@ -2388,7 +2425,9 @@ function openSqliteAudit(dataDir2, workspaceId2) {
   setupDone();
   return {
     record(e, at2) {
-      return Number(db.prepare("INSERT INTO audit (workspace_id, at, kind, agent_id, conversation_id, detail) VALUES (?,?,?,?,?,?)").run(workspaceId2, at2.toISOString(), e.kind.slice(0, 80), e.agentId ?? null, e.conversationId ?? null, (auditActor.getStore() ? `${e.detail.slice(0, 260)} (by ${auditActor.getStore().id})` : e.detail).slice(0, 300)).lastInsertRowid);
+      const actor = auditActor.getStore()?.id;
+      const detail = actor && !e.detail.endsWith(` ${actor}`) ? `${e.detail.slice(0, 260)} (by ${actor})` : e.detail;
+      return Number(db.prepare("INSERT INTO audit (workspace_id, at, kind, agent_id, conversation_id, detail) VALUES (?,?,?,?,?,?)").run(workspaceId2, at2.toISOString(), e.kind.slice(0, 80), e.agentId ?? null, e.conversationId ?? null, detail.slice(0, 300)).lastInsertRowid);
     },
     bump(id2, detail) {
       db.prepare("UPDATE audit SET detail=? WHERE id=? AND workspace_id=?").run(detail.slice(0, 300), id2, workspaceId2);
@@ -2438,8 +2477,8 @@ function openSqliteAudit(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/main.ts
-import { accessSync, constants as fsConstants, existsSync as existsSync21, mkdirSync as mkdirSync55, readFileSync as readFileSync21 } from "node:fs";
-import { dirname as dirname9, join as join64, resolve as resolve6 } from "node:path";
+import { accessSync, constants as fsConstants, existsSync as existsSync22, mkdirSync as mkdirSync56, readFileSync as readFileSync22 } from "node:fs";
+import { dirname as dirname9, join as join65, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/server/src/domain/memory-block.ts
@@ -2484,11 +2523,11 @@ function rankRelated(candidates, query, k = RELATED_MAX) {
   const msgs = [...candidates].reverse();
   const sets = msgs.map((m) => terms(m.text)), df = /* @__PURE__ */ new Map();
   for (const t of sets) for (const w of t) if (q.has(w)) df.set(w, (df.get(w) ?? 0) + 1);
-  const n = msgs.length, scored = [];
+  const n2 = msgs.length, scored = [];
   msgs.forEach((m, i) => {
     const hit = [...sets[i]].filter((w) => q.has(w));
     if (hit.length === 0) return;
-    let s = hit.reduce((a, w) => a + 1 / (1 + df.get(w)) * (1 + Math.sqrt(n / (1 + df.get(w)))), 0);
+    let s = hit.reduce((a, w) => a + 1 / (1 + df.get(w)) * (1 + Math.sqrt(n2 / (1 + df.get(w)))), 0);
     if (m.mine) s += 0.15;
     s += 1e-4 * i;
     scored.push({ s, m });
@@ -2574,7 +2613,7 @@ ${lines.join("\n")}
 var NO_REPLY = "NO_REPLY";
 var ACK_PHRASES = ["ok", "okay", "thanks", "thank you", "got it", "noted", "will do", "sounds good", "agreed"];
 var RESERVED = ["user", "owner", "system", "platform", "you", "me", "everyone", "here"];
-var nameKey = (n) => n.toLowerCase().replace(/[\s_-]+/g, " ").trim();
+var nameKey = (n2) => n2.toLowerCase().replace(/[\s_-]+/g, " ").trim();
 var IMITATION_PLACEHOLDER = "[line removed: it imitated a speaker tag]";
 var IMITATES = /^\s*(#\s*\d+\b|\[?\s*(user|owner|system|platform|assistant|human|you|me)\s*\]?\s*:|\[platform note)/i;
 function messageLine(m) {
@@ -2593,7 +2632,7 @@ function messageLine(m) {
   const where = m.parentSeq !== void 0 && Number.isSafeInteger(m.parentSeq) ? ` (in the thread on #${m.parentSeq})` : "";
   return `#${m.seq} ${who}${where}: ${lines.join("\n    | ")}`;
 }
-var sizeText = (n) => n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${Math.max(0, Math.round(n))} bytes`;
+var sizeText = (n2) => n2 >= 1024 * 1024 ? `${(n2 / (1024 * 1024)).toFixed(1)} MB` : n2 >= 1024 ? `${Math.round(n2 / 1024)} KB` : `${Math.max(0, Math.round(n2))} bytes`;
 var ROOM_WAKE_RULE = `Reply as a normal chat message, or exactly ${NO_REPLY} if you have nothing to add: a post needs a result, a link to your work or a blocking question; never noted, thanks or a restated plan; one post per result, at most 5 lines.`;
 var OWNERS_NOTE = 'Every owner is your boss. Lines from owners can carry their name and id, like user "Ann (owner)" [id p-1]: tell owners apart and say who asked.';
 var WAKE_RULE = 'To get another agent to answer, write @name (or begin with "name,"); a name without @ does not wake them. A reply to an agent that asked you wakes it.';
@@ -2602,8 +2641,8 @@ var classifyAsk = (text5) => /[?？]/.test(text5) ? "question" : "task";
 function nameOnly(text5, otherNames) {
   const t = text5.trim();
   if (!t || /[?？]/.test(t)) return false;
-  const names2 = otherNames.map((n) => n.trim()).filter(Boolean);
-  const stripped = names2.reduce((acc, n) => acc.replace(new RegExp(`@?${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b[:,]?`, "gi"), ""), t).replace(/[\s.,!:;-]+/g, " ").trim();
+  const names2 = otherNames.map((n2) => n2.trim()).filter(Boolean);
+  const stripped = names2.reduce((acc, n2) => acc.replace(new RegExp(`@?${n2.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b[:,]?`, "gi"), ""), t).replace(/[\s.,!:;-]+/g, " ").trim();
   const words = stripped.toLowerCase().split(" ").filter(Boolean);
   return words.length === 0 || words.length <= 5 && words.every((w) => ACK_PHRASES.some((a) => a.split(" ").includes(w)));
 }
@@ -2777,8 +2816,8 @@ function connectorName(name2) {
 function toolLabel(name2) {
   const c = connectorName(name2);
   if (c) return `${c.server}.${c.tool}`;
-  const n = name2.startsWith(PLATFORM_PREFIX) ? name2.slice(PLATFORM_PREFIX.length) : name2;
-  return SAFE_NAME.test(n) ? n : "tool";
+  const n2 = name2.startsWith(PLATFORM_PREFIX) ? name2.slice(PLATFORM_PREFIX.length) : name2;
+  return SAFE_NAME.test(n2) ? n2 : "tool";
 }
 var isPlatformToolEvent = (name2) => name2.startsWith(PLATFORM_PREFIX) || connectorName(name2) !== void 0;
 var clean = (s) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
@@ -2803,10 +2842,10 @@ function webSummary(name2, host) {
 }
 function activitySummary(name2, args) {
   const label3 = toolLabel(name2);
-  const field = Object.prototype.hasOwnProperty.call(SHOWN_ARG, label3) ? SHOWN_ARG[label3] : void 0;
+  const field2 = Object.prototype.hasOwnProperty.call(SHOWN_ARG, label3) ? SHOWN_ARG[label3] : void 0;
   let shown2 = "";
-  if (field && typeof args === "object" && args !== null && !Array.isArray(args)) {
-    const v = args[field];
+  if (field2 && typeof args === "object" && args !== null && !Array.isArray(args)) {
+    const v = args[field2];
     if (typeof v === "string") shown2 = clean(scrubTokens(v.slice(0, 1e3)));
   }
   if (!shown2) return cut(label3, ACTIVITY_SUMMARY_MAX);
@@ -3029,10 +3068,10 @@ async function readCapped(r, max) {
     return void 0;
   }
   const parts = [];
-  let n = 0;
+  let n2 = 0;
   for await (const c of r.body) {
-    n += c.length;
-    if (n > max) {
+    n2 += c.length;
+    if (n2 > max) {
       await r.body?.cancel().catch(() => void 0);
       return void 0;
     }
@@ -3108,7 +3147,7 @@ function localRules(base) {
     return t;
   } };
 }
-function capOutput(raw, n) {
+function capOutput(raw, n2) {
   let b;
   try {
     b = JSON.parse(Buffer.from(raw).toString("utf8"));
@@ -3117,7 +3156,7 @@ function capOutput(raw, n) {
   }
   if (typeof b !== "object" || b === null || Array.isArray(b)) return raw;
   const o = b;
-  for (const k of ["max_tokens", "max_output_tokens", "max_completion_tokens"]) if (k in o || k === "max_tokens") o[k] = typeof o[k] === "number" ? Math.min(o[k], n) : n;
+  for (const k of ["max_tokens", "max_output_tokens", "max_completion_tokens"]) if (k in o || k === "max_tokens") o[k] = typeof o[k] === "number" ? Math.min(o[k], n2) : n2;
   delete o["thinking"];
   const out = new TextEncoder().encode(JSON.stringify(o));
   return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
@@ -3190,8 +3229,8 @@ function resetAt(h, now) {
     const s = v?.trim();
     if (!s) return void 0;
     if (/^[0-9]{1,12}(\.[0-9]+)?$/.test(s)) {
-      const n = Number(s);
-      return secondsAreDelta || n < 1e9 ? now + n * 1e3 : n * 1e3;
+      const n2 = Number(s);
+      return secondsAreDelta || n2 < 1e9 ? now + n2 * 1e3 : n2 * 1e3;
     }
     const t = Date.parse(s);
     return Number.isFinite(t) ? t : void 0;
@@ -3211,7 +3250,7 @@ function resetAt(h, now) {
 }
 function durationMs(s) {
   let ms = 0;
-  for (const [, n, u] of s.matchAll(/([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)/g)) ms += Number(n) * { h: 36e5, m: 6e4, s: 1e3, ms: 1 }[u];
+  for (const [, n2, u] of s.matchAll(/([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)/g)) ms += Number(n2) * { h: 36e5, m: 6e4, s: 1e3, ms: 1 }[u];
   return ms;
 }
 async function proxyModelCall(d, l, signal) {
@@ -3325,7 +3364,7 @@ function accountCredentials(base, accountId) {
   let v = m.get(accountId);
   if (!v) {
     const map = (kind, name2) => kind === "provider" ? accountCredentialName(name2, accountId) : name2;
-    v = { put: (k, n, s) => base.put(k, map(k, n), s), get: (k, n) => base.get(k, map(k, n)), remove: (k, n) => base.remove(k, map(k, n)), list: (k) => base.list(k) };
+    v = { put: (k, n2, s) => base.put(k, map(k, n2), s), get: (k, n2) => base.get(k, map(k, n2)), remove: (k, n2) => base.remove(k, map(k, n2)), list: (k) => base.list(k) };
     m.set(accountId, v);
   }
   return v;
@@ -3623,14 +3662,14 @@ function runContainerTurn(t, input) {
           const errorSummary = typeof l["errorSummary"] === "string" && l["errorSummary"] !== "" && l["ok"] === false && signal === void 0 && exitCode === void 0 ? l["errorSummary"].slice(0, 200) : void 0;
           yield { type: "tool_end", id: l["id"], ok: l["ok"], ...!l["ok"] && reason ? { reason } : {}, ...output !== void 0 ? { output } : {}, ...signal !== void 0 ? { signal } : {}, ...signal === void 0 && exitCode !== void 0 ? { exitCode } : {}, ...errorSummary !== void 0 ? { errorSummary } : {} };
         } else if (l.type === "usage") {
-          const n = (v) => Math.max(0, Math.round(Number(v) || 0));
-          yield { type: "usage", inputTokens: n(l["inputTokens"]), cacheWriteTokens: n(l["cacheWriteTokens"]), cacheReadTokens: n(l["cacheReadTokens"]), outputTokens: n(l["outputTokens"]), ...l["estimated"] === true ? { estimated: true } : {} };
+          const n2 = (v) => Math.max(0, Math.round(Number(v) || 0));
+          yield { type: "usage", inputTokens: n2(l["inputTokens"]), cacheWriteTokens: n2(l["cacheWriteTokens"]), cacheReadTokens: n2(l["cacheReadTokens"]), outputTokens: n2(l["outputTokens"]), ...l["estimated"] === true ? { estimated: true } : {} };
         } else if (l.type === "ran" && typeof l["model"] === "string" && MODEL_ID.test(l["model"])) yield { type: "ran", model: l["model"] };
         else if (l.type === "models" && Array.isArray(l["models"])) {
-          const n = (v) => Math.max(0, Math.round(Number(v) || 0));
+          const n2 = (v) => Math.max(0, Math.round(Number(v) || 0));
           const models = l["models"].slice(0, 8).flatMap((m) => {
             const o = m;
-            return o && typeof o["model"] === "string" && MODEL_ID.test(o["model"]) ? [{ model: o["model"], inputTokens: n(o["inputTokens"]), cacheWriteTokens: n(o["cacheWriteTokens"]), cacheReadTokens: n(o["cacheReadTokens"]), outputTokens: n(o["outputTokens"]) }] : [];
+            return o && typeof o["model"] === "string" && MODEL_ID.test(o["model"]) ? [{ model: o["model"], inputTokens: n2(o["inputTokens"]), cacheWriteTokens: n2(o["cacheWriteTokens"]), cacheReadTokens: n2(o["cacheReadTokens"]), outputTokens: n2(o["outputTokens"]) }] : [];
           });
           if (models.length > 0) yield { type: "models", models };
         } else if (l.type === "model_request" && typeof l["id"] === "string" && typeof l["path"] === "string" && typeof l["method"] === "string") runModel(l);
@@ -3702,7 +3741,7 @@ import { isIP as isIP2 } from "node:net";
 var BAD = { ok: false, code: "local_bad_url" };
 var v4 = (ip) => {
   const p = ip.split(".").map(Number);
-  return p.length === 4 && p.every((n) => Number.isInteger(n) && n >= 0 && n < 256) ? p : void 0;
+  return p.length === 4 && p.every((n2) => Number.isInteger(n2) && n2 >= 0 && n2 < 256) ? p : void 0;
 };
 function groups(ip) {
   if (!isIP2(ip) || ip.includes(".") && !ip.includes(":")) return void 0;
@@ -3719,11 +3758,11 @@ function groups(ip) {
   const fill = s.includes("::") ? 8 - h.length - t.length : 0;
   if (fill < 0 || !s.includes("::") && h.length !== 8) return void 0;
   const g = [...h, ...Array(fill).fill("0"), ...t].map((x) => parseInt(x, 16));
-  return g.length === 8 && g.every((n) => Number.isInteger(n) && n >= 0 && n <= 65535) ? g : void 0;
+  return g.length === 8 && g.every((n2) => Number.isInteger(n2) && n2 >= 0 && n2 <= 65535) ? g : void 0;
 }
 function embedded(g) {
   const q = (x, y) => `${x >> 8}.${x & 255}.${y >> 8}.${y & 255}`;
-  const z = (n) => g.slice(0, n).every((x) => x === 0);
+  const z = (n2) => g.slice(0, n2).every((x) => x === 0);
   if (z(5) && g[5] === 65535) return q(g[6], g[7]);
   if (z(4) && g[4] === 65535 && g[5] === 0) return q(g[6], g[7]);
   if (z(6) && (g[6] !== 0 || g[7] > 1)) return q(g[6], g[7]);
@@ -4212,8 +4251,8 @@ function createDeviceSignIns(o) {
     const host = o.signinHost ?? SIGNIN_HOST;
     if (vu.hostname !== host || vu.protocol !== "https:" && o.signinHost === void 0) return { ok: false, code: "provider_unreachable" };
     if (current && statusOf(current) === "waiting") return { ok: false, code: "signin_in_progress" };
-    const n = Number(typeof uc.interval === "string" ? uc.interval.trim() : uc.interval);
-    const interval = Math.max(o.minIntervalMs ?? 1e3, (uc.interval !== void 0 && Number.isFinite(n) && n >= 0 ? Math.min(n, 60) : 5) * 1e3);
+    const n2 = Number(typeof uc.interval === "string" ? uc.interval.trim() : uc.interval);
+    const interval = Math.max(o.minIntervalMs ?? 1e3, (uc.interval !== void 0 && Number.isFinite(n2) && n2 >= 0 ? Math.min(n2, 60) : 5) * 1e3);
     let stopped = false;
     let timer;
     const flow = { id: randomBytes(24).toString("base64url"), session, status: "waiting", expires: now() + DEVICE_TTL_MS, stop: () => {
@@ -4405,12 +4444,12 @@ async function readCapped2(r) {
   if (!r.body) return "";
   const reader = r.body.getReader();
   const parts = [];
-  let n = 0;
+  let n2 = 0;
   for (; ; ) {
     const { done, value } = await reader.read();
     if (done) break;
-    n += value.length;
-    if (n > MAX_BYTES) {
+    n2 += value.length;
+    if (n2 > MAX_BYTES) {
       await reader.cancel().catch(() => void 0);
       return void 0;
     }
@@ -5010,16 +5049,16 @@ var FakeRuntime = class {
     this.running.delete(agentId);
   }
   async stopAll() {
-    const n = this.running.size;
+    const n2 = this.running.size;
     this.running.clear();
-    return n;
+    return n2;
   }
   async removeWorkspace() {
-    const n = this.specs.size;
+    const n2 = this.specs.size;
     this.running.clear();
     this.specs.clear();
     this.ports.clear();
-    return { containers: n, networks: 0, volumes: 0 };
+    return { containers: n2, networks: 0, volumes: 0 };
   }
   async remove(agentId) {
     this.running.delete(agentId);
@@ -5088,7 +5127,7 @@ function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
     list: (kind) => {
       const d = pathOf(kind);
       if (!existsSync(d)) return [];
-      return readdirSync(d).filter((n) => isValidId(n)).sort();
+      return readdirSync(d).filter((n2) => isValidId(n2)).sort();
     }
   };
 }
@@ -5423,7 +5462,7 @@ import { BlockList, isIPv4, isIPv6 } from "node:net";
 var NO_LAN_INTERFACE = "Home-network access needs a LAN interface: this machine's network is point-to-point (a cloud VM), so no device can reach it on a home network.";
 var PRIVATE = (() => {
   const b = new BlockList();
-  for (const [n, p] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16]]) b.addSubnet(n, p, "ipv4");
+  for (const [n2, p] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16]]) b.addSubnet(n2, p, "ipv4");
   b.addSubnet("fc00::", 7, "ipv6");
   return b;
 })();
@@ -5445,16 +5484,16 @@ function unwrap(addr) {
 var familyOf = (a) => isIPv4(a) ? 4 : isIPv6(a) ? 6 : void 0;
 var listOf = (nets) => {
   const b = new BlockList();
-  for (const n of nets) {
-    const [ip, p] = n.split("/");
+  for (const n2 of nets) {
+    const [ip, p] = n2.split("/");
     const f = familyOf(ip ?? "");
     if (f && p !== void 0 && /^\d{1,3}$/.test(p)) b.addSubnet(ip, Number(p), f === 4 ? "ipv4" : "ipv6");
   }
   return b;
 };
 var maskPrefix = (netmask) => {
-  if (isIPv4(netmask)) return netmask.split(".").reduce((n, o) => n + (Number(o) >>> 0).toString(2).replace(/0/g, "").length, 0);
-  return netmask.split(":").reduce((n, g) => n + (parseInt(g || "0", 16) >>> 0).toString(2).replace(/0/g, "").length, 0);
+  if (isIPv4(netmask)) return netmask.split(".").reduce((n2, o) => n2 + (Number(o) >>> 0).toString(2).replace(/0/g, "").length, 0);
+  return netmask.split(":").reduce((n2, g) => n2 + (parseInt(g || "0", 16) >>> 0).toString(2).replace(/0/g, "").length, 0);
 };
 var inNet = (addr, ip, prefix) => {
   const f = familyOf(ip);
@@ -5527,12 +5566,12 @@ function hostAllowed(host, binds, port, names2 = []) {
   if (Number(m[2] ?? 80) !== port) return false;
   const h = m[1].replace(/^\[|\]$/g, "").toLowerCase();
   if (binds.some((b) => b.address.toLowerCase() === h)) return true;
-  return names2.some((n) => n.toLowerCase() === h);
+  return names2.some((n2) => n2.toLowerCase() === h);
 }
 function diffBinds(prev, next) {
   const key3 = (b) => `${b.address}/${b.prefix}`;
-  const p = new Set(prev.map(key3)), n = new Set(next.map(key3));
-  return { add: next.filter((b) => !p.has(key3(b))), remove: prev.filter((b) => !n.has(key3(b))) };
+  const p = new Set(prev.map(key3)), n2 = new Set(next.map(key3));
+  return { add: next.filter((b) => !p.has(key3(b))), remove: prev.filter((b) => !n2.has(key3(b))) };
 }
 var TAILNET = (() => {
   const b = new BlockList();
@@ -5848,7 +5887,7 @@ function createDisks(opts) {
     async ensure(s) {
       id2(s.agentId);
       dirOk(s.dir);
-      if (!USER.test(s.user) || s.user.split(":").some((n) => Number(n) === 0)) throw new Error("invalid user");
+      if (!USER.test(s.user) || s.user.split(":").some((n2) => Number(n2) === 0)) throw new Error("invalid user");
       if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB) throw new Error("invalid disk size");
       const img = await imageId(s.image);
       mkdirSync5(s.dir, { recursive: true, mode: 448 });
@@ -5925,7 +5964,7 @@ function createDisks(opts) {
     async shrink(s) {
       id2(s.agentId);
       dirOk(s.dir);
-      if (!USER.test(s.user) || s.user.split(":").some((n) => Number(n) === 0)) throw new Error("invalid user");
+      if (!USER.test(s.user) || s.user.split(":").some((n2) => Number(n2) === 0)) throw new Error("invalid user");
       if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB) throw new Error("invalid disk size");
       const name2 = fileName(s.agentId, s.kind), path = join5(s.dir, name2), bytes = s.gb * 1024 ** 3;
       if (!existsSync3(path)) throw new Error("the agent has no disk yet");
@@ -6031,13 +6070,13 @@ function envLabel(key3, imageId, env2) {
 var BROWSER_PIDS_LIMIT = 512;
 var SIDECAR_POOL = { a: 10, b: 213 };
 var SIDECAR_SUBNETS = 4096;
-function sidecarSubnet(n) {
-  const i = (n % SIDECAR_SUBNETS + SIDECAR_SUBNETS) % SIDECAR_SUBNETS;
+function sidecarSubnet(n2) {
+  const i = (n2 % SIDECAR_SUBNETS + SIDECAR_SUBNETS) % SIDECAR_SUBNETS;
   const c = i >> 4, d = (i & 15) << 4;
   return { subnet: `${SIDECAR_POOL.a}.${SIDECAR_POOL.b}.${c}.${d}/28`, addr: `${SIDECAR_POOL.a}.${SIDECAR_POOL.b}.${c}.${d + 10}` };
 }
 function addrOfSubnet(subnet) {
-  for (let n = 0; n < SIDECAR_SUBNETS; n++) if (sidecarSubnet(n).subnet === subnet) return sidecarSubnet(n).addr;
+  for (let n2 = 0; n2 < SIDECAR_SUBNETS; n2++) if (sidecarSubnet(n2).subnet === subnet) return sidecarSubnet(n2).addr;
   return void 0;
 }
 var EGRESS_ALIAS = "orcie-egress";
@@ -6053,8 +6092,8 @@ var WrongProfileError = class extends Error {
   code = "wrong_profile";
 };
 function sidecarStatusOk(status) {
-  const field = (k) => new RegExp(`^${k}:\\s*(\\S+)\\s*$`, "m").exec(status)?.[1];
-  return field("Seccomp") === "2" && field("NoNewPrivs") === "1" && /^0+$/.test(field("CapEff") ?? "x");
+  const field2 = (k) => new RegExp(`^${k}:\\s*(\\S+)\\s*$`, "m").exec(status)?.[1];
+  return field2("Seccomp") === "2" && field2("NoNewPrivs") === "1" && /^0+$/.test(field2("CapEff") ?? "x");
 }
 function sidecarInspectOk(j, net) {
   const h = j.HostConfig;
@@ -6225,8 +6264,8 @@ function createDockerRuntime(opts) {
     try {
       return await serial(`a:${agentId}`, fn);
     } finally {
-      const n = (stopping.get(agentId) ?? 1) - 1;
-      if (n > 0) stopping.set(agentId, n);
+      const n2 = (stopping.get(agentId) ?? 1) - 1;
+      if (n2 > 0) stopping.set(agentId, n2);
       else stopping.delete(agentId);
     }
   };
@@ -6279,9 +6318,9 @@ function createDockerRuntime(opts) {
     if (r.code !== 0) throw new Error(`container runtime failed: ${argv[0]} (${r.stderr.trim().split("\n")[0] ?? ""})`);
     return r;
   };
-  const num2 = (n, what) => {
-    if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid ${what}`);
-    return String(n);
+  const num2 = (n2, what) => {
+    if (!Number.isFinite(n2) || n2 <= 0) throw new Error(`invalid ${what}`);
+    return String(n2);
   };
   async function lookup(agentId, suffix = "") {
     const r = await exec(["container", "inspect", "--format", "{{json .}}", nameOf(agentId) + suffix]);
@@ -6369,8 +6408,8 @@ function createDockerRuntime(opts) {
       }
       return await f(vols);
     } finally {
-      const n = (roStarting.get(id2) ?? 1) - 1;
-      if (n > 0) roStarting.set(id2, n);
+      const n2 = (roStarting.get(id2) ?? 1) - 1;
+      if (n2 > 0) roStarting.set(id2, n2);
       else roStarting.delete(id2);
     }
   }
@@ -6777,9 +6816,9 @@ function createDockerRuntime(opts) {
     await serial("egress", async () => {
       if ((await lookupName(egressName)).kind === "ours") await exec(["network", "disconnect", "--force", `${base}-browser-net`, egressName]);
     });
-    for (const [kind, n] of [["network", `${base}-browser-net`], ["volume", `${base}-browser-sock`]]) {
-      const r = await exec([kind, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n]);
-      if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind, "rm", n]);
+    for (const [kind, n2] of [["network", `${base}-browser-net`], ["volume", `${base}-browser-sock`]]) {
+      const r = await exec([kind, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n2]);
+      if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind, "rm", n2]);
     }
   }
   async function ensureConnectorsNow(spec, user) {
@@ -6888,9 +6927,9 @@ function createDockerRuntime(opts) {
     await serial("egress", async () => {
       if ((await lookupName(egressName)).kind === "ours") await exec(["network", "disconnect", "--force", `${base}-connectors-net`, egressName]);
     });
-    for (const [kind, n] of [["network", `${base}-connectors-net`], ["volume", `${base}-connectors-cache`]]) {
-      const r = await exec([kind, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n]);
-      if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind, "rm", n]);
+    for (const [kind, n2] of [["network", `${base}-connectors-net`], ["volume", `${base}-connectors-cache`]]) {
+      const r = await exec([kind, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n2]);
+      if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind, "rm", n2]);
     }
   }
   return {
@@ -7004,7 +7043,7 @@ function createDockerRuntime(opts) {
         if (spec.skills && (!SKILLS_HASH.test(spec.skills.hash) || !hostPathOk(spec.skills.dir, platform2))) throw new Error("invalid skills snapshot");
         const user = spec.user ?? "1000:1000";
         if (!USER_SPEC.test(user)) throw new Error("invalid user");
-        if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
+        if (user.split(":").some((n2) => Number(n2) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
         const cpus3 = num2(spec.cpus, "cpus"), mem = num2(spec.memoryMb, "memory");
         const port = Number(num2(spec.servicePort, "port"));
         const l = await lookup(spec.agentId);
@@ -7210,7 +7249,7 @@ function createDockerRuntime(opts) {
     async startBrowser(b) {
       const user = b.user ?? "1000:1000";
       if (!USER_SPEC.test(user)) throw new Error("invalid user");
-      if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
+      if (user.split(":").some((n2) => Number(n2) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
       await ensureSocketVolume(b.agentId);
       await ensureBrowser({ agentId: b.agentId, browser: { image: b.image, storageDir: b.storageDir, seccompProfile: b.seccompProfile, ...b.downloadMaxMb ? { downloadMaxMb: b.downloadMaxMb } : {}, ...b.disk ? { disk: b.disk } : {} } }, user, num2(b.cpus, "cpus"));
     },
@@ -7486,8 +7525,8 @@ function parseHostAddresses(out) {
     if (m[1] === "C") {
       const c = CIDR.exec(m[2]);
       if (!c || Number(c[5]) < 8 || Number(c[5]) > 30) continue;
-      const bits = Number(c[5]), n = (Number(c[1]) << 24 | Number(c[2]) << 16 | Number(c[3]) << 8 | Number(c[4])) >>> 0;
-      const first = ((n & 4294967295 << 32 - bits) >>> 0) + 1;
+      const bits = Number(c[5]), n2 = (Number(c[1]) << 24 | Number(c[2]) << 16 | Number(c[3]) << 8 | Number(c[4])) >>> 0;
+      const first = ((n2 & 4294967295 << 32 - bits) >>> 0) + 1;
       const a = [first >>> 24, first >>> 16 & 255, first >>> 8 & 255, first & 255].join(".");
       if (usable(a)) seen.add(a);
     } else if (usable(m[2])) seen.add(m[2]);
@@ -7929,7 +7968,7 @@ var ROOM_LIST_MAX = 40;
 var ROOM_AGENTS_MAX = 20;
 function roomLines(rooms) {
   return rooms.slice(0, ROOM_LIST_MAX).map((r) => {
-    const names2 = r.agents.slice(0, ROOM_AGENTS_MAX).map((n) => neutralize(flatten(n)).slice(0, 60));
+    const names2 = r.agents.slice(0, ROOM_AGENTS_MAX).map((n2) => neutralize(flatten(n2)).slice(0, 60));
     const more = r.agents.length > ROOM_AGENTS_MAX ? ` and ${r.agents.length - ROOM_AGENTS_MAX} more` : "";
     const purpose = r.purpose ? ` | purpose: ${[...neutralize(flatten(r.purpose))].slice(0, ROOM_PURPOSE_MAX).join("")}` : "";
     const from = r.sharedFrom !== void 0 ? ` | shared from ${neutralize(flatten(r.sharedFrom)).slice(0, 60)}, read-only` : "";
@@ -8005,7 +8044,7 @@ function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp,
         const want = count(a["limit"], 5, 20);
         const r = memory.recall(ctx.agentId, text2(a["query"], "query", 200), want, ctx.conversationId);
         ctx.pulledIn?.(r.messages.map((m) => ({ conversationId: m.conversationId, seq: m.seq })));
-        const out = [...r.notes.map((n) => `note: ${neutralize(flatten(n))}`), ...r.messages.map(line)];
+        const out = [...r.notes.map((n2) => `note: ${neutralize(flatten(n2))}`), ...r.messages.map(line)];
         return out.length ? `${QUOTED_DATA_HEADER}
 ${out.join("\n")}` : "nothing found";
       }
@@ -8273,8 +8312,8 @@ function createHelpResume(d) {
       waiting.set(agentId, (waiting.get(agentId) ?? 0) + 1);
     },
     waitEnd(agentId) {
-      const n = (waiting.get(agentId) ?? 1) - 1;
-      if (n > 0) waiting.set(agentId, n);
+      const n2 = (waiting.get(agentId) ?? 1) - 1;
+      if (n2 > 0) waiting.set(agentId, n2);
       else waiting.delete(agentId);
     },
     /** The owner's release is about to run (so a poll seeing the pending state clear meanwhile is not read as the sidecar's own). */
@@ -8288,10 +8327,10 @@ function createHelpResume(d) {
       if (!e) return;
       open2.delete(agentId);
       if ((waiting.get(agentId) ?? 0) > 0) return;
-      const n = note ? [...note].slice(0, BROWSER_LIMITS.noteMax).join("") : "";
+      const n2 = note ? [...note].slice(0, BROWSER_LIMITS.noteMax).join("") : "";
       const task = e.why ? `: ${e.why}` : " what you were doing";
-      d.resume(agentId, e.conversationId, `The owner handed your browser back; carry on with${task}${n ? `
-Their note: ${n}` : ""}`, e.tainted);
+      d.resume(agentId, e.conversationId, `The owner handed your browser back; carry on with${task}${n2 ? `
+Their note: ${n2}` : ""}`, e.tainted);
     },
     /** #955: the owner's Dismiss is about to clear the pending state: a wait it wakes reads "declined", not "handed back". */
     declining(agentId) {
@@ -8330,11 +8369,11 @@ function createBrowserHelp(d) {
     if (!st) throw down();
     if (!st.helpPending && st.holder === "agent") {
       const day = d.today(), c = sent.get(ctx.agentId);
-      const n = c?.day === day ? c.n : 0;
-      if (n >= BROWSER_HELP_PER_DAY) throw new Error(`help_limit: at most ${BROWSER_HELP_PER_DAY} requests for help a day; try again tomorrow`);
+      const n2 = c?.day === day ? c.n : 0;
+      if (n2 >= BROWSER_HELP_PER_DAY) throw new Error(`help_limit: at most ${BROWSER_HELP_PER_DAY} requests for help a day; try again tomorrow`);
       const why = tainted ? void 0 : cleanText(reason, BROWSER_LIMITS.helpReasonMax);
       if (!await d.control(ctx.agentId, { cmd: "request", ...why ? { reason: why } : {} }, 1e4)) throw down();
-      sent.set(ctx.agentId, { day, n: n + 1 });
+      sent.set(ctx.agentId, { day, n: n2 + 1 });
       const name2 = d.agentName(ctx.agentId);
       const line3 = `${name2} needs help in its browser${st.host ? ` on ${st.host}` : ""}.`;
       d.tellOwner(ctx.agentId, ctx.conversationId, `${line3}${why ? `
@@ -8462,9 +8501,9 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash34, createPrivateKey as createPrivateKey7, randomBytes as randomBytes38, sign as edSign, timingSafeEqual as timingSafeEqual7, verify as edVerify, createPublicKey as createPublicKey14, randomUUID as randomUUID6 } from "node:crypto";
-import { chmodSync as chmodSync13, createReadStream as createReadStream4, existsSync as existsSync18, mkdirSync as mkdirSync53, readFileSync as readFileSync18, realpathSync as realpathSync6, rmSync as rmSync15, statSync as statSync9, statfsSync as statfsSync2, writeFileSync as writeFileSync16 } from "node:fs";
-import { extname, isAbsolute as isAbsolute7, join as join59, resolve as resolve5, sep as sep5 } from "node:path";
+import { createHash as createHash35, createPrivateKey as createPrivateKey7, randomBytes as randomBytes39, sign as edSign, timingSafeEqual as timingSafeEqual7, verify as edVerify, createPublicKey as createPublicKey15, randomUUID as randomUUID6 } from "node:crypto";
+import { chmodSync as chmodSync14, createReadStream as createReadStream4, existsSync as existsSync19, mkdirSync as mkdirSync54, readFileSync as readFileSync19, realpathSync as realpathSync6, rmSync as rmSync16, statSync as statSync9, statfsSync as statfsSync2, writeFileSync as writeFileSync17 } from "node:fs";
+import { extname, isAbsolute as isAbsolute7, join as join60, resolve as resolve5, sep as sep5 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
 
 // packages/server/src/adapters/bundle-export.ts
@@ -8494,22 +8533,22 @@ var TAG = 16;
 var DAMAGED = "wrong_passphrase_or_damaged";
 function passphraseOk(p) {
   if (typeof p !== "string") return false;
-  const n = p.normalize("NFC");
-  return [...n].length >= PASSPHRASE_MIN && [...n].length <= PASSPHRASE_MAX;
+  const n2 = p.normalize("NFC");
+  return [...n2].length >= PASSPHRASE_MIN && [...n2].length <= PASSPHRASE_MAX;
 }
 function kdfOk(k) {
   if (!k || typeof k !== "object") return false;
   const o = k;
-  const n = o["N"], r = o["r"], p = o["p"], salt = o["salt"];
-  return o["name"] === "scrypt" && Object.keys(o).length === 5 && typeof n === "number" && Number.isInteger(n) && n >= KDF_LIMITS.minN && n <= KDF_LIMITS.maxN && (n & n - 1) === 0 && r === KDF_LIMITS.r && typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= KDF_LIMITS.maxP && typeof salt === "string" && /^[A-Za-z0-9_-]{22}$/.test(salt) && Buffer.from(salt, "base64url").length === KDF.saltBytes;
+  const n2 = o["N"], r = o["r"], p = o["p"], salt = o["salt"];
+  return o["name"] === "scrypt" && Object.keys(o).length === 5 && typeof n2 === "number" && Number.isInteger(n2) && n2 >= KDF_LIMITS.minN && n2 <= KDF_LIMITS.maxN && (n2 & n2 - 1) === 0 && r === KDF_LIMITS.r && typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= KDF_LIMITS.maxP && typeof salt === "string" && /^[A-Za-z0-9_-]{22}$/.test(salt) && Buffer.from(salt, "base64url").length === KDF.saltBytes;
 }
 var scrypt = (pass, salt, k) => new Promise((resolve7, reject) => scryptCb(pass.normalize("NFC"), salt, 32, { N: k.N, r: k.r, p: k.p, maxmem: KDF_LIMITS.maxmemBytes }, (e, key3) => e ? reject(e) : resolve7(key3)));
 async function deriveKeys(passphrase, kdf) {
   if (!kdfOk(kdf)) throw new BundleError("kdf_out_of_bounds");
   const salt = Buffer.from(kdf.salt, "base64url");
   const master = await scrypt(passphrase, salt, kdf);
-  const sub = (info) => Buffer.from(hkdfSync("sha256", master, salt, info, 32));
-  const keys = { stream: sub("orcie/bundle/v1/stream"), vault: sub("orcie/bundle/v1/vault") };
+  const sub2 = (info) => Buffer.from(hkdfSync("sha256", master, salt, info, 32));
+  const keys = { stream: sub2("orcie/bundle/v1/stream"), vault: sub2("orcie/bundle/v1/vault") };
   master.fill(0);
   return keys;
 }
@@ -8527,9 +8566,9 @@ function newHeader(meta) {
 var headerBytes = (h) => Buffer.concat([MAGIC, Buffer.from(`${JSON.stringify(h)}
 `, "utf8")]);
 var nonceOf = (i) => {
-  const n = Buffer.alloc(12);
-  n.writeBigUInt64BE(i, 4);
-  return n;
+  const n2 = Buffer.alloc(12);
+  n2.writeBigUInt64BE(i, 4);
+  return n2;
 };
 var aadOf = (hh, i, last) => {
   const c = Buffer.alloc(9);
@@ -8573,18 +8612,18 @@ var Reader = class {
   constructor(src) {
     this.it = src[Symbol.asyncIterator]();
   }
-  async fill(n) {
-    while (this.buf.length < n && !this.done) {
+  async fill(n2) {
+    while (this.buf.length < n2 && !this.done) {
       const r = await this.it.next();
       if (r.done) this.done = true;
       else this.buf = this.buf.length ? Buffer.concat([this.buf, r.value]) : r.value;
     }
   }
-  async take(n) {
-    await this.fill(n);
-    if (this.buf.length < n) return null;
-    const o = this.buf.subarray(0, n);
-    this.buf = this.buf.subarray(n);
+  async take(n2) {
+    await this.fill(n2);
+    if (this.buf.length < n2) return null;
+    const o = this.buf.subarray(0, n2);
+    this.buf = this.buf.subarray(n2);
     return o;
   }
   async line(max) {
@@ -8681,14 +8720,14 @@ async function* pack(members) {
     if (size === void 0 || !Number.isSafeInteger(size) || size < 0) throw new Error("a streamed file needs its size");
     yield frame("M", { path: m.path, type: "file", size, ...m.exec ? { exec: true } : {} });
     const h = createHash6("sha256");
-    let n = 0;
+    let n2 = 0;
     for await (const b of Buffer.isBuffer(m.data) ? [m.data] : m.data ?? []) {
-      n += b.length;
-      if (n > size) throw new Error("file grew while it was read");
+      n2 += b.length;
+      if (n2 > size) throw new Error("file grew while it was read");
       h.update(b);
       yield b;
     }
-    if (n !== size) throw new Error("file shrank while it was read");
+    if (n2 !== size) throw new Error("file shrank while it was read");
     manifest.push({ path: m.path, type: "file", size, sha256: h.digest("hex") });
   }
   yield frame("E", { version: 1, members: manifest });
@@ -8700,18 +8739,18 @@ var Reader2 = class {
   constructor(src) {
     this.it = src[Symbol.asyncIterator]();
   }
-  async fill(n) {
-    while (this.buf.length < n && !this.done) {
+  async fill(n2) {
+    while (this.buf.length < n2 && !this.done) {
       const r = await this.it.next();
       if (r.done) this.done = true;
       else this.buf = this.buf.length ? Buffer.concat([this.buf, r.value]) : r.value;
     }
   }
-  async take(n) {
-    await this.fill(n);
-    if (this.buf.length < n) return null;
-    const o = this.buf.subarray(0, n);
-    this.buf = this.buf.subarray(n);
+  async take(n2) {
+    await this.fill(n2);
+    if (this.buf.length < n2) return null;
+    const o = this.buf.subarray(0, n2);
+    this.buf = this.buf.subarray(n2);
     return o;
   }
   /** Up to `max` bytes, at least one, or null at the end. */
@@ -8913,7 +8952,7 @@ async function exportAgents(i) {
   let fileIds = [];
   try {
     db.exec("BEGIN");
-    const marks = (n) => Array.from({ length: n }, () => "?").join(",");
+    const marks = (n2) => Array.from({ length: n2 }, () => "?").join(",");
     const ids = [...i.agentIds];
     const has = (t) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t) !== void 0;
     for (const t of AGENT_TABLES) {
@@ -8966,7 +9005,7 @@ async function exportAgents(i) {
     }
   }
   members.push({ path: "rows/manifest-counts.json", type: "file", data: Buffer.from(JSON.stringify(counts), "utf8") });
-  const total = members.reduce((n, m) => n + (Buffer.isBuffer(m.data) ? m.data.length : m.size ?? 0), 0);
+  const total = members.reduce((n2, m) => n2 + (Buffer.isBuffer(m.data) ? m.data.length : m.size ?? 0), 0);
   let done = 0;
   async function* counted() {
     for await (const b of pack(members)) {
@@ -9098,10 +9137,10 @@ var ROOM_RULES = [
   "6. When someone asks you a question, answer it in one or two lines first. When someone assigns you work, do it and post only the result."
 ].join("\n");
 var signRules = (agentName) => {
-  const n = agentName.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 60) || "your-name";
+  const n2 = agentName.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 60) || "your-name";
   return [
     "Sign what you make (platform rule):",
-    `1. Anything you write or make for others outside this chat (comments, reviews, documents, reports, files, changes) names you as its author: put [${n}] at its start or end, since an account may be shared.`,
+    `1. Anything you write or make for others outside this chat (comments, reviews, documents, reports, files, changes) names you as its author: put [${n2}] at its start or end, since an account may be shared.`,
     "2. Chat messages need no signature: the platform already shows who sent each one. Never start or end a chat reply with your name in brackets.",
     "3. Never sign as someone else, and never remove another's signature."
   ].join("\n");
@@ -9366,8 +9405,8 @@ var oneOf = (t, r, k, ok4) => {
   if (r[k] !== void 0 && !ok4.includes(r[k])) refuse(`${t}.${k} is not one of ${ok4.join(", ")}`);
 };
 function freeId(base, taken) {
-  for (let n = 1; ; n++) {
-    const suffix = n === 1 ? "" : `-${n}`;
+  for (let n2 = 1; ; n2++) {
+    const suffix = n2 === 1 ? "" : `-${n2}`;
     const id2 = `${base.slice(0, 64 - suffix.length)}${suffix}`;
     if (!taken.has(id2)) {
       taken.add(id2);
@@ -9456,8 +9495,8 @@ function planImport(dataDir2, workspaceId2, unpacked, h) {
       if (names2.has(agentNameKey(newName))) {
         warnings.add("names_changed");
         const base = name2.slice(0, 28).trimEnd();
-        for (let n = 1; ; n++) {
-          newName = n === 1 ? `${base} imported` : `${base} imported ${n}`;
+        for (let n2 = 1; ; n2++) {
+          newName = n2 === 1 ? `${base} imported` : `${base} imported ${n2}`;
           if (!names2.has(agentNameKey(newName))) break;
         }
       }
@@ -9567,7 +9606,7 @@ function planImport(dataDir2, workspaceId2, unpacked, h) {
       outFiles.push({ ...f, id: nid, conversation_id: conv });
     }
     if (existsSync8(join11(unpacked, "files"))) {
-      for (const n of readdirSync3(join11(unpacked, "files"))) if (!fileMap.has(n)) refuse("files: bytes with no row");
+      for (const n2 of readdirSync3(join11(unpacked, "files"))) if (!fileMap.has(n2)) refuse("files: bytes with no row");
     }
     const one = (t) => {
       const s = /* @__PURE__ */ new Set();
@@ -9631,12 +9670,12 @@ function planImport(dataDir2, workspaceId2, unpacked, h) {
         ...r["state"] === "open" || r["state"] === "snoozed" ? { state: "expired" } : {}
       };
     });
-    if (existsSync8(join11(unpacked, "agents"))) for (const n of readdirSync3(join11(unpacked, "agents"))) {
-      if (!agentMap.has(n)) refuse("agents/: a folder for an agent not in the bundle");
-      const to = agentMap.get(n);
+    if (existsSync8(join11(unpacked, "agents"))) for (const n2 of readdirSync3(join11(unpacked, "agents"))) {
+      if (!agentMap.has(n2)) refuse("agents/: a folder for an agent not in the bundle");
+      const to = agentMap.get(n2);
       if (existsSync8(join11(dataDir2, "agents", to))) refuse("agents/: the new agent's folder already exists here");
-      moves.push({ from: join11(unpacked, "agents", n), to: join11(dataDir2, "agents", to) });
-      preview[idxOf.get(to)].dataBytes = treeBytes(join11(unpacked, "agents", n));
+      moves.push({ from: join11(unpacked, "agents", n2), to: join11(dataDir2, "agents", to) });
+      preview[idxOf.get(to)].dataBytes = treeBytes(join11(unpacked, "agents", n2));
     }
     const sessions = result.map((r) => ({ agentId: r.id, conversationId: str(outAgents[idxOf.get(r.id)], "dm_id"), providerId: str(outAgents[idxOf.get(r.id)], "provider_id") }));
     return {
@@ -9668,7 +9707,7 @@ function treeBytes(p) {
   const st = lstatSync5(p);
   if (st.isFile()) return st.size;
   if (!st.isDirectory()) return 0;
-  return readdirSync3(p).reduce((n, c) => n + treeBytes(join11(p, c)), 0);
+  return readdirSync3(p).reduce((n2, c) => n2 + treeBytes(join11(p, c)), 0);
 }
 function applyImport(dataDir2, workspaceId2, plan, now) {
   const db = new DatabaseSync3(join11(dataDir2, "orcie.db"));
@@ -9735,8 +9774,8 @@ var IMPORT_ATTEMPTS = { max: 5, windowMs: 10 * 6e4 };
 function folderHash(root) {
   const h = createHash9("sha256");
   const go = (rel) => {
-    for (const n of readdirSync4(join12(root, rel)).sort()) {
-      const r = rel ? `${rel}/${n}` : n, st = lstatSync6(join12(root, r), { bigint: true });
+    for (const n2 of readdirSync4(join12(root, rel)).sort()) {
+      const r = rel ? `${rel}/${n2}` : n2, st = lstatSync6(join12(root, r), { bigint: true });
       h.update(`${r}\0${st.mode}\0${st.size}\0${st.mtimeNs}\0${st.ctimeNs}\0${st.ino}
 `);
       if (st.isDirectory()) go(r);
@@ -9770,11 +9809,11 @@ function createImports(o) {
       const id2 = randomBytes7(16).toString("base64url"), dir = join12(root, id2);
       mkdirSync10(dir, { mode: 448 });
       const w = createWriteStream2(join12(dir, "bundle"), { flags: "wx", mode: 384 });
-      let n = 0;
+      let n2 = 0;
       const ok4 = await new Promise((resolve7) => {
         req.on("data", (c) => {
-          n += c.length;
-          if (n > max) {
+          n2 += c.length;
+          if (n2 > max) {
             req.removeAllListeners("data");
             resolve7("too_large");
             return;
@@ -10021,7 +10060,7 @@ function vmWarnings(size, memUsedGiB, diskFreeGiB, agentsMemGiB, host) {
   if (diskFreeGiB < VM_LOW_DISK_GIB) w.push("low_disk");
   if (memUsedGiB !== void 0 && memUsedGiB >= 0.9 * size.memGiB) w.push("mem_near_vm");
   if (agentsMemGiB > size.memGiB) w.push("overcommit");
-  if (host && host.memGiB > 0 && size.memGiB + host.others.reduce((n, o) => n + o.memGiB, 0) > VM_HOST_MEM_SHARE * host.memGiB) w.push("host_mem_tight");
+  if (host && host.memGiB > 0 && size.memGiB + host.others.reduce((n2, o) => n2 + o.memGiB, 0) > VM_HOST_MEM_SHARE * host.memGiB) w.push("host_mem_tight");
   return w;
 }
 var VM_WARNING_TEXT = {
@@ -10031,7 +10070,7 @@ var VM_WARNING_TEXT = {
   host_mem_tight: { detail: "this VM and the other VMs together ask for more than 75% of the Mac's memory", fix: "Stop a VM you don't need now, or give Orcie's VM less memory in Settings \u2192 Docker VM." }
 };
 var othersText = (others) => `other VMs running: ${others.map((o) => `${o.name} (${gb1(o.memGiB)} GB, stop with \`${o.stop}\`)`).join(", ")}`;
-var gb1 = (n) => (Math.round(n * 10) / 10).toFixed(1);
+var gb1 = (n2) => (Math.round(n2 * 10) / 10).toFixed(1);
 function vmCheck(v) {
   const name2 = "Docker VM";
   const r = v.reading;
@@ -10108,8 +10147,8 @@ function trackStarts(inner) {
   const why = /* @__PURE__ */ new Map();
   const running = /* @__PURE__ */ new Map();
   const done = (agentId) => {
-    const n = (running.get(agentId) ?? 1) - 1;
-    if (n > 0) running.set(agentId, n);
+    const n2 = (running.get(agentId) ?? 1) - 1;
+    if (n2 > 0) running.set(agentId, n2);
     else running.delete(agentId);
   };
   const watch = (agentId, p) => {
@@ -10569,8 +10608,8 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   const labelTaken = (providerId, label3, except) => q("SELECT id, label FROM provider_accounts WHERE workspace_id=? AND provider_id=?").all(workspaceId2, providerId).some((r) => r.id !== except && String(r.label).toLowerCase() === label3.toLowerCase());
   const slug = (name2) => name2.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "agent";
   const uniqueId = (table, base, prefix = "") => {
-    for (let n = 1; ; n++) {
-      const id2 = n === 1 ? base : `${base}-${n}`.slice(-64);
+    for (let n2 = 1; ; n2++) {
+      const id2 = n2 === 1 ? base : `${base}-${n2}`.slice(-64);
       const taken = q(`SELECT 1 FROM ${table} WHERE workspace_id=? AND id=?`).get(workspaceId2, prefix + id2);
       if (!taken) return id2;
     }
@@ -11445,8 +11484,8 @@ function openSqliteSessions(dataDir2, workspaceId2) {
       db.prepare("UPDATE sessions SET session_ref='' WHERE workspace_id=? AND agent_id=? AND conversation_id=?").run(workspaceId2, agentId, conversationId);
     },
     endForProvider(providerId) {
-      const n = Number(db.prepare("DELETE FROM sessions WHERE workspace_id=? AND provider_id=? AND taint_fresh=0").run(workspaceId2, providerId).changes);
-      return n + Number(db.prepare("UPDATE sessions SET session_ref='' WHERE workspace_id=? AND provider_id=? AND session_ref != ''").run(workspaceId2, providerId).changes);
+      const n2 = Number(db.prepare("DELETE FROM sessions WHERE workspace_id=? AND provider_id=? AND taint_fresh=0").run(workspaceId2, providerId).changes);
+      return n2 + Number(db.prepare("UPDATE sessions SET session_ref='' WHERE workspace_id=? AND provider_id=? AND session_ref != ''").run(workspaceId2, providerId).changes);
     },
     close: () => db.close()
   };
@@ -11780,11 +11819,1892 @@ function openServerKey(opts) {
 var derive = (key3, purpose) => createHmac2("sha256", key3).update(`orcie/${purpose}`).digest();
 var keyFingerprint = (key3) => createHash11("sha256").update(derive(key3, "fingerprint")).digest("hex").slice(0, 32);
 
+// packages/server/src/adapters/plugin-store.ts
+import { chmodSync as chmodSync6, existsSync as existsSync11, mkdirSync as mkdirSync18, readFileSync as readFileSync8, renameSync as renameSync4, rmSync as rmSync8, writeFileSync as writeFileSync8 } from "node:fs";
+import { join as join20 } from "node:path";
+
+// packages/server/src/adapters/sqlite-vault.ts
+import { createRequire as createRequire6 } from "node:module";
+import { chmodSync as chmodSync5, existsSync as existsSync10, mkdirSync as mkdirSync17 } from "node:fs";
+import { join as join19 } from "node:path";
+import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, randomBytes as randomBytes11 } from "node:crypto";
+var { DatabaseSync: DatabaseSync9 } = createRequire6(import.meta.url)("node:sqlite");
+var VaultRefused = class extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+    this.name = "VaultRefused";
+  }
+  code;
+};
+var VaultUnavailable = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "VaultUnavailable";
+  }
+};
+var VAULT_ID_MISSING = "vault id missing while entries exist; restore the data folder";
+var VAULT_FP_MISSING = "vault key fingerprint missing while entries exist; restore the data folder";
+var VAULT_KEY_CHANGED = "the server key is not the one the vault was sealed with; restore the server key";
+var VAULT_ENTRY_UNREADABLE = "a vault entry could not be decrypted";
+var SERVICE = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,63}$/;
+var URL_RE = /^https:\/\/[^\s/@?#]{1,253}(\/.*)?$/;
+var SEAL_VERSION = "v1";
+var aad = (vaultId, entryId) => Buffer.from(`orcie/vault/${SEAL_VERSION}\0${vaultId}\0${entryId}`, "utf8");
+function sealSecret(key3, vaultId, entryId, secret) {
+  const iv = randomBytes11(12);
+  const c = createCipheriv2("aes-256-gcm", key3, iv);
+  c.setAAD(aad(vaultId, entryId));
+  const body = Buffer.concat([c.update(secret, "utf8"), c.final()]);
+  return [SEAL_VERSION, iv.toString("base64"), c.getAuthTag().toString("base64"), body.toString("base64")].join(".");
+}
+function openSecret(key3, vaultId, entryId, sealed) {
+  try {
+    const parts = sealed.split(".");
+    if (parts.length !== 4 || parts[0] !== SEAL_VERSION) throw new Error();
+    const [iv, tag, body] = parts.slice(1).map((p) => Buffer.from(p, "base64"));
+    if (iv.length !== 12 || tag.length !== 16) throw new Error();
+    const d = createDecipheriv2("aes-256-gcm", key3, iv, { authTagLength: 16 });
+    d.setAAD(aad(vaultId, entryId));
+    d.setAuthTag(tag);
+    return Buffer.concat([d.update(body), d.final()]).toString("utf8");
+  } catch {
+    throw new VaultUnavailable(VAULT_ENTRY_UNREADABLE);
+  }
+}
+var newEntryId = () => "v_" + randomBytes11(12).toString("base64url");
+var serviceKey = (service) => service.toLowerCase();
+function plusTagBase(requested) {
+  const m = /^([^@+\s]+)\+([^@+\s]+)@([^@\s]+)$/.exec(requested);
+  return m ? `${m[1]}@${m[3]}` : void 0;
+}
+var vaultDbPath = (dataDir2) => join19(dataDir2, "vault.db");
+function lockDown(dataDir2) {
+  for (const f of [vaultDbPath(dataDir2), `${vaultDbPath(dataDir2)}-wal`, `${vaultDbPath(dataDir2)}-shm`, `${vaultDbPath(dataDir2)}-journal`]) {
+    if (existsSync10(f)) chmodSync5(f, 384);
+  }
+}
+var prefixList = (raw) => {
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter(isAgentPrefix) : [];
+  } catch {
+    return [];
+  }
+};
+var cleanPrefixes = (v) => {
+  if (v === void 0) return [];
+  if (!Array.isArray(v) || v.length > 100 || !v.every(isAgentPrefix)) return void 0;
+  return [...new Set(v.map((p) => p.trim()))];
+};
+function openSqliteVault(opts) {
+  const { dataDir: dataDir2, workspaceId: workspaceId2 } = opts;
+  const now = () => (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString();
+  mkdirSync17(dataDir2, { recursive: true, mode: 448 });
+  const path = vaultDbPath(dataDir2);
+  const oldUmask = process.umask(63);
+  let db;
+  let setupDone;
+  try {
+    db = new DatabaseSync9(path);
+    setupDone = beginSetup(db);
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA secure_delete = ON;
+      CREATE TABLE IF NOT EXISTS vault_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS vault_entries (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, service TEXT NOT NULL, service_lc TEXT NOT NULL, account TEXT NOT NULL,
+        url TEXT, secret_enc TEXT NOT NULL, short INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        UNIQUE (workspace_id, service_lc));
+      CREATE TABLE IF NOT EXISTS vault_grants (
+        entry_id TEXT NOT NULL REFERENCES vault_entries(id) ON DELETE CASCADE, agent_id TEXT NOT NULL, PRIMARY KEY (entry_id, agent_id));
+      PRAGMA foreign_keys = ON;
+    `);
+    const cols = new Set(db.prepare("PRAGMA table_info(vault_entries)").all().map((c) => c.name));
+    if (!cols.has("kind")) db.exec("ALTER TABLE vault_entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'login'");
+    if (!cols.has("host")) db.exec("ALTER TABLE vault_entries ADD COLUMN host TEXT");
+    if (!cols.has("access")) db.exec("ALTER TABLE vault_entries ADD COLUMN access TEXT");
+    if (!cols.has("grant_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN grant_prefixes TEXT NOT NULL DEFAULT '[]'");
+    if (!cols.has("exclude_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN exclude_prefixes TEXT NOT NULL DEFAULT '[]'");
+    if (!cols.has("last_used_at")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_at TEXT");
+    if (!cols.has("last_used_by")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_by TEXT");
+    if (!cols.has("allow_api")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_api INTEGER NOT NULL DEFAULT 0");
+    if (!cols.has("repo_scope")) db.exec("ALTER TABLE vault_entries ADD COLUMN repo_scope TEXT");
+    if (!cols.has("allow_unscoped")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_unscoped INTEGER NOT NULL DEFAULT 0");
+    if (!cols.has("unscoped_agents")) db.exec("ALTER TABLE vault_entries ADD COLUMN unscoped_agents TEXT NOT NULL DEFAULT '[]'");
+  } finally {
+    process.umask(oldUmask);
+  }
+  lockDown(dataDir2);
+  const q = (sql) => db.prepare(sql);
+  const tx = (f) => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const r = f();
+      db.exec("COMMIT");
+      return r;
+    } catch (e) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+      }
+      throw e;
+    }
+  };
+  const meta = (k) => q("SELECT v FROM vault_meta WHERE k=?").get(k)?.v;
+  const entryCount = () => Number(q("SELECT COUNT(*) AS n FROM vault_entries").get().n);
+  let vaultId = meta("vault_id");
+  if (!vaultId) {
+    if (entryCount() > 0) {
+      db.close();
+      throw new VaultUnavailable(VAULT_ID_MISSING);
+    }
+    vaultId = randomBytes11(16).toString("hex");
+    q("INSERT INTO vault_meta (k, v) VALUES ('vault_id', ?)").run(vaultId);
+  }
+  let sealKey;
+  const key3 = () => {
+    if (sealKey) return sealKey;
+    const k = opts.serverKey.load(true);
+    if (!k) throw new VaultUnavailable(VAULT_KEY_CHANGED);
+    const fp = keyFingerprint(k), stored = meta("key_fp");
+    if (stored && stored !== fp) throw new VaultUnavailable(VAULT_KEY_CHANGED);
+    if (!stored) q("INSERT INTO vault_meta (k, v) VALUES ('key_fp', ?)").run(fp);
+    return sealKey = derive(k, "vault");
+  };
+  if (entryCount() > 0 && !meta("key_fp")) {
+    db.close();
+    throw new VaultUnavailable(VAULT_FP_MISSING);
+  }
+  if (entryCount() > 0) {
+    try {
+      key3();
+    } catch (e) {
+      db.close();
+      throw e;
+    }
+  }
+  lockDown(dataDir2);
+  const grantsOf = (id2) => q("SELECT agent_id FROM vault_grants WHERE entry_id=? ORDER BY agent_id").all(id2).map((r) => r.agent_id);
+  const coveredOf = (r) => {
+    if (r.kind !== "code_host" || Number(r.allow_unscoped) !== 1) return [];
+    try {
+      const l = JSON.parse(r.unscoped_agents);
+      return Array.isArray(l) ? l.filter((a) => typeof a === "string") : [];
+    } catch {
+      return [];
+    }
+  };
+  const view = (r) => {
+    const code = r.kind === "code_host";
+    return {
+      id: r.id,
+      service: r.service,
+      account: r.account,
+      ...r.url ? { url: r.url } : {},
+      grantedTo: grantsOf(r.id),
+      short: Number(r.short) === 1,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      kind: code ? "code_host" : "login",
+      ...code && r.host ? { host: r.host } : {},
+      ...code ? { access: r.access === "write" ? "write" : "read", allowApi: Number(r.allow_api) === 1 } : {},
+      ...code && r.repo_scope ? { repoScope: r.repo_scope } : {},
+      ...code && Number(r.allow_unscoped) === 1 ? { allowUnscoped: true } : {},
+      unscopedAgents: coveredOf(r),
+      grantPrefixes: code ? prefixList(r.grant_prefixes) : [],
+      excludePrefixes: code ? prefixList(r.exclude_prefixes) : [],
+      ...r.last_used_at && r.last_used_by ? { lastUsedAt: r.last_used_at, lastUsedBy: r.last_used_by } : {}
+    };
+  };
+  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by, allow_api, repo_scope, allow_unscoped, unscoped_agents";
+  const row = (id2) => q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND id=?`).get(workspaceId2, id2);
+  const must = (id2) => {
+    const r = row(id2);
+    if (!r) throw new VaultRefused("not_found");
+    return r;
+  };
+  const text5 = (v, max = 512) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\0\r\n]/.test(v);
+  setupDone();
+  return {
+    list() {
+      return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? ORDER BY service_lc`).all(workspaceId2).map(view);
+    },
+    get(id2) {
+      const r = row(id2);
+      return r ? view(r) : void 0;
+    },
+    create(e) {
+      const code = e?.kind === "code_host";
+      if (e && e.kind !== void 0 && e.kind !== "login" && !code) throw new VaultRefused("bad_request");
+      if (e && code && (!isCodeHost(e.host) || e.url !== void 0 || e.access !== void 0 && e.access !== "read" && e.access !== "write")) throw new VaultRefused("bad_request");
+      if (e && !code && (e.host !== void 0 || e.access !== void 0 || e.allowApi !== void 0 || e.repoScope !== void 0)) throw new VaultRefused("bad_request");
+      const scope = e?.repoScope === void 0 ? void 0 : codeHostRepoPath(e.repoScope);
+      if (e && e.repoScope !== void 0 && scope === void 0) throw new VaultRefused("bad_request");
+      if (e && e.allowApi !== void 0 && typeof e.allowApi !== "boolean") throw new VaultRefused("bad_request");
+      if (e && code && (e.account === void 0 || e.account === "")) e = { ...e, account: codeHostDefaultAccount(typeof e.secret === "string" ? e.secret : "") };
+      if (e && code && typeof e.secret === "string" && e.secret.length > 0 && !codeHostSecretOk(e.host, e.secret)) throw new VaultRefused("not_a_token");
+      if (!e || !SERVICE.test(e.service ?? "") || !text5(e.account) || typeof e.secret !== "string" || e.secret.length === 0 || e.secret.length > VAULT_SECRET_MAX || e.url !== void 0 && !URL_RE.test(e.url)) throw new VaultRefused("bad_request");
+      const k = key3();
+      return tx(() => {
+        if (q("SELECT 1 FROM vault_entries WHERE workspace_id=? AND service_lc=?").get(workspaceId2, serviceKey(e.service))) throw new VaultRefused("duplicate_service");
+        const id2 = newEntryId(), at2 = now();
+        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access, allow_api, repo_scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+          id2,
+          workspaceId2,
+          e.service,
+          serviceKey(e.service),
+          e.account,
+          e.url ?? null,
+          sealSecret(k, vaultId, id2, e.secret),
+          e.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0,
+          at2,
+          at2,
+          code ? "code_host" : "login",
+          code ? e.host : null,
+          code ? e.access ?? "read" : null,
+          code && e.allowApi === true ? 1 : 0,
+          code ? scope ?? null : null
+        );
+        lockDown(dataDir2);
+        return view(must(id2));
+      });
+    },
+    update(id2, p) {
+      if (!p || p.account !== void 0 && !text5(p.account) || p.secret !== void 0 && (typeof p.secret !== "string" || p.secret.length === 0 || p.secret.length > VAULT_SECRET_MAX) || p.url !== void 0 && p.url !== "" && !URL_RE.test(p.url)) throw new VaultRefused("bad_request");
+      if (p.access !== void 0 && p.access !== "read" && p.access !== "write") throw new VaultRefused("bad_request");
+      if (p.allowApi !== void 0 && typeof p.allowApi !== "boolean") throw new VaultRefused("bad_request");
+      const scope = p.repoScope === void 0 || p.repoScope === "" ? void 0 : codeHostRepoPath(p.repoScope);
+      if (p.repoScope !== void 0 && p.repoScope !== "" && scope === void 0) throw new VaultRefused("bad_request");
+      const k = p.secret !== void 0 ? key3() : void 0;
+      return tx(() => {
+        const r = must(id2);
+        if ((p.access !== void 0 || p.allowApi !== void 0 || p.repoScope !== void 0) && r.kind !== "code_host") throw new VaultRefused("bad_request");
+        if (p.url !== void 0 && p.url !== "" && r.kind === "code_host") throw new VaultRefused("bad_request");
+        if (p.secret !== void 0 && r.kind === "code_host" && !codeHostSecretOk(r.host ?? "", p.secret)) throw new VaultRefused("not_a_token");
+        if (p.secret !== void 0 && p.secret.length < VAULT_MIN_GRANTABLE && (grantsOf(id2).length > 0 || prefixList(r.grant_prefixes).length > 0)) throw new VaultRefused("secret_too_short");
+        const at2 = now();
+        if (p.account !== void 0) q("UPDATE vault_entries SET account=? WHERE id=?").run(p.account, id2);
+        if (p.url !== void 0) q("UPDATE vault_entries SET url=? WHERE id=?").run(p.url === "" ? null : p.url, id2);
+        if (p.access !== void 0) q("UPDATE vault_entries SET access=? WHERE id=?").run(p.access, id2);
+        if (p.allowApi !== void 0) q("UPDATE vault_entries SET allow_api=? WHERE id=?").run(p.allowApi ? 1 : 0, id2);
+        if (p.repoScope !== void 0) q("UPDATE vault_entries SET repo_scope=? WHERE id=?").run(scope ?? null, id2);
+        if (p.secret !== void 0) q("UPDATE vault_entries SET allow_unscoped=0, unscoped_agents='[]' WHERE id=?").run(id2);
+        if (p.secret !== void 0) q("UPDATE vault_entries SET secret_enc=?, short=? WHERE id=?").run(sealSecret(k, vaultId, id2, p.secret), p.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0, id2);
+        q("UPDATE vault_entries SET updated_at=? WHERE id=?").run(at2, r.id);
+        return view(must(id2));
+      });
+    },
+    remove(id2) {
+      tx(() => {
+        must(id2);
+        q("DELETE FROM vault_grants WHERE entry_id=?").run(id2);
+        q("DELETE FROM vault_entries WHERE id=?").run(id2);
+      });
+    },
+    setGrants(id2, agentIds, prefixes) {
+      if (!Array.isArray(agentIds) || agentIds.some((a) => !text5(a, 128))) throw new VaultRefused("bad_request");
+      const grantP = cleanPrefixes(prefixes?.grantPrefixes), excludeP = cleanPrefixes(prefixes?.excludePrefixes);
+      if (grantP === void 0 || excludeP === void 0) throw new VaultRefused("bad_request");
+      if (prefixes?.allowUnscoped !== void 0 && typeof prefixes.allowUnscoped !== "boolean") throw new VaultRefused("bad_request");
+      const unscoped = prefixes?.allowUnscoped === true;
+      const covered = prefixes?.unscopedAgents ?? [];
+      if (!Array.isArray(covered) || covered.some((a) => !text5(a, 128)) || covered.length > 0 && !unscoped) throw new VaultRefused("bad_request");
+      return tx(() => {
+        const r = must(id2);
+        const ids = [...new Set(agentIds)];
+        if (r.kind !== "code_host" && (grantP.length > 0 || excludeP.length > 0 || unscoped)) throw new VaultRefused("bad_request");
+        if ((ids.length > 0 || grantP.length > 0) && Number(r.short) === 1) throw new VaultRefused("secret_too_short");
+        q("DELETE FROM vault_grants WHERE entry_id=?").run(id2);
+        for (const a of ids) q("INSERT INTO vault_grants (entry_id, agent_id) VALUES (?, ?)").run(id2, a);
+        if (r.kind === "code_host") q("UPDATE vault_entries SET grant_prefixes=?, exclude_prefixes=?, allow_unscoped=?, unscoped_agents=? WHERE id=?").run(JSON.stringify(grantP), JSON.stringify(excludeP), unscoped ? 1 : 0, JSON.stringify([...new Set(covered)].sort()), id2);
+        return view(must(id2));
+      });
+    },
+    removeAgentGrants(agentId) {
+      return Number(q("DELETE FROM vault_grants WHERE agent_id=? AND entry_id IN (SELECT id FROM vault_entries WHERE workspace_id=?)").run(agentId, workspaceId2).changes);
+    },
+    grantedTo(agentId) {
+      return q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' ORDER BY e.service_lc`).all(workspaceId2, agentId).map(view);
+    },
+    grantedEntry(agentId, service) {
+      if (typeof service !== "string" || service.length === 0 || service.length > 256) return void 0;
+      const find = (name2) => q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' AND e.service_lc=?`).all(workspaceId2, agentId, serviceKey(name2));
+      let rows = find(service);
+      if (rows.length === 0) {
+        const base = plusTagBase(service);
+        if (base !== void 0) rows = find(base);
+      }
+      return rows.length === 1 ? view(rows[0]) : void 0;
+    },
+    unscopedAgents(id2) {
+      const r = row(id2);
+      return r ? coveredOf(r) : [];
+    },
+    codeHostEntries(host) {
+      if (!isCodeHost(host)) return [];
+      return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND kind='code_host' AND host=? ORDER BY service_lc`).all(workspaceId2, host).map(view);
+    },
+    markUsed(id2, agentId) {
+      q("UPDATE vault_entries SET last_used_at=?, last_used_by=? WHERE workspace_id=? AND id=?").run(now(), agentId, workspaceId2, id2);
+    },
+    secretFor(id2) {
+      const r = q("SELECT secret_enc FROM vault_entries WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
+      if (!r) throw new VaultRefused("not_found");
+      return openSecret(key3(), vaultId, id2, r.secret_enc);
+    },
+    redactionSecrets(agentId) {
+      const rows = q("SELECT e.id, e.service, e.secret_enc, EXISTS (SELECT 1 FROM vault_grants g WHERE g.entry_id=e.id AND g.agent_id=?) AS granted FROM vault_entries e WHERE e.workspace_id=? AND e.short=0").all(agentId, workspaceId2);
+      const out = [];
+      for (const r of rows) {
+        try {
+          out.push({ service: r.service, secret: openSecret(key3(), vaultId, r.id, r.secret_enc), granted: Number(r.granted) === 1 });
+        } catch {
+        }
+      }
+      return out;
+    },
+    close() {
+      db.close();
+    }
+  };
+}
+
+// packages/server/src/adapters/plugin-store.ts
+var VAULT_NS = (id2) => `plugin:${id2}`;
+function writeAtomic(path, data) {
+  const t = `${path}.${process.pid}.tmp`;
+  writeFileSync8(t, data, { mode: 384 });
+  chmodSync6(t, 384);
+  renameSync4(t, path);
+}
+function readJsonFile(path, empty) {
+  if (!existsSync11(path)) return empty;
+  return JSON.parse(readFileSync8(path, "utf8"));
+}
+function openPluginStore(dataDir2, workspaceId2, key3) {
+  const root = join20(dataDir2, "plugins", workspaceId2);
+  mkdirSync18(root, { recursive: true, mode: 448 });
+  const statePath = join20(root, "state.json"), secretsPath = join20(root, "secrets.json");
+  const recs = new Map(readJsonFile(statePath, []).map((r) => [r.id, r]));
+  const sealed = readJsonFile(secretsPath, {});
+  const saveState = () => writeAtomic(statePath, JSON.stringify([...recs.values()]));
+  const saveSecrets = () => writeAtomic(secretsPath, JSON.stringify(sealed));
+  const dirOf = (id2) => join20(root, id2);
+  return {
+    list: () => [...recs.values()].sort((a, b) => a.id.localeCompare(b.id)),
+    get: (id2) => recs.get(id2),
+    put(r) {
+      recs.set(r.id, r);
+      saveState();
+    },
+    packagePath: (id2, version) => join20(dirOf(id2), `${version}.orcieplugin`),
+    savePackage(id2, version, bytes, signature) {
+      mkdirSync18(dirOf(id2), { recursive: true, mode: 448 });
+      const p = join20(dirOf(id2), `${version}.orcieplugin`);
+      writeAtomic(p, bytes);
+      if (signature) writeAtomic(`${p}.sig`, signature);
+      else rmSync8(`${p}.sig`, { force: true });
+      return p;
+    },
+    dropPackage(id2, version) {
+      const p = join20(dirOf(id2), `${version}.orcieplugin`);
+      rmSync8(p, { force: true });
+      rmSync8(`${p}.sig`, { force: true });
+    },
+    setSecret(id2, name2, value, at2) {
+      (sealed[id2] ??= {})[name2] = { v: sealSecret(key3(), VAULT_NS(id2), name2, value), at: at2.toISOString() };
+      saveSecrets();
+    },
+    secret(id2, name2) {
+      const s = sealed[id2]?.[name2];
+      return s === void 0 ? void 0 : openSecret(key3(), VAULT_NS(id2), name2, s.v);
+    },
+    secretNames: (id2) => Object.keys(sealed[id2] ?? {}).sort(),
+    secretSetAt: (id2, name2) => sealed[id2]?.[name2]?.at,
+    dropSecret(id2, name2) {
+      if (!sealed[id2] || !(name2 in sealed[id2])) return;
+      delete sealed[id2][name2];
+      saveSecrets();
+    },
+    remove(id2) {
+      if (sealed[id2]) {
+        delete sealed[id2];
+        saveSecrets();
+      }
+      recs.delete(id2);
+      saveState();
+      rmSync8(dirOf(id2), { recursive: true, force: true });
+    }
+  };
+}
+
+// packages/server/src/domain/plugins.ts
+import { randomBytes as randomBytes12 } from "node:crypto";
+
+// packages/plugin-sdk/src/semver.ts
+var NUM = "(0|[1-9][0-9]{0,8})";
+var IDENT = "(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)";
+var SEMVER = new RegExp(`^${NUM}\\.${NUM}\\.${NUM}(?:-${IDENT}(?:\\.${IDENT})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`);
+var isSemver = (v) => typeof v === "string" && v.length <= 64 && SEMVER.test(v);
+var cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+var n = (s) => s === void 0 ? void 0 : Number(s);
+var X = "(?:x|\\*)";
+var CARET = new RegExp(`^\\^${NUM}(?:\\.${NUM}(?:\\.${NUM})?)?$`);
+var TILDE = new RegExp(`^~${NUM}\\.${NUM}(?:\\.${NUM})?$`);
+var PLAIN = new RegExp(`^${NUM}(?:\\.(?:${NUM}|${X})(?:\\.(?:${NUM}|${X}))?)?$`);
+function parseApiRange(s) {
+  if (s.length > 32) return void 0;
+  let m = CARET.exec(s);
+  if (m) {
+    const a = n(m[1]), b = n(m[2]), c = n(m[3]);
+    const min = [a, b ?? 0, c ?? 0];
+    if (a > 0 || b === void 0) return { min, max: [a + 1, 0, 0] };
+    if (b > 0 || c === void 0) return { min, max: [0, b + 1, 0] };
+    return { min, max: [0, 0, c + 1] };
+  }
+  m = TILDE.exec(s);
+  if (m) {
+    const a = n(m[1]), b = n(m[2]);
+    return { min: [a, b, n(m[3]) ?? 0], max: [a, b + 1, 0] };
+  }
+  m = PLAIN.exec(s);
+  if (m) {
+    const parts = s.split(".");
+    const a = Number(parts[0]);
+    const b = parts[1] === void 0 || /^[x*]$/.test(parts[1]) ? void 0 : Number(parts[1]);
+    const cs = parts[2];
+    if (b === void 0) return cs !== void 0 && !/^[x*]$/.test(cs) ? void 0 : { min: [a, 0, 0], max: [a + 1, 0, 0] };
+    if (cs === void 0 || /^[x*]$/.test(cs)) return { min: [a, b, 0], max: [a, b + 1, 0] };
+    const c = Number(cs);
+    return { min: [a, b, c], max: [a, b, c + 1] };
+  }
+  return void 0;
+}
+function apiSatisfies(r, version) {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  if (!m) return false;
+  const v = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return cmp(v, r.min) >= 0 && cmp(v, r.max) < 0;
+}
+
+// packages/plugin-sdk/src/paths.ts
+var BAD_CHARS = /[\u0000-\u001f\u007f\\:*?"<>|]/;
+function safePath2(p) {
+  let s = p;
+  while (s.startsWith("./")) s = s.slice(2);
+  if (s.length === 0 || s.length > PLUGIN_LIMITS.pathChars || s.startsWith("/") || BAD_CHARS.test(s)) return void 0;
+  if (s.split("/").some((seg) => seg === "" || seg === "." || seg === "..")) return void 0;
+  return s;
+}
+
+// packages/plugin-sdk/src/manifest.ts
+var isObj7 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var UNSAFE_TEXT = PLUGIN_UNSAFE_TEXT;
+var LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+function isNetHost(h) {
+  if (typeof h !== "string" || h.length > 253) return false;
+  const labels = h.split(".");
+  return labels.length >= 2 && labels.every((l) => LABEL.test(l)) && !/^[0-9]+$/.test(labels[labels.length - 1]);
+}
+var TOP = ["id", "name", "version", "author", "orcieApi", "entry", "runtime", "ports", "net", "secrets", "people"];
+function validateManifest(raw, o = {}) {
+  const problems = [];
+  const bad2 = (path, code, message) => {
+    problems.push({ path, code, message });
+  };
+  if (!isObj7(raw)) return { ok: false, problems: [{ path: "", code: "not_object", message: "the manifest must be a JSON object" }] };
+  for (const k of Object.keys(raw)) if (!TOP.includes(k)) bad2(k, "unknown_field", `unknown field "${k}"`);
+  const text5 = (path, v, max) => {
+    if (typeof v !== "string" || v.trim().length === 0) {
+      bad2(path, "required", `${path} must be a non-empty string`);
+      return false;
+    }
+    if (v.length > max) {
+      bad2(path, "too_long", `${path} is longer than ${max} characters`);
+      return false;
+    }
+    if (UNSAFE_TEXT.test(v)) {
+      bad2(path, "unsafe_text", `${path} holds control or direction characters`);
+      return false;
+    }
+    return true;
+  };
+  const list2 = (path, v, max, required) => {
+    if (v === void 0 && !required) return [];
+    if (!Array.isArray(v)) {
+      bad2(path, "not_list", `${path} must be a list`);
+      return [];
+    }
+    if (v.length > max) {
+      bad2(path, "too_many", `${path} has more than ${max} entries`);
+      return [];
+    }
+    return v;
+  };
+  const fields = (path, v, allowed2) => {
+    for (const k of Object.keys(v)) if (!allowed2.includes(k)) bad2(`${path}.${k}`, "unknown_field", `unknown field "${path}.${k}"`);
+  };
+  const id2 = raw["id"];
+  const idOk = typeof id2 === "string" && id2.length >= PLUGIN_ID_MIN && id2.length <= PLUGIN_ID_MAX && PLUGIN_ID.test(id2);
+  if (!idOk) bad2("id", "id_invalid", `id must be ${PLUGIN_ID_MIN} to ${PLUGIN_ID_MAX} characters of a-z, 0-9 and single inner "-", starting with a letter`);
+  text5("name", raw["name"], PLUGIN_LIMITS.nameChars);
+  text5("author", raw["author"], PLUGIN_LIMITS.authorChars);
+  if (!isSemver(raw["version"])) bad2("version", "version_invalid", "version must be a strict semver version, like 1.0.0");
+  const range = typeof raw["orcieApi"] === "string" ? parseApiRange(raw["orcieApi"]) : void 0;
+  if (!range) bad2("orcieApi", "api_invalid", 'orcieApi must be a range like "^1", "^1.2", "~1.2.0", "1.x" or "1.2.3"');
+  else if (!apiSatisfies(range, o.api ?? PLUGIN_API_VERSION)) bad2("orcieApi", "api_unsupported", `orcieApi "${raw["orcieApi"]}" doesn't include this host's plugin API ${o.api ?? PLUGIN_API_VERSION}`);
+  const entry = raw["entry"];
+  if (typeof entry !== "string" || safePath2(entry) !== entry || !/\.(m|c)?js$/.test(entry)) bad2("entry", "entry_invalid", "entry must be a relative path to a .js, .mjs or .cjs file in the package, with no . or .. parts");
+  if (!PLUGIN_RUNTIMES.includes(raw["runtime"])) bad2("runtime", "runtime_invalid", `runtime must be one of: ${PLUGIN_RUNTIMES.join(", ")}`);
+  const net = [];
+  list2("net", raw["net"], PLUGIN_LIMITS.netHosts, true).forEach((h, i) => {
+    if (!isNetHost(h)) bad2(`net[${i}]`, "host_invalid", `net[${i}] must be an exact lowercase DNS name: no scheme, port, wildcard or IP`);
+    else if (net.includes(h)) bad2(`net[${i}]`, "duplicate", `net[${i}] "${h}" is listed twice`);
+    else net.push(h);
+  });
+  let portCount = 0;
+  const ports = raw["ports"];
+  if (!isObj7(ports)) bad2("ports", "required", "ports must be an object");
+  else {
+    fields("ports", ports, ["signin", "notify", "hooks"]);
+    for (const kind of ["signin", "notify"]) {
+      const seen = /* @__PURE__ */ new Set();
+      list2(`ports.${kind}`, ports[kind], PLUGIN_LIMITS.portsPerKind, false).forEach((e, i) => {
+        const p = `ports.${kind}[${i}]`;
+        portCount++;
+        if (!isObj7(e)) {
+          bad2(p, "not_object", `${p} must be an object`);
+          return;
+        }
+        fields(p, e, kind === "notify" ? ["id", "label", "link"] : ["id", "label"]);
+        const pid = e["id"];
+        if (typeof pid !== "string" || pid.length > PLUGIN_ID_MAX || !PLUGIN_PORT_ID.test(pid)) bad2(`${p}.id`, "port_id_invalid", `${p}.id must be a-z, 0-9 and single inner "-", starting with a letter`);
+        else if (seen.has(pid)) bad2(`${p}.id`, "duplicate", `${p}.id "${pid}" is listed twice`);
+        else {
+          seen.add(pid);
+          if (kind === "notify" && idOk) {
+            const full = pluginChannelId(id2, pid);
+            if (!PLUGIN_CHANNEL_ID.test(full)) bad2(`${p}.id`, "channel_id_too_long", `the channel id "${full}" must be 32 characters at most`);
+          }
+        }
+        text5(`${p}.label`, e["label"], PLUGIN_LIMITS.labelChars);
+        if (kind === "notify" && e["link"] !== void 0 && typeof e["link"] !== "boolean") bad2(`${p}.link`, "not_boolean", `${p}.link must be true or false`);
+      });
+    }
+    const paths = /* @__PURE__ */ new Set();
+    list2("ports.hooks", ports["hooks"], PLUGIN_LIMITS.portsPerKind, false).forEach((e, i) => {
+      const p = `ports.hooks[${i}]`;
+      portCount++;
+      if (!isObj7(e)) {
+        bad2(p, "not_object", `${p} must be an object`);
+        return;
+      }
+      fields(p, e, ["path", "maxBody"]);
+      const hp = e["path"];
+      if (typeof hp !== "string" || !PLUGIN_HOOK_PATH.test(hp)) bad2(`${p}.path`, "hook_path_invalid", `${p}.path must be one path segment of A-Z, a-z, 0-9, _ and -`);
+      else if (paths.has(hp)) bad2(`${p}.path`, "duplicate", `${p}.path "${hp}" is listed twice`);
+      else paths.add(hp);
+      const mb = e["maxBody"];
+      if (mb !== void 0 && !(Number.isSafeInteger(mb) && mb >= 1 && mb <= PLUGIN_LIMITS.hookBodyMax)) bad2(`${p}.maxBody`, "max_body_invalid", `${p}.maxBody must be a whole number of bytes from 1 to ${PLUGIN_LIMITS.hookBodyMax}`);
+    });
+    if (portCount === 0 && problems.every((x) => !x.path.startsWith("ports"))) bad2("ports", "no_ports", "the plugin must implement at least one port (signin, notify or hooks)");
+  }
+  const names2 = /* @__PURE__ */ new Set();
+  let urlSlots = 0;
+  list2("secrets", raw["secrets"], PLUGIN_LIMITS.secrets, false).forEach((s, i) => {
+    const p = `secrets[${i}]`;
+    if (!isObj7(s)) {
+      bad2(p, "not_object", `${p} must be an object`);
+      return;
+    }
+    fields(p, s, ["name", "label", "hosts", "url"]);
+    const n2 = s["name"];
+    if (typeof n2 !== "string" || !PLUGIN_SECRET_NAME.test(n2)) bad2(`${p}.name`, "secret_name_invalid", `${p}.name must be upper case: A-Z, 0-9 and _, starting with a letter`);
+    else if (names2.has(n2)) bad2(`${p}.name`, "duplicate", `${p}.name "${n2}" is listed twice`);
+    else names2.add(n2);
+    text5(`${p}.label`, s["label"], PLUGIN_LIMITS.labelChars);
+    if ("url" in s) {
+      if (s["url"] !== true) bad2(`${p}.url`, "url_invalid", `${p}.url must be true (or left out)`);
+      else if (++urlSlots > PLUGIN_LIMITS.urlSlots) bad2(`${p}.url`, "too_many_url_slots", `at most ${PLUGIN_LIMITS.urlSlots} secrets may be URL slots`);
+      if ("hosts" in s) bad2(`${p}.hosts`, "hosts_with_url", `${p} is a URL slot, so it can't list hosts`);
+      return;
+    }
+    const hosts = list2(`${p}.hosts`, s["hosts"], PLUGIN_LIMITS.netHosts, true);
+    if (Array.isArray(s["hosts"]) && hosts.length === 0) bad2(`${p}.hosts`, "required", `${p}.hosts must name at least one host`);
+    const seen = /* @__PURE__ */ new Set();
+    hosts.forEach((h, j) => {
+      if (seen.has(h)) bad2(`${p}.hosts[${j}]`, "duplicate", `${p}.hosts[${j}] is listed twice`);
+      seen.add(h);
+      if (!isNetHost(h)) bad2(`${p}.hosts[${j}]`, "host_invalid", `${p}.hosts[${j}] must be an exact lowercase DNS name`);
+      else if (!net.includes(h)) bad2(`${p}.hosts[${j}]`, "host_not_in_net", `${p}.hosts[${j}] "${h}" must also be in net`);
+    });
+  });
+  const people = /* @__PURE__ */ new Set();
+  list2("people", raw["people"], PLUGIN_PEOPLE_GRANTS.length, false).forEach((g, i) => {
+    if (!PLUGIN_PEOPLE_GRANTS.includes(g)) bad2(`people[${i}]`, "people_invalid", `people[${i}] must be one of: ${PLUGIN_PEOPLE_GRANTS.join(", ")}`);
+    else if (people.has(g)) bad2(`people[${i}]`, "duplicate", `people[${i}] is listed twice`);
+    people.add(g);
+  });
+  if (problems.length > 0) return { ok: false, problems };
+  return { ok: true, manifest: raw };
+}
+
+// packages/plugin-sdk/src/tar.ts
+import { gunzipSync } from "node:zlib";
+var BLOCK = 512;
+var no = (code, detail) => ({ ok: false, code, detail });
+var utf8 = new TextDecoder("utf-8", { fatal: true });
+function field(h, off, len3) {
+  const raw = h.subarray(off, off + len3);
+  const end = raw.indexOf(0);
+  try {
+    return utf8.decode(end < 0 ? raw : raw.subarray(0, end));
+  } catch {
+    return void 0;
+  }
+}
+function octal(h, off, len3) {
+  const s = field(h, off, len3);
+  if (s === void 0) return void 0;
+  const t = s.replace(/[ ]+$/, "").replace(/^[ ]+/, "");
+  if (!/^[0-7]{1,12}$/.test(t)) return void 0;
+  return parseInt(t, 8);
+}
+var isZero = (b) => b.every((x) => x === 0);
+function checksumOk(h) {
+  const want = octal(h, 148, 8);
+  if (want === void 0) return false;
+  let sum = 0;
+  for (let i = 0; i < BLOCK; i++) sum += i >= 148 && i < 156 ? 32 : h[i];
+  return sum === want;
+}
+function paxRecords(body) {
+  const out = /* @__PURE__ */ new Map();
+  let i = 0;
+  while (i < body.length) {
+    const sp = body.indexOf(32, i);
+    if (sp < 0 || sp - i > 8) return void 0;
+    const lenS = String.fromCharCode(...body.subarray(i, sp));
+    if (!/^[1-9][0-9]*$/.test(lenS)) return void 0;
+    const len3 = Number(lenS);
+    if (i + len3 > body.length || len3 <= sp - i + 1 || body[i + len3 - 1] !== 10) return void 0;
+    let rec2;
+    try {
+      rec2 = utf8.decode(body.subarray(sp + 1, i + len3 - 1));
+    } catch {
+      return void 0;
+    }
+    const eq = rec2.indexOf("=");
+    if (eq <= 0) return void 0;
+    out.set(rec2.slice(0, eq), rec2.slice(eq + 1));
+    i += len3;
+  }
+  return out;
+}
+function readTar(input) {
+  if (input.length > PLUGIN_LIMITS.packageBytes) return no("too_large", `the package is over ${PLUGIN_LIMITS.packageBytes} bytes`);
+  let bytes = input;
+  if (input.length >= 2 && input[0] === 31 && input[1] === 139) {
+    try {
+      bytes = gunzipSync(input, { maxOutputLength: PLUGIN_LIMITS.packageBytes });
+    } catch (e) {
+      return e.code === "ERR_BUFFER_TOO_LARGE" || e instanceof RangeError ? no("too_large", `the package unpacks to over ${PLUGIN_LIMITS.packageBytes} bytes`) : no("gzip_invalid", "the package isn't valid gzip");
+    }
+  }
+  if (bytes.length % BLOCK !== 0) return no("tar_invalid", "the tar's length isn't a whole number of 512-byte blocks");
+  const files = [];
+  const fileSet = /* @__PURE__ */ new Set();
+  const dirSet = /* @__PURE__ */ new Set();
+  let total = 0, entries = 0, pax;
+  let off = 0;
+  const folded = /* @__PURE__ */ new Map();
+  const claim = (p) => {
+    const k = foldPath(p);
+    const prev = folded.get(k);
+    if (prev === void 0) folded.set(k, p);
+    else if (prev !== p) return no("path_case_conflict", `"${p}" and "${prev}" are the same path on a case-insensitive disk`);
+    return void 0;
+  };
+  const addParents = (p) => {
+    const segs = p.split("/");
+    for (let i = 1; i < segs.length; i++) {
+      const parent = segs.slice(0, i).join("/");
+      if (fileSet.has(parent)) return no("path_conflict", `"${p}" is inside "${parent}", which is a file`);
+      const c = claim(parent);
+      if (c) return c;
+      dirSet.add(parent);
+    }
+    return void 0;
+  };
+  while (true) {
+    if (off + BLOCK > bytes.length) return no("tar_truncated", "the tar ends without its end marker");
+    const h = bytes.subarray(off, off + BLOCK);
+    if (isZero(h)) {
+      if (pax) return no("tar_invalid", "a pax header isn't followed by an entry");
+      if (!isZero(bytes.subarray(off))) return no("tar_trailing", "there are bytes after the tar's end marker");
+      break;
+    }
+    if (++entries > PLUGIN_LIMITS.entries * 2) return no("too_many_entries", `the package has over ${PLUGIN_LIMITS.entries} entries`);
+    if (!checksumOk(h)) return no("tar_checksum", `the header at byte ${off} has a bad checksum`);
+    const magic = field(h, 257, 6);
+    if (magic !== "ustar" && magic !== "ustar ") return no("tar_format", "only ustar and pax archives are accepted");
+    const type = String.fromCharCode(h[156]);
+    let size = octal(h, 124, 12);
+    if (size === void 0) return no("tar_invalid", `the header at byte ${off} has a bad size`);
+    const dataStart = off + BLOCK;
+    const next = (sz) => dataStart + Math.ceil(sz / BLOCK) * BLOCK;
+    if (type === "x" || type === "g") {
+      if (size > PLUGIN_LIMITS.manifestBytes) return no("tar_invalid", "a pax header is too large");
+      if (next(size) > bytes.length) return no("tar_truncated", "the tar ends inside a pax header");
+      const recs = paxRecords(bytes.subarray(dataStart, dataStart + size));
+      if (!recs) return no("tar_invalid", "a pax header is malformed");
+      if (type === "g") {
+        for (const k of recs.keys()) if (k !== "comment") return no("tar_unsupported", `the global pax key "${k}" isn't supported`);
+      } else {
+        if (pax) return no("tar_invalid", "two pax headers in a row");
+        if (recs.has("linkpath")) return no("link", "links aren't allowed in a package");
+        for (const k of recs.keys()) if (k.startsWith("GNU.sparse")) return no("tar_unsupported", "sparse files aren't supported");
+        pax = recs;
+      }
+      off = next(size);
+      continue;
+    }
+    const paxPath = pax?.get("path");
+    const paxSize = pax?.get("size");
+    pax = void 0;
+    if (paxSize !== void 0) {
+      if (!/^(0|[1-9][0-9]{0,15})$/.test(paxSize)) return no("tar_invalid", "a pax size is malformed");
+      size = Number(paxSize);
+    }
+    let name2;
+    if (paxPath !== void 0) name2 = paxPath;
+    else {
+      const base = field(h, 0, 100), prefix = magic === "ustar" ? field(h, 345, 155) : "";
+      if (base === void 0 || prefix === void 0) return no("path_invalid", `the path at byte ${off} isn't UTF-8`);
+      name2 = prefix ? `${prefix}/${base}` : base;
+    }
+    if (type === "1" || type === "2") return no("link", `"${name2}" is a link; links aren't allowed in a package`);
+    if (type === "L" || type === "K") return no("tar_unsupported", "GNU long names aren't supported; use pax (the default of modern tar)");
+    const isDir = type === "5";
+    if (!isDir && type !== "0" && type !== "\0" && type !== "7") return no("tar_unsupported", `"${name2}" has entry type "${type}"; only files and directories are allowed`);
+    const raw = isDir && name2.endsWith("/") ? name2.slice(0, -1) : name2;
+    const path = safePath2(raw);
+    if (path === void 0) return no("path_invalid", `"${name2}" isn't a safe relative path`);
+    if (isDir) {
+      if (size !== 0) return no("tar_invalid", `the directory "${path}" has a size`);
+      if (fileSet.has(path)) return no("path_conflict", `"${path}" is both a file and a directory`);
+      const r2 = addParents(path) ?? claim(path);
+      if (r2) return r2;
+      dirSet.add(path);
+      off = next(0);
+      continue;
+    }
+    if (fileSet.has(path)) return no("duplicate_path", `"${path}" appears twice`);
+    if (dirSet.has(path)) return no("path_conflict", `"${path}" is both a file and a directory`);
+    const r = addParents(path) ?? claim(path);
+    if (r) return r;
+    if (files.length >= PLUGIN_LIMITS.entries) return no("too_many_entries", `the package has over ${PLUGIN_LIMITS.entries} files`);
+    total += size;
+    if (total > PLUGIN_LIMITS.unpackedBytes) return no("too_large", `the package's files come to over ${PLUGIN_LIMITS.unpackedBytes} bytes`);
+    if (next(size) > bytes.length) return no("tar_truncated", `the tar ends inside "${path}"`);
+    fileSet.add(path);
+    files.push({ path, size, data: bytes.subarray(dataStart, dataStart + size) });
+    off = next(size);
+  }
+  return { ok: true, files, dirs: [...dirSet].sort() };
+}
+function foldPath(p) {
+  return p.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
+}
+
+// packages/plugin-sdk/src/signature.ts
+import { createHash as createHash12, createPublicKey as createPublicKey2, sign as sign2, verify as verify2 } from "node:crypto";
+var B64U = /^[A-Za-z0-9_-]+$/;
+var KID = /^[A-Za-z0-9_-]{1,64}$/;
+var isObj8 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var onlyKeys = (o, keys) => Object.keys(o).every((k) => keys.includes(k));
+var sig64 = (s) => {
+  if (typeof s !== "string" || !B64U.test(s)) return void 0;
+  const b = Buffer.from(s, "base64url");
+  return b.length === 64 && b.toString("base64url") === s ? b : void 0;
+};
+var sha256Hex = (bytes) => createHash12("sha256").update(bytes).digest("hex");
+function ed25519PublicKey(x) {
+  if (typeof x !== "string" || !B64U.test(x)) return void 0;
+  const raw = Buffer.from(x, "base64url");
+  if (raw.length !== 32 || raw.toString("base64url") !== x) return void 0;
+  try {
+    return createPublicKey2({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" });
+  } catch {
+    return void 0;
+  }
+}
+function parseSignatureFile(bytes) {
+  if (bytes.length > PLUGIN_LIMITS.signatureBytes) return void 0;
+  let v;
+  try {
+    v = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return void 0;
+  }
+  if (!isObj8(v) || !onlyKeys(v, ["v", "author", "orcie"]) || v["v"] !== 1) return void 0;
+  const a = v["author"], o = v["orcie"];
+  if (!isObj8(a) || !onlyKeys(a, ["key", "sig"]) || typeof a["key"] !== "string" || typeof a["sig"] !== "string") return void 0;
+  if (o !== void 0 && (!isObj8(o) || !onlyKeys(o, ["kid", "sig"]) || typeof o["kid"] !== "string" || typeof o["sig"] !== "string")) return void 0;
+  return v;
+}
+function verifyPackageSignatures(o) {
+  if (o.signature === void 0) {
+    if (o.pinnedAuthorKey !== void 0) return { ok: false, code: "author_key_missing", detail: "this plugin was installed signed by its author, and this package isn't signed" };
+    return { ok: true, badge: "unsigned" };
+  }
+  const f = parseSignatureFile(o.signature);
+  if (!f) return { ok: false, code: "signature_malformed", detail: "the signature file isn't a valid v1 plugin signature" };
+  const authorKey = ed25519PublicKey(f.author.key);
+  const authorSig = sig64(f.author.sig);
+  if (!authorKey || !authorSig) return { ok: false, code: "signature_malformed", detail: "the author key or signature isn't valid Ed25519" };
+  if (!verify2(null, Buffer.from(pluginAuthorMessage(o.id, o.version, o.digest)), authorKey, authorSig)) {
+    return { ok: false, code: "author_signature_invalid", detail: "the author's signature doesn't match this package" };
+  }
+  if (o.pinnedAuthorKey !== void 0 && o.pinnedAuthorKey !== f.author.key) {
+    return { ok: false, code: "author_key_changed", detail: "this package is signed by a different author key than the installed version" };
+  }
+  if (!f.orcie) return { ok: true, badge: "unverified", authorKey: f.author.key };
+  const unverified = (reason) => ({ ok: true, badge: "unverified", authorKey: f.author.key, reason });
+  const kid = f.orcie.kid;
+  const key3 = KID.test(kid) ? (o.orcieKeys ?? []).find((k) => k.kid === kid) : void 0;
+  if (!key3) return unverified("orcie_unknown_kid");
+  const orcieSig = sig64(f.orcie.sig);
+  if (!orcieSig || !verify2(null, Buffer.from(pluginOrcieMessage(o.id, o.version, o.digest, f.author.key)), key3.key, orcieSig)) {
+    return unverified("orcie_signature_invalid");
+  }
+  return { ok: true, badge: "verified", authorKey: f.author.key, orcieKid: kid };
+}
+
+// packages/plugin-sdk/src/package.ts
+function checkPackage(bytes, o = {}) {
+  const tar = readTar(bytes);
+  if (!tar.ok) return tar;
+  const mf = tar.files.find((f) => f.path === PLUGIN_MANIFEST_FILE);
+  if (!mf) return { ok: false, code: "manifest_missing", detail: `the package has no ${PLUGIN_MANIFEST_FILE} at its root` };
+  if (mf.size > PLUGIN_LIMITS.manifestBytes) return { ok: false, code: "manifest_too_large", detail: `${PLUGIN_MANIFEST_FILE} is over ${PLUGIN_LIMITS.manifestBytes} bytes` };
+  let raw;
+  try {
+    raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(mf.data));
+  } catch {
+    return { ok: false, code: "manifest_json", detail: `${PLUGIN_MANIFEST_FILE} isn't valid UTF-8 JSON` };
+  }
+  const m = validateManifest(raw, { api: o.api });
+  if (!m.ok) return { ok: false, code: "manifest_invalid", detail: m.problems.map((p) => p.message).join("; "), problems: m.problems };
+  const manifest = m.manifest;
+  if (!tar.files.some((f) => f.path === manifest.entry)) return { ok: false, code: "entry_missing", detail: `the entry "${manifest.entry}" isn't a file in the package` };
+  const digest2 = sha256Hex(bytes);
+  const s = verifyPackageSignatures({ id: manifest.id, version: manifest.version, digest: digest2, signature: o.signature, orcieKeys: o.orcieKeys, pinnedAuthorKey: o.pinnedAuthorKey });
+  if (!s.ok) return s;
+  return {
+    ok: true,
+    manifest,
+    digest: digest2,
+    files: tar.files,
+    badge: s.badge,
+    ...s.authorKey !== void 0 ? { authorKey: s.authorKey } : {},
+    ...s.orcieKid !== void 0 ? { orcieKid: s.orcieKid } : {},
+    ...s.reason !== void 0 ? { reason: s.reason } : {}
+  };
+}
+
+// packages/server/src/domain/notifications.ts
+var CHANNEL_ID = /^[a-z][a-z0-9-]{1,31}$/;
+var NOTICE_LIMITS = { title: 120, text: 500 };
+var SEND_TIMEOUT_MS = 1e4;
+var PER_MINUTE = 20;
+var cut2 = (s, max) => s.length > max ? `${s.slice(0, max - 1)}\u2026` : s;
+var safeLink = (l) => l !== void 0 && /^\/(?!\/)[\x21-\x7e]*$/.test(l) && !l.includes("\\") ? l : void 0;
+function createNotifier(deps) {
+  const channels = /* @__PURE__ */ new Map();
+  const sent = /* @__PURE__ */ new Map();
+  const isOn = (personId, ch) => deps.prefs.get(personId, ch.id) ?? ch.defaultOn === true;
+  const allowed2 = (key3, t) => {
+    const recent = (sent.get(key3) ?? []).filter((x) => x > t - 6e4);
+    if (recent.length >= PER_MINUTE) {
+      sent.set(key3, recent);
+      return false;
+    }
+    recent.push(t);
+    sent.set(key3, recent);
+    return true;
+  };
+  const sendOne = async (ch, personId, n2) => {
+    const at2 = deps.now();
+    if (!allowed2(`${ch.id} ${personId}`, at2.getTime())) {
+      deps.audit.record({ kind: "notify.limited", detail: `${ch.id} ${personId}` }, at2);
+      return;
+    }
+    let timer;
+    try {
+      await Promise.race([
+        Promise.resolve().then(() => ch.send({ personId }, n2)),
+        new Promise((_, no5) => {
+          timer = setTimeout(() => no5(new Error("timed out")), deps.timeoutMs ?? SEND_TIMEOUT_MS);
+        })
+      ]);
+      deps.audit.record({ kind: "notify.sent", detail: `${ch.id} ${personId}` }, deps.now());
+    } catch {
+      deps.audit.record({ kind: "notify.failed", detail: `${ch.id} ${personId}` }, deps.now());
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  return {
+    register(ch) {
+      if (!CHANNEL_ID.test(ch.id)) throw new Error(`notification channel id "${ch.id}" must match ${CHANNEL_ID}`);
+      if (channels.has(ch.id)) throw new Error(`notification channel "${ch.id}" is already registered`);
+      channels.set(ch.id, ch);
+    },
+    unregister(id2) {
+      if (!channels.delete(id2)) return false;
+      for (const key3 of [...sent.keys()]) if (key3.startsWith(`${id2} `)) sent.delete(key3);
+      return true;
+    },
+    list: (personId) => [...channels.values()].map((ch) => ({ id: ch.id, label: ch.label, on: isOn(personId, ch) })),
+    setOn(personId, channelId, on) {
+      if (!channels.has(channelId)) return false;
+      deps.prefs.set(personId, channelId, on);
+      return true;
+    },
+    async notify(personIds, n2) {
+      const link = safeLink(n2.link);
+      const notice = { title: cut2(n2.title, NOTICE_LIMITS.title), text: cut2(n2.text, NOTICE_LIMITS.text), ...link ? { link } : {} };
+      const jobs = [];
+      for (const personId of new Set(personIds)) for (const ch of channels.values()) if (isOn(personId, ch)) jobs.push(sendOne(ch, personId, notice));
+      await Promise.all(jobs);
+    }
+  };
+}
+
+// packages/server/src/domain/plugin-channel.ts
+var PLUGIN_ID_PART = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+var REGISTER_FIELDS = /* @__PURE__ */ new Set(["port", "id", "label"]);
+var PLUGIN_LABEL_MAX = 80;
+function pluginChannelId2(pluginId, id2) {
+  if (!PLUGIN_ID_PART.test(pluginId) || pluginId.length < 2) throw new Error(`plugin id "${pluginId}" must match ${PLUGIN_ID_PART}, 2 or more characters`);
+  if (!PLUGIN_ID_PART.test(id2)) throw new Error(`plugin channel id "${id2}" must match ${PLUGIN_ID_PART}`);
+  const full = `${pluginId}--${id2}`;
+  if (!CHANNEL_ID.test(full)) throw new Error(`notification channel id "${full}" must match ${CHANNEL_ID}`);
+  return full;
+}
+function buildPluginChannel(pluginId, reg, send) {
+  if (typeof reg !== "object" || reg === null || Array.isArray(reg)) throw new Error("notify register must be an object");
+  const r = reg;
+  const unknown = Object.keys(r).filter((k) => !REGISTER_FIELDS.has(k));
+  if (unknown.length > 0) throw new Error(`notify register has unknown field(s): ${unknown.join(", ")}`);
+  if (r.port !== void 0 && r.port !== "notify") throw new Error(`notify register has port "${String(r.port)}"`);
+  if (typeof r.id !== "string") throw new Error("notify register needs a string id");
+  if (typeof r.label !== "string" || r.label.trim() === "" || r.label.length > PLUGIN_LABEL_MAX) throw new Error(`notify register needs a label of 1 to ${PLUGIN_LABEL_MAX} characters`);
+  if (PLUGIN_UNSAFE_TEXT.test(r.label)) throw new Error("notify register's label holds control, direction or zero-width characters");
+  return Object.freeze({ id: pluginChannelId2(pluginId, r.id), label: r.label, defaultOn: false, send });
+}
+
+// packages/server/src/adapters/plugin-url-slot.ts
+import { isIP as isIP5 } from "node:net";
+
+// packages/server/src/adapters/mcp-egress.ts
+import { isIP as isIP4 } from "node:net";
+import { networkInterfaces } from "node:os";
+
+// packages/server/src/domain/mcp-connectors.ts
+import { createHash as createHash13 } from "node:crypto";
+import { readFileSync as readFileSync9, lstatSync as lstatSync7 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { isAbsolute as isAbsolute3, join as join21 } from "node:path";
+var MCP_LIMITS = { configBytes: 4 * 1024 * 1024, answerBytes: 4 * 1024 * 1024, tools: 500, pages: 10, schemaBytes: 32 * 1024, descriptionMax: 1024, outputChars: 1e5, headers: 8 };
+var MCP_PROTOCOL = "2025-06-18";
+var STDIO_COMMANDS = /* @__PURE__ */ new Set(["npx", "uvx", "uv", "node", "python3", "python"]);
+var STDIO_LIMITS = { args: 32, argChars: 512, envNames: 16 };
+var STDIO_REFUSED = {
+  noCommand: "it has no command to run",
+  commandPath: "the command is a path on your machine: Orcie runs only npx, uvx, uv, node or python from its own connector image",
+  commandUnknown: "Orcie runs only npx, uvx, uv, node or python from its own connector image",
+  pathArg: "an argument is a path on your machine, and the connector sidecar can't see your files",
+  filesystem: "a filesystem server needs your files, and connectors that read your files aren't supported",
+  git: "a git server needs your repositories, and connectors that read your files aren't supported",
+  tooManyArgs: `more than ${STDIO_LIMITS.args} arguments, or an argument over ${STDIO_LIMITS.argChars} characters`,
+  tooManyEnv: `more than ${STDIO_LIMITS.envNames} env values`
+};
+var STDIO_REFUSED_CODE = {
+  noCommand: "no_command",
+  commandPath: "command_path",
+  commandUnknown: "command_unknown",
+  pathArg: "path_arg",
+  filesystem: "filesystem",
+  git: "git",
+  tooManyArgs: "too_many_args",
+  tooManyEnv: "too_many_env"
+};
+function stdioRefusedCode(refused) {
+  const key3 = Object.keys(STDIO_REFUSED).find((k) => STDIO_REFUSED[k] === refused);
+  return key3 ? STDIO_REFUSED_CODE[key3] : "command_unknown";
+}
+var isPathArg = (a) => /^(?:\/|~|[A-Za-z]:[\\/]|\\\\)/.test(a) || /=(?:\/|~)/.test(a) || /^\.\.?(?:[\\/]|$)/.test(a);
+var packageName = (a) => a.replace(/^@[^/]+\//, "").replace(/(?:@|==|>=|<=|~=)[^/]*$/, "").toLowerCase();
+var FS_SERVER = /(?:^|[-_.])(?:filesystem|fs)(?:[-_.]|$)/;
+var GIT_SERVER = /(?:^|[-_.])git(?:[-_.]|$)/;
+function stdioRefusal(command, args, envNames) {
+  if (typeof command !== "string" || !command.trim()) return STDIO_REFUSED.noCommand;
+  if (/[\\/]/.test(command) || command.startsWith("~") || command.startsWith(".")) return STDIO_REFUSED.commandPath;
+  if (!STDIO_COMMANDS.has(command)) return STDIO_REFUSED.commandUnknown;
+  if (args.length > STDIO_LIMITS.args || args.some((a) => typeof a !== "string" || a.length > STDIO_LIMITS.argChars || a.includes("\0"))) return STDIO_REFUSED.tooManyArgs;
+  if (envNames.length > STDIO_LIMITS.envNames) return STDIO_REFUSED.tooManyEnv;
+  const strs = args;
+  const pkgs = strs.filter((a) => !a.startsWith("-")).map(packageName);
+  if (pkgs.some((p) => FS_SERVER.test(p))) return STDIO_REFUSED.filesystem;
+  if (pkgs.some((p) => GIT_SERVER.test(p) || /^git\+/.test(p))) return STDIO_REFUSED.git;
+  if (strs.some(isPathArg)) return STDIO_REFUSED.pathArg;
+  return void 0;
+}
+function stdioPin(command, args, envNames) {
+  return createHash13("sha256").update(JSON.stringify({ command, args: [...args], env: [...envNames].sort() })).digest("hex");
+}
+function claudeJsonPath(env2 = process.env) {
+  return env2["CLAUDE_CONFIG_DIR"] ? join21(env2["CLAUDE_CONFIG_DIR"], ".claude.json") : join21(homedir2(), ".claude.json");
+}
+var obj3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
+function readJsonFile2(path) {
+  try {
+    const st = lstatSync7(path);
+    if (!st.isFile() || st.size > MCP_LIMITS.configBytes) return void 0;
+    return obj3(JSON.parse(readFileSync9(path, "utf8")));
+  } catch {
+    return void 0;
+  }
+}
+function connectorUrl(v) {
+  if (typeof v !== "string" || v.length > 2048) return void 0;
+  try {
+    const u = new URL(v);
+    return u.protocol === "https:" && !u.username && !u.password && u.hostname ? u : void 0;
+  } catch {
+    return void 0;
+  }
+}
+var names = (v) => Object.keys(obj3(v) ?? {}).filter((k) => /^[A-Za-z0-9_.-]{1,128}$/.test(k)).sort();
+function oneServer(name2, def, source) {
+  const d = obj3(def) ?? {};
+  const type = typeof d["type"] === "string" ? d["type"] : d["url"] !== void 0 ? "http" : "stdio";
+  const transport = type === "sse" ? "sse" : type === "http" || type === "streamable-http" ? "http" : "stdio";
+  const envNames = names(d["env"]), headerNames = names(d["headers"]);
+  const base = { name: name2, transport, envNames, headerNames, source };
+  const no5 = (refusedCode, refused) => ({ refused, refusedCode });
+  const nameRefused = !CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") ? no5("bad_name", "a name must be lower-case letters, digits, - or _ (at most 32)") : RESERVED_CONNECTORS.has(name2) ? no5("reserved_name", "this name is Orcie's own") : void 0;
+  if (transport === "stdio") {
+    const rawArgs = Array.isArray(d["args"]) ? d["args"] : [];
+    const command = typeof d["command"] === "string" ? d["command"].slice(0, 256) : void 0;
+    const shownArgs = rawArgs.slice(0, STDIO_LIMITS.args).map((a) => typeof a === "string" ? a.slice(0, STDIO_LIMITS.argChars) : String(a).slice(0, 40));
+    const shown2 = { ...base, ...command !== void 0 ? { command } : {}, args: shownArgs };
+    const stdioNo = stdioRefusal(d["command"], rawArgs, envNames);
+    const refused = nameRefused ?? (stdioNo !== void 0 ? no5(stdioRefusedCode(stdioNo), stdioNo) : void 0);
+    if (refused) return { ...shown2, ...refused };
+    return { ...shown2, pin: stdioPin(command, shownArgs, envNames) };
+  }
+  const u = connectorUrl(d["url"]);
+  if (!u) return { ...base, ...nameRefused ?? no5("bad_url", "the URL must be https, without a user name or password") };
+  const withHost = { ...base, host: u.hostname.toLowerCase(), url: u.toString() };
+  if (nameRefused) return { ...withHost, ...nameRefused };
+  if (transport === "sse") return { ...withHost, ...no5("sse", "the older SSE transport isn't supported yet: use the server's streamable http URL") };
+  if (headerNames.length > MCP_LIMITS.headers) return { ...withHost, ...no5("too_many_headers", `more than ${MCP_LIMITS.headers} headers`) };
+  return withHost;
+}
+function discoverMcp(src = {}) {
+  const cj = readJsonFile2(src.claudeJson ?? claudeJsonPath());
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (servers, source) => {
+    for (const [name2, def] of Object.entries(obj3(servers) ?? {})) {
+      const f = oneServer(name2, def, source);
+      if (seen.has(name2)) {
+        out.push({ ...f, refused: "another server already uses this name", refusedCode: "duplicate_name" });
+        continue;
+      }
+      seen.add(name2);
+      out.push(f);
+    }
+  };
+  add(cj?.["mcpServers"], { kind: "user" });
+  for (const folder of src.folders ?? []) {
+    if (!isAbsolute3(folder)) continue;
+    add(obj3(obj3(cj?.["projects"])?.[folder])?.["mcpServers"], { kind: "folder", folder });
+    add(readJsonFile2(join21(folder, ".mcp.json"))?.["mcpServers"], { kind: "folder", folder });
+  }
+  return out;
+}
+var foundView = ({ url: _url, ...f }) => f.args ? { ...f, args: hideArgSecrets(f.args) } : f;
+var McpError = class extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+  code;
+};
+var OWN_HEADERS = /* @__PURE__ */ new Set(["host", "content-type", "content-length", "accept", "mcp-session-id", "mcp-protocol-version", "connection", "transfer-encoding", "cookie"]);
+var headerNameOk = (h) => /^[A-Za-z0-9-]{1,64}$/.test(h) && !OWN_HEADERS.has(h.toLowerCase());
+async function readCapped3(res) {
+  const reader = res.body?.getReader();
+  if (!reader) return "";
+  const parts = [];
+  let size = 0;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MCP_LIMITS.answerBytes) {
+      void reader.cancel();
+      throw new McpError("the connector's answer is too large", "too_large");
+    }
+    parts.push(value);
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+function pickAnswer(text5, eventStream, id2) {
+  const msgs = [];
+  if (eventStream) {
+    for (const ev of text5.replace(/\r\n?/g, "\n").split("\n\n")) {
+      const data = ev.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\n");
+      if (data) {
+        try {
+          msgs.push(JSON.parse(data));
+        } catch {
+        }
+      }
+    }
+  } else {
+    try {
+      const j = JSON.parse(text5);
+      msgs.push(...Array.isArray(j) ? j : [j]);
+    } catch {
+      throw new McpError("the connector's answer is not JSON", "not_json");
+    }
+  }
+  const m = msgs.map(obj3).find((x) => x !== void 0 && x["id"] === id2);
+  if (!m) throw new McpError("the connector sent no answer", "no_answer");
+  const err2 = obj3(m["error"]);
+  if (err2) throw new McpError(`the connector refused: ${typeof err2["message"] === "string" ? err2["message"].slice(0, 200) : "error"}`, "rpc_error");
+  return obj3(m["result"]) ?? {};
+}
+async function openMcp(fetchFn, url, headers, signal) {
+  let sessionId;
+  let nextId = 1;
+  const post = async (payload) => {
+    const h = { ...headers, "content-type": "application/json", accept: "application/json, text/event-stream" };
+    if (sessionId) h["mcp-session-id"] = sessionId;
+    if (payload["method"] !== "initialize") h["mcp-protocol-version"] = MCP_PROTOCOL;
+    let res;
+    try {
+      res = await fetchFn(url, { method: "POST", headers: h, body: JSON.stringify({ jsonrpc: "2.0", ...payload }), redirect: "error", ...signal ? { signal } : {} });
+    } catch (e) {
+      if (signal?.aborted) throw new McpError("the connector timed out", "timeout");
+      throw new McpError(`the connector can't be reached${e instanceof Error && /redirect/i.test(e.message) ? " (it redirected)" : ""}`, "unreachable");
+    }
+    if (res.status === 401 || res.status === 403) throw new McpError(`the connector refused the secret (HTTP ${res.status})`, "secret_refused");
+    if (res.status >= 300) throw new McpError(`the connector answered HTTP ${res.status}`, "http_error");
+    return res;
+  };
+  const request = async (method, params) => {
+    const id2 = nextId++;
+    const res = await post({ id: id2, method, params });
+    const sid = res.headers.get("mcp-session-id");
+    if (sid && /^[\x21-\x7e]{1,256}$/.test(sid)) sessionId = sid;
+    const ct = res.headers.get("content-type") ?? "";
+    return pickAnswer(await readCapped3(res), ct.includes("text/event-stream"), id2);
+  };
+  await request("initialize", { protocolVersion: MCP_PROTOCOL, capabilities: {}, clientInfo: { name: "orcie", version: "1" } });
+  const n2 = await post({ method: "notifications/initialized" });
+  await n2.body?.cancel();
+  return { request };
+}
+var cutChars = (s, max) => [...s].length > max ? [...s].slice(0, max).join("") : s;
+async function listMcpTools(fetchFn, server2, url, headers, signal) {
+  return listToolsOn(await openMcp(fetchFn, url, headers, signal), server2);
+}
+async function listToolsOn(s, server2) {
+  const tools = [], dropped2 = [];
+  let cursor;
+  for (let page = 0; page < MCP_LIMITS.pages; page++) {
+    const r = await s.request("tools/list", cursor ? { cursor } : {});
+    for (const t of Array.isArray(r["tools"]) ? r["tools"] : []) {
+      const o = obj3(t);
+      const name2 = typeof o?.["name"] === "string" ? o["name"] : "";
+      const schema = obj3(o?.["inputSchema"]) ?? { type: "object" };
+      const fits = CONNECTOR_TOOL.test(name2) && `mcp__${server2}__${name2}`.length <= TOOL_NAME_MAX && JSON.stringify(schema).length <= MCP_LIMITS.schemaBytes;
+      if (!fits || tools.some((x) => x.name === name2) || tools.length >= MCP_LIMITS.tools) {
+        dropped2.push(cutChars(name2.replace(/[^\x20-\x7e]/g, "?"), 80));
+        continue;
+      }
+      const description = typeof o?.["description"] === "string" ? cutChars(o["description"].replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " "), MCP_LIMITS.descriptionMax) : void 0;
+      const ann = obj3(o?.["annotations"]);
+      const annotations = ann ? Object.fromEntries(["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"].filter((k) => typeof ann[k] === "boolean").map((k) => [k, ann[k]])) : void 0;
+      tools.push({ name: name2, inputSchema: schema, ...description ? { description } : {}, ...annotations && Object.keys(annotations).length ? { annotations } : {} });
+    }
+    cursor = typeof r["nextCursor"] === "string" && r["nextCursor"] ? r["nextCursor"] : void 0;
+    if (!cursor) break;
+  }
+  return { tools, dropped: dropped2 };
+}
+async function callMcpTool(fetchFn, url, headers, tool, args, signal) {
+  return callToolOn(await openMcp(fetchFn, url, headers, signal), tool, args);
+}
+async function callToolOn(s, tool, args) {
+  const r = await s.request("tools/call", { name: tool, arguments: obj3(args) ?? {} });
+  const parts = (Array.isArray(r["content"]) ? r["content"] : []).map((c) => {
+    const o = obj3(c);
+    if (o?.["type"] === "text" && typeof o["text"] === "string") return o["text"];
+    return `[${typeof o?.["type"] === "string" ? o["type"].replace(/[^a-z_]/g, "").slice(0, 20) : "part"} not shown]`;
+  });
+  let text5 = parts.join("\n");
+  if (!text5 && r["structuredContent"] !== void 0) text5 = JSON.stringify(r["structuredContent"]);
+  text5 = cutChars(text5, MCP_LIMITS.outputChars);
+  if (r["isError"] === true) throw new McpError(`the connector's tool failed: ${cutChars(text5, 500) || "no detail"}`, "tool_failed");
+  return text5;
+}
+function openStdioMcp(pipe, signal) {
+  let nextId = 1, buf = "", total = 0, dead;
+  const waiting = /* @__PURE__ */ new Map();
+  const die = (e) => {
+    if (dead) return;
+    dead = e;
+    for (const w of waiting.values()) w.fail(e);
+    waiting.clear();
+    pipe.close();
+  };
+  const onLine = (line3) => {
+    let m;
+    try {
+      m = obj3(JSON.parse(line3));
+    } catch {
+      return;
+    }
+    if (!m || typeof m["id"] !== "number" || m["method"] !== void 0) return;
+    const w = waiting.get(m["id"]);
+    if (!w) return;
+    waiting.delete(m["id"]);
+    const err2 = obj3(m["error"]);
+    if (err2) w.fail(new McpError(`the connector refused: ${typeof err2["message"] === "string" ? err2["message"].slice(0, 200) : "error"}`, "rpc_error"));
+    else w.ok(obj3(m["result"]) ?? {});
+  };
+  pipe.onData((d) => {
+    if (dead) return;
+    total += d.byteLength;
+    buf += d.toString("utf8");
+    if (total > MCP_LIMITS.answerBytes * 2 || buf.length > MCP_LIMITS.answerBytes) {
+      die(new McpError("the connector's answer is too large", "too_large"));
+      return;
+    }
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line3 = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (line3) onLine(line3);
+    }
+  });
+  pipe.onEnd(() => die(new McpError("the connector stopped before it answered", "no_answer")));
+  const onAbort = () => die(new McpError("the connector timed out", "timeout"));
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
+  const send = (payload) => {
+    if (!dead) pipe.write(`${JSON.stringify({ jsonrpc: "2.0", ...payload })}
+`);
+  };
+  const request = (method, params) => new Promise((ok4, fail2) => {
+    if (dead) {
+      fail2(dead);
+      return;
+    }
+    const id2 = nextId++;
+    waiting.set(id2, { ok: ok4, fail: fail2 });
+    send({ id: id2, method, params });
+  });
+  const close = () => {
+    signal?.removeEventListener("abort", onAbort);
+    if (!dead) {
+      dead = new McpError("closed", "no_answer");
+      waiting.clear();
+      pipe.close();
+    }
+  };
+  return request("initialize", { protocolVersion: MCP_PROTOCOL, capabilities: {}, clientInfo: { name: "orcie", version: "1" } }).then(() => {
+    send({ method: "notifications/initialized" });
+    return { request, close };
+  }, (e) => {
+    close();
+    throw e;
+  });
+}
+
+// packages/server/src/adapters/mcp-egress.ts
+function ownAddresses2() {
+  const out = /* @__PURE__ */ new Set();
+  for (const list2 of Object.values(networkInterfaces())) for (const a of list2 ?? []) {
+    const c = canonicalIp(a.address);
+    if (c) out.add(c);
+  }
+  return out;
+}
+function refusedAddress(ip, allowPrivate, own = ownAddresses2()) {
+  if (!isIP4(ip) || isForbiddenIp(ip) || isReservedIp(ip)) return "a link-local, metadata, multicast or reserved address";
+  if (isLoopbackIp(ip)) return "a loopback address";
+  const c = canonicalIp(ip);
+  if (c && own.has(c)) return "an address of this computer";
+  if (isPrivateIp(ip) && !allowPrivate) return "a private address";
+  return void 0;
+}
+async function checkMcpAddress(u, resolve7, allowPrivate, own) {
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  let ips;
+  if (isIP4(host)) ips = [host];
+  else {
+    try {
+      ips = await resolve7(host);
+    } catch {
+      throw new McpError("the connector's name does not resolve", "unreachable");
+    }
+  }
+  if (ips.length === 0) throw new McpError("the connector's name does not resolve", "unreachable");
+  const mine = own ?? ownAddresses2();
+  for (const ip of ips) {
+    const why = refusedAddress(ip, allowPrivate, mine);
+    if (why) throw new McpError(`the connector's address is ${why}, which a connector added in Orcie may not reach`, "private_address");
+  }
+  return ips[0];
+}
+function pinnedMcpFetch(ip, origin, tls2) {
+  return async (url, init) => {
+    const u = new URL(url);
+    if (u.origin !== origin) throw new McpError("the connector asked for another server", "unreachable");
+    const host = u.hostname.replace(/^\[|\]$/g, "");
+    return pinnedRequest(
+      { ip, port: u.port ? Number(u.port) : 443, https: true, host },
+      u,
+      { method: init.method, headers: init.headers, ...init.body !== void 0 ? { body: init.body } : {}, ...init.signal ? { signal: init.signal } : {} },
+      tls2
+    );
+  };
+}
+
+// packages/server/src/adapters/plugin-url-slot.ts
+var URL_SLOT_MAX_CHARS = 2048;
+var LABEL2 = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+function urlSlotSyntax(v) {
+  if (typeof v !== "string" || v === "") return { ok: false, reason: "bad_url" };
+  if (v.length > URL_SLOT_MAX_CHARS) return { ok: false, reason: "too_long" };
+  let u;
+  try {
+    u = new URL(v);
+  } catch {
+    return { ok: false, reason: "bad_url" };
+  }
+  if (u.protocol !== "https:") return { ok: false, reason: "not_https" };
+  if (u.port !== "") return { ok: false, reason: "bad_port" };
+  if (u.username !== "" || u.password !== "") return { ok: false, reason: "userinfo" };
+  if (u.hash !== "" || v.includes("#")) return { ok: false, reason: "fragment" };
+  const host = u.hostname.toLowerCase();
+  if (host.startsWith("[") || isIP5(host)) return { ok: false, reason: "ip_literal" };
+  const labels = host.split(".");
+  if (host.length > 253 || labels.length < 2 || !labels.every((l) => LABEL2.test(l)) || /^[0-9]+$/.test(labels[labels.length - 1])) return { ok: false, reason: "host_invalid" };
+  if (host === "localhost" || host.endsWith(".localhost")) return { ok: false, reason: "host_invalid" };
+  return { ok: true, host, url: u };
+}
+async function checkUrlSlot(v, d) {
+  const s = urlSlotSyntax(v);
+  if (!s.ok) return s;
+  let ips;
+  try {
+    ips = await d.resolve(s.host);
+  } catch {
+    return { ok: false, reason: "unreachable" };
+  }
+  if (ips.length === 0) return { ok: false, reason: "unreachable" };
+  if (ips.some((ip) => refusedAddress(ip, false, d.own) !== void 0)) return { ok: false, reason: "private_address" };
+  return { ok: true, host: s.host };
+}
+async function planSecretsPut(p, d) {
+  const held = [];
+  for (const slot of p.slots) {
+    if (slot.url !== true || !Object.hasOwn(p.values, slot.name)) continue;
+    const v = p.values[slot.name];
+    if (v === "") continue;
+    const c = await checkUrlSlot(v, d);
+    if (!c.ok) return { kind: "refused", name: slot.name, reason: c.reason };
+    if (p.approved[slot.name] !== c.host) held.push({ name: slot.name, host: c.host });
+  }
+  return held.length > 0 ? { kind: "held", status: 202, body: { held: true }, hosts: held } : { kind: "set" };
+}
+
+// packages/server/src/domain/plugins.ts
+var PLUGIN_PENDING_MS = 30 * 6e4;
+var PLUGIN_AUDIT_LINES = 100;
+var parseV = (v) => {
+  const [core, pre] = v.split("+")[0].split(/-(.*)/s);
+  return { nums: core.split(".").map(Number), pre: pre === void 0 ? [] : pre.split(".") };
+};
+function compareVersions(a, b) {
+  const x = parseV(a), y = parseV(b);
+  for (let i = 0; i < 3; i++) if (x.nums[i] !== y.nums[i]) return x.nums[i] - y.nums[i];
+  if (!x.pre.length || !y.pre.length) return y.pre.length - x.pre.length;
+  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
+    const p = x.pre[i], q = y.pre[i];
+    if (p === void 0) return -1;
+    if (q === void 0) return 1;
+    if (p === q) continue;
+    const pn = /^\d+$/.test(p), qn = /^\d+$/.test(q);
+    if (pn && qn) return Number(p) - Number(q);
+    if (pn !== qn) return pn ? -1 : 1;
+    return p < q ? -1 : 1;
+  }
+  return 0;
+}
+function requestedGrants(m) {
+  return { ports: m.ports, net: [...m.net], secrets: (m.secrets ?? []).map((s) => s.name), people: [...m.people ?? []] };
+}
+var sub = (a, b) => a.every((x) => b.includes(x));
+var portKeys = (p) => ({
+  signin: (p.signin ?? []).map((e) => e.id),
+  notify: (p.notify ?? []).map((e) => `${e.id}${e.link ? "+link" : ""}`),
+  hooks: (p.hooks ?? []).map((e) => e.path)
+});
+function grantsWithin(a, b) {
+  const pa = portKeys(a.ports), pb = portKeys(b.ports);
+  return sub(a.net, b.net) && sub(a.secrets, b.secrets) && sub(a.people, b.people) && sub(pa.signin, pb.signin) && sub(pa.notify, pb.notify) && sub(pa.hooks, pb.hooks);
+}
+function grantsBeyond(a, b) {
+  const pb = portKeys(b.ports);
+  const signin = (a.ports.signin ?? []).filter((e) => !pb.signin.includes(e.id));
+  const notify = (a.ports.notify ?? []).filter((e) => !pb.notify.includes(`${e.id}${e.link ? "+link" : ""}`));
+  const hooks = (a.ports.hooks ?? []).filter((e) => !pb.hooks.includes(e.path));
+  return {
+    ports: { ...signin.length ? { signin } : {}, ...notify.length ? { notify } : {}, ...hooks.length ? { hooks } : {} },
+    net: a.net.filter((x) => !b.net.includes(x)),
+    secrets: a.secrets.filter((x) => !b.secrets.includes(x)),
+    people: a.people.filter((x) => !b.people.includes(x))
+  };
+}
+var notifyChannels = (id2, g) => (g?.ports.notify ?? []).map((e) => pluginChannelId2(id2, e.id));
+function grantsLine(id2, version, g) {
+  const ports = ["signin", "notify", "hooks"].filter((k) => (g.ports[k]?.length ?? 0) > 0);
+  const list2 = (xs) => xs.length ? xs.join(", ") : "none";
+  return `${id2} ${version} net: ${list2(g.net)}; secrets: ${g.secrets.length}; ports: ${list2(ports)}${g.people.length ? `; people: ${g.people.join(", ")}` : ""}`;
+}
+var BAD_TAR = /* @__PURE__ */ new Set(["gzip_invalid", "duplicate_path", "path_case_conflict", "path_conflict", "path_invalid", "link", "too_many_entries"]);
+var BAD_MANIFEST = /* @__PURE__ */ new Set(["manifest_missing", "manifest_json", "manifest_too_large", "entry_missing", "manifest_invalid"]);
+var BAD_SIGNATURE = /* @__PURE__ */ new Set(["signature_malformed", "author_signature_invalid", "author_key_missing"]);
+function uploadRefusal(c) {
+  if (c.code === "too_large") return { code: "too_big" };
+  if (c.code.startsWith("tar_") || BAD_TAR.has(c.code)) return { code: "bad_tar" };
+  if (c.code === "manifest_invalid" && c.problems?.some((p) => p.code === "api_unsupported" || p.code === "api_invalid"))
+    return { code: "api_mismatch", range: `^${PLUGIN_API_VERSION.split(".")[0]}` };
+  if (BAD_MANIFEST.has(c.code)) {
+    const field2 = c.code === "entry_missing" ? "entry" : c.problems?.[0]?.path;
+    return { code: "bad_manifest", ...field2 ? { field: field2 } : {} };
+  }
+  if (BAD_SIGNATURE.has(c.code)) return { code: "bad_signature" };
+  if (c.code === "author_key_changed") return { code: "author_changed" };
+  return { code: c.code };
+}
+var APPROVE_KEYS = /* @__PURE__ */ new Set(["pendingId", "grants", "secrets", "acceptUnsigned"]);
+var GRANT_KEYS = /* @__PURE__ */ new Set(["net", "secrets", "people", "ports"]);
+var PORT_KEYS = /* @__PURE__ */ new Set(["signin", "notify", "hooks"]);
+var SECRET_VALUE_MAX = 8192;
+var PENDING_ID = /^[A-Za-z0-9_-]{1,64}$/;
+var isObj9 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var strList = (v) => Array.isArray(v) && v.length <= 64 && v.every((x) => typeof x === "string");
+var portTick = (k, v) => typeof v === "string" ? v : isObj9(v) ? k === "hooks" ? v.path : v.id : void 0;
+function pickGrants(m, raw) {
+  const want = requestedGrants(m);
+  if (raw === void 0) return want;
+  if (!isObj9(raw) || Object.keys(raw).some((k) => !GRANT_KEYS.has(k))) return "bad_body";
+  for (const k of ["net", "secrets", "people"]) if (raw[k] !== void 0 && !strList(raw[k])) return "bad_body";
+  const net = raw.net ?? want.net, secrets = raw.secrets ?? want.secrets;
+  const people = raw.people ?? want.people;
+  if (!sub(net, want.net) || !sub(secrets, want.secrets) || !sub(people, want.people)) return "grant_not_requested";
+  let ports = m.ports;
+  if (raw.ports !== void 0) {
+    const p = raw.ports;
+    if (!isObj9(p) || Object.keys(p).some((k) => !PORT_KEYS.has(k))) return "bad_body";
+    const ticks = {};
+    for (const [k, v] of Object.entries(p)) {
+      if (!Array.isArray(v) || v.length > 64) return "bad_body";
+      const ids = v.map((x) => portTick(k, x));
+      if (ids.some((x) => typeof x !== "string")) return "bad_body";
+      ticks[k] = ids;
+    }
+    const pick2 = (k, entries) => {
+      const ids = ticks[k];
+      if (ids === void 0) return [];
+      const key3 = (e) => k === "hooks" ? e.path : e.id;
+      if (!sub(ids, (entries ?? []).map(key3))) return "grant_not_requested";
+      return (entries ?? []).filter((e) => ids.includes(key3(e)));
+    };
+    const signin = pick2("signin", m.ports.signin), notify = pick2("notify", m.ports.notify), hooks = pick2("hooks", m.ports.hooks);
+    for (const x of [signin, notify, hooks]) if (typeof x === "string") return x;
+    ports = {
+      ...signin.length ? { signin } : {},
+      ...notify.length ? { notify } : {},
+      ...hooks.length ? { hooks } : {}
+    };
+  }
+  return { ports, net: [...new Set(net)], secrets: [...new Set(secrets)], people: [...new Set(people)] };
+}
+function createPluginHost(o) {
+  const { store, notifier, prefs } = o;
+  const hooks = o.hooks ?? {};
+  const busy = /* @__PURE__ */ new Set();
+  const audit = (kind, detail) => {
+    o.audit.record({ kind, detail }, o.now());
+  };
+  const fail2 = (status, code, extra) => ({ ok: false, status, code, ...extra });
+  const urlDeps = o.urlSlot ?? { resolve: async () => [] };
+  const refuse3 = (id2, status, code, extra) => {
+    audit("plugin.refused", `${id2 ?? "-"} ${code}`);
+    return fail2(status, code, extra);
+  };
+  const docker2 = () => hooks.docker?.() !== false;
+  const isHeld = (r) => !!(r.pending && r.current?.grants && !grantsWithin(requestedGrants(r.pending.manifest), r.current.grants));
+  const dropPending = (r) => {
+    if (!r.pending) return;
+    if (!r.current) {
+      store.remove(r.id);
+      return;
+    }
+    if (r.pending.version !== r.current.version) store.dropPackage(r.id, r.pending.version);
+    store.put({ ...r, pending: void 0 });
+  };
+  const expire = () => {
+    const t = o.now().getTime();
+    for (const r of store.list()) {
+      if (!r.pending || isHeld(r) || busy.has(r.id) || t - Date.parse(r.pending.uploadedAt) < PLUGIN_PENDING_MS) continue;
+      dropPending(r);
+      audit("plugin.expired", `${r.id} ${r.pending.version}`);
+    }
+  };
+  const byPendingId = (pendingId) => PENDING_ID.test(pendingId) ? store.list().find((r) => r.pending?.pendingId === pendingId) : void 0;
+  const uploadView = (r, p) => {
+    const want = requestedGrants(p.manifest), held = r.current?.grants;
+    return {
+      pendingId: p.pendingId,
+      manifest: p.manifest,
+      badge: p.badge,
+      ...r.current && held ? { update: { from: r.current.version, moreGrants: !grantsWithin(want, held), newGrants: grantsBeyond(want, held) } } : {}
+    };
+  };
+  const row = (r) => {
+    const v = r.current ?? r.pending;
+    const m = v.manifest;
+    const st = r.current && r.enabled ? hooks.status?.(r.id) : void 0;
+    const state = !docker2() ? "needsDocker" : !r.current ? "unapproved" : !r.enabled ? "off" : st?.state ?? "starting";
+    const grants = r.current?.grants ?? requestedGrants(m);
+    const filled = new Set(store.secretNames(r.id));
+    const slots = (m.secrets ?? []).filter((s) => grants.secrets.includes(s.name)).map((s) => {
+      const at2 = filled.has(s.name) ? store.secretSetAt(r.id, s.name) : void 0;
+      const host = s.url === true ? r.current?.urlHosts?.[s.name] : void 0;
+      return {
+        name: s.name,
+        label: s.label,
+        hosts: s.hosts ?? [],
+        ...s.url === true ? { url: true } : {},
+        ...host ? { urlHost: host } : {},
+        set: filled.has(s.name),
+        ...at2 ? { setAt: at2 } : {}
+      };
+    });
+    return {
+      id: r.id,
+      name: m.name,
+      version: v.version,
+      author: m.author,
+      badge: v.badge,
+      state,
+      ...st?.restartTry !== void 0 ? { restartTry: st.restartTry } : {},
+      ...st?.exitCode !== void 0 ? { exitCode: st.exitCode } : {},
+      signInOnly: hooks.signinOnly?.(r.id).length ?? 0,
+      grants,
+      slots,
+      ...r.pending && r.current?.grants && isHeld(r) ? { held: { version: r.pending.version, newGrants: grantsBeyond(requestedGrants(r.pending.manifest), r.current.grants) } } : {},
+      ...r.pending ? { pendingId: r.pending.pendingId } : {}
+    };
+  };
+  const startArgs = (r, v) => ({
+    id: r.id,
+    installId: r.installId,
+    version: v.version,
+    manifest: v.manifest,
+    grants: v.grants,
+    packagePath: store.packagePath(r.id, v.version)
+  });
+  const start = async (r, v) => {
+    try {
+      await hooks.start?.(startArgs(r, v));
+      return true;
+    } catch {
+      for (const ch of notifyChannels(r.id, v.grants)) notifier.unregister(ch);
+      await hooks.stop?.(r.id);
+      return false;
+    }
+  };
+  const stopRunning = async (r) => {
+    await hooks.stop?.(r.id);
+    for (const ch of notifyChannels(r.id, r.current?.grants)) notifier.unregister(ch);
+  };
+  const swap = async (r, next, undo) => {
+    await stopRunning(r);
+    if (await start(r, next)) return true;
+    undo();
+    if (!await start(r, r.current)) store.put({ ...r, enabled: false });
+    return false;
+  };
+  const stageSecrets = (id2, secrets, g) => {
+    const names2 = /* @__PURE__ */ new Set([...Object.keys(secrets), ...store.secretNames(id2).filter((n2) => !g.secrets.includes(n2))]);
+    const was = [...names2].map((n2) => ({ n: n2, v: store.secret(id2, n2), at: store.secretSetAt(id2, n2) }));
+    for (const [name2, v] of Object.entries(secrets)) store.setSecret(id2, name2, v, o.now());
+    for (const name2 of store.secretNames(id2)) if (!g.secrets.includes(name2)) store.dropSecret(id2, name2);
+    return () => {
+      for (const w of was) {
+        if (w.v === void 0) store.dropSecret(id2, w.n);
+        else store.setSecret(id2, w.n, w.v, w.at ? new Date(w.at) : o.now());
+      }
+    };
+  };
+  const exclusive = async (id2, fn) => {
+    if (busy.has(id2)) return fail2(409, "busy");
+    busy.add(id2);
+    try {
+      return await fn();
+    } finally {
+      busy.delete(id2);
+    }
+  };
+  const check = (bytes, signature) => checkPackage(bytes, { ...signature ? { signature } : {}, ...o.orcieKeys ? { orcieKeys: o.orcieKeys } : {} });
+  return {
+    list: () => {
+      expire();
+      return { docker: docker2(), plugins: store.list().map(row) };
+    },
+    upload: async (bytes, signature) => {
+      expire();
+      const c = check(bytes, signature);
+      if (!c.ok) {
+        audit("plugin.refused", `- ${c.code}`);
+        return fail2(c.code === "too_large" ? 413 : 400, uploadRefusal(c).code, uploadRefusal(c));
+      }
+      const m = c.manifest;
+      if (!docker2()) return refuse3(m.id, 400, "needs_docker");
+      return exclusive(m.id, async () => {
+        const r = store.get(m.id);
+        if (r?.current && r.authorKey && c.authorKey !== r.authorKey) {
+          audit("plugin.refused", `${m.id} ${c.authorKey ? "author_key_changed" : "author_key_missing"}`);
+          return fail2(400, c.authorKey ? "author_changed" : "bad_signature");
+        }
+        if (r?.current && compareVersions(m.version, r.current.version) === 0) return refuse3(m.id, 409, "same_version");
+        if (r?.pending && r.pending.version !== m.version && r.pending.version !== r.current?.version) store.dropPackage(m.id, r.pending.version);
+        store.savePackage(m.id, m.version, bytes, signature);
+        const pending = {
+          version: m.version,
+          digest: c.digest,
+          badge: c.badge,
+          manifest: m,
+          pendingId: randomBytes12(16).toString("base64url"),
+          uploadedAt: o.now().toISOString()
+        };
+        const keys = c.authorKey && !(r?.current && r.authorKey) ? { authorKey: c.authorKey } : {};
+        const next = r?.current ? { ...r, ...keys, pending } : { id: m.id, installId: r?.installId ?? randomBytes12(16).toString("base64url"), ...keys, pending, enabled: false };
+        store.put(next);
+        if (r?.current) audit("plugin.updated", `${m.id} ${m.version} ${c.badge}${isHeld(next) ? " held" : ""}`);
+        else audit("plugin.installed", `${m.id} ${m.version} ${c.badge}`);
+        return { ok: true, status: r?.current ? 200 : 201, value: uploadView(next, pending) };
+      });
+    },
+    getPending: (pendingId) => {
+      expire();
+      const r = byPendingId(pendingId);
+      if (!r?.pending) return fail2(410, "expired");
+      return { ok: true, status: 200, value: uploadView(r, r.pending) };
+    },
+    cancel: async (pendingId) => {
+      expire();
+      const r = byPendingId(pendingId);
+      if (!r?.pending) return { ok: true, status: 204, value: void 0 };
+      return exclusive(r.id, async () => {
+        const now = store.get(r.id);
+        if (now?.pending?.pendingId === pendingId) {
+          dropPending(now);
+          audit("plugin.cancelled", `${now.id} ${now.pending.version}`);
+        }
+        return { ok: true, status: 204, value: void 0 };
+      });
+    },
+    approve: async (id2, body, by) => {
+      expire();
+      return exclusive(id2, async () => {
+        const r = store.get(id2);
+        if (!r) return fail2(404, "not_found");
+        if (!isObj9(body) || Object.keys(body).some((k) => !APPROVE_KEYS.has(k)) || typeof body.pendingId !== "string") return fail2(400, "bad_body");
+        if (body.acceptUnsigned !== void 0 && typeof body.acceptUnsigned !== "boolean") return fail2(400, "bad_body");
+        const p = r.pending;
+        if (!p || p.pendingId !== body.pendingId) return fail2(410, "expired");
+        if (!docker2()) return refuse3(id2, 409, "needs_docker");
+        if (p.badge === "unsigned" && body.acceptUnsigned !== true) return fail2(400, "unsigned_not_accepted");
+        const g = pickGrants(p.manifest, body.grants);
+        if (typeof g === "string") return fail2(400, g);
+        const secrets = body.secrets ?? {};
+        if (!isObj9(secrets)) return fail2(400, "bad_body");
+        for (const [name2, v] of Object.entries(secrets)) {
+          if (!PLUGIN_SECRET_NAME.test(name2) || typeof v !== "string" || v === "" || v.length > SECRET_VALUE_MAX) return fail2(400, "bad_body");
+          if (!g.secrets.includes(name2)) return fail2(400, "secret_not_granted");
+        }
+        const next = { version: p.version, digest: p.digest, badge: p.badge, manifest: p.manifest, grants: g };
+        const undo = stageSecrets(id2, secrets, g);
+        if (r.current && r.enabled && !await swap(r, next, undo)) return refuse3(id2, 502, "start_failed");
+        for (const name2 of Object.keys(secrets)) audit("plugin.secret.set", `${id2} ${name2}`);
+        const first = !r.current;
+        let done = { ...r, current: next, pending: void 0 };
+        store.put(done);
+        audit("plugin.approved", grantsLine(id2, next.version, g));
+        if (first) {
+          if (!await start(done, next)) return refuse3(id2, 502, "start_failed");
+          done = { ...done, enabled: true };
+          store.put(done);
+          audit("plugin.enabled", `${id2} by ${by}`);
+        }
+        return { ok: true, status: 200, value: row(done) };
+      });
+    },
+    enable: (id2, by) => exclusive(id2, async () => {
+      const r = store.get(id2);
+      if (!r) return fail2(404, "not_found");
+      if (!r.current) return fail2(409, "not_approved");
+      if (!docker2()) return refuse3(id2, 409, "needs_docker");
+      const failing = r.enabled && hooks.status?.(id2)?.state === "failing";
+      if (r.enabled && !failing) return { ok: true, status: 200, value: row(r) };
+      if (failing) await stopRunning(r);
+      if (!await start(r, r.current)) {
+        if (r.enabled) store.put({ ...r, enabled: false });
+        return refuse3(id2, 502, "start_failed");
+      }
+      const on = { ...r, enabled: true };
+      store.put(on);
+      audit("plugin.enabled", `${id2} by ${by}`);
+      return { ok: true, status: 200, value: row(on) };
+    }),
+    disable: (id2, by) => exclusive(id2, async () => {
+      const r = store.get(id2);
+      if (!r) return fail2(404, "not_found");
+      if (!r.enabled) return { ok: true, status: 200, value: row(r) };
+      await stopRunning(r);
+      hooks.revokeSessions?.(id2);
+      const off = { ...r, enabled: false };
+      store.put(off);
+      audit("plugin.disabled", `${id2} by ${by}`);
+      return { ok: true, status: 200, value: row(off) };
+    }),
+    remove: (id2) => exclusive(id2, async () => {
+      const r = store.get(id2);
+      if (!r) return fail2(404, "not_found");
+      if (r.enabled) {
+        await hooks.stop?.(id2);
+        hooks.revokeSessions?.(id2);
+      }
+      const channels = new Set([r.current, r.pending].flatMap((v2) => v2 ? (v2.manifest.ports.notify ?? []).map((e) => pluginChannelId2(id2, e.id)) : []));
+      for (const ch of channels) {
+        notifier.unregister(ch);
+        prefs.forgetChannel(ch);
+      }
+      await hooks.remove?.({ id: id2, installId: r.installId });
+      store.remove(id2);
+      const v = r.current ?? r.pending;
+      audit("plugin.removed", `${id2} ${v.version} ${v.badge}`);
+      return { ok: true, status: 204, value: void 0 };
+    }),
+    setSecret: async (id2, name2, body) => {
+      const r = store.get(id2);
+      if (!r) return fail2(404, "not_found");
+      if (!r.current?.grants?.secrets.includes(name2)) return fail2(404, "not_found");
+      const value = isObj9(body) && Object.keys(body).length === 1 ? body.value : void 0;
+      if (typeof value !== "string" || value === "" || value.length > SECRET_VALUE_MAX) return fail2(400, "bad_body");
+      const plan = await planSecretsPut({ slots: r.current.manifest.secrets ?? [], approved: r.current.urlHosts ?? {}, values: { [name2]: value } }, urlDeps);
+      if (plan.kind === "refused") return fail2(400, "url_refused", { field: plan.name, reason: plan.reason });
+      if (plan.kind === "held") {
+        for (const h of plan.hosts) audit("plugin.secret.held", `${id2} ${h.name} ${h.host}`);
+        return { ok: true, status: plan.status, value: { held: true } };
+      }
+      const at2 = o.now();
+      store.setSecret(id2, name2, value, at2);
+      audit("plugin.secret.set", `${id2} ${name2}`);
+      return { ok: true, status: 200, value: { name: name2, set: true, setAt: at2.toISOString() } };
+    },
+    clearSecret: (id2, name2) => {
+      const r = store.get(id2);
+      if (!r) return fail2(404, "not_found");
+      if (!PLUGIN_SECRET_NAME.test(name2)) return fail2(404, "not_found");
+      if (store.secretNames(id2).includes(name2)) {
+        store.dropSecret(id2, name2);
+        audit("plugin.secret.cleared", `${id2} ${name2}`);
+      }
+      return { ok: true, status: 200, value: { name: name2, set: false } };
+    },
+    audit: (id2) => {
+      const scan = (kind, mine) => {
+        const out = [];
+        let before;
+        for (let pages = 0; pages < 20 && out.length < PLUGIN_AUDIT_LINES; pages++) {
+          const page = o.audit.page({ limit: 200, kind, ...before !== void 0 ? { before } : {} });
+          for (const e of page) if (mine(e.detail) && out.length < PLUGIN_AUDIT_LINES) out.push({ seq: e.id, at: e.at, kind: e.kind, detail: e.detail });
+          if (page.length < 200) break;
+          before = page[page.length - 1].id;
+        }
+        return out;
+      };
+      const merged = [
+        ...scan("plugin.", (d) => d === id2 || d.startsWith(`${id2} `)),
+        ...scan("notify.", (d) => d.startsWith(`${id2}--`))
+      ].sort((a, b) => b.seq - a.seq).slice(0, PLUGIN_AUDIT_LINES);
+      return { lines: merged.map(({ at: at2, kind, detail }) => ({ at: at2, kind, detail })) };
+    }
+  };
+}
+
+// packages/server/src/adapters/http/multipart.ts
+function multipartBoundary(contentType) {
+  if (!contentType || !/^multipart\/form-data\s*;/i.test(contentType)) return void 0;
+  const m = /;\s*boundary=(?:"([^"]{1,70})"|([^\s;"]{1,70}))/i.exec(contentType);
+  return m?.[1] ?? m?.[2];
+}
+function parseMultipart(body, boundary) {
+  const delim = Buffer.from(`--${boundary}`);
+  const parts = /* @__PURE__ */ new Map();
+  let at2 = body.indexOf(delim);
+  if (at2 < 0) return void 0;
+  for (; ; ) {
+    at2 += delim.length;
+    if (body[at2] === 45 && body[at2 + 1] === 45) return parts;
+    if (body[at2] !== 13 || body[at2 + 1] !== 10) return void 0;
+    const headEnd = body.indexOf("\r\n\r\n", at2 + 2);
+    if (headEnd < 0 || headEnd - at2 > 4096) return void 0;
+    const head = body.subarray(at2 + 2, headEnd).toString("latin1");
+    const next = body.indexOf(Buffer.concat([Buffer.from("\r\n"), delim]), headEnd + 4);
+    if (next < 0) return void 0;
+    const disposition = head.split("\r\n").find((l) => /^content-disposition\s*:/i.test(l));
+    const name2 = disposition && /;\s*name="([^"]*)"/i.exec(disposition)?.[1];
+    if (name2 === void 0 || name2 === "") return void 0;
+    if (parts.has(name2)) return void 0;
+    parts.set(name2, body.subarray(headEnd + 4, next));
+    at2 = next + 2;
+  }
+}
+
 // packages/server/src/domain/twofa.ts
-import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHmac as createHmac4, randomBytes as randomBytes12, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
+import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, createHmac as createHmac4, randomBytes as randomBytes14, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 
 // packages/server/src/domain/totp.ts
-import { createHmac as createHmac3, randomBytes as randomBytes11, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHmac as createHmac3, randomBytes as randomBytes13, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 var B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 var TOTP_STEP_MS = 3e4;
 function base32Encode(buf) {
@@ -11815,7 +13735,7 @@ function base32Decode(s) {
   }
   return Buffer.from(out);
 }
-var newTotpSecret = () => base32Encode(randomBytes11(20));
+var newTotpSecret = () => base32Encode(randomBytes13(20));
 var stepAt = (ms) => Math.floor(ms / TOTP_STEP_MS);
 function codeAt(secret, step) {
   const msg = Buffer.alloc(8);
@@ -11845,15 +13765,15 @@ var LIMITS = { account: 5, session: 5, client: 10 };
 var RECOVERY_COUNT = 10;
 var RECOVERY_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 function seal(key3, text5) {
-  const iv = randomBytes12(12);
-  const c = createCipheriv2("aes-256-gcm", derive(key3, "totp-secret"), iv);
+  const iv = randomBytes14(12);
+  const c = createCipheriv3("aes-256-gcm", derive(key3, "totp-secret"), iv);
   const body = Buffer.concat([c.update(text5, "utf8"), c.final()]);
   return [iv, c.getAuthTag(), body].map((b) => b.toString("base64")).join(".");
 }
 function open(key3, sealed) {
   try {
     const [iv, tag, body] = sealed.split(".").map((p) => Buffer.from(p, "base64"));
-    const d = createDecipheriv2("aes-256-gcm", derive(key3, "totp-secret"), iv);
+    const d = createDecipheriv3("aes-256-gcm", derive(key3, "totp-secret"), iv);
     d.setAuthTag(tag);
     return Buffer.concat([d.update(body), d.final()]).toString("utf8");
   } catch {
@@ -11862,7 +13782,7 @@ function open(key3, sealed) {
 }
 var recoveryHash = (key3, code) => createHmac4("sha256", derive(key3, "recovery-codes")).update(code.toLowerCase().replace(/-/g, "")).digest("hex");
 function newRecoveryCode() {
-  const b = randomBytes12(12);
+  const b = randomBytes14(12);
   const s = [...b].map((x) => RECOVERY_ALPHABET[x % RECOVERY_ALPHABET.length]).join("");
   return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8, 12)}`;
 }
@@ -11960,11 +13880,11 @@ function createTwoFactor(d) {
 }
 
 // packages/server/src/adapters/sqlite-people.ts
-import { createRequire as createRequire6 } from "node:module";
-import { mkdirSync as mkdirSync17 } from "node:fs";
-import { join as join19 } from "node:path";
-import { randomBytes as randomBytes13 } from "node:crypto";
-var { DatabaseSync: DatabaseSync9 } = createRequire6(import.meta.url)("node:sqlite");
+import { createRequire as createRequire7 } from "node:module";
+import { mkdirSync as mkdirSync19 } from "node:fs";
+import { join as join22 } from "node:path";
+import { randomBytes as randomBytes15 } from "node:crypto";
+var { DatabaseSync: DatabaseSync10 } = createRequire7(import.meta.url)("node:sqlite");
 var LOCALES = ["en", "zh-CN"];
 var OWNER_ID = "owner";
 function parseScope(s) {
@@ -11977,8 +13897,8 @@ function parseScope(s) {
   }
 }
 function openSqlitePeople(dataDir2, workspaceId2, now) {
-  mkdirSync17(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync9(join19(dataDir2, "orcie.db"));
+  mkdirSync19(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync10(join22(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -12031,8 +13951,8 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
       const r = q("SELECT * FROM people WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
       return r ? row(r) : void 0;
     },
-    bySub(sub) {
-      const r = q("SELECT * FROM people WHERE workspace_id=? AND google_sub=?").get(workspaceId2, sub);
+    bySub(sub2) {
+      const r = q("SELECT * FROM people WHERE workspace_id=? AND google_sub=?").get(workspaceId2, sub2);
       return r ? row(r) : void 0;
     },
     byEmail(email) {
@@ -12045,7 +13965,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
       return q("SELECT * FROM people WHERE workspace_id=? ORDER BY role='owner' DESC, created_at, id").all(workspaceId2).map(row);
     },
     create(p, at2) {
-      const id2 = `p_${randomBytes13(9).toString("base64url")}`;
+      const id2 = `p_${randomBytes15(9).toString("base64url")}`;
       q("INSERT INTO people (workspace_id, id, display_name, email, state, role, google_sub, created_at) VALUES (?,?,?,?, 'pending', 'member', ?, ?)").run(workspaceId2, id2, p.displayName, p.email, p.googleSub, at2.toISOString());
       return this.get(id2);
     },
@@ -12053,8 +13973,8 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
       if (state === "approved") q("UPDATE people SET state='approved', approved_at=?, requested_at=NULL WHERE workspace_id=? AND id=? AND id<>?").run(at2.toISOString(), workspaceId2, id2, OWNER_ID);
       else q("UPDATE people SET state=? WHERE workspace_id=? AND id=? AND id<>?").run(state, workspaceId2, id2, OWNER_ID);
     },
-    setSub(id2, sub, email, name2) {
-      q("UPDATE people SET google_sub=? WHERE workspace_id=? AND id=?").run(sub, workspaceId2, id2);
+    setSub(id2, sub2, email, name2) {
+      q("UPDATE people SET google_sub=? WHERE workspace_id=? AND id=?").run(sub2, workspaceId2, id2);
       if (name2 !== void 0 && name2.trim()) q("UPDATE people SET display_name=? WHERE workspace_id=? AND id=? AND lower(display_name)='owner'").run(name2.trim().slice(0, 60), workspaceId2, id2);
       if (email !== void 0) q("UPDATE people SET email=? WHERE workspace_id=? AND id=?").run(email, workspaceId2, id2);
     },
@@ -12118,8 +14038,8 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
       if (id2 === OWNER_ID) return false;
       db.exec("BEGIN IMMEDIATE");
       try {
-        const n = q("UPDATE people SET role='member', can_send=0, owner_scope=NULL WHERE workspace_id=? AND id=? AND role='owner'").run(workspaceId2, id2).changes;
-        if (Number(n) !== 1) {
+        const n2 = q("UPDATE people SET role='member', can_send=0, owner_scope=NULL WHERE workspace_id=? AND id=? AND role='owner'").run(workspaceId2, id2).changes;
+        if (Number(n2) !== 1) {
           db.exec("ROLLBACK");
           return false;
         }
@@ -12134,8 +14054,8 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
     setAccess(id2, a) {
       db.exec("BEGIN IMMEDIATE");
       try {
-        const n = q("UPDATE people SET role=?, can_send=? WHERE workspace_id=? AND id=? AND role<>'owner'").run(a.role, a.canSend ? 1 : 0, workspaceId2, id2).changes;
-        if (Number(n) !== 1) {
+        const n2 = q("UPDATE people SET role=?, can_send=? WHERE workspace_id=? AND id=? AND role<>'owner'").run(a.role, a.canSend ? 1 : 0, workspaceId2, id2).changes;
+        if (Number(n2) !== 1) {
           db.exec("ROLLBACK");
           return false;
         }
@@ -12160,10 +14080,10 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
     deny(id2, until) {
       q("INSERT OR REPLACE INTO people_denials (workspace_id, person_id, until_ms) VALUES (?,?,?)").run(workspaceId2, id2, until.getTime());
     },
-    bindOwner(sub, email) {
+    bindOwner(sub2, email) {
       db.exec("BEGIN IMMEDIATE");
       try {
-        const holder = q("SELECT id, state, role FROM people WHERE workspace_id=? AND google_sub=?").get(workspaceId2, sub);
+        const holder = q("SELECT id, state, role FROM people WHERE workspace_id=? AND google_sub=?").get(workspaceId2, sub2);
         let tookOver;
         if (holder && holder.id !== OWNER_ID) {
           if (holder.state !== "pending" || holder.role === "owner") {
@@ -12174,7 +14094,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
           for (const t of ["people_grants", "people_denials", "member_posts"]) q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId2, holder.id);
           tookOver = holder.id;
         }
-        q("UPDATE people SET google_sub=?, email=? WHERE workspace_id=? AND id=?").run(sub, email, workspaceId2, OWNER_ID);
+        q("UPDATE people SET google_sub=?, email=? WHERE workspace_id=? AND id=?").run(sub2, email, workspaceId2, OWNER_ID);
         db.exec("COMMIT");
         return tookOver ? { ok: true, tookOver } : { ok: true };
       } catch (e) {
@@ -12182,10 +14102,10 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
         throw e;
       }
     },
-    removePending(sub) {
+    removePending(sub2) {
       db.exec("BEGIN IMMEDIATE");
       try {
-        const p = q("SELECT id FROM people WHERE workspace_id=? AND google_sub=? AND state='pending' AND role<>'owner' AND id<>?").get(workspaceId2, sub, OWNER_ID);
+        const p = q("SELECT id FROM people WHERE workspace_id=? AND google_sub=? AND state='pending' AND role<>'owner' AND id<>?").get(workspaceId2, sub2, OWNER_ID);
         if (p) {
           for (const t of ["people_grants", "people_denials", "member_posts"]) q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId2, p.id);
           q("DELETE FROM people WHERE workspace_id=? AND id=? AND state='pending' AND role<>'owner'").run(workspaceId2, p.id);
@@ -12227,8 +14147,8 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
       db.exec("BEGIN IMMEDIATE");
       try {
         q("DELETE FROM signups WHERE workspace_id=? AND at_ms<=?").run(workspaceId2, now2 - windowMs);
-        const n = Number(q("SELECT COUNT(*) AS n FROM signups WHERE workspace_id=? AND client=? AND at_ms>?").get(workspaceId2, client, now2 - windowMs).n);
-        if (n >= max) {
+        const n2 = Number(q("SELECT COUNT(*) AS n FROM signups WHERE workspace_id=? AND client=? AND at_ms>?").get(workspaceId2, client, now2 - windowMs).n);
+        if (n2 >= max) {
           db.exec("ROLLBACK");
           return false;
         }
@@ -12247,17 +14167,17 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
 }
 
 // packages/server/src/adapters/sqlite-invites.ts
-import { createRequire as createRequire7 } from "node:module";
-import { mkdirSync as mkdirSync18 } from "node:fs";
-import { join as join20 } from "node:path";
-import { createHash as createHash12, randomBytes as randomBytes14, randomUUID } from "node:crypto";
-var { DatabaseSync: DatabaseSync10 } = createRequire7(import.meta.url)("node:sqlite");
+import { createRequire as createRequire8 } from "node:module";
+import { mkdirSync as mkdirSync20 } from "node:fs";
+import { join as join23 } from "node:path";
+import { createHash as createHash14, randomBytes as randomBytes16, randomUUID } from "node:crypto";
+var { DatabaseSync: DatabaseSync11 } = createRequire8(import.meta.url)("node:sqlite");
 var INVITE_TTL_MS = 14 * 24 * 60 * 6e4;
-var hashInviteToken = (t) => createHash12("sha256").update(t).digest("hex");
+var hashInviteToken = (t) => createHash14("sha256").update(t).digest("hex");
 var normalizeEmail = (e) => e.trim().toLowerCase();
 function openSqliteInvites(dataDir2, workspaceId2) {
-  mkdirSync18(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync10(join20(dataDir2, "orcie.db"));
+  mkdirSync20(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync11(join23(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -12281,7 +14201,7 @@ function openSqliteInvites(dataDir2, workspaceId2) {
       if (open2) return void 0;
       const id2 = randomUUID();
       const createdAt = now.toISOString(), expiresAt = new Date(now.getTime() + INVITE_TTL_MS).toISOString();
-      const token = randomBytes14(32).toString("base64url");
+      const token = randomBytes16(32).toString("base64url");
       q("INSERT INTO invites (workspace_id, id, email, grants, created_at, expires_at, token_hash) VALUES (?,?,?,?,?,?,?)").run(workspaceId2, id2, e, JSON.stringify(grants), createdAt, expiresAt, hashInviteToken(token));
       return { id: id2, email: e, status: "open", createdAt, expiresAt, grants, token };
     },
@@ -12296,8 +14216,8 @@ function openSqliteInvites(dataDir2, workspaceId2) {
       const row = q("SELECT used_at FROM invites WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
       return !row ? "missing" : row.used_at ? "used" : "expired";
     },
-    consume(verifiedEmail, sub, now) {
-      const r = q("UPDATE invites SET used_at=?, used_by_sub=? WHERE workspace_id=? AND email=? AND used_at IS NULL AND expires_at>? RETURNING grants").get(now.toISOString(), sub, workspaceId2, normalizeEmail(verifiedEmail), now.toISOString());
+    consume(verifiedEmail, sub2, now) {
+      const r = q("UPDATE invites SET used_at=?, used_by_sub=? WHERE workspace_id=? AND email=? AND used_at IS NULL AND expires_at>? RETURNING grants").get(now.toISOString(), sub2, workspaceId2, normalizeEmail(verifiedEmail), now.toISOString());
       return r ? JSON.parse(r.grants) : void 0;
     },
     tokenUsable: (h, now) => !!q("SELECT 1 AS x FROM invites WHERE workspace_id=? AND token_hash=? AND used_at IS NULL AND expires_at>?").get(workspaceId2, h, now.toISOString()),
@@ -12310,7 +14230,7 @@ function openSqliteInvites(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/password-hash.ts
-import { randomBytes as randomBytes15, scrypt as scrypt2, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
+import { randomBytes as randomBytes17, scrypt as scrypt2, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
 var SCRYPT = { logN: 17, r: 8, p: 1, saltBytes: 16, keyBytes: 32 };
 var PASSWORD_MIN = 12;
 var PASSWORD_MAX = 256;
@@ -12352,41 +14272,41 @@ var COMMON = /* @__PURE__ */ new Set([
 ]);
 function passwordRefusal(p) {
   if (typeof p !== "string") return "password_too_short";
-  const n = [...p].length;
-  if (n < PASSWORD_MIN) return "password_too_short";
-  if (n > PASSWORD_MAX) return "password_too_long";
+  const n2 = [...p].length;
+  if (n2 < PASSWORD_MIN) return "password_too_short";
+  if (n2 > PASSWORD_MAX) return "password_too_long";
   if (COMMON.has(p.toLowerCase()) || /^(.)\1+$/.test(p)) return "password_too_common";
   return void 0;
 }
 var derive2 = (password, salt, logN, r, p, keyBytes) => new Promise((ok4, bad2) => scrypt2(password.normalize("NFKC"), salt, keyBytes, { N: 2 ** logN, r, p, maxmem: 256 * 1024 * 1024 }, (e, k) => e ? bad2(e) : ok4(k)));
 async function hashPassword(password, logN = SCRYPT.logN) {
-  const salt = randomBytes15(SCRYPT.saltBytes);
+  const salt = randomBytes17(SCRYPT.saltBytes);
   const key3 = await derive2(password, salt, logN, SCRYPT.r, SCRYPT.p, SCRYPT.keyBytes);
   return ["scrypt", logN, SCRYPT.r, SCRYPT.p, salt.toString("base64"), key3.toString("base64")].join("$");
 }
 async function verifyPassword(password, stored) {
   const [alg, logN, r, p, salt, key3] = stored.split("$");
   if (alg !== "scrypt" || !logN || !r || !p || !salt || !key3) return false;
-  const [n, rr, pp] = [Number(logN), Number(r), Number(p)];
-  if (!(n >= 12 && n <= 20 && rr >= 1 && rr <= 32 && pp >= 1 && pp <= 4)) return false;
+  const [n2, rr, pp] = [Number(logN), Number(r), Number(p)];
+  if (!(n2 >= 12 && n2 <= 20 && rr >= 1 && rr <= 32 && pp >= 1 && pp <= 4)) return false;
   const want = Buffer.from(key3, "base64");
   if (want.length < 16 || want.length > 64) return false;
-  const got = await derive2(password, Buffer.from(salt, "base64"), n, rr, pp, want.length);
+  const got = await derive2(password, Buffer.from(salt, "base64"), n2, rr, pp, want.length);
   return timingSafeEqual4(got, want);
 }
 var dummies = /* @__PURE__ */ new Map();
 var dummyHash = (logN = SCRYPT.logN) => {
   let d = dummies.get(logN);
-  if (!d) dummies.set(logN, d = hashPassword(randomBytes15(24).toString("base64"), logN));
+  if (!d) dummies.set(logN, d = hashPassword(randomBytes17(24).toString("base64"), logN));
   return d;
 };
 
 // packages/server/src/adapters/sqlite-passwords.ts
-import { createRequire as createRequire8 } from "node:module";
-import { mkdirSync as mkdirSync19 } from "node:fs";
-import { join as join21 } from "node:path";
-import { createHash as createHash13, randomBytes as randomBytes16, randomUUID as randomUUID2 } from "node:crypto";
-var { DatabaseSync: DatabaseSync11 } = createRequire8(import.meta.url)("node:sqlite");
+import { createRequire as createRequire9 } from "node:module";
+import { mkdirSync as mkdirSync21 } from "node:fs";
+import { join as join24 } from "node:path";
+import { createHash as createHash15, randomBytes as randomBytes18, randomUUID as randomUUID2 } from "node:crypto";
+var { DatabaseSync: DatabaseSync12 } = createRequire9(import.meta.url)("node:sqlite");
 var RESET_TTL_MS = 24 * 36e5;
 var EMAIL_FAILS = { max: 5, windowMs: 15 * 6e4 };
 var ADDRESS_FAILS = { max: 20, windowMs: 36e5 };
@@ -12394,11 +14314,11 @@ var BACKOFF_BASE_MS = 15 * 6e4;
 var BACKOFF_CAP_MS = 24 * 36e5;
 var BACKOFF_RESET_MS = 24 * 36e5;
 var normalizeLogin = (e) => e.trim().toLowerCase();
-var hashToken = (t) => createHash13("sha256").update(t).digest("hex");
+var hashToken = (t) => createHash15("sha256").update(t).digest("hex");
 var RESET_TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 function openSqlitePasswords(dataDir2, workspaceId2) {
-  mkdirSync19(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync11(join21(dataDir2, "orcie.db"));
+  mkdirSync21(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync12(join24(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -12423,7 +14343,7 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
     },
     has: (id2) => !!q("SELECT 1 AS x FROM member_passwords WHERE workspace_id=? AND person_id=?").get(workspaceId2, id2),
     createReset(personId, at2) {
-      const token = randomBytes16(32).toString("base64url");
+      const token = randomBytes18(32).toString("base64url");
       q("UPDATE password_resets SET used_at=? WHERE workspace_id=? AND person_id=? AND used_at IS NULL").run(at2.toISOString(), workspaceId2, personId);
       q("INSERT INTO password_resets (workspace_id, id, person_id, token_hash, created_at, expires_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, randomUUID2(), personId, hashToken(token), at2.toISOString(), new Date(at2.getTime() + RESET_TTL_MS).toISOString());
       return token;
@@ -12477,20 +14397,20 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/sqlite-invite-links.ts
-import { createRequire as createRequire9 } from "node:module";
-import { mkdirSync as mkdirSync20 } from "node:fs";
-import { join as join22 } from "node:path";
-import { createHash as createHash14, randomBytes as randomBytes17, randomUUID as randomUUID3 } from "node:crypto";
-var { DatabaseSync: DatabaseSync12 } = createRequire9(import.meta.url)("node:sqlite");
+import { createRequire as createRequire10 } from "node:module";
+import { mkdirSync as mkdirSync22 } from "node:fs";
+import { join as join25 } from "node:path";
+import { createHash as createHash16, randomBytes as randomBytes19, randomUUID as randomUUID3 } from "node:crypto";
+var { DatabaseSync: DatabaseSync13 } = createRequire10(import.meta.url)("node:sqlite");
 var LINK_USES_MAX = 25;
 var LINK_DAYS_MAX = 30;
 var LINK_DAYS_DEFAULT = 7;
 var LINK_KEEP_MS = 30 * 864e5;
-var hashToken2 = (token) => createHash14("sha256").update(token).digest("hex");
+var hashToken2 = (token) => createHash16("sha256").update(token).digest("hex");
 var TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 function openSqliteInviteLinks(dataDir2, workspaceId2) {
-  mkdirSync20(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync12(join22(dataDir2, "orcie.db"));
+  mkdirSync22(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync13(join25(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -12507,7 +14427,7 @@ function openSqliteInviteLinks(dataDir2, workspaceId2) {
   setupDone();
   return {
     create(o, now) {
-      const id2 = randomUUID3(), token = randomBytes17(32).toString("base64url");
+      const id2 = randomUUID3(), token = randomBytes19(32).toString("base64url");
       const createdAt = now.toISOString(), expiresAt = new Date(now.getTime() + o.days * 864e5).toISOString();
       q("INSERT INTO invite_links (workspace_id, id, token_hash, uses, let_in, grants, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)").run(workspaceId2, id2, hashToken2(token), o.uses, o.letInWithoutAsking ? 1 : 0, JSON.stringify(o.grants), createdAt, expiresAt);
       return { row: { id: id2, uses: o.uses, used: 0, createdAt, expiresAt, letInWithoutAsking: o.letInWithoutAsking, state: "active", grants: o.grants }, token };
@@ -12534,7 +14454,7 @@ function openSqliteInviteLinks(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/google-idp.ts
-import { createHash as createHash15, createPublicKey as createPublicKey2, randomBytes as randomBytes18, sign as sign2, verify as verify2 } from "node:crypto";
+import { createHash as createHash17, createPublicKey as createPublicKey3, randomBytes as randomBytes20, sign as sign3, verify as verify3 } from "node:crypto";
 
 // packages/server/src/adapters/test-rsa.ts
 import { generateKeyPairSync } from "node:crypto";
@@ -12550,7 +14470,7 @@ function testRsaKey(role2) {
 
 // packages/server/src/adapters/google-idp.ts
 var b64u2 = (b) => b.toString("base64url");
-var pkceChallenge = (verifier) => b64u2(createHash15("sha256").update(verifier).digest());
+var pkceChallenge = (verifier) => b64u2(createHash17("sha256").update(verifier).digest());
 async function verifyIdToken(idp, token, p) {
   const parts = token.split(".");
   if (parts.length !== 3) return void 0;
@@ -12564,7 +14484,7 @@ async function verifyIdToken(idp, token, p) {
   if (header?.alg !== "RS256" || typeof header.kid !== "string") return void 0;
   const key3 = (await idp.keys()).get(header.kid);
   if (!key3) return void 0;
-  if (!verify2("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key3, Buffer.from(parts[2], "base64url"))) return void 0;
+  if (!verify3("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key3, Buffer.from(parts[2], "base64url"))) return void 0;
   const nowS = Math.floor(p.now.getTime() / 1e3);
   const aud = payload.aud;
   if (!idp.issuers.includes(payload.iss)) return void 0;
@@ -12612,7 +14532,7 @@ function createGoogleIdp(doFetch = fetch) {
       const r = await doFetch("https://www.googleapis.com/oauth2/v3/certs");
       const j = await r.json();
       const keys = /* @__PURE__ */ new Map();
-      for (const k of j.keys ?? []) if (typeof k["kid"] === "string" && k["kty"] === "RSA") keys.set(k["kid"], createPublicKey2({ key: k, format: "jwk" }));
+      for (const k of j.keys ?? []) if (typeof k["kid"] === "string" && k["kty"] === "RSA") keys.set(k["kid"], createPublicKey3({ key: k, format: "jwk" }));
       cache = { at: Date.now(), keys };
       return keys;
     }
@@ -12620,7 +14540,7 @@ function createGoogleIdp(doFetch = fetch) {
 }
 function createFakeIdp(clock) {
   const { privateKey, publicKey } = testRsaKey("fake-idp");
-  const kid = b64u2(randomBytes18(8));
+  const kid = b64u2(randomBytes20(8));
   const codes = /* @__PURE__ */ new Map();
   const issuer = "https://issuer.test.invalid";
   const idp = {
@@ -12630,7 +14550,7 @@ function createFakeIdp(clock) {
       return `/api/test/google/authorize?${new URLSearchParams({ state: p.state })}`;
     },
     issue(p) {
-      const code = b64u2(randomBytes18(24));
+      const code = b64u2(randomBytes20(24));
       codes.set(code, { clientId: p.clientId, redirectUri: p.redirectUri, challenge: p.challenge, nonce: p.nonce, claims: { sub: p.sub, email: p.email, verified: p.verified, name: p.name ?? p.email.split("@")[0] }, exp: clock.now().getTime() + 12e4 });
       return code;
     },
@@ -12641,7 +14561,7 @@ function createFakeIdp(clock) {
       const nowS = Math.floor(clock.now().getTime() / 1e3);
       const head = b64u2(Buffer.from(JSON.stringify({ alg: "RS256", kid, typ: "JWT" })));
       const body = b64u2(Buffer.from(JSON.stringify({ iss: issuer, aud: p.clientId, sub: c.claims.sub, email: c.claims.email, email_verified: c.claims.verified, name: c.claims.name, nonce: c.nonce, iat: nowS, exp: nowS + 300 })));
-      return `${head}.${body}.${b64u2(sign2("RSA-SHA256", Buffer.from(`${head}.${body}`), privateKey))}`;
+      return `${head}.${body}.${b64u2(sign3("RSA-SHA256", Buffer.from(`${head}.${body}`), privateKey))}`;
     },
     async keys() {
       return /* @__PURE__ */ new Map([[kid, publicKey]]);
@@ -12652,6 +14572,10 @@ function createFakeIdp(clock) {
 
 // packages/server/src/domain/lan-routes.ts
 var LAN_SECRET = /* @__PURE__ */ new Set([
+  "POST /api/plugins/:id/approve",
+  // #1440: carries the plugin's secret slot values
+  "PUT /api/plugins/:id/secrets/:name",
+  // #1440: carries a secret slot's value
   "POST /api/exports",
   "GET /api/exports/:id/file",
   "POST /api/providers/local/accounts",
@@ -12699,6 +14623,12 @@ var LAN_SECRET = /* @__PURE__ */ new Set([
   "PUT /api/settings/google"
 ]);
 var LAN_POWER = /* @__PURE__ */ new Set([
+  "POST /api/plugins/packages",
+  // #1440: uploading, enabling, removing a plugin or clearing its secret is owner power
+  "DELETE /api/plugins/packages/:pendingId",
+  "POST /api/plugins/:id/enable",
+  "DELETE /api/plugins/:id",
+  "DELETE /api/plugins/:id/secrets/:name",
   "POST /api/agents/:id/browser/downloads/clear",
   "PUT /api/browser/download-cap",
   "POST /api/imports/:id/apply",
@@ -12802,6 +14732,12 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "PUT /api/vault/:id/grants"
 ]);
 var LAN_OK = /* @__PURE__ */ new Set([
+  "GET /api/plugins",
+  // #1440: no secret values in these three
+  "GET /api/plugins/packages/:pendingId",
+  "GET /api/plugins/:id/audit",
+  "POST /api/plugins/:id/disable",
+  // #1440: the kill switch, like pausing
   "PUT /api/cloud/access",
   "POST /api/cloud/link-notice/seen",
   "GET /api/lan",
@@ -12942,11 +14878,11 @@ function lanRefusal(method, pattern, person) {
 
 // packages/server/src/domain/lan-tls-creds.ts
 import { createPrivateKey, X509Certificate as X509Certificate2 } from "node:crypto";
-import { lstatSync as lstatSync7, readFileSync as readFileSync8 } from "node:fs";
+import { lstatSync as lstatSync8, readFileSync as readFileSync10 } from "node:fs";
 function loadLanTls(o) {
   let st;
   try {
-    st = lstatSync7(o.keyFile);
+    st = lstatSync8(o.keyFile);
   } catch {
     return { ok: false, why: "key_missing" };
   }
@@ -12956,7 +14892,7 @@ function loadLanTls(o) {
   if (uid !== void 0 && st.uid !== uid) return { ok: false, why: "key_owner" };
   let key3;
   try {
-    key3 = readFileSync8(o.keyFile, "utf8");
+    key3 = readFileSync10(o.keyFile, "utf8");
   } catch {
     return { ok: false, why: "key_unreadable" };
   }
@@ -12968,7 +14904,7 @@ function loadLanTls(o) {
   }
   let cert;
   try {
-    cert = readFileSync8(o.certFile, "utf8");
+    cert = readFileSync10(o.certFile, "utf8");
   } catch {
     return { ok: false, why: "cert_missing" };
   }
@@ -13088,7 +15024,7 @@ function createLanManager(o) {
       const hosts = req.rawHeaders.filter((v, i) => i % 2 === 0 && v.toLowerCase() === "host").length;
       if (!mine || hosts !== 1) return false;
       const tn = tlsName();
-      const plainNames = (o.names ?? []).filter((n) => n.toLowerCase() !== tn);
+      const plainNames = (o.names ?? []).filter((n2) => n2.toLowerCase() !== tn);
       return hostAllowed(req.headers.host, [mine.bind], port, mine.tls && tn ? [tn, ...plainNames] : plainNames);
     },
     refresh
@@ -13121,13 +15057,13 @@ function deviceCookie(o) {
 }
 
 // packages/server/src/adapters/sqlite-notices.ts
-import { createRequire as createRequire10 } from "node:module";
-import { mkdirSync as mkdirSync21 } from "node:fs";
-import { join as join23 } from "node:path";
-var { DatabaseSync: DatabaseSync13 } = createRequire10(import.meta.url)("node:sqlite");
+import { createRequire as createRequire11 } from "node:module";
+import { mkdirSync as mkdirSync23 } from "node:fs";
+import { join as join26 } from "node:path";
+var { DatabaseSync: DatabaseSync14 } = createRequire11(import.meta.url)("node:sqlite");
 function openSqliteNotices(dataDir2, workspaceId2) {
-  mkdirSync21(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync13(join23(dataDir2, "orcie.db"));
+  mkdirSync23(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync14(join26(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -13142,17 +15078,17 @@ function openSqliteNotices(dataDir2, workspaceId2) {
   };
   setupDone();
   return {
-    add(n, at2) {
-      const payload = n.type === "browser.download" ? JSON.stringify({ agentId: n.agentId, file: n.file }) : JSON.stringify({ action: n.action, ...n.room !== void 0 ? { room: n.room } : {}, ...n.roomId !== void 0 ? { roomId: n.roomId } : {}, ...n.person !== void 0 ? { person: n.person } : {}, device: n.device, ...n.deviceId !== void 0 ? { deviceId: n.deviceId } : {} });
-      const r = db.prepare("INSERT INTO notices (workspace_id, type, payload, created) VALUES (?,?,?,?)").run(workspaceId2, n.type, payload, at2.toISOString());
-      return view({ id: Number(r.lastInsertRowid), type: n.type, payload, created: at2.toISOString() });
+    add(n2, at2) {
+      const payload = n2.type === "browser.download" ? JSON.stringify({ agentId: n2.agentId, file: n2.file }) : JSON.stringify({ action: n2.action, ...n2.room !== void 0 ? { room: n2.room } : {}, ...n2.roomId !== void 0 ? { roomId: n2.roomId } : {}, ...n2.person !== void 0 ? { person: n2.person } : {}, device: n2.device, ...n2.deviceId !== void 0 ? { deviceId: n2.deviceId } : {} });
+      const r = db.prepare("INSERT INTO notices (workspace_id, type, payload, created) VALUES (?,?,?,?)").run(workspaceId2, n2.type, payload, at2.toISOString());
+      return view({ id: Number(r.lastInsertRowid), type: n2.type, payload, created: at2.toISOString() });
     },
     open: () => db.prepare("SELECT id, type, payload, created FROM notices WHERE workspace_id=? AND dismissed=0 ORDER BY id DESC LIMIT 200").all(workspaceId2).map(view),
     dismiss: (id2) => Number(db.prepare("UPDATE notices SET dismissed=1 WHERE workspace_id=? AND id=? AND dismissed=0").run(workspaceId2, id2).changes) === 1,
     dismissDownloads: (agentId, file) => {
       let k = 0;
-      for (const n of db.prepare("SELECT id, type, payload, created FROM notices WHERE workspace_id=? AND dismissed=0 AND type='browser.download'").all(workspaceId2).map(view)) {
-        if (n.type === "browser.download" && n.agentId === agentId && (file === void 0 || n.file === file)) k += Number(db.prepare("UPDATE notices SET dismissed=1 WHERE id=?").run(n.id).changes);
+      for (const n2 of db.prepare("SELECT id, type, payload, created FROM notices WHERE workspace_id=? AND dismissed=0 AND type='browser.download'").all(workspaceId2).map(view)) {
+        if (n2.type === "browser.download" && n2.agentId === agentId && (file === void 0 || n2.file === file)) k += Number(db.prepare("UPDATE notices SET dismissed=1 WHERE id=?").run(n2.id).changes);
       }
       return k;
     },
@@ -13373,7 +15309,7 @@ function revealsEmail(name2, ownEmails) {
 }
 
 // packages/server/src/domain/file-tools.ts
-import { randomBytes as randomBytes19 } from "node:crypto";
+import { randomBytes as randomBytes21 } from "node:crypto";
 
 // packages/server/src/domain/files.ts
 var isFileId = (s) => typeof s === "string" && FILE_ID_PATTERN.test(s);
@@ -13419,15 +15355,15 @@ function detectType(head) {
   return "application/octet-stream";
 }
 function trimPartial(b) {
-  let i = b.length - 1, n = 0;
-  while (i >= 0 && n < 3 && (b[i] & 192) === 128) {
+  let i = b.length - 1, n2 = 0;
+  while (i >= 0 && n2 < 3 && (b[i] & 192) === 128) {
     i--;
-    n++;
+    n2++;
   }
   if (i < 0) return b;
   const lead = b[i];
   const need = lead >= 240 ? 4 : lead >= 224 ? 3 : lead >= 192 ? 2 : 1;
-  return need > n + 1 ? b.subarray(0, i) : b;
+  return need > n2 + 1 ? b.subarray(0, i) : b;
 }
 var isInlineImage = (contentType) => INLINE_IMAGE_TYPES.includes(contentType);
 function contentDisposition(kind, name2) {
@@ -13446,10 +15382,10 @@ function uploadBudget(limit, stored) {
       let open2 = true;
       return {
         /** Adds `n` bytes; false (and nothing added) when they would take the total past the limit. */
-        take(n) {
-          if (!open2 || stored() + inProgress + n > limit) return false;
-          mine += n;
-          inProgress += n;
+        take(n2) {
+          if (!open2 || stored() + inProgress + n2 > limit) return false;
+          mine += n2;
+          inProgress += n2;
           return true;
         },
         /** Ends the claim; call it once the upload is stored (its bytes now in `stored`) or refused. */
@@ -13472,13 +15408,13 @@ var UPLOAD_DRAIN_MS = 2e3;
 var FETCH_BYTES_PER_24H = 2 * 1024 * 1024 * 1024;
 var SHARES_PER_MINUTE = 10;
 var DAY_MS = 24 * 60 * 60 * 1e3;
-var sizeText2 = (n) => n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`;
+var sizeText2 = (n2) => n2 >= 1024 * 1024 ? `${(n2 / (1024 * 1024)).toFixed(1)} MB` : n2 >= 1024 ? `${Math.round(n2 / 1024)} KB` : `${n2} bytes`;
 async function readAll(stream, max) {
   const parts = [];
-  let n = 0;
+  let n2 = 0;
   for await (const c of stream) {
-    n += c.length;
-    if (n > max) return void 0;
+    n2 += c.length;
+    if (n2 > max) return void 0;
     parts.push(c);
   }
   return Buffer.concat(parts);
@@ -13542,13 +15478,13 @@ function createFileTools(d) {
     const agentTotal = d.store.agentFileBytes?.() ?? 0;
     const pulled = await io.pull(path, FILE_LIMITS.maxBytes);
     const claim = d.uploads.start();
-    const take = (n) => today + n <= FILE_LIMITS.agentBytesPerDay && agentTotal + n <= FILE_LIMITS.agentTotalBytes && claim.take(n);
+    const take = (n2) => today + n2 <= FILE_LIMITS.agentBytesPerDay && agentTotal + n2 <= FILE_LIMITS.agentTotalBytes && claim.take(n2);
     let got;
     let size = 0;
     try {
-      got = await d.disk.receive(pulled.body, { maxBytes: FILE_LIMITS.maxBytes, take: (n) => {
-        size += n;
-        return take(n);
+      got = await d.disk.receive(pulled.body, { maxBytes: FILE_LIMITS.maxBytes, take: (n2) => {
+        size += n2;
+        return take(n2);
       } });
     } catch (e) {
       claim.release();
@@ -13563,7 +15499,7 @@ function createFileTools(d) {
       if (agentTotal + size > FILE_LIMITS.agentTotalBytes) return refuse3("agentTotalBytes", "the space for files agents share is full");
       return refuse3("instanceBytes", "the file store is full");
     }
-    const fid = `f_${randomBytes19(16).toString("base64url")}`;
+    const fid = `f_${randomBytes21(16).toString("base64url")}`;
     try {
       d.disk.commit(got.tmp, fid);
     } catch {
@@ -13648,20 +15584,20 @@ function createHirePlans(publish) {
 }
 
 // packages/server/src/adapters/file-disk.ts
-import { createReadStream as createReadStream3, createWriteStream as createWriteStream3, mkdirSync as mkdirSync22, readdirSync as readdirSync5, rmSync as rmSync8, statSync as statSync6 } from "node:fs";
-import { randomBytes as randomBytes20 } from "node:crypto";
-import { join as join24 } from "node:path";
+import { createReadStream as createReadStream3, createWriteStream as createWriteStream3, mkdirSync as mkdirSync24, readdirSync as readdirSync5, rmSync as rmSync9, statSync as statSync6 } from "node:fs";
+import { randomBytes as randomBytes22 } from "node:crypto";
+import { join as join27 } from "node:path";
 var HEAD_BYTES = 4096;
 var TEMP = /^\.up-[0-9a-f]{16}$/;
 function openFileDisk(dataDir2) {
-  const dir = join24(dataDir2, "files");
-  mkdirSync22(dir, { recursive: true, mode: 448 });
-  for (const n of readdirSync5(dir)) if (TEMP.test(n)) rmSync8(join24(dir, n), { force: true });
-  const pathOf = (id2) => FILE_ID_PATTERN.test(id2) ? join24(dir, id2) : void 0;
+  const dir = join27(dataDir2, "files");
+  mkdirSync24(dir, { recursive: true, mode: 448 });
+  for (const n2 of readdirSync5(dir)) if (TEMP.test(n2)) rmSync9(join27(dir, n2), { force: true });
+  const pathOf = (id2) => FILE_ID_PATTERN.test(id2) ? join27(dir, id2) : void 0;
   return {
     receive(body, { maxBytes, take }) {
       return new Promise((done) => {
-        const tmp = join24(dir, `.up-${randomBytes20(8).toString("hex")}`);
+        const tmp = join27(dir, `.up-${randomBytes22(8).toString("hex")}`);
         const out = createWriteStream3(tmp, { flags: "wx", mode: 384 });
         const head = [];
         let headLen = 0;
@@ -13674,9 +15610,9 @@ function openFileDisk(dataDir2) {
           body.unpipe?.(out);
           body.removeAllListeners("data");
           body.pause();
-          out.once("close", () => rmSync8(tmp, { force: true }));
+          out.once("close", () => rmSync9(tmp, { force: true }));
           out.destroy();
-          rmSync8(tmp, { force: true });
+          rmSync9(tmp, { force: true });
           done({ ok: false, code });
         };
         body.on("data", (c) => {
@@ -13716,7 +15652,7 @@ function openFileDisk(dataDir2) {
       renameWithRetry(tmp, p);
     },
     discard(tmp) {
-      if (TEMP.test(tmp.slice(dir.length + 1))) rmSync8(tmp, { force: true });
+      if (TEMP.test(tmp.slice(dir.length + 1))) rmSync9(tmp, { force: true });
     },
     open(id2) {
       const p = pathOf(id2);
@@ -13731,15 +15667,15 @@ function openFileDisk(dataDir2) {
     },
     remove(id2) {
       const p = pathOf(id2);
-      if (p) rmSync8(p, { force: true });
+      if (p) rmSync9(p, { force: true });
     },
     idsOlderThan(before) {
       const out = [];
-      for (const n of readdirSync5(dir)) {
-        if (!FILE_ID_PATTERN.test(n)) continue;
+      for (const n2 of readdirSync5(dir)) {
+        if (!FILE_ID_PATTERN.test(n2)) continue;
         try {
-          const st = statSync6(join24(dir, n));
-          if (st.isFile() && st.mtimeMs < before.getTime()) out.push(n);
+          const st = statSync6(join27(dir, n2));
+          if (st.isFile() && st.mtimeMs < before.getTime()) out.push(n2);
         } catch {
         }
       }
@@ -13752,20 +15688,20 @@ function openFileDisk(dataDir2) {
 import { cpus, homedir as homedir5, totalmem } from "node:os";
 
 // packages/server/src/domain/host-agents.ts
-import { isAbsolute as isAbsolute3, relative as relative3, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute4, relative as relative3, sep as sep2 } from "node:path";
 function expandHome(folder, home) {
   const f = folder.trim();
   if (f === "~") return home;
   return f.startsWith("~/") ? `${home.replace(/\/+$/, "")}/${f.slice(2)}` : f;
 }
 function hostFolderRefusal(folder, o) {
-  if (!isAbsolute3(folder)) return "folder_not_absolute";
+  if (!isAbsolute4(folder)) return "folder_not_absolute";
   const real2 = o.realpath(folder);
   if (real2 === void 0) return "folder_missing";
   const home = o.realpath(o.home) ?? o.home, data = o.realpath(o.dataDir) ?? o.dataDir;
   const inside3 = (child, parent) => {
     const r = relative3(parent, child);
-    return r === "" || !r.startsWith("..") && !isAbsolute3(r) && r.split(sep2)[0] !== "..";
+    return r === "" || !r.startsWith("..") && !isAbsolute4(r) && r.split(sep2)[0] !== "..";
   };
   if (real2 === home) return "folder_is_home";
   if (!inside3(real2, home)) return "folder_outside_home";
@@ -13809,10 +15745,10 @@ function withoutDim(raw) {
       if (m[1] === void 0) continue;
       const ps = m[1] === "" ? ["0"] : m[1].split(/[;:]/);
       for (let i = 0; i < ps.length; i++) {
-        const n = Number(ps[i] || 0);
-        if (n === 38 || n === 48 || n === 58) i += ps[i + 1] === "5" ? 2 : ps[i + 1] === "2" ? 4 : 0;
-        else if (n === 2) dim = true;
-        else if (n === 0 || n === 22) dim = false;
+        const n2 = Number(ps[i] || 0);
+        if (n2 === 38 || n2 === 48 || n2 === 58) i += ps[i + 1] === "5" ? 2 : ps[i + 1] === "2" ? 4 : 0;
+        else if (n2 === 2) dim = true;
+        else if (n2 === 0 || n2 === 22) dim = false;
       }
     }
     return dim ? out : out + line3.slice(last);
@@ -13880,7 +15816,7 @@ function createTmuxBridge(d) {
     async type(agentId, text5) {
       const claudeHere = () => bridge.claudeHere(agentId);
       if (!await claudeHere()) return false;
-      const look = (n = 60) => bridge.screen(agentId, n);
+      const look = (n2 = 60) => bridge.screen(agentId, n2);
       const step = d.typeStepMs ?? 100;
       const waitFor = async (ok4, ms) => {
         for (let i = 0; i * step <= ms; i++) {
@@ -14172,16 +16108,16 @@ function createHostProvider(d) {
 }
 
 // packages/server/src/adapters/host-tunnel.ts
-import { createHash as createHash16, randomBytes as randomBytes21 } from "node:crypto";
+import { createHash as createHash18, randomBytes as randomBytes23 } from "node:crypto";
 var HOST_KEY_PREFIX = "orcie-host-";
-var digest = (k) => createHash16("sha256").update(k).digest("hex");
+var digest = (k) => createHash18("sha256").update(k).digest("hex");
 function createHostKeys() {
   const byHash = /* @__PURE__ */ new Map(), byAgent = /* @__PURE__ */ new Map();
   return {
     issue(agentId) {
       const old = byAgent.get(agentId);
       if (old) byHash.delete(old);
-      const key3 = `${HOST_KEY_PREFIX}${randomBytes21(32).toString("hex")}`;
+      const key3 = `${HOST_KEY_PREFIX}${randomBytes23(32).toString("hex")}`;
       const h = digest(key3);
       byHash.set(h, agentId);
       byAgent.set(agentId, h);
@@ -14272,8 +16208,8 @@ async function hostModelCall(d, c, signal) {
 }
 
 // packages/server/src/adapters/host-hook.ts
-import { existsSync as existsSync10, lstatSync as lstatSync8, readdirSync as readdirSync6, realpathSync as realpathSync5, statSync as statSync7 } from "node:fs";
-import { dirname as dirname3, isAbsolute as isAbsolute4, join as join25, relative as relative4, resolve as resolve3, sep as sep3 } from "node:path";
+import { existsSync as existsSync12, lstatSync as lstatSync9, readdirSync as readdirSync6, realpathSync as realpathSync5, statSync as statSync7 } from "node:fs";
+import { dirname as dirname3, isAbsolute as isAbsolute5, join as join28, relative as relative4, resolve as resolve3, sep as sep3 } from "node:path";
 var HOST_FILE_TOOLS = ["Read", "Write", "Edit", "MultiEdit", "NotebookEdit"];
 var HOST_WRITE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 var HOST_SEARCH_TOOLS = ["Glob", "Grep"];
@@ -14333,7 +16269,7 @@ function createHostTurns() {
 }
 var inside2 = (child, parent) => {
   const r = relative4(parent, child);
-  return r === "" || !r.startsWith("..") && !isAbsolute4(r);
+  return r === "" || !r.startsWith("..") && !isAbsolute5(r);
 };
 var realOr = (p) => {
   try {
@@ -14350,7 +16286,7 @@ function hostFileRefusal(path, o) {
   const want = resolve3(folder, path);
   let at2 = want;
   const rest = [];
-  while (!existsSync10(at2) && !isLink(at2)) {
+  while (!existsSync12(at2) && !isLink(at2)) {
     const up = dirname3(at2);
     if (up === at2) return "the file path could not be read";
     rest.unshift(at2.slice(up.length + (up.endsWith(sep3) ? 0 : 1)));
@@ -14358,7 +16294,7 @@ function hostFileRefusal(path, o) {
   }
   const base = realOr(at2);
   if (!base) return "the file path leads nowhere";
-  const real2 = rest.length ? join25(base, ...rest) : base;
+  const real2 = rest.length ? join28(base, ...rest) : base;
   if (!inside2(real2, folder)) return "files outside this agent's folder are not available to it";
   if (inside2(real2, data)) return "Orcie's data folder is not available to agents";
   if (rest.length === 0) {
@@ -14380,7 +16316,7 @@ function hostProtectedWrite(path, folder) {
 function patternRefusal(p) {
   if (p === void 0) return void 0;
   if (typeof p !== "string" || p.length > 2e3 || p.includes("\0")) return "the search pattern could not be read";
-  if (isAbsolute4(p) || p.startsWith("~") || p.split(/[\\/]/).includes("..")) return "a search pattern must stay inside this agent's folder";
+  if (isAbsolute5(p) || p.startsWith("~") || p.split(/[\\/]/).includes("..")) return "a search pattern must stay inside this agent's folder";
   return void 0;
 }
 function hostSearchRefusal(input, tool, o, max = HOST_SEARCH_MAX) {
@@ -14402,12 +16338,12 @@ function hostSearchRefusal(input, tool, o, max = HOST_SEARCH_MAX) {
     } catch {
       continue;
     }
-    for (const n of names2) {
+    for (const n2 of names2) {
       if (++seen > max) return `the search folder has more than ${max} entries; search a smaller folder`;
-      const p = join25(at2, n);
+      const p = join28(at2, n2);
       let st;
       try {
-        st = lstatSync8(p);
+        st = lstatSync9(p);
       } catch {
         continue;
       }
@@ -14423,17 +16359,17 @@ function hostSearchRefusal(input, tool, o, max = HOST_SEARCH_MAX) {
 function resolvedTarget(path, folder) {
   let at2 = resolve3(realOr(folder) ?? folder, path);
   const rest = [];
-  while (!existsSync10(at2)) {
+  while (!existsSync12(at2)) {
     const up = dirname3(at2);
     if (up === at2) break;
     rest.unshift(at2.slice(up.length + (up.endsWith(sep3) ? 0 : 1)));
     at2 = up;
   }
-  return join25(realOr(at2) ?? at2, ...rest);
+  return join28(realOr(at2) ?? at2, ...rest);
 }
 var isLink = (p) => {
   try {
-    return lstatSync8(p).isSymbolicLink();
+    return lstatSync9(p).isSymbolicLink();
   } catch {
     return false;
   }
@@ -15144,15 +17080,15 @@ async function connectorCall(d, agentId, server2, id2, params) {
 }
 
 // packages/server/src/adapters/host-wiring.ts
-import { chmodSync as chmodSync6, mkdirSync as mkdirSync24, rmSync as rmSync10, writeFileSync as writeFileSync9 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { join as join27 } from "node:path";
+import { chmodSync as chmodSync8, mkdirSync as mkdirSync26, rmSync as rmSync11, writeFileSync as writeFileSync10 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { join as join30 } from "node:path";
 
 // packages/server/src/adapters/host-tmux.ts
 import { execFile as execFile4 } from "node:child_process";
-import { chmodSync as chmodSync5, existsSync as existsSync11, lstatSync as lstatSync9, mkdirSync as mkdirSync23, readdirSync as readdirSync7, readFileSync as readFileSync9, renameSync as renameSync4, rmSync as rmSync9, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
-import { randomBytes as randomBytes22 } from "node:crypto";
-import { basename as basename2, join as join26 } from "node:path";
+import { chmodSync as chmodSync7, existsSync as existsSync13, lstatSync as lstatSync10, mkdirSync as mkdirSync25, readdirSync as readdirSync7, readFileSync as readFileSync11, renameSync as renameSync5, rmSync as rmSync10, statSync as statSync8, writeFileSync as writeFileSync9 } from "node:fs";
+import { randomBytes as randomBytes24 } from "node:crypto";
+import { basename as basename2, join as join29 } from "node:path";
 var TMUX_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "SHELL"];
 function bareEnv(from) {
   const out = {};
@@ -15176,104 +17112,104 @@ function execRunner(o = {}) {
 }
 function hostAgentDir(dataDir2, agentId) {
   sessionName(agentId);
-  const root = join26(dataDir2, "host-agents");
-  const dir = join26(root, agentId);
-  for (const p of [root, dir, join26(dir, "config"), join26(dir, "tmp")]) {
-    mkdirSync23(p, { recursive: true, mode: 448 });
-    chmodSync5(p, 448);
+  const root = join29(dataDir2, "host-agents");
+  const dir = join29(root, agentId);
+  for (const p of [root, dir, join29(dir, "config"), join29(dir, "tmp")]) {
+    mkdirSync25(p, { recursive: true, mode: 448 });
+    chmodSync7(p, 448);
   }
   return dir;
 }
 function privateTempFiles(dir) {
   return {
     write(text5) {
-      const p = join26(dir, `in-${randomBytes22(12).toString("hex")}`);
-      writeFileSync8(p, text5, { mode: 384, flag: "wx" });
+      const p = join29(dir, `in-${randomBytes24(12).toString("hex")}`);
+      writeFileSync9(p, text5, { mode: 384, flag: "wx" });
       return p;
     },
     remove(p) {
-      rmSync9(p, { force: true });
+      rmSync10(p, { force: true });
     }
   };
 }
 function writeHostSettings(dir, o) {
-  const p = join26(dir, "settings.json");
-  rmSync9(p, { force: true });
-  writeFileSync8(p, JSON.stringify(hostSettings(o), null, 2), { mode: 256, flag: "wx" });
+  const p = join29(dir, "settings.json");
+  rmSync10(p, { force: true });
+  writeFileSync9(p, JSON.stringify(hostSettings(o), null, 2), { mode: 256, flag: "wx" });
   return p;
 }
 function writeHostMcpConfig(dir, o) {
-  const p = join26(dir, "mcp.json");
+  const p = join29(dir, "mcp.json");
   const entry = (url) => ({ type: "http", url, headers: { Authorization: `Bearer ${o.sessionKey}` } });
   const servers = { orcie: entry(o.url) };
   for (const s of o.connectors ?? []) {
     if (!hostConnectorServer(s) || Object.hasOwn(servers, s)) throw new Error("invalid connector name");
     servers[s] = entry(`${o.url}/c/${s}`);
   }
-  rmSync9(p, { force: true });
-  writeFileSync8(p, JSON.stringify({ mcpServers: servers }, null, 2), { mode: 256, flag: "wx" });
+  rmSync10(p, { force: true });
+  writeFileSync9(p, JSON.stringify({ mcpServers: servers }, null, 2), { mode: 256, flag: "wx" });
   return p;
 }
 function readTranscript(configDir, onlyFolder) {
-  const projects = join26(configDir, "projects");
+  const projects = join29(configDir, "projects");
   const dash = (f) => f.replace(/[^A-Za-z0-9]/g, "-");
   const only = onlyFolder === void 0 ? void 0 : /* @__PURE__ */ new Set([dash(onlyFolder), dash(onlyFolder.replace(/^\/private(?=\/)/, "")), dash(`/private${onlyFolder.replace(/^\/private(?=\/)/, "")}`)]);
-  if (!existsSync11(projects)) return { path: "", text: "" };
+  if (!existsSync13(projects)) return { path: "", text: "" };
   let best;
   for (const proj of readdirSync7(projects, { withFileTypes: true })) {
     if (!proj.isDirectory() || only !== void 0 && !only.has(proj.name)) continue;
-    const pd = join26(projects, proj.name);
+    const pd = join29(projects, proj.name);
     for (const f of readdirSync7(pd, { withFileTypes: true })) {
       if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
-      const path = join26(pd, f.name);
+      const path = join29(pd, f.name);
       const at2 = statSync8(path).mtimeMs;
       if (!best || at2 > best.at) best = { path, at: at2 };
     }
   }
-  return best ? { path: best.path, text: readFileSync9(best.path, "utf8") } : { path: "", text: "" };
+  return best ? { path: best.path, text: readFileSync11(best.path, "utf8") } : { path: "", text: "" };
 }
 var SNAPSHOT_HASH = /^[0-9a-f]{64}$/;
 function removeTree(p) {
   let st;
   try {
-    st = lstatSync9(p);
+    st = lstatSync10(p);
   } catch {
     return;
   }
   if (st.isDirectory()) {
-    chmodSync5(p, 448);
-    for (const n of readdirSync7(p)) removeTree(join26(p, n));
+    chmodSync7(p, 448);
+    for (const n2 of readdirSync7(p)) removeTree(join29(p, n2));
   }
-  rmSync9(p, { recursive: true, force: true });
+  rmSync10(p, { recursive: true, force: true });
 }
 function copyReadOnly(from, to) {
-  mkdirSync23(to, { mode: 448 });
-  for (const n of readdirSync7(from)) {
-    const src = join26(from, n), dst = join26(to, n), st = lstatSync9(src);
+  mkdirSync25(to, { mode: 448 });
+  for (const n2 of readdirSync7(from)) {
+    const src = join29(from, n2), dst = join29(to, n2), st = lstatSync10(src);
     if (st.isDirectory()) copyReadOnly(src, dst);
-    else if (st.isFile()) writeFileSync8(dst, readFileSync9(src), { mode: 256, flag: "wx" });
+    else if (st.isFile()) writeFileSync9(dst, readFileSync11(src), { mode: 256, flag: "wx" });
     else throw new Error("a skills snapshot holds only files and folders");
   }
-  chmodSync5(to, 320);
+  chmodSync7(to, 320);
 }
 function writeHostSkills(dir, snap) {
-  const root = join26(dir, "skills");
+  const root = join29(dir, "skills");
   if (!snap) {
     removeTree(root);
     return void 0;
   }
   if (!SNAPSHOT_HASH.test(snap.hash)) throw new Error("invalid skills snapshot");
-  mkdirSync23(root, { recursive: true, mode: 448 });
-  const target = join26(root, snap.hash);
-  const tmp = join26(root, `.tmp-${randomBytes22(6).toString("hex")}`);
+  mkdirSync25(root, { recursive: true, mode: 448 });
+  const target = join29(root, snap.hash);
+  const tmp = join29(root, `.tmp-${randomBytes24(6).toString("hex")}`);
   try {
     copyReadOnly(snap.dir, tmp);
   } catch (e) {
     removeTree(tmp);
     throw e;
   }
-  for (const n of readdirSync7(root)) if (n !== basename2(tmp)) removeTree(join26(root, n));
-  renameSync4(tmp, target);
+  for (const n2 of readdirSync7(root)) if (n2 !== basename2(tmp)) removeTree(join29(root, n2));
+  renameSync5(tmp, target);
   return target;
 }
 function hostLaunch(o) {
@@ -15284,7 +17220,7 @@ function hostLaunch(o) {
     // own classifier calls). dontAsk: no prompts, and anything not allowed is denied.
     command: [o.claude, "--settings", o.settingsPath, "--setting-sources", "user", "--strict-mcp-config", ...o.mcpConfigPath ? ["--mcp-config", o.mcpConfigPath] : [], ...o.pluginDir ? ["--plugin-dir", o.pluginDir] : [], "--permission-mode", "dontAsk", ...o.model ? ["--model", o.model] : []],
     env: {
-      CLAUDE_CONFIG_DIR: join26(o.dir, "config"),
+      CLAUDE_CONFIG_DIR: join29(o.dir, "config"),
       ANTHROPIC_BASE_URL: o.baseUrl,
       ANTHROPIC_API_KEY: o.sessionKey,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -15294,10 +17230,10 @@ function hostLaunch(o) {
   };
 }
 function seedClaudeConfig(configDir, folder, sessionKey) {
-  const p = join26(configDir, ".claude.json");
+  const p = join29(configDir, ".claude.json");
   let cur = {};
   try {
-    const v = JSON.parse(readFileSync9(p, "utf8"));
+    const v = JSON.parse(readFileSync11(p, "utf8"));
     if (v && typeof v === "object" && !Array.isArray(v)) cur = v;
   } catch {
   }
@@ -15308,21 +17244,21 @@ function seedClaudeConfig(configDir, folder, sessionKey) {
     customApiKeyResponses: { approved: [sessionKey.slice(-20)], rejected: [] },
     projects: { ...projects, [folder]: { ...projects[folder] ?? {}, hasTrustDialogAccepted: true } }
   };
-  writeFileSync8(p, JSON.stringify(next, null, 2), { mode: 384 });
-  chmodSync5(p, 384);
+  writeFileSync9(p, JSON.stringify(next, null, 2), { mode: 384 });
+  chmodSync7(p, 384);
   return p;
 }
 
 // packages/server/src/adapters/host-wiring.ts
 var NO_OP_POST_HOOK = "process.exit(0);\n";
 function writeHookScripts(dataDir2) {
-  const dir = join27(dataDir2, "host-agents", "hooks");
-  mkdirSync24(dir, { recursive: true, mode: 448 });
-  chmodSync6(dir, 448);
+  const dir = join30(dataDir2, "host-agents", "hooks");
+  mkdirSync26(dir, { recursive: true, mode: 448 });
+  chmodSync8(dir, 448);
   const put = (name2, text5) => {
-    const p = join27(dir, name2);
-    rmSync10(p, { force: true });
-    writeFileSync9(p, text5, { mode: 256, flag: "wx" });
+    const p = join30(dir, name2);
+    rmSync11(p, { force: true });
+    writeFileSync10(p, text5, { mode: 256, flag: "wx" });
     return p;
   };
   return { pre: put("pre-tool.cjs", HOST_PRE_HOOK), post: put("post-tool.cjs", NO_OP_POST_HOOK) };
@@ -15332,7 +17268,7 @@ function createHostWiring(d) {
   const hooks = writeHookScripts(d.dataDir);
   const issued = /* @__PURE__ */ new Set();
   const runner = d.cfg.runner ?? execRunner();
-  const tmpFor = (agentId) => privateTempFiles(join27(hostAgentDir(d.dataDir, agentId), "tmp"));
+  const tmpFor = (agentId) => privateTempFiles(join30(hostAgentDir(d.dataDir, agentId), "tmp"));
   const bridgeFor = (agentId) => createTmuxBridge({ runner, tempFile: tmpFor(agentId), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), ...d.cfg.tmux ? { tmux: d.cfg.tmux } : {}, ...d.linked ? { sessionOf: d.linked } : {} });
   const bridge = new Proxy({}, { get: (_t, prop) => (agentId, ...rest) => bridgeFor(agentId)[prop](agentId, ...rest) });
   const settings = (agentId) => writeHostSettings(hostAgentDir(d.dataDir, agentId), { node: d.cfg.node, ...d.cfg.nodeArgs ? { nodeArgs: d.cfg.nodeArgs } : {}, preHook: hooks.pre, postHook: hooks.post });
@@ -15348,7 +17284,7 @@ function createHostWiring(d) {
       const dir = hostAgentDir(d.dataDir, agentId);
       const key3 = keys.issue(agentId);
       issued.add(agentId);
-      seedClaudeConfig(join27(dir, "config"), a.folder, key3);
+      seedClaudeConfig(join30(dir, "config"), a.folder, key3);
       const mcpConfigPath = d.mcpUrl ? writeHostMcpConfig(dir, { url: d.mcpUrl(), sessionKey: key3, connectors: (d.connectors?.(agentId) ?? []).map((c) => c.server).filter(hostConnectorServer) }) : void 0;
       const pluginDir = writeHostSkills(dir, d.skills?.(agentId));
       const l = hostLaunch({ claude: d.cfg.claude, dir, settingsPath: settings(agentId), baseUrl: d.baseUrl(), sessionKey: key3, model: a.model, hookUrl: d.hookUrl(), ...mcpConfigPath ? { mcpConfigPath } : {}, ...pluginDir ? { pluginDir } : {} });
@@ -15377,7 +17313,7 @@ function createHostWiring(d) {
   };
   const turn = {
     bridge,
-    transcript: (agentId) => d.linked?.(agentId) ? readTranscript(d.claudeHome ?? join27(homedir2(), ".claude"), d.agent(agentId)?.folder) : readTranscript(join27(hostAgentDir(d.dataDir, agentId), "config")),
+    transcript: (agentId) => d.linked?.(agentId) ? readTranscript(d.claudeHome ?? join30(homedir3(), ".claude"), d.agent(agentId)?.folder) : readTranscript(join30(hostAgentDir(d.dataDir, agentId), "config")),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: () => Date.now()
   };
@@ -15473,17 +17409,17 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { Readable as Readable2 } from "node:stream";
 
 // packages/server/src/adapters/sqlite-external.ts
-import { createRequire as createRequire11 } from "node:module";
-import { createHash as createHash17, randomBytes as randomBytes23 } from "node:crypto";
-import { mkdirSync as mkdirSync25 } from "node:fs";
-import { join as join28 } from "node:path";
-var { DatabaseSync: DatabaseSync14 } = createRequire11(import.meta.url)("node:sqlite");
+import { createRequire as createRequire12 } from "node:module";
+import { createHash as createHash19, randomBytes as randomBytes25 } from "node:crypto";
+import { mkdirSync as mkdirSync27 } from "node:fs";
+import { join as join31 } from "node:path";
+var { DatabaseSync: DatabaseSync15 } = createRequire12(import.meta.url)("node:sqlite");
 var CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 var normCode = (c) => c.toUpperCase().replace(/[\s-]/g, "");
-var hash = (t) => createHash17("sha256").update(t, "utf8").digest("hex");
+var hash = (t) => createHash19("sha256").update(t, "utf8").digest("hex");
 function openSqliteExternal(dataDir2, workspaceId2) {
-  mkdirSync25(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync14(join28(dataDir2, "orcie.db"));
+  mkdirSync27(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync15(join31(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -15503,7 +17439,7 @@ function openSqliteExternal(dataDir2, workspaceId2) {
   return {
     issue(a, now) {
       ensure(a);
-      const t = `orx_${randomBytes23(32).toString("base64url")}`;
+      const t = `orx_${randomBytes25(32).toString("base64url")}`;
       q("UPDATE external_agents SET token_hash=?, issued_at=? WHERE workspace_id=? AND agent_id=?").run(hash(t), now.toISOString(), workspaceId2, a);
       return t;
     },
@@ -15542,16 +17478,16 @@ function openSqliteExternal(dataDir2, workspaceId2) {
     },
     issueLinkCode(a, now, ttlMs) {
       let raw = "";
-      for (const b of randomBytes23(8)) raw += CODE_ALPHABET[b % CODE_ALPHABET.length];
+      for (const b of randomBytes25(8)) raw += CODE_ALPHABET[b % CODE_ALPHABET.length];
       const expiresAt = new Date(now.getTime() + ttlMs).toISOString();
       q("INSERT OR REPLACE INTO external_link_codes (workspace_id, agent_id, code_hash, expires_at) VALUES (?,?,?,?)").run(workspaceId2, a, hash(raw), expiresAt);
       return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt };
     },
     redeemLinkCode(code, now) {
       if (typeof code !== "string" || code.length > 32) return void 0;
-      const n = normCode(code);
-      if (!/^[A-Z2-9]{8}$/.test(n)) return void 0;
-      const h = hash(n);
+      const n2 = normCode(code);
+      if (!/^[A-Z2-9]{8}$/.test(n2)) return void 0;
+      const h = hash(n2);
       const r = q("SELECT agent_id, expires_at FROM external_link_codes WHERE workspace_id=? AND code_hash=?").get(workspaceId2, h);
       if (!r) return void 0;
       if (Number(q("DELETE FROM external_link_codes WHERE workspace_id=? AND code_hash=?").run(workspaceId2, h).changes) !== 1) return void 0;
@@ -15573,16 +17509,16 @@ function openSqliteExternal(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/sqlite-connectors.ts
-import { createRequire as createRequire12 } from "node:module";
-import { chmodSync as chmodSync7, mkdirSync as mkdirSync26, readFileSync as readFileSync10, rmSync as rmSync11, writeFileSync as writeFileSync10 } from "node:fs";
-import { join as join29 } from "node:path";
-import { randomBytes as randomBytes24 } from "node:crypto";
-var { DatabaseSync: DatabaseSync15 } = createRequire12(import.meta.url)("node:sqlite");
+import { createRequire as createRequire13 } from "node:module";
+import { chmodSync as chmodSync9, mkdirSync as mkdirSync28, readFileSync as readFileSync12, rmSync as rmSync12, writeFileSync as writeFileSync11 } from "node:fs";
+import { join as join32 } from "node:path";
+import { randomBytes as randomBytes26 } from "node:crypto";
+var { DatabaseSync: DatabaseSync16 } = createRequire13(import.meta.url)("node:sqlite");
 function openSqliteConnectors(dataDir2, workspaceId2) {
-  mkdirSync26(dataDir2, { recursive: true, mode: 448 });
-  const dir = join29(dataDir2, "connectors");
-  mkdirSync26(dir, { recursive: true, mode: 448 });
-  const db = new DatabaseSync15(join29(dataDir2, "orcie.db"));
+  mkdirSync28(dataDir2, { recursive: true, mode: 448 });
+  const dir = join32(dataDir2, "connectors");
+  mkdirSync28(dir, { recursive: true, mode: 448 });
+  const db = new DatabaseSync16(join32(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -15596,11 +17532,11 @@ function openSqliteConnectors(dataDir2, workspaceId2) {
     const r = q("SELECT * FROM connectors WHERE workspace_id=? AND agent_id=?").get(workspaceId2, a);
     return r ? { agentId: r["agent_id"], service: r["service"], url: r["url"], host: r["host"], credentialRef: r["credential_ref"], status: r["status"], createdBy: r["created_by"], createdAt: r["created_at"] } : void 0;
   };
-  const file = (ref) => join29(dir, ref);
+  const file = (ref) => join32(dir, ref);
   setupDone();
   return {
     add(r, now) {
-      const credentialRef = `${randomBytes24(12).toString("hex")}.cred`;
+      const credentialRef = `${randomBytes26(12).toString("hex")}.cred`;
       q("INSERT INTO connectors (workspace_id, agent_id, service, url, host, credential_ref, status, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)").run(workspaceId2, r.agentId, r.service, r.url, r.host, credentialRef, "login expired", r.createdBy, now.toISOString());
       return row(r.agentId);
     },
@@ -15611,14 +17547,14 @@ function openSqliteConnectors(dataDir2, workspaceId2) {
     setCredential(a, secret) {
       const r = row(a);
       if (!r) return;
-      writeFileSync10(file(r.credentialRef), secret, { mode: 384 });
-      chmodSync7(file(r.credentialRef), 384);
+      writeFileSync11(file(r.credentialRef), secret, { mode: 384 });
+      chmodSync9(file(r.credentialRef), 384);
     },
     credential(a) {
       const r = row(a);
       if (!r) return void 0;
       try {
-        const s = readFileSync10(file(r.credentialRef), "utf8");
+        const s = readFileSync12(file(r.credentialRef), "utf8");
         return s === "" ? void 0 : s;
       } catch {
         return void 0;
@@ -15626,7 +17562,7 @@ function openSqliteConnectors(dataDir2, workspaceId2) {
     },
     remove(a) {
       const r = row(a);
-      if (r) rmSync11(file(r.credentialRef), { force: true });
+      if (r) rmSync12(file(r.credentialRef), { force: true });
       for (const t of ["connectors", "connector_sessions", "connector_consents"]) q(`DELETE FROM ${t} WHERE workspace_id=? AND agent_id=?`).run(workspaceId2, a);
     },
     session(a, c) {
@@ -15660,7 +17596,7 @@ function openSqliteConnectors(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/https-connector.ts
 import https2 from "node:https";
-import { isIP as isIP4 } from "node:net";
+import { isIP as isIP6 } from "node:net";
 var CONNECTOR_LIMITS = { replyMaxBytes: 256 * 1024, timeoutMs: 6e4, streamIdleMs: 6e4, streamMaxMs: 3e5, maxMessages: 50 };
 var NDJSON = "application/x-ndjson";
 function parseConnectorUrl(raw) {
@@ -15676,7 +17612,7 @@ function parseConnectorUrl(raw) {
 async function resolvePublic(host, resolve7) {
   const bare = host.replace(/^\[|\]$/g, "");
   let ips;
-  if (isIP4(bare)) ips = [bare];
+  if (isIP6(bare)) ips = [bare];
   else {
     try {
       ips = await resolve7(bare);
@@ -15684,7 +17620,7 @@ async function resolvePublic(host, resolve7) {
       throw new ConnectorError("unreachable");
     }
   }
-  if (ips.length === 0 || ips.some((i) => !isIP4(i) || isForbiddenIp(i) || isPrivateIp(i) || isReservedIp(i))) throw new ConnectorError("egress_refused");
+  if (ips.length === 0 || ips.some((i) => !isIP6(i) || isForbiddenIp(i) || isPrivateIp(i) || isReservedIp(i))) throw new ConnectorError("egress_refused");
   return ips[0];
 }
 function createHttpsConnector(o) {
@@ -15712,11 +17648,11 @@ function createHttpsConnector(o) {
       if (res.status < 200 || res.status >= 300) throw new ConnectorError("service_error", res.status);
       const ndjson = stream2 && (res.contentType ?? "").split(";")[0].trim().toLowerCase() === NDJSON;
       const dec = new TextDecoder("utf-8", { fatal: false });
-      let n = 0, text5 = "";
+      let n2 = 0, text5 = "";
       for await (const chunk of abortable(typeof res.body === "string" ? [res.body] : res.body, ac.signal)) {
         const b = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-        n += b.length;
-        if (n > CONNECTOR_LIMITS.replyMaxBytes) throw new ConnectorError("bad_reply", res.status);
+        n2 += b.length;
+        if (n2 > CONNECTOR_LIMITS.replyMaxBytes) throw new ConnectorError("bad_reply", res.status);
         text5 += dec.decode(b, { stream: true });
         if (!ndjson) continue;
         clearTimeout(timer);
@@ -15839,7 +17775,7 @@ async function* abortable(it, signal) {
 }
 function pinnedRequest2(ip, u, method, headers, body, signal) {
   return new Promise((ok4, fail2) => {
-    const req = https2.request({ host: ip, port: u.port ? Number(u.port) : 443, path: u.pathname, method, headers, servername: isIP4(u.hostname) ? void 0 : u.hostname.replace(/^\[|\]$/g, ""), signal }, (res) => {
+    const req = https2.request({ host: ip, port: u.port ? Number(u.port) : 443, path: u.pathname, method, headers, servername: isIP6(u.hostname) ? void 0 : u.hostname.replace(/^\[|\]$/g, ""), signal }, (res) => {
       const ct = res.headers["content-type"];
       ok4({ status: res.statusCode ?? 502, ...typeof ct === "string" ? { contentType: ct } : {}, body: res });
     });
@@ -15985,13 +17921,13 @@ ${neutralize(text5)}
 }
 
 // packages/server/src/adapters/sqlite-peers.ts
-import { createRequire as createRequire13 } from "node:module";
-import { mkdirSync as mkdirSync27 } from "node:fs";
-import { join as join30 } from "node:path";
-var { DatabaseSync: DatabaseSync16 } = createRequire13(import.meta.url)("node:sqlite");
+import { createRequire as createRequire14 } from "node:module";
+import { mkdirSync as mkdirSync29 } from "node:fs";
+import { join as join33 } from "node:path";
+var { DatabaseSync: DatabaseSync17 } = createRequire14(import.meta.url)("node:sqlite");
 function openSqlitePeers(dataDir2, workspaceId2) {
-  mkdirSync27(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync16(join30(dataDir2, "orcie.db"));
+  mkdirSync29(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync17(join33(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -16082,21 +18018,21 @@ function openSqlitePeers(dataDir2, workspaceId2) {
     update(id2, c) {
       const cur = this.peer(id2);
       if (!cur) return;
-      const n = { ...cur, ...c };
-      q("UPDATE peers SET state=?, confirmed_me=?, confirmed_peer=?, name=?, last_seen=?, address=?, cut_notice=? WHERE workspace_id=? AND id=?").run(n.state, n.confirmedByMe ? 1 : 0, n.confirmedByPeer ? 1 : 0, n.name, n.lastSeenAt ?? null, n.address, n.cutNotice ? 1 : 0, workspaceId2, id2);
+      const n2 = { ...cur, ...c };
+      q("UPDATE peers SET state=?, confirmed_me=?, confirmed_peer=?, name=?, last_seen=?, address=?, cut_notice=? WHERE workspace_id=? AND id=?").run(n2.state, n2.confirmedByMe ? 1 : 0, n2.confirmedByPeer ? 1 : 0, n2.name, n2.lastSeenAt ?? null, n2.address, n2.cutNotice ? 1 : 0, workspaceId2, id2);
     },
     close: () => db.close()
   };
 }
 
 // packages/server/src/adapters/sqlite-remote-dms.ts
-import { createRequire as createRequire14 } from "node:module";
-import { mkdirSync as mkdirSync28 } from "node:fs";
-import { join as join31 } from "node:path";
-var { DatabaseSync: DatabaseSync17 } = createRequire14(import.meta.url)("node:sqlite");
+import { createRequire as createRequire15 } from "node:module";
+import { mkdirSync as mkdirSync30 } from "node:fs";
+import { join as join34 } from "node:path";
+var { DatabaseSync: DatabaseSync18 } = createRequire15(import.meta.url)("node:sqlite");
 function openSqliteRemoteDms(dataDir2, workspaceId2) {
-  mkdirSync28(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync17(join31(dataDir2, "orcie.db"));
+  mkdirSync30(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync18(join34(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -16147,10 +18083,10 @@ function openSqliteRemoteDms(dataDir2, workspaceId2) {
 import { randomUUID as randomUUID5 } from "node:crypto";
 
 // packages/server/src/adapters/peer-identity.ts
-import { createHash as createHash18, createPrivateKey as createPrivateKey2, createPublicKey as createPublicKey3, generateKeyPairSync as generateKeyPairSync2, sign as sign3 } from "node:crypto";
-import { chmodSync as chmodSync8, existsSync as existsSync12, mkdirSync as mkdirSync29, readFileSync as readFileSync11, writeFileSync as writeFileSync11 } from "node:fs";
-import { join as join32 } from "node:path";
-var len = (n) => n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([129, n]) : Buffer.from([130, n >> 8, n & 255]);
+import { createHash as createHash20, createPrivateKey as createPrivateKey2, createPublicKey as createPublicKey4, generateKeyPairSync as generateKeyPairSync2, sign as sign4 } from "node:crypto";
+import { chmodSync as chmodSync10, existsSync as existsSync14, mkdirSync as mkdirSync31, readFileSync as readFileSync13, writeFileSync as writeFileSync12 } from "node:fs";
+import { join as join35 } from "node:path";
+var len = (n2) => n2 < 128 ? Buffer.from([n2]) : n2 < 256 ? Buffer.from([129, n2]) : Buffer.from([130, n2 >> 8, n2 & 255]);
 var tlv = (tag, ...parts) => {
   const b = Buffer.concat(parts);
   return Buffer.concat([Buffer.from([tag]), len(b.length), b]);
@@ -16170,36 +18106,36 @@ function selfSignedCert(priv, pub) {
     name("orcie"),
     pub.export({ type: "spki", format: "der" })
   );
-  const der2 = seq(tbs, ED25519, tlv(3, Buffer.from([0]), sign3(null, tbs, priv)));
+  const der2 = seq(tbs, ED25519, tlv(3, Buffer.from([0]), sign4(null, tbs, priv)));
   return `-----BEGIN CERTIFICATE-----
 ${der2.toString("base64").match(/.{1,64}/g).join("\n")}
 -----END CERTIFICATE-----
 `;
 }
 var rawEd25519 = (k) => k.export({ type: "spki", format: "der" }).subarray(12);
-var instanceIdOf = (raw) => createHash18("sha256").update(raw).digest().subarray(0, 16).toString("hex");
+var instanceIdOf = (raw) => createHash20("sha256").update(raw).digest().subarray(0, 16).toString("hex");
 function loadPeerIdentity(dataDir2) {
-  mkdirSync29(dataDir2, { recursive: true, mode: 448 });
-  const file = join32(dataDir2, "peer-key.pem");
-  if (!existsSync12(file)) {
+  mkdirSync31(dataDir2, { recursive: true, mode: 448 });
+  const file = join35(dataDir2, "peer-key.pem");
+  if (!existsSync14(file)) {
     const { privateKey } = generateKeyPairSync2("ed25519");
-    writeFileSync11(file, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
+    writeFileSync12(file, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
   }
-  chmodSync8(file, 384);
-  const keyPem = readFileSync11(file, "utf8");
-  const priv = createPrivateKey2(keyPem), pub = createPublicKey3(priv);
+  chmodSync10(file, 384);
+  const keyPem = readFileSync13(file, "utf8");
+  const priv = createPrivateKey2(keyPem), pub = createPublicKey4(priv);
   const raw = rawEd25519(pub);
   return { instanceId: instanceIdOf(raw), publicKey: raw, keyPem, certPem: selfSignedCert(priv, pub) };
 }
 
 // packages/server/src/adapters/peer-link.ts
-import { createHmac as createHmac5, createPublicKey as createPublicKey4, randomBytes as randomBytes25, randomUUID as randomUUID4, sign as sign4, timingSafeEqual as timingSafeEqual5, verify as verify3 } from "node:crypto";
+import { createHmac as createHmac5, createPublicKey as createPublicKey5, randomBytes as randomBytes27, randomUUID as randomUUID4, sign as sign5, timingSafeEqual as timingSafeEqual5, verify as verify4 } from "node:crypto";
 import { constants as cryptoConstants } from "node:crypto";
 import tls from "node:tls";
 
 // packages/server/src/adapters/http/external-api.ts
 import { createServer as createServer3 } from "node:http";
-import { isIP as isIP5 } from "node:net";
+import { isIP as isIP7 } from "node:net";
 
 // packages/server/src/domain/usage.ts
 var USAGE_SYSTEM = "system";
@@ -16248,7 +18184,7 @@ function createUsageCounter(d) {
     count({ agentId, providerId, model, providerAccountId, payer, inputTokens, cacheWriteTokens, cacheReadTokens, outputTokens, estimated, turn }) {
       const now = d.now();
       const day = utcDay(now);
-      const n = (v) => Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
+      const n2 = (v) => Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
       const name2 = payer === USAGE_SYSTEM || payer.startsWith("guest:") ? void 0 : d.personName?.(payer);
       if (name2) d.store.setName(payer, name2);
       d.store.add({
@@ -16259,10 +18195,10 @@ function createUsageCounter(d) {
         model: model.slice(0, 120),
         providerAccountId: (providerAccountId ?? "default").slice(0, 40),
         turns: turn ? 1 : 0,
-        inputTokens: n(inputTokens),
-        cacheWriteTokens: n(cacheWriteTokens ?? 0),
-        cacheReadTokens: n(cacheReadTokens ?? 0),
-        outputTokens: n(outputTokens),
+        inputTokens: n2(inputTokens),
+        cacheWriteTokens: n2(cacheWriteTokens ?? 0),
+        cacheReadTokens: n2(cacheReadTokens ?? 0),
+        outputTokens: n2(outputTokens),
         estTurns: turn && estimated ? 1 : 0
       });
       if (prunedOn !== day) {
@@ -16426,17 +18362,17 @@ function createReview(d) {
 }
 
 // packages/server/src/domain/browser-downloads.ts
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash21 } from "node:crypto";
 var CHUNK = 2 * 1024 * 1024;
 var MB3 = 1024 * 1024;
-function humanSize(n) {
-  return n < 1024 ? `${n} B` : n < MB3 ? `${(n / 1024).toFixed(1)} KB` : n < 1024 * MB3 ? `${(n / MB3).toFixed(1)} MB` : `${(n / (1024 * MB3)).toFixed(1)} GB`;
+function humanSize(n2) {
+  return n2 < 1024 ? `${n2} B` : n2 < MB3 ? `${(n2 / 1024).toFixed(1)} KB` : n2 < 1024 * MB3 ? `${(n2 / MB3).toFixed(1)} MB` : `${(n2 / (1024 * MB3)).toFixed(1)} GB`;
 }
 var plainName = (name2) => /^[\w.\-()+,=@]{1,200}$/.test(name2) ? name2 : JSON.stringify(name2);
 var WAITING_NAMES = 3;
 function waitingForDownloads(names2) {
   if (names2.length === 0) return "";
-  const shown2 = names2.slice(0, WAITING_NAMES).map((n) => `downloads/${plainName(n)}`).join(", ");
+  const shown2 = names2.slice(0, WAITING_NAMES).map((n2) => `downloads/${plainName(n2)}`).join(", ");
   return `; waiting for owner to clear ${shown2}${names2.length > WAITING_NAMES ? ` and ${names2.length - WAITING_NAMES} more` : ""}`;
 }
 function capText(max, limit, asked = false) {
@@ -16509,7 +18445,7 @@ function createDownloadPump(p) {
         overCap(name2, max, url, size);
         continue;
       }
-      const hash2 = createHash19("sha256");
+      const hash2 = createHash21("sha256");
       let off = 0;
       let over = false;
       async function* body() {
@@ -16644,17 +18580,17 @@ function createRedactor(secrets, onHit) {
   const root = { next: /* @__PURE__ */ new Map() };
   for (const s of [...secrets].sort((a, b) => Number(a.granted) - Number(b.granted))) {
     if (s.secret.length < VAULT_MIN_GRANTABLE) continue;
-    let n = root;
+    let n2 = root;
     for (let k = 0; k < s.secret.length; k++) {
       const ch = s.secret[k];
-      let m = n.next.get(ch);
+      let m = n2.next.get(ch);
       if (!m) {
         m = { next: /* @__PURE__ */ new Map() };
-        n.next.set(ch, m);
+        n2.next.set(ch, m);
       }
-      n = m;
+      n2 = m;
     }
-    n.end = s;
+    n2.end = s;
   }
   const counts = { granted: 0, ungranted: 0 };
   const hit = (s, count2) => {
@@ -16669,18 +18605,18 @@ function createRedactor(secrets, onHit) {
     let out = "";
     let i = 0;
     while (i < buf.length) {
-      let n = root;
+      let n2 = root;
       let j = i;
       let best;
       let bestEnd = i;
-      while (j < buf.length && (n = n.next.get(buf[j])) !== void 0) {
+      while (j < buf.length && (n2 = n2.next.get(buf[j])) !== void 0) {
         j++;
-        if (n.end) {
-          best = n.end;
+        if (n2.end) {
+          best = n2.end;
           bestEnd = j;
         }
       }
-      if (!final && j === buf.length && n !== void 0 && n.next.size > 0) return [out, buf.slice(i)];
+      if (!final && j === buf.length && n2 !== void 0 && n2.next.size > 0) return [out, buf.slice(i)];
       if (best) {
         out += hit(best, count2);
         i = bestEnd;
@@ -17152,7 +19088,7 @@ function createRouter(d) {
       });
       const turnGate = gate.begin(ctx);
       const full = d.toolsFor?.(ctx);
-      const inner = full && rt !== void 0 ? ((n, a, io) => allowed2(n) ? full(n, a, io) : (refusedGuestTool = true, Promise.reject(new Error("not available in this conversation")))) : full;
+      const inner = full && rt !== void 0 ? ((n2, a, io) => allowed2(n2) ? full(n2, a, io) : (refusedGuestTool = true, Promise.reject(new Error("not available in this conversation")))) : full;
       let offered = rt === void 0 && (CONNECTOR_PROVIDERS.has(agent.providerId) || agent.providerId === "host") ? d.connectors?.offered(agentId) ?? [] : [];
       if (offered.length > 0 && d.connectors?.local) {
         const l = await d.connectors.local(agentId, offered.map((c) => c.server));
@@ -17166,16 +19102,16 @@ ${l.note}`;
       const behind = (m) => d.usage?.payer(conversationId, [m]) ?? (m.senderOrg ? `guest:${m.senderOrg}` : m.senderRole === "owner" || m.senderRole === "member" ? m.senderId : "system");
       const lines = unseen.filter((m) => m.senderRole !== "system");
       const triggers = lines.length > 0 ? [...new Set(lines.map(behind))] : ["system"];
-      const connectorCall2 = async (n, server2, tool, a) => {
+      const connectorCall2 = async (n2, server2, tool, a) => {
         const audit = (outcome) => d.audit.record({ kind: "connector.called", agentId, conversationId, detail: `${server2}.${tool}: ${outcome}` }, d.clock.now());
-        if (!offeredNames.has(n) || d.connectors?.ticked(agentId, server2, tool) !== true) {
+        if (!offeredNames.has(n2) || d.connectors?.ticked(agentId, server2, tool) !== true) {
           audit("refused");
           throw new Error("this connector tool is not turned on for this agent");
         }
-        const no4 = d.connectors.allowed?.(agentId, server2, tool, triggers);
-        if (no4 !== void 0) {
-          audit(`refused (${no4})`);
-          throw new Error(`this connector tool is ${no4}`);
+        const no5 = d.connectors.allowed?.(agentId, server2, tool, triggers);
+        if (no5 !== void 0) {
+          audit(`refused (${no5})`);
+          throw new Error(`this connector tool is ${no5}`);
         }
         taintNow();
         try {
@@ -17187,9 +19123,9 @@ ${l.note}`;
           throw new Error(redactor.quiet(e instanceof Error ? e.message : `connector ${server2} did not answer`));
         }
       };
-      const withConnectors = inner ? (n, a, io) => {
-        const c = connectorName(n);
-        return c ? connectorCall2(n, c.server, c.tool, a) : inner(n, a, io);
+      const withConnectors = inner ? (n2, a, io) => {
+        const c = connectorName(n2);
+        return c ? connectorCall2(n2, c.server, c.tool, a) : inner(n2, a, io);
       } : void 0;
       const handler = withConnectors ? turnGate.wrap(withConnectors) : void 0;
       let text5 = "";
@@ -17284,10 +19220,10 @@ ${l.note}`;
       const readCalls = async () => {
         let timer;
         try {
-          const n = await Promise.race([d.browserCalls(agentId), new Promise((r) => {
+          const n2 = await Promise.race([d.browserCalls(agentId), new Promise((r) => {
             timer = setTimeout(() => r(void 0), BROWSER_CALLS_MS);
           })]);
-          return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : void 0;
+          return typeof n2 === "number" && Number.isSafeInteger(n2) && n2 >= 0 ? n2 : void 0;
         } catch {
           return void 0;
         } finally {
@@ -17353,21 +19289,21 @@ ${l.note}`;
           decide,
           ...d.codeHost ? { codeHost: (host, path) => d.codeHost(ctx, host, path) } : {},
           ...handler ? {
-            onToolCall: async (n, raw, io) => {
+            onToolCall: async (n2, raw, io) => {
               await checkCalls();
               const a = redactDeep(redactor, raw);
               usedTools = true;
-              const dec = decide(n, a);
+              const dec = decide(n2, a);
               if (!dec.allow) throw new Error(dec.reason ?? "refused by the platform");
               const argsHash = argsKey(a);
-              const k = `${toolLabel(n)}\0${argsHash}`;
-              if (REPEATABLE_ONCE.has(n) && (done.get(k) ?? 0) > 0) {
+              const k = `${toolLabel(n2)}\0${argsHash}`;
+              if (REPEATABLE_ONCE.has(n2) && (done.get(k) ?? 0) > 0) {
                 done.set(k, done.get(k) - 1);
                 return "already done in an earlier attempt of this turn, before the server restarted; not done again";
               }
               if (!takeAction()) throw new Error("the daily action limit was reached; this turn is cancelled");
-              const id2 = startItem(n, a, void 0, argsHash, true);
-              const withheld = WITHHELD.has(toolLabel(n));
+              const id2 = startItem(n2, a, void 0, argsHash, true);
+              const withheld = WITHHELD.has(toolLabel(n2));
               keepDetail(() => {
                 d.activity?.detail?.(id2, { input: cleanDetail(JSON.stringify(a) ?? "") });
                 if (withheld) d.activity?.detail?.(id2, { withheld: true });
@@ -17379,7 +19315,7 @@ ${l.note}`;
                 });
               };
               try {
-                const r = await handler(n, a, io);
+                const r = await handler(n2, a, io);
                 endItem(id2, true);
                 keep(r);
                 return r;
@@ -17522,7 +19458,7 @@ ${l.note}`;
           const list2 = [...rows].sort((a, b) => b[1].outputTokens - a[1].outputTokens);
           const top = list2[0][1];
           for (const b of ["inputTokens", "cacheWriteTokens", "cacheReadTokens", "outputTokens"]) {
-            const rest = counted2[b] - list2.reduce((n, [, r]) => n + r[b], 0);
+            const rest = counted2[b] - list2.reduce((n2, [, r]) => n2 + r[b], 0);
             if (rest > 0) top[b] += rest;
           }
           list2.forEach(([model, r], i) => d.usage?.count({ agentId, providerId: agent.providerId, model, providerAccountId: agent.providerAccountId, payer, ...r, estimated: false, turn: i === 0 }));
@@ -17788,15 +19724,15 @@ ${l.note}`;
     drainState: () => ({ draining: scheduler.draining(), running: scheduler.running() }),
     pauseAll() {
       const ids = /* @__PURE__ */ new Set([...aborts.keys(), ...d.store.agents().map((a) => a.id)]);
-      let n = 0;
+      let n2 = 0;
       for (const id2 of ids) {
         scheduler.cancel(id2);
         for (const a of [...aborts.get(id2) ?? []]) {
           a.abort();
-          n++;
+          n2++;
         }
       }
-      return n;
+      return n2;
     },
     resumeAll() {
       for (const c of d.store.conversations()) {
@@ -17825,12 +19761,12 @@ ${l.note}`;
     },
     pauseAgent(agentId) {
       scheduler.cancel(agentId);
-      let n = 0;
+      let n2 = 0;
       for (const a of [...aborts.get(agentId) ?? []]) {
         a.abort();
-        n++;
+        n2++;
       }
-      return n;
+      return n2;
     },
     recover() {
       if (!d.turns) return;
@@ -17995,11 +19931,11 @@ var runbookNote = (names2) => names2.length === 0 ? "" : `Your runbooks (read on
 
 // packages/server/src/adapters/http/external-api.ts
 function allowedExternalHost(h) {
-  if (isIP5(h) === 4) {
+  if (isIP7(h) === 4) {
     const [a, b] = h.split(".").map(Number);
     return a === 127 || a === 10 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a === 100 && b >= 64 && b <= 127;
   }
-  if (isIP5(h) === 6) {
+  if (isIP7(h) === 6) {
     const x = h.toLowerCase();
     return x === "::1" || /^f[cd][0-9a-f]{2}:/.test(x);
   }
@@ -18051,9 +19987,9 @@ async function startExternalApi(d) {
     const agentId = d.external.redeemLinkCode(code, now());
     const agent = agentId ? d.store.agent(agentId) : void 0;
     if (!agentId || !agent || agent.providerId !== EXTERNAL_PROVIDER || !d.store.agents().some((a) => a.id === agentId)) {
-      const n = (f ? f.n : 0) + 1;
-      failures.set(ip, { n, until: n >= EXTERNAL_LIMITS.failedAuthPerAddress ? Date.now() + EXTERNAL_LIMITS.lockoutMs : 0 });
-      if (n === EXTERNAL_LIMITS.failedAuthPerAddress) refuse3(void 0, "repeated bad link codes from one address; locked out for 60 s");
+      const n2 = (f ? f.n : 0) + 1;
+      failures.set(ip, { n: n2, until: n2 >= EXTERNAL_LIMITS.failedAuthPerAddress ? Date.now() + EXTERNAL_LIMITS.lockoutMs : 0 });
+      if (n2 === EXTERNAL_LIMITS.failedAuthPerAddress) refuse3(void 0, "repeated bad link codes from one address; locked out for 60 s");
       await sleep(200);
       return out(401, { error: "invalid or expired code", code: "bad_code" });
     }
@@ -18080,9 +20016,9 @@ async function startExternalApi(d) {
     const stillValid = () => d.external.agentFor(token) === agentId && d.store.agents().some((a) => a.id === agentId);
     const agent = agentId ? d.store.agent(agentId) : void 0;
     if (!agentId || !agent || agent.providerId !== EXTERNAL_PROVIDER || !d.store.agents().some((a) => a.id === agentId)) {
-      const n = (f ? f.n : 0) + 1;
-      failures.set(ip, { n, until: n >= EXTERNAL_LIMITS.failedAuthPerAddress ? Date.now() + EXTERNAL_LIMITS.lockoutMs : 0 });
-      if (n === EXTERNAL_LIMITS.failedAuthPerAddress) refuse3(void 0, "repeated bad tokens from one address; locked out for 60 s");
+      const n2 = (f ? f.n : 0) + 1;
+      failures.set(ip, { n: n2, until: n2 >= EXTERNAL_LIMITS.failedAuthPerAddress ? Date.now() + EXTERNAL_LIMITS.lockoutMs : 0 });
+      if (n2 === EXTERNAL_LIMITS.failedAuthPerAddress) refuse3(void 0, "repeated bad tokens from one address; locked out for 60 s");
       req.resume();
       await sleep(200);
       return out(401, { error: "unauthorized" });
@@ -18178,7 +20114,7 @@ async function startExternalApi(d) {
       d.router.externalWorking(agentId, c, false);
       if (!isReply || tx === "NO_REPLY") return out(200, isReply ? { posted: null } : { ok: true });
       const ok4 = d.router.post(agentId, c, tx, true);
-      const estimatedTokens = estimateTokens(tx.length + handled.reduce((n, x) => n + x.text.length, 0));
+      const estimatedTokens = estimateTokens(tx.length + handled.reduce((n2, x) => n2 + x.text.length, 0));
       d.control.addUsage(agentId, day, estimatedTokens, 1);
       if (d.usage) {
         const payer = d.usage.payer(c, handled);
@@ -18271,7 +20207,7 @@ async function startExternalApi(d) {
 
 // packages/server/src/adapters/peer-link.ts
 var FRAME_TYPE = /^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$/;
-var shown = (raw, n) => String(raw).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g, " ").slice(0, n);
+var shown = (raw, n2) => String(raw).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g, " ").slice(0, n2);
 var MAX_BAD_FRAMES = 10;
 var MAX_QUEUED_FRAMES = 64;
 var fail = (status, code, error2) => ({ ok: false, status, code, error: error2 });
@@ -18299,8 +20235,8 @@ function acceptAddressFrame(pinned, current, f, nowMs, learn = false) {
   const sig = fromBase64Url(f.sig);
   if (!sig || sig.length !== 64) return void 0;
   try {
-    const key3 = createPublicKey4({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(pinned)]), format: "der", type: "spki" });
-    return verify3(null, Buffer.from(peerAddressText(f.address, f.at)), key3, Buffer.from(sig)) ? f.address : void 0;
+    const key3 = createPublicKey5({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(pinned)]), format: "der", type: "spki" });
+    return verify4(null, Buffer.from(peerAddressText(f.address, f.at)), key3, Buffer.from(sig)) ? f.address : void 0;
   } catch {
     return void 0;
   }
@@ -18345,14 +20281,14 @@ function createPeerLink(d) {
     socket.on("data", (chunk) => {
       c.buf = Buffer.concat([c.buf, chunk]);
       while (c.buf.length >= 4) {
-        const n = c.buf.readUInt32BE(0);
-        if (n > PEER_LIMITS.frameMaxBytes) {
+        const n2 = c.buf.readUInt32BE(0);
+        if (n2 > PEER_LIMITS.frameMaxBytes) {
           socket.destroy();
           return;
         }
-        if (c.buf.length < 4 + n) break;
-        const raw = c.buf.subarray(4, 4 + n);
-        c.buf = c.buf.subarray(4 + n);
+        if (c.buf.length < 4 + n2) break;
+        const raw = c.buf.subarray(4, 4 + n2);
+        c.buf = c.buf.subarray(4 + n2);
         let f;
         try {
           f = JSON.parse(raw.toString("utf8"));
@@ -18423,7 +20359,7 @@ function createPeerLink(d) {
     const mine = relaySockets.has(c.socket) ? d.relay?.name() : void 0;
     if (mine) {
       const address = `relay:${mine}`, at2 = now().getTime();
-      send(c, { t: "address", address, at: at2, sig: toBase64Url(sign4(null, Buffer.from(peerAddressText(address, at2)), d.identity.keyPem)) });
+      send(c, { t: "address", address, at: at2, sig: toBase64Url(sign5(null, Buffer.from(peerAddressText(address, at2)), d.identity.keyPem)) });
     }
     const early = [...first ? [first] : [], ...c.early ?? []];
     c.early = void 0;
@@ -18501,19 +20437,19 @@ function createPeerLink(d) {
     const type = f.t;
     const handler = FRAME_TYPE.test(type) && type.length <= 40 ? handlers.get(type) : void 0;
     if (!handler || p.state !== "active") {
-      const n = (badFrames.get(c) ?? 0) + 1;
-      badFrames.set(c, n);
+      const n2 = (badFrames.get(c) ?? 0) + 1;
+      badFrames.set(c, n2);
       audit("peer.refused", `pairing ${p.id}: ${handler ? "an application frame before the pairing is active" : `a frame of an unknown type "${shown(type, 40)}"`}`);
       send(c, { t: "rejected", of: FRAME_TYPE.test(type) && type.length <= 40 ? type : "invalid", reason: "unknown" });
-      if (n >= MAX_BAD_FRAMES) c.socket.destroy();
+      if (n2 >= MAX_BAD_FRAMES) c.socket.destroy();
       return;
     }
     const failed = (e) => {
       audit("peer.handler_error", `pairing ${p.id}: the handler for "${type}" failed: ${shown(e instanceof Error ? e.message : e, 200)}`);
       send(c, { t: "rejected", of: type, reason: "failed" });
-      const n = (badFrames.get(c) ?? 0) + 1;
-      badFrames.set(c, n);
-      if (n >= MAX_BAD_FRAMES) c.socket.destroy();
+      const n2 = (badFrames.get(c) ?? 0) + 1;
+      badFrames.set(c, n2);
+      if (n2 >= MAX_BAD_FRAMES) c.socket.destroy();
     };
     let q = queues.get(c);
     if (!q) {
@@ -18693,26 +20629,26 @@ function createPeerLink(d) {
       }
     } else if (!want && server2) await closeListener();
   }).catch(() => void 0);
-  const rawToKey = (raw) => createPublicKey4({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(raw)]), format: "der", type: "spki" });
+  const rawToKey = (raw) => createPublicKey5({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(raw)]), format: "der", type: "spki" });
   function relayGate(h) {
     const a = parsePeerRelayAuth(h);
     if (!a || stopped) return false;
     if (gateOpenForTest) return {};
     const t = now().getTime();
     if (Math.abs(a.ts - t) > PEER_RELAY_SKEW_MS) return false;
-    for (const [n, until] of nonces) if (until <= t) nonces.delete(n);
+    for (const [n2, until] of nonces) if (until <= t) nonces.delete(n2);
     if (nonces.has(a.nonce) || nonces.size >= 1e4) return false;
     if (a.kind === "pair") {
       const code = d.store.codes(now()).find((c) => c.id === a.codeId);
       if (!code) return false;
       const want = createHmac5("sha256", code.secret).update(peerPairText(a.codeId, a.ts, a.nonce, d.identity.instanceId)).digest();
       if (!timingSafeEqual5(want, Buffer.from(a.mac))) {
-        const n = (pairFails.get(a.codeId) ?? 0) + 1;
-        pairFails.set(a.codeId, n);
-        if (n >= PEER_RELAY_PAIR_FAILS) {
+        const n2 = (pairFails.get(a.codeId) ?? 0) + 1;
+        pairFails.set(a.codeId, n2);
+        if (n2 >= PEER_RELAY_PAIR_FAILS) {
           pairFails.delete(a.codeId);
           if (d.store.takeCode(a.codeId, now()).ok) d.store.endCode(a.codeId, "spoiled", now());
-          audit("peer.code_spoiled", `pairing code ${a.codeId}: ${n} first contacts through the relay had a wrong secret; the code is used up`);
+          audit("peer.code_spoiled", `pairing code ${a.codeId}: ${n2} first contacts through the relay had a wrong secret; the code is used up`);
           void syncListener();
         }
         return false;
@@ -18722,7 +20658,7 @@ function createPeerLink(d) {
       if (!p || p.state === "cut") return false;
       let ok4 = false;
       try {
-        ok4 = verify3(null, Buffer.from(peerDialText(a.ts, a.nonce, d.identity.instanceId)), rawToKey(p.key), Buffer.from(a.sig));
+        ok4 = verify4(null, Buffer.from(peerDialText(a.ts, a.nonce, d.identity.instanceId)), rawToKey(p.key), Buffer.from(a.sig));
       } catch {
         ok4 = false;
       }
@@ -18771,14 +20707,14 @@ orcie-auth: session\r
     });
     return true;
   }
-  const nonce = () => toBase64Url(randomBytes25(16));
+  const nonce = () => toBase64Url(randomBytes27(16));
   const pairAuth = (codeId, secret, target) => {
-    const ts = now().getTime(), n = nonce();
-    return `pair.${codeId}.${ts}.${n}.${toBase64Url(createHmac5("sha256", Buffer.from(secret)).update(peerPairText(codeId, ts, n, target)).digest())}`;
+    const ts = now().getTime(), n2 = nonce();
+    return `pair.${codeId}.${ts}.${n2}.${toBase64Url(createHmac5("sha256", Buffer.from(secret)).update(peerPairText(codeId, ts, n2, target)).digest())}`;
   };
   const keyAuth = (target) => {
-    const ts = now().getTime(), n = nonce();
-    return `key.${d.identity.instanceId}.${ts}.${n}.${toBase64Url(sign4(null, Buffer.from(peerDialText(ts, n, target)), d.identity.keyPem))}`;
+    const ts = now().getTime(), n2 = nonce();
+    return `key.${d.identity.instanceId}.${ts}.${n2}.${toBase64Url(sign5(null, Buffer.from(peerDialText(ts, n2, target)), d.identity.keyPem))}`;
   };
   function dial(address, expectKey, auth) {
     const name2 = parseRelayAddress(address);
@@ -18954,7 +20890,7 @@ orcie-auth: session\r
       if (!d.listen && !relayName) return fail(409, "no_listener", "the peer listener is turned off on this instance, and it has no Automapal cloud name");
       if (d.store.codes(now()).length >= PEER_LIMITS.pendingCodesMax) return fail(429, "too_many", "too many codes are waiting; cancel one first");
       if (d.store.peers().filter((p) => p.state !== "cut").length >= PEER_LIMITS.peersMax) return fail(429, "too_many", "too many pairings");
-      const id2 = `code_${randomUUID4().replace(/-/g, "").slice(0, 16)}`, secret = randomBytes25(32);
+      const id2 = `code_${randomUUID4().replace(/-/g, "").slice(0, 16)}`, secret = randomBytes27(32);
       const expiresAt = new Date(now().getTime() + PEER_LIMITS.codeTtlMs).toISOString();
       d.store.addCode({ id: id2, label: label3, secret, expiresAt });
       await syncListener();
@@ -19063,7 +20999,7 @@ orcie-auth: session\r
     async announceAddress(address) {
       if (!parseRelayAddress(address)) return;
       const at2 = now().getTime();
-      const sig = toBase64Url(sign4(null, Buffer.from(peerAddressText(address, at2)), d.identity.keyPem));
+      const sig = toBase64Url(sign5(null, Buffer.from(peerAddressText(address, at2)), d.identity.keyPem));
       await Promise.race([
         // Each peer answers address_ok once it has the frame; only then is the old tunnel safe to close.
         // Only sessions that run through the relay hear it: a direct (LAN) pairing doesn't change with the cloud name.
@@ -19135,16 +21071,16 @@ function addPairedPeer(s, p, at2) {
 }
 
 // packages/server/src/adapters/sqlite-pairing.ts
-import { createRequire as createRequire15 } from "node:module";
-import { mkdirSync as mkdirSync30 } from "node:fs";
-import { join as join33 } from "node:path";
-var { DatabaseSync: DatabaseSync18 } = createRequire15(import.meta.url)("node:sqlite");
+import { createRequire as createRequire16 } from "node:module";
+import { mkdirSync as mkdirSync32 } from "node:fs";
+import { join as join36 } from "node:path";
+var { DatabaseSync: DatabaseSync19 } = createRequire16(import.meta.url)("node:sqlite");
 var OUT_STATES = ["waiting", "code", "paired", "not_accepted", "failed", "cancelled"];
 var IN_STATES = ["code", "confirming", "paired", "failed", "declined"];
 var allowed = (direction, state) => (direction === "out" ? OUT_STATES : direction === "in" ? IN_STATES : []).includes(state);
 function openSqlitePairing(dataDir2, workspaceId2) {
-  mkdirSync30(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync18(join33(dataDir2, "orcie.db"));
+  mkdirSync32(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync19(join36(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -19233,10 +21169,10 @@ function openSqlitePairing(dataDir2, workspaceId2) {
 var cloudClockMs = (localCloud2, app, real2 = Date.now) => localCloud2 ? real2 : app;
 
 // packages/server/src/adapters/pairing-store.ts
-import { createHash as createHash21 } from "node:crypto";
+import { createHash as createHash23 } from "node:crypto";
 
 // packages/server/src/domain/pairing-code.ts
-import { createHash as createHash20 } from "node:crypto";
+import { createHash as createHash22 } from "node:crypto";
 var PAIR_CODE_LABEL = "orcie-pair-code-v1";
 var PAIR_COMMIT_LABEL = "orcie-pair-commit-v1";
 function frame2(parts) {
@@ -19250,17 +21186,17 @@ function frame2(parts) {
   return Buffer.concat(out);
 }
 function pairCommit(keyA, nonceA) {
-  return createHash20("sha256").update(frame2([PAIR_COMMIT_LABEL, keyA, nonceA])).digest("base64url");
+  return createHash22("sha256").update(frame2([PAIR_COMMIT_LABEL, keyA, nonceA])).digest("base64url");
 }
 function checkReveal(commit, keyA, nonceA) {
   return pairCommit(keyA, nonceA) === commit;
 }
 function pairTranscriptHash(t) {
-  return createHash20("sha256").update(frame2([PAIR_CODE_LABEL, t.nameA, t.nameB, t.keyA, t.keyB, t.nonceA, t.nonceB])).digest();
+  return createHash22("sha256").update(frame2([PAIR_CODE_LABEL, t.nameA, t.nameB, t.keyA, t.keyB, t.nonceA, t.nonceB])).digest();
 }
 function pairCode(t) {
-  const n = pairTranscriptHash(t).readUInt32BE(0) % 1e6;
-  return String(n).padStart(6, "0");
+  const n2 = pairTranscriptHash(t).readUInt32BE(0) % 1e6;
+  return String(n2).padStart(6, "0");
 }
 
 // packages/server/src/domain/pairing.ts
@@ -19484,7 +21420,7 @@ function createPairing(p) {
 // packages/server/src/adapters/pairing-store.ts
 var UNFINISHED_OUT = /* @__PURE__ */ new Set(["waiting", "code"]);
 var UNFINISHED_IN = /* @__PURE__ */ new Set(["code", "confirming"]);
-var fingerprint = (key3) => createHash21("sha256").update(key3).digest("hex");
+var fingerprint = (key3) => createHash23("sha256").update(key3).digest("hex");
 var asInviteError = (e) => {
   throw e instanceof PairingError ? new InviteError(e.code) : e;
 };
@@ -19671,70 +21607,70 @@ function createInviteClient(o) {
 }
 
 // packages/server/src/domain/cloud-signin.ts
-import { createPublicKey as createPublicKey5, verify as verify4 } from "node:crypto";
+import { createPublicKey as createPublicKey6, verify as verify5 } from "node:crypto";
 var CLOUD_ISSUER = "https://orcie.automapal.com";
 var KEY_MAX_LIFETIME_S = 8 * 24 * 3600;
 var ASSERTION_MAX_LIFETIME_S = 120;
 var DRIFT_S = 30;
 var KEY_LIST_MAX_AGE_S = 48 * 3600;
 var KEY_LIST_MIN_VERSION = 17960832e4;
-var KID = /^[A-Za-z0-9_-]{1,64}$/;
+var KID2 = /^[A-Za-z0-9_-]{1,64}$/;
 var JTI = /^[A-Za-z0-9_-]{16,128}$/;
 var SUB = /^[A-Za-z0-9_-]{1,255}$/;
 var INSTANCE = /^[A-Za-z0-9_-]{1,64}$/;
-var B64U = /^[A-Za-z0-9_-]*$/;
-var no = (reason) => ({ ok: false, reason });
-var isObj7 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var B64U2 = /^[A-Za-z0-9_-]*$/;
+var no2 = (reason) => ({ ok: false, reason });
+var isObj10 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var int = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 function ed25519Key(x) {
-  if (!B64U.test(x)) return void 0;
+  if (!B64U2.test(x)) return void 0;
   const raw = Buffer.from(x, "base64url");
   if (raw.length !== 32) return void 0;
   try {
-    return createPublicKey5({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" });
+    return createPublicKey6({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" });
   } catch {
     return void 0;
   }
 }
 function parseJws(token, typ) {
-  if (typeof token !== "string" || token.length > 16384) return no("malformed");
+  if (typeof token !== "string" || token.length > 16384) return no2("malformed");
   const parts = token.split(".");
-  if (parts.length !== 3 || !parts.every((p) => p.length > 0 && B64U.test(p))) return no("malformed");
+  if (parts.length !== 3 || !parts.every((p) => p.length > 0 && B64U2.test(p))) return no2("malformed");
   let header, payload;
   try {
     header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
     payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
   } catch {
-    return no("malformed");
+    return no2("malformed");
   }
-  if (!isObj7(header) || !isObj7(payload)) return no("malformed");
-  if (header["alg"] !== "EdDSA") return no("alg");
-  if (header["typ"] !== typ) return no("typ");
-  if ("crit" in header) return no("crit");
+  if (!isObj10(header) || !isObj10(payload)) return no2("malformed");
+  if (header["alg"] !== "EdDSA") return no2("alg");
+  if (header["typ"] !== typ) return no2("typ");
+  if ("crit" in header) return no2("crit");
   const sig = Buffer.from(parts[2], "base64url");
-  if (sig.length !== 64) return no("signature");
+  if (sig.length !== 64) return no2("signature");
   return { ok: true, value: { header, payload, signed: Buffer.from(`${parts[0]}.${parts[1]}`), sig } };
 }
 function verifyKeyList(token, root, nowS, minVersion = KEY_LIST_MIN_VERSION, issuer = CLOUD_ISSUER) {
   const p = parseJws(token, "orcie-keys+jwt");
   if (!p.ok) return p;
-  if (!verify4(null, p.value.signed, root, p.value.sig)) return no("signature");
+  if (!verify5(null, p.value.signed, root, p.value.sig)) return no2("signature");
   const b = p.value.payload;
-  if (b["iss"] !== issuer) return no("iss");
-  if (!int(b["version"]) || b["version"] < 1) return no("version");
-  if (b["version"] < minVersion) return no("version_min");
-  if (!int(b["iat"]) || b["iat"] > nowS + DRIFT_S) return no("iat");
-  if (b["iat"] < nowS - KEY_LIST_MAX_AGE_S) return no("stale");
+  if (b["iss"] !== issuer) return no2("iss");
+  if (!int(b["version"]) || b["version"] < 1) return no2("version");
+  if (b["version"] < minVersion) return no2("version_min");
+  if (!int(b["iat"]) || b["iat"] > nowS + DRIFT_S) return no2("iat");
+  if (b["iat"] < nowS - KEY_LIST_MAX_AGE_S) return no2("stale");
   const raw = b["keys"];
-  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 10) return no("keys");
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 10) return no2("keys");
   const keys = [];
   for (const k of raw) {
-    if (!isObj7(k) || typeof k["kid"] !== "string" || !KID.test(k["kid"]) || typeof k["x"] !== "string") return no("key");
-    if (!int(k["exp"])) return no("key_exp");
-    if (k["exp"] > b["iat"] + KEY_MAX_LIFETIME_S) return no("key_lifetime");
-    if (keys.some((x) => x.kid === k["kid"])) return no("key_duplicate");
+    if (!isObj10(k) || typeof k["kid"] !== "string" || !KID2.test(k["kid"]) || typeof k["x"] !== "string") return no2("key");
+    if (!int(k["exp"])) return no2("key_exp");
+    if (k["exp"] > b["iat"] + KEY_MAX_LIFETIME_S) return no2("key_lifetime");
+    if (keys.some((x) => x.kid === k["kid"])) return no2("key_duplicate");
     const key3 = ed25519Key(k["x"]);
-    if (!key3) return no("key");
+    if (!key3) return no2("key");
     keys.push({ kid: k["kid"], key: key3, exp: k["exp"] });
   }
   return { ok: true, value: { version: b["version"], iat: b["iat"], keys } };
@@ -19751,48 +21687,48 @@ function verifyAssertion(token, o) {
   const p = parseJws(token, "orcie-signin+jwt");
   if (!p.ok) return p;
   const kid = p.value.header["kid"];
-  if (typeof kid !== "string" || !KID.test(kid)) return no("kid");
+  if (typeof kid !== "string" || !KID2.test(kid)) return no2("kid");
   const key3 = o.keys.find((k) => k.kid === kid && k.exp > o.nowS);
-  if (!key3) return no("unknown_kid");
-  if (!verify4(null, p.value.signed, key3.key, p.value.sig)) return no("signature");
+  if (!key3) return no2("unknown_kid");
+  if (!verify5(null, p.value.signed, key3.key, p.value.sig)) return no2("signature");
   const b = p.value.payload;
-  if (b["iss"] !== (o.issuer ?? CLOUD_ISSUER)) return no("iss");
-  if (!INSTANCE.test(o.instanceId) || b["aud"] !== o.instanceId) return no("aud");
-  if (b["purpose"] !== o.purpose) return no("purpose");
-  if (typeof b["nonce"] !== "string" || o.nonce.length < 16 || b["nonce"] !== o.nonce) return no("nonce");
+  if (b["iss"] !== (o.issuer ?? CLOUD_ISSUER)) return no2("iss");
+  if (!INSTANCE.test(o.instanceId) || b["aud"] !== o.instanceId) return no2("aud");
+  if (b["purpose"] !== o.purpose) return no2("purpose");
+  if (typeof b["nonce"] !== "string" || o.nonce.length < 16 || b["nonce"] !== o.nonce) return no2("nonce");
   const { iat, nbf, exp } = b;
-  if (!int(iat) || !int(nbf) || !int(exp)) return no("time");
-  if (exp <= iat || exp - iat > ASSERTION_MAX_LIFETIME_S || nbf > exp) return no("lifetime");
-  if (iat > o.nowS + DRIFT_S || nbf > o.nowS + DRIFT_S) return no("not_yet_valid");
-  if (exp + DRIFT_S <= o.nowS) return no("expired");
-  if (typeof b["jti"] !== "string" || !JTI.test(b["jti"])) return no("jti");
-  if (typeof b["sub"] !== "string" || !SUB.test(b["sub"])) return no("sub");
+  if (!int(iat) || !int(nbf) || !int(exp)) return no2("time");
+  if (exp <= iat || exp - iat > ASSERTION_MAX_LIFETIME_S || nbf > exp) return no2("lifetime");
+  if (iat > o.nowS + DRIFT_S || nbf > o.nowS + DRIFT_S) return no2("not_yet_valid");
+  if (exp + DRIFT_S <= o.nowS) return no2("expired");
+  if (typeof b["jti"] !== "string" || !JTI.test(b["jti"])) return no2("jti");
+  if (typeof b["sub"] !== "string" || !SUB.test(b["sub"])) return no2("sub");
   const email = b["email"];
-  if (typeof email !== "string" || email.length > 320 || !/^[^@\s]+@[^@\s]+$/.test(email)) return no("email");
-  if (typeof b["email_verified"] !== "boolean") return no("email_verified");
+  if (typeof email !== "string" || email.length > 320 || !/^[^@\s]+@[^@\s]+$/.test(email)) return no2("email");
+  if (typeof b["email_verified"] !== "boolean") return no2("email_verified");
   const name2 = typeof b["name"] === "string" && b["name"].trim() ? b["name"].trim().slice(0, 80) : email.split("@")[0];
-  if (!o.useJti(b["jti"], exp + DRIFT_S)) return no("replay");
+  if (!o.useJti(b["jti"], exp + DRIFT_S)) return no2("replay");
   return { ok: true, value: { sub: b["sub"], email: email.toLowerCase(), emailVerified: b["email_verified"], name: name2, jti: b["jti"], exp } };
 }
 function verifyNameStatement(token, o) {
   const p = parseJws(token, NAME_STATEMENT_TYP);
   if (!p.ok) return p;
   const kid = p.value.header["kid"];
-  if (typeof kid !== "string" || !KID.test(kid)) return no("kid");
+  if (typeof kid !== "string" || !KID2.test(kid)) return no2("kid");
   const key3 = o.keys.find((k) => k.kid === kid && k.exp > o.nowS);
-  if (!key3) return no("unknown_kid");
-  if (!verify4(null, p.value.signed, key3.key, p.value.sig)) return no("signature");
+  if (!key3) return no2("unknown_kid");
+  if (!verify5(null, p.value.signed, key3.key, p.value.sig)) return no2("signature");
   const b = p.value.payload;
-  if (b["iss"] !== (o.issuer ?? CLOUD_ISSUER)) return no("iss");
-  if (b["name"] !== o.name || checkName(o.name) !== "ok") return no("name");
+  if (b["iss"] !== (o.issuer ?? CLOUD_ISSUER)) return no2("iss");
+  if (b["name"] !== o.name || checkName(o.name) !== "ok") return no2("name");
   const instanceId = b["instance_id"], publicKey = b["public_key"];
-  if (typeof instanceId !== "string" || !INSTANCE.test(instanceId)) return no("instance_id");
-  if (typeof publicKey !== "string" || !ed25519Key(publicKey)) return no("public_key");
+  if (typeof instanceId !== "string" || !INSTANCE.test(instanceId)) return no2("instance_id");
+  if (typeof publicKey !== "string" || !ed25519Key(publicKey)) return no2("public_key");
   const { iat, exp } = b;
-  if (!int(iat) || !int(exp)) return no("time");
-  if (exp <= iat || exp - iat > NAME_STATEMENT_TTL_S || exp > key3.exp) return no("lifetime");
-  if (iat > o.nowS + DRIFT_S) return no("not_yet_valid");
-  if (exp + DRIFT_S <= o.nowS) return no("expired");
+  if (!int(iat) || !int(exp)) return no2("time");
+  if (exp <= iat || exp - iat > NAME_STATEMENT_TTL_S || exp > key3.exp) return no2("lifetime");
+  if (iat > o.nowS + DRIFT_S) return no2("not_yet_valid");
+  if (exp + DRIFT_S <= o.nowS) return no2("expired");
   return { ok: true, value: { name: o.name, instanceId, publicKey, iat, exp } };
 }
 
@@ -19854,12 +21790,12 @@ async function nameHeldBy(lookup, name2, peerKey) {
 }
 
 // packages/server/src/adapters/cloud-client.ts
-import { createPublicKey as createPublicKey6, randomBytes as randomBytes26, sign as sign5 } from "node:crypto";
+import { createPublicKey as createPublicKey7, randomBytes as randomBytes28, sign as sign6 } from "node:crypto";
 var CLOUD_URL = "https://orcie.automapal.com";
 var RELAY_URL = "https://relay.orcie.automapal.com";
 var CLOUD_ROOT_PUBLIC = "EZK7a6Alm5uyYTnx7QaXgef-U-WwC_27TSKfWjqaEbk";
 function pinnedCloudRoot() {
-  return createPublicKey6({ key: { kty: "OKP", crv: "Ed25519", x: CLOUD_ROOT_PUBLIC }, format: "jwk" });
+  return createPublicKey7({ key: { kty: "OKP", crv: "Ed25519", x: CLOUD_ROOT_PUBLIC }, format: "jwk" });
 }
 var REFRESH_MS = 5 * 6e4;
 var MAX_BYTES3 = 64 * 1024;
@@ -19870,12 +21806,12 @@ async function capped(r) {
   }
   const reader = r.body.getReader();
   const parts = [];
-  let n = 0;
+  let n2 = 0;
   for (; ; ) {
     const { done, value } = await reader.read();
     if (done) break;
-    n += value.length;
-    if (n > MAX_BYTES3) {
+    n2 += value.length;
+    if (n2 > MAX_BYTES3) {
       await reader.cancel().catch(() => void 0);
       return void 0;
     }
@@ -19944,7 +21880,7 @@ function createCloudSignIn(o) {
         method: "POST",
         redirect: "manual",
         signal: AbortSignal.timeout(15e3),
-        headers: { "content-type": "application/json", "orcie-instance-signature": sign5(null, Buffer.from(label3 + raw), o.instanceKey).toString("base64url") },
+        headers: { "content-type": "application/json", "orcie-instance-signature": sign6(null, Buffer.from(label3 + raw), o.instanceKey).toString("base64url") },
         body: raw
       });
       const text5 = await capped(r);
@@ -20020,7 +21956,7 @@ function createCloudSignIn(o) {
         approveUrl = void 0;
       }
       if (typeof requestId !== "string" || !REQUEST_ID.test(requestId) || typeof challenge !== "string" || !CHALLENGE.test(challenge) || !approveUrl || approveUrl.origin !== new URL(base).origin) return { ok: false, reason: "refused" };
-      const signature = sign5(null, Buffer.from(SIGN_REGISTER + challenge), o.instanceKey).toString("base64url");
+      const signature = sign6(null, Buffer.from(SIGN_REGISTER + challenge), o.instanceKey).toString("base64url");
       return {
         ok: true,
         approveUrl: approveUrl.toString(),
@@ -20044,7 +21980,7 @@ function createCloudSignIn(o) {
     },
     async connect(name2, nonce) {
       const pk = o.instancePublic.toString("base64url"), iat = o.nowS();
-      const sig = sign5(null, Buffer.from(`${SIGN_D84_REGISTER}${pk}
+      const sig = sign6(null, Buffer.from(`${SIGN_D84_REGISTER}${pk}
 ${name2}
 ${nonce}
 ${iat}`), o.instanceKey).toString("base64url");
@@ -20074,7 +22010,7 @@ ${iat}`), o.instanceKey).toString("base64url");
         approveUrl = void 0;
       }
       if (start.status !== 200 || typeof requestId !== "string" || !REQUEST_ID.test(requestId) || typeof challenge !== "string" || !CHALLENGE.test(challenge) || !approveUrl || approveUrl.origin !== new URL(base).origin || !approveUrl.searchParams.get("t")) return { ok: false, reason: "refused" };
-      const signature = sign5(null, Buffer.from(SIGN_REGISTER + challenge), o.instanceKey).toString("base64url");
+      const signature = sign6(null, Buffer.from(SIGN_REGISTER + challenge), o.instanceKey).toString("base64url");
       const uc = start.json?.["user_code"];
       const userCode = typeof uc === "string" && /^[BCDFGHJKMNPQRSTVWXZ]{4}-[BCDFGHJKMNPQRSTVWXZ]{4}$/.test(uc) ? uc : void 0;
       return {
@@ -20096,7 +22032,7 @@ ${iat}`), o.instanceKey).toString("base64url");
     async claimName(name2) {
       const instanceId = api.instanceId();
       if (!instanceId) return { ok: false, code: "not_registered" };
-      const r = await signedPost("/api/v1/names", { instance_id: instanceId, name: name2, nonce: randomBytes26(18).toString("base64url"), iat: o.nowS() });
+      const r = await signedPost("/api/v1/names", { instance_id: instanceId, name: name2, nonce: randomBytes28(18).toString("base64url"), iat: o.nowS() });
       if (r.status === 0 || r.status >= 500) return { ok: false, code: "cloud_unreachable" };
       const err2 = r.json?.["error"];
       if (r.status === 409) return { ok: false, code: err2 === "name_held" ? "name_held" : "name_taken" };
@@ -20114,7 +22050,7 @@ ${iat}`), o.instanceKey).toString("base64url");
     async reportLanAddresses(name2, addresses) {
       const instanceId = api.instanceId();
       if (!instanceId) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost("/api/v1/names/lan-address", { instance_id: instanceId, name: name2, addresses: [...addresses], nonce: randomBytes26(18).toString("base64url"), iat: o.nowS() }, SIGN_LAN_ADDRESS);
+      const r = await signedPost("/api/v1/names/lan-address", { instance_id: instanceId, name: name2, addresses: [...addresses], nonce: randomBytes28(18).toString("base64url"), iat: o.nowS() }, SIGN_LAN_ADDRESS);
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       if (r.status === 200) return { kind: "ok" };
       if (r.status === 429) {
@@ -20126,7 +22062,7 @@ ${iat}`), o.instanceKey).toString("base64url");
     async orderCert(name2, csrPem, opts) {
       const instanceId = api.instanceId();
       if (!instanceId) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, ...opts?.lan ? { lan: true } : {}, nonce: randomBytes26(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
+      const r = await signedPost("/api/v1/certs", { instance_id: instanceId, name: name2, csr: csrPem, ...opts?.lan ? { lan: true } : {}, nonce: randomBytes28(18).toString("base64url"), iat: o.nowS() }, SIGN_CERT);
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       const id2 = r.json?.["order_id"];
       const readyBy = Number(r.json?.["ready_by"]);
@@ -20146,7 +22082,7 @@ ${iat}`), o.instanceKey).toString("base64url");
         const r = await doFetch(`${base}/api/v1/certs/${orderId}`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(15e3), headers: {
           "orcie-instance-id": instanceId,
           "orcie-instance-iat": iat,
-          "orcie-instance-signature": sign5(null, Buffer.from(`${SIGN_CERT_GET}${instanceId}
+          "orcie-instance-signature": sign6(null, Buffer.from(`${SIGN_CERT_GET}${instanceId}
 ${orderId}
 ${iat}`), o.instanceKey).toString("base64url")
         } });
@@ -20168,7 +22104,7 @@ ${iat}`), o.instanceKey).toString("base64url")
     },
     async deregister(instanceId, opts) {
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(instanceId)) return { result: "unknown" };
-      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes26(18).toString("base64url"), iat: o.nowS(), ...opts?.freeName ? { free_name: true } : {} }, SIGN_DELETE);
+      const r = await signedPost("/api/v1/instances/delete", { instance_id: instanceId, nonce: randomBytes28(18).toString("base64url"), iat: o.nowS(), ...opts?.freeName ? { free_name: true } : {} }, SIGN_DELETE);
       if (r.status === 200 && r.json?.["deleted"] === true) return { result: "deleted" };
       const err2 = r.json?.["error"];
       if (r.status === 404 && err2 === "unknown_instance") return { result: "unknown" };
@@ -20179,7 +22115,7 @@ ${iat}`), o.instanceKey).toString("base64url")
     async completeName(requestId) {
       const instanceId = api.instanceId();
       if (!instanceId || !REQUEST_ID.test(requestId)) return { kind: "refused", code: "not_registered" };
-      const r = await signedPost(`/api/v1/names/${requestId}/complete`, { instance_id: instanceId, request_id: requestId, nonce: randomBytes26(18).toString("base64url"), iat: o.nowS() });
+      const r = await signedPost(`/api/v1/names/${requestId}/complete`, { instance_id: instanceId, request_id: requestId, nonce: randomBytes28(18).toString("base64url"), iat: o.nowS() });
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       if (r.status === 202) return { kind: "waiting" };
       const name2 = r.json?.["name"];
@@ -20197,7 +22133,7 @@ ${iat}`), o.instanceKey).toString("base64url")
           method: "POST",
           redirect: "manual",
           signal: AbortSignal.timeout(15e3),
-          headers: { "content-type": "application/json", "orcie-instance-signature": sign5(null, Buffer.from(SIGN_EXCHANGE + body), o.instanceKey).toString("base64url") },
+          headers: { "content-type": "application/json", "orcie-instance-signature": sign6(null, Buffer.from(SIGN_EXCHANGE + body), o.instanceKey).toString("base64url") },
           body
         });
         if (r2.status !== 200) {
@@ -20226,23 +22162,23 @@ ${iat}`), o.instanceKey).toString("base64url")
 
 // packages/server/src/adapters/instance-tls-cert.ts
 import { X509Certificate as X509Certificate3, createPrivateKey as createPrivateKey4 } from "node:crypto";
-import { readFileSync as readFileSync13 } from "node:fs";
-import { dirname as dirname5, join as join35 } from "node:path";
+import { readFileSync as readFileSync15 } from "node:fs";
+import { dirname as dirname5, join as join38 } from "node:path";
 
 // packages/server/src/adapters/instance-tls-key.ts
 import { createPrivateKey as createPrivateKey3, generateKeyPairSync as generateKeyPairSync3 } from "node:crypto";
-import { existsSync as existsSync13, mkdirSync as mkdirSync31, readFileSync as readFileSync12, writeFileSync as writeFileSync12 } from "node:fs";
-import { dirname as dirname4, join as join34 } from "node:path";
+import { existsSync as existsSync15, mkdirSync as mkdirSync33, readFileSync as readFileSync14, writeFileSync as writeFileSync13 } from "node:fs";
+import { dirname as dirname4, join as join37 } from "node:path";
 var TLS_KEY_FILE = "instance-tls.key";
-var defaultTlsKeyPath = (env2 = process.env) => join34(dirname4(defaultKeyPath(env2)), TLS_KEY_FILE);
+var defaultTlsKeyPath = (env2 = process.env) => join37(dirname4(defaultKeyPath(env2)), TLS_KEY_FILE);
 function ensureInstanceTlsKey(opts) {
   const path = opts.path ?? defaultTlsKeyPath();
   for (const [dir, what] of [[opts.dataDir, "data"], [opts.repoDir, "repository"]]) {
     if (dir && inside(path, dir)) throw new Error(`refusing: the instance TLS key file must be outside the ${what} folder`);
   }
-  if (existsSync13(path)) {
+  if (existsSync15(path)) {
     if (!isPrivate(path)) makePrivate(path);
-    const pem2 = readFileSync12(path, "utf8");
+    const pem2 = readFileSync14(path, "utf8");
     let key3;
     try {
       key3 = createPrivateKey3(pem2);
@@ -20253,10 +22189,10 @@ function ensureInstanceTlsKey(opts) {
     if (key3.asymmetricKeyType !== "ec" || d?.namedCurve !== "prime256v1") throw new Error(`${TLS_KEY_FILE} is not an ECDSA P-256 key`);
     return { key: key3, pem: pem2, created: false };
   }
-  mkdirSync31(dirname4(path), { recursive: true, mode: 448 });
+  mkdirSync33(dirname4(path), { recursive: true, mode: 448 });
   const { privateKey } = generateKeyPairSync3("ec", { namedCurve: "prime256v1" });
   const pem = privateKey.export({ type: "pkcs8", format: "pem" });
-  writeFileSync12(path, pem, { mode: 384, flag: "wx" });
+  writeFileSync13(path, pem, { mode: 384, flag: "wx" });
   makePrivate(path);
   return { key: privateKey, pem, created: true };
 }
@@ -20267,8 +22203,8 @@ var defaultTlsDir = (env2 = process.env) => dirname5(defaultKeyPath(env2));
 function instanceCertSource(dir = defaultTlsDir(), now = () => /* @__PURE__ */ new Date()) {
   return () => {
     try {
-      const cert = readFileSync13(join35(dir, TLS_CERT_FILE), "utf8");
-      const key3 = readFileSync13(join35(dir, TLS_KEY_FILE), "utf8");
+      const cert = readFileSync15(join38(dir, TLS_CERT_FILE), "utf8");
+      const key3 = readFileSync15(join38(dir, TLS_KEY_FILE), "utf8");
       const x = new X509Certificate3(cert);
       if (!x.checkPrivateKey(createPrivateKey4(key3))) return void 0;
       const t = now().getTime();
@@ -20281,13 +22217,13 @@ function instanceCertSource(dir = defaultTlsDir(), now = () => /* @__PURE__ */ n
 }
 
 // packages/server/src/adapters/instance-tls-order.ts
-import { X509Certificate as X509Certificate4, createHash as createHash22, createPrivateKey as createPrivateKey5, createPublicKey as createPublicKey8 } from "node:crypto";
-import { chmodSync as chmodSync9, existsSync as existsSync14, readFileSync as readFileSync14, rmSync as rmSync12, writeFileSync as writeFileSync13 } from "node:fs";
-import { join as join36 } from "node:path";
+import { X509Certificate as X509Certificate4, createHash as createHash24, createPrivateKey as createPrivateKey5, createPublicKey as createPublicKey9 } from "node:crypto";
+import { chmodSync as chmodSync11, existsSync as existsSync16, readFileSync as readFileSync16, rmSync as rmSync13, writeFileSync as writeFileSync14 } from "node:fs";
+import { join as join39 } from "node:path";
 
 // packages/server/src/adapters/instance-tls-csr.ts
-import { createPublicKey as createPublicKey7, sign as sign6 } from "node:crypto";
-var len2 = (n) => n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([129, n]) : Buffer.from([130, n >> 8, n & 255]);
+import { createPublicKey as createPublicKey8, sign as sign7 } from "node:crypto";
+var len2 = (n2) => n2 < 128 ? Buffer.from([n2]) : n2 < 256 ? Buffer.from([129, n2]) : Buffer.from([130, n2 >> 8, n2 & 255]);
 var der = (tag, ...parts) => {
   const body = Buffer.concat(parts);
   return Buffer.concat([Buffer.from([tag]), len2(body.length), body]);
@@ -20300,12 +22236,12 @@ var OID_ECDSA_SHA256 = [42, 134, 72, 206, 61, 4, 3, 2];
 function buildCsr(key3, name2) {
   const host = Buffer.from(name2, "ascii");
   if (host.length === 0 || host.length > 200 || !/^[a-z0-9.-]+$/.test(name2)) throw new Error("bad name");
-  const spki = createPublicKey7(key3).export({ type: "spki", format: "der" });
+  const spki = createPublicKey8(key3).export({ type: "spki", format: "der" });
   const subject = der(48, der(49, der(48, oid2(OID_CN), der(12, host))));
   const san = der(48, der(48, oid2(OID_SAN), der(4, der(48, der(130, host)))));
   const attrs = der(160, der(48, oid2(OID_EXT_REQ), der(49, san)));
   const info = der(48, der(2, Buffer.from([0])), subject, spki, attrs);
-  const sig = sign6("sha256", info, key3);
+  const sig = sign7("sha256", info, key3);
   const csr = der(48, info, der(48, oid2(OID_ECDSA_SHA256)), der(3, Buffer.from([0]), sig));
   const b642 = csr.toString("base64").replace(/(.{64})/g, "$1\n").trimEnd();
   return `-----BEGIN CERTIFICATE REQUEST-----
@@ -20317,17 +22253,17 @@ ${b642}
 // packages/server/src/adapters/instance-tls-order.ts
 var GIVE_UP_MS = 20 * 6e4;
 var RETRY_MS = 36e5;
-var spkiFingerprint = (certPem) => createHash22("sha256").update(new X509Certificate4(certPem).publicKey.export({ type: "spki", format: "der" })).digest("hex");
+var spkiFingerprint = (certPem) => createHash24("sha256").update(new X509Certificate4(certPem).publicKey.export({ type: "spki", format: "der" })).digest("hex");
 function createCertOrderer(o) {
   const now = o.now ?? Date.now, pollMs = o.pollMs ?? 5e3;
   const sleep2 = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms).unref()));
-  const certPath = join36(o.dir, TLS_CERT_FILE), keyPath = join36(o.dir, TLS_KEY_FILE);
+  const certPath = join39(o.dir, TLS_CERT_FILE), keyPath = join39(o.dir, TLS_KEY_FILE);
   let running = false, failures = 0, retryAt = 0, last = { state: "none" };
-  const fqdn = (n) => `${n}.${o.nameDomain}`;
-  const current = (n) => {
+  const fqdn = (n2) => `${n2}.${o.nameDomain}`;
+  const current = (n2) => {
     try {
-      const pem = readFileSync14(certPath, "utf8"), x = new X509Certificate4(pem);
-      if (!x.checkHost(fqdn(n)) || !x.checkPrivateKey(createPrivateKey5(readFileSync14(keyPath, "utf8")))) return void 0;
+      const pem = readFileSync16(certPath, "utf8"), x = new X509Certificate4(pem);
+      if (!x.checkHost(fqdn(n2)) || !x.checkPrivateKey(createPrivateKey5(readFileSync16(keyPath, "utf8")))) return void 0;
       return { x, pem };
     } catch {
       return void 0;
@@ -20346,9 +22282,9 @@ function createCertOrderer(o) {
     return last = { state: waitMs !== void 0 ? "waiting" : "error", error: why, retryAt: new Date(retryAt).toISOString() };
   };
   async function ensure() {
-    const n = o.name();
-    if (!n) return last = { state: "none" };
-    const have = current(n);
+    const n2 = o.name();
+    if (!n2) return last = { state: "none" };
+    const have = current(n2);
     if (!due(have)) {
       failures = 0;
       return last = { state: "active", ...describe(have) };
@@ -20358,24 +22294,24 @@ function createCertOrderer(o) {
     running = true;
     try {
       last = { state: have ? "renewing" : "ordering", ...have ? describe(have) : {} };
-      const key3 = createPrivateKey5(readFileSync14(keyPath, "utf8"));
-      const r = await o.cloud.orderCert(n, buildCsr(key3, fqdn(n)));
+      const key3 = createPrivateKey5(readFileSync16(keyPath, "utf8"));
+      const r = await o.cloud.orderCert(n2, buildCsr(key3, fqdn(n2)));
       if (r.kind === "cloud_unreachable") return fail2("cloud_unreachable");
       if (r.kind === "rate_limited") return fail2("rate_limited", r.retryAfterS * 1e3);
       if (r.kind === "busy") return fail2("order_in_progress", 6e4);
       if (r.kind === "refused") return fail2(r.code);
       const started = now();
       for (; ; ) {
-        if (o.name() !== n) return last = { state: "none" };
+        if (o.name() !== n2) return last = { state: "none" };
         const p = await o.cloud.pollCert(r.orderId);
         if (p.kind === "done") {
           const x = new X509Certificate4(p.chainPem);
-          const mine = createPublicKey8(createPrivateKey5(readFileSync14(keyPath, "utf8"))).export({ type: "spki", format: "der" });
+          const mine = createPublicKey9(createPrivateKey5(readFileSync16(keyPath, "utf8"))).export({ type: "spki", format: "der" });
           const t = now();
-          if (!x.checkHost(fqdn(n)) || x.subjectAltName?.split(",").length !== 1 || !x.publicKey.export({ type: "spki", format: "der" }).equals(mine) || t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return fail2("cert_mismatch");
+          if (!x.checkHost(fqdn(n2)) || x.subjectAltName?.split(",").length !== 1 || !x.publicKey.export({ type: "spki", format: "der" }).equals(mine) || t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return fail2("cert_mismatch");
           const tmp = `${certPath}.${process.pid}.tmp`;
-          writeFileSync13(tmp, p.chainPem, { mode: 384 });
-          chmodSync9(tmp, 384);
+          writeFileSync14(tmp, p.chainPem, { mode: 384 });
+          chmodSync11(tmp, 384);
           renameWithRetry(tmp, certPath);
           failures = 0;
           retryAt = 0;
@@ -20395,7 +22331,7 @@ function createCertOrderer(o) {
   function forget() {
     for (const f of [certPath, keyPath]) {
       try {
-        if (existsSync14(f)) rmSync12(f);
+        if (existsSync16(f)) rmSync13(f);
       } catch {
       }
     }
@@ -20407,9 +22343,9 @@ function createCertOrderer(o) {
 }
 
 // packages/server/src/adapters/lan-tls-order.ts
-import { X509Certificate as X509Certificate5, createPrivateKey as createPrivateKey6, createPublicKey as createPublicKey9, generateKeyPairSync as generateKeyPairSync4 } from "node:crypto";
-import { chmodSync as chmodSync10, mkdirSync as mkdirSync32, readFileSync as readFileSync15, renameSync as renameSync5, rmSync as rmSync13, writeFileSync as writeFileSync14 } from "node:fs";
-import { join as join37 } from "node:path";
+import { X509Certificate as X509Certificate5, createPrivateKey as createPrivateKey6, createPublicKey as createPublicKey10, generateKeyPairSync as generateKeyPairSync4 } from "node:crypto";
+import { chmodSync as chmodSync12, mkdirSync as mkdirSync34, readFileSync as readFileSync17, renameSync as renameSync6, rmSync as rmSync14, writeFileSync as writeFileSync15 } from "node:fs";
+import { join as join40 } from "node:path";
 var LAN_KEY_FILE = "key.pem";
 var LAN_CHAIN_FILE = "chain.pem";
 var LAN_RENEW_BEFORE_MS = 30 * 864e5;
@@ -20420,34 +22356,34 @@ var LAN_ORDER_FILE = "order.json";
 function createLanTlsOrderer(o) {
   const now = o.now ?? Date.now, pollMs = o.pollMs ?? 3e3, firstWaitMs = o.firstWaitMs ?? 9e4;
   const sleep2 = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms).unref()));
-  const keyPath = join37(o.dir, LAN_KEY_FILE), chainPath = join37(o.dir, LAN_CHAIN_FILE), orderPath = join37(o.dir, LAN_ORDER_FILE);
-  const fqdn = (n) => `${n}.${o.lanDomain}`;
+  const keyPath = join40(o.dir, LAN_KEY_FILE), chainPath = join40(o.dir, LAN_CHAIN_FILE), orderPath = join40(o.dir, LAN_ORDER_FILE);
+  const fqdn = (n2) => `${n2}.${o.lanDomain}`;
   let running = false, failures = 0, retryAt = 0, last = { state: "none" };
   let reported;
   let pending;
-  const readSaved = (n) => {
+  const readSaved = (n2) => {
     try {
-      const j = JSON.parse(readFileSync15(orderPath, "utf8"));
-      return j.name === n && Number.isFinite(j.lastOrderAt) ? j : void 0;
+      const j = JSON.parse(readFileSync17(orderPath, "utf8"));
+      return j.name === n2 && Number.isFinite(j.lastOrderAt) ? j : void 0;
     } catch {
       return void 0;
     }
   };
   const writeSaved = (v) => {
     try {
-      mkdirSync32(o.dir, { recursive: true, mode: 448 });
+      mkdirSync34(o.dir, { recursive: true, mode: 448 });
       const t = `${orderPath}.${process.pid}.tmp`;
-      writeFileSync14(t, JSON.stringify(v), { mode: 384 });
-      chmodSync10(t, 384);
-      renameSync5(t, orderPath);
+      writeFileSync15(t, JSON.stringify(v), { mode: 384 });
+      chmodSync12(t, 384);
+      renameSync6(t, orderPath);
     } catch {
     }
   };
   let lastOrderMem;
-  const current = (n) => {
+  const current = (n2) => {
     try {
-      const x = new X509Certificate5(readFileSync15(chainPath, "utf8"));
-      return x.checkHost(fqdn(n)) && x.checkPrivateKey(createPrivateKey6(readFileSync15(keyPath, "utf8"))) ? x : void 0;
+      const x = new X509Certificate5(readFileSync17(chainPath, "utf8"));
+      return x.checkHost(fqdn(n2)) && x.checkPrivateKey(createPrivateKey6(readFileSync17(keyPath, "utf8"))) ? x : void 0;
     } catch {
       return void 0;
     }
@@ -20459,48 +22395,48 @@ function createLanTlsOrderer(o) {
     retryAt = now() + wait;
     return last = { state: waitMs !== void 0 ? "waiting" : "error", error: why, retryAt: new Date(retryAt).toISOString() };
   };
-  const install = (key3, chainPem, n) => {
+  const install = (key3, chainPem, n2) => {
     const x = new X509Certificate5(chainPem);
-    const mine = createPublicKey9(key3).export({ type: "spki", format: "der" });
+    const mine = createPublicKey10(key3).export({ type: "spki", format: "der" });
     const t = now();
-    if (!x.checkHost(fqdn(n)) || x.subjectAltName?.split(",").length !== 1 || !x.publicKey.export({ type: "spki", format: "der" }).equals(mine) || t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return void 0;
-    mkdirSync32(o.dir, { recursive: true, mode: 448 });
+    if (!x.checkHost(fqdn(n2)) || x.subjectAltName?.split(",").length !== 1 || !x.publicKey.export({ type: "spki", format: "der" }).equals(mine) || t < new Date(x.validFrom).getTime() || t >= new Date(x.validTo).getTime()) return void 0;
+    mkdirSync34(o.dir, { recursive: true, mode: 448 });
     const kt = `${keyPath}.${process.pid}.tmp`, ct = `${chainPath}.${process.pid}.tmp`;
-    writeFileSync14(kt, key3.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
-    chmodSync10(kt, 384);
-    writeFileSync14(ct, chainPem, { mode: 384 });
-    chmodSync10(ct, 384);
-    renameSync5(kt, keyPath);
-    renameSync5(ct, chainPath);
-    return last = { state: "active", name: fqdn(n), notAfter: new Date(x.validTo).toISOString() };
+    writeFileSync15(kt, key3.export({ type: "pkcs8", format: "pem" }), { mode: 384 });
+    chmodSync12(kt, 384);
+    writeFileSync15(ct, chainPem, { mode: 384 });
+    chmodSync12(ct, 384);
+    renameSync6(kt, keyPath);
+    renameSync6(ct, chainPath);
+    return last = { state: "active", name: fqdn(n2), notAfter: new Date(x.validTo).toISOString() };
   };
   async function ensure() {
-    const n = o.name();
-    if (!n) {
+    const n2 = o.name();
+    if (!n2) {
       pending = void 0;
       return last = { state: "none" };
     }
     if (running) return last;
     running = true;
     try {
-      const have = current(n);
+      const have = current(n2);
       const addrs = [...o.addresses()].sort();
-      if (addrs.length === 0 && !have) return last = { state: "no_address", name: fqdn(n) };
+      if (addrs.length === 0 && !have) return last = { state: "no_address", name: fqdn(n2) };
       if (now() < retryAt) return last;
-      const rk = `${n}|${addrs.join(",")}`;
+      const rk = `${n2}|${addrs.join(",")}`;
       if (addrs.length > 0 && (!reported || reported.key !== rk || now() - reported.at >= LAN_HEARTBEAT_MS)) {
-        const r = await o.cloud.reportLanAddresses(n, addrs);
+        const r = await o.cloud.reportLanAddresses(n2, addrs);
         if (r.kind === "cloud_unreachable") return fail2("cloud_unreachable");
         if (r.kind === "rate_limited") return fail2("rate_limited", r.retryAfterS * 1e3);
         if (r.kind === "refused") return fail2(r.code);
         reported = { key: rk, at: now() };
       }
-      if (pending && pending.name !== n) pending = void 0;
+      if (pending && pending.name !== n2) pending = void 0;
       if (!pending) {
-        const sv = readSaved(n);
+        const sv = readSaved(n2);
         if (sv?.orderId && sv.keyPem && now() - sv.lastOrderAt < LAN_MIN_REORDER_MS) {
           try {
-            pending = { orderId: sv.orderId, key: createPrivateKey6(sv.keyPem), name: n };
+            pending = { orderId: sv.orderId, key: createPrivateKey6(sv.keyPem), name: n2 };
           } catch {
           }
         }
@@ -20508,29 +22444,29 @@ function createLanTlsOrderer(o) {
       if (!pending) {
         if (!due(have)) {
           failures = 0;
-          return last = { state: "active", name: fqdn(n), notAfter: new Date(have.validTo).toISOString() };
+          return last = { state: "active", name: fqdn(n2), notAfter: new Date(have.validTo).toISOString() };
         }
-        if (!reported) return last = { state: "no_address", name: fqdn(n) };
-        const prev = Math.max(readSaved(n)?.lastOrderAt ?? 0, lastOrderMem?.name === n ? lastOrderMem.at : 0);
+        if (!reported) return last = { state: "no_address", name: fqdn(n2) };
+        const prev = Math.max(readSaved(n2)?.lastOrderAt ?? 0, lastOrderMem?.name === n2 ? lastOrderMem.at : 0);
         if (prev > 0 && now() - prev < LAN_MIN_REORDER_MS) {
           return fail2("ordered_recently", Math.max(6e4, prev + LAN_MIN_REORDER_MS - now()));
         }
-        last = { state: have ? "renewing" : "ordering", name: fqdn(n) };
+        last = { state: have ? "renewing" : "ordering", name: fqdn(n2) };
         const { privateKey } = generateKeyPairSync4("ec", { namedCurve: "prime256v1" });
-        const r = await o.cloud.orderCert(n, buildCsr(privateKey, fqdn(n)), { lan: true });
+        const r = await o.cloud.orderCert(n2, buildCsr(privateKey, fqdn(n2)), { lan: true });
         if (r.kind === "cloud_unreachable") return fail2("cloud_unreachable");
         if (r.kind === "rate_limited") return fail2("rate_limited", r.retryAfterS * 1e3);
         if (r.kind === "busy") return fail2("order_in_progress", 6e4);
         if (r.kind === "refused") return fail2(r.code);
-        pending = { orderId: r.orderId, key: privateKey, name: n };
-        lastOrderMem = { name: n, at: now() };
-        writeSaved({ name: n, lastOrderAt: now(), orderId: r.orderId, keyPem: privateKey.export({ type: "pkcs8", format: "pem" }) });
-        if (r.readyBy !== void 0) last = { state: "queued", name: fqdn(n), readyBy: r.readyBy };
+        pending = { orderId: r.orderId, key: privateKey, name: n2 };
+        lastOrderMem = { name: n2, at: now() };
+        writeSaved({ name: n2, lastOrderAt: now(), orderId: r.orderId, keyPem: privateKey.export({ type: "pkcs8", format: "pem" }) });
+        if (r.readyBy !== void 0) last = { state: "queued", name: fqdn(n2), readyBy: r.readyBy };
       }
       const started = now();
       const settle = () => {
         pending = void 0;
-        writeSaved({ name: n, lastOrderAt: readSaved(n)?.lastOrderAt ?? lastOrderMem?.at ?? now() });
+        writeSaved({ name: n2, lastOrderAt: readSaved(n2)?.lastOrderAt ?? lastOrderMem?.at ?? now() });
       };
       for (; ; ) {
         const open2 = pending;
@@ -20539,7 +22475,7 @@ function createLanTlsOrderer(o) {
         if (p.kind === "done") {
           const key3 = open2.key;
           settle();
-          const s = install(key3, p.chainPem, n);
+          const s = install(key3, p.chainPem, n2);
           if (!s) return fail2("cert_mismatch");
           failures = 0;
           retryAt = 0;
@@ -20554,8 +22490,8 @@ function createLanTlsOrderer(o) {
           return fail2("order_unknown");
         }
         if (p.kind === "cloud_unreachable") return fail2("cloud_unreachable");
-        if (p.kind === "queued") return last = { state: "queued", name: fqdn(n), readyBy: p.readyBy };
-        last = { state: have ? "renewing" : "ordering", name: fqdn(n) };
+        if (p.kind === "queued") return last = { state: "queued", name: fqdn(n2), readyBy: p.readyBy };
+        last = { state: have ? "renewing" : "ordering", name: fqdn(n2) };
         if (now() - started >= firstWaitMs) return last;
         await sleep2(pollMs);
       }
@@ -20568,7 +22504,7 @@ function createLanTlsOrderer(o) {
   function forget() {
     for (const f of [chainPath, keyPath]) {
       try {
-        rmSync13(f, { force: true });
+        rmSync14(f, { force: true });
       } catch {
       }
     }
@@ -20582,13 +22518,13 @@ function createLanTlsOrderer(o) {
 }
 
 // packages/server/src/adapters/sqlite-cloud.ts
-import { createRequire as createRequire16 } from "node:module";
-import { existsSync as existsSync15, mkdirSync as mkdirSync33 } from "node:fs";
-import { join as join38 } from "node:path";
-var { DatabaseSync: DatabaseSync19 } = createRequire16(import.meta.url)("node:sqlite");
+import { createRequire as createRequire17 } from "node:module";
+import { existsSync as existsSync17, mkdirSync as mkdirSync35 } from "node:fs";
+import { join as join41 } from "node:path";
+var { DatabaseSync: DatabaseSync20 } = createRequire17(import.meta.url)("node:sqlite");
 function openSqliteCloud(dataDir2) {
-  mkdirSync33(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync19(join38(dataDir2, "orcie.db"));
+  mkdirSync35(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync20(join41(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -20644,8 +22580,8 @@ function openSqliteCloud(dataDir2) {
         return {};
       }
     },
-    setNameState(n) {
-      put("c1_name", JSON.stringify(n));
+    setNameState(n2) {
+      put("c1_name", JSON.stringify(n2));
     },
     pendingDelete() {
       const v = get("pending_delete");
@@ -20680,68 +22616,68 @@ function openSqliteCloud(dataDir2) {
 }
 
 // packages/server/src/adapters/test-cloud.ts
-import { createPublicKey as createPublicKey11, generateKeyPairSync as generateKeyPairSync5, randomBytes as randomBytes27, sign as sign7, verify as verify7 } from "node:crypto";
+import { createPublicKey as createPublicKey12, generateKeyPairSync as generateKeyPairSync5, randomBytes as randomBytes29, sign as sign8, verify as verify8 } from "node:crypto";
 
 // packages/server/src/domain/google-idtoken.ts
-import { verify as verify5 } from "node:crypto";
+import { verify as verify6 } from "node:crypto";
 var GOOGLE_CLIENT_ID = "504378860279-n2suloh25ueqf8i4riha8kgg43vmr4ij.apps.googleusercontent.com";
 var GOOGLE_ISSUERS = ["https://accounts.google.com", "accounts.google.com"];
 var ID_TOKEN_MAX_AGE_S = 10 * 60;
 var ID_TOKEN_DRIFT_S = 30;
-var KID2 = /^[A-Za-z0-9_-]{1,128}$/;
-var B64U2 = /^[A-Za-z0-9_-]+$/;
+var KID3 = /^[A-Za-z0-9_-]{1,128}$/;
+var B64U3 = /^[A-Za-z0-9_-]+$/;
 var SUB2 = /^[0-9]{1,64}$/;
-var no2 = (reason, kid) => ({ ok: false, reason, ...kid ? { kid } : {} });
-var isObj8 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var no3 = (reason, kid) => ({ ok: false, reason, ...kid ? { kid } : {} });
+var isObj11 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var int2 = (v) => typeof v === "number" && Number.isInteger(v);
 var part = (s) => {
-  if (!B64U2.test(s)) return void 0;
+  if (!B64U3.test(s)) return void 0;
   try {
     const v = JSON.parse(Buffer.from(s, "base64url").toString("utf8"));
-    return isObj8(v) ? v : void 0;
+    return isObj11(v) ? v : void 0;
   } catch {
     return void 0;
   }
 };
 function idTokenKid(token) {
   const h = part(token.split(".")[0] ?? "");
-  return h && h["alg"] === "RS256" && typeof h["kid"] === "string" && KID2.test(h["kid"]) ? h["kid"] : void 0;
+  return h && h["alg"] === "RS256" && typeof h["kid"] === "string" && KID3.test(h["kid"]) ? h["kid"] : void 0;
 }
 function verifyGoogleIdToken(token, o) {
-  if (typeof token !== "string" || token.length > 8192) return no2("format");
+  if (typeof token !== "string" || token.length > 8192) return no3("format");
   const parts = token.split(".");
-  if (parts.length !== 3 || !B64U2.test(parts[2])) return no2("format");
+  if (parts.length !== 3 || !B64U3.test(parts[2])) return no3("format");
   const header = part(parts[0]), payload = part(parts[1]);
-  if (!header || !payload) return no2("format");
-  if (header["alg"] !== "RS256") return no2("alg");
+  if (!header || !payload) return no3("format");
+  if (header["alg"] !== "RS256") return no3("alg");
   const kid = header["kid"];
-  if (typeof kid !== "string" || !KID2.test(kid)) return no2("kid");
+  if (typeof kid !== "string" || !KID3.test(kid)) return no3("kid");
   const key3 = o.keys.get(kid);
-  if (!key3) return no2("unknown_kid", kid);
-  if (key3.asymmetricKeyType !== "rsa") return no2("key");
-  if (!verify5("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key3, Buffer.from(parts[2], "base64url"))) return no2("signature");
+  if (!key3) return no3("unknown_kid", kid);
+  if (key3.asymmetricKeyType !== "rsa") return no3("key");
+  if (!verify6("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key3, Buffer.from(parts[2], "base64url"))) return no3("signature");
   const b = payload;
-  if (!GOOGLE_ISSUERS.includes(b["iss"])) return no2("iss");
-  if (!o.clientId) return no2("no_client_id");
+  if (!GOOGLE_ISSUERS.includes(b["iss"])) return no3("iss");
+  if (!o.clientId) return no3("no_client_id");
   const aud = b["aud"];
-  if (!(aud === o.clientId || Array.isArray(aud) && aud.length === 1 && aud[0] === o.clientId)) return no2("aud");
-  if (b["azp"] !== void 0 && b["azp"] !== o.clientId) return no2("azp");
+  if (!(aud === o.clientId || Array.isArray(aud) && aud.length === 1 && aud[0] === o.clientId)) return no3("aud");
+  if (b["azp"] !== void 0 && b["azp"] !== o.clientId) return no3("azp");
   const { iat, exp } = b;
-  if (!int2(iat) || !int2(exp) || exp <= iat) return no2("time");
-  if (exp + ID_TOKEN_DRIFT_S <= o.nowS) return no2("expired");
-  if (iat > o.nowS + ID_TOKEN_DRIFT_S) return no2("not_yet_valid");
-  if (o.nowS - iat > ID_TOKEN_MAX_AGE_S) return no2("stale");
-  if (typeof b["nonce"] !== "string" || o.nonce.length < 16 || b["nonce"] !== o.nonce) return no2("nonce");
-  if (b["email_verified"] !== true) return no2("email_unverified");
-  if (typeof b["sub"] !== "string" || !SUB2.test(b["sub"])) return no2("sub");
+  if (!int2(iat) || !int2(exp) || exp <= iat) return no3("time");
+  if (exp + ID_TOKEN_DRIFT_S <= o.nowS) return no3("expired");
+  if (iat > o.nowS + ID_TOKEN_DRIFT_S) return no3("not_yet_valid");
+  if (o.nowS - iat > ID_TOKEN_MAX_AGE_S) return no3("stale");
+  if (typeof b["nonce"] !== "string" || o.nonce.length < 16 || b["nonce"] !== o.nonce) return no3("nonce");
+  if (b["email_verified"] !== true) return no3("email_unverified");
+  if (typeof b["sub"] !== "string" || !SUB2.test(b["sub"])) return no3("sub");
   const email = b["email"];
-  if (typeof email !== "string" || email.length > 320 || !/^[^@\s]+@[^@\s]+$/.test(email)) return no2("email");
+  if (typeof email !== "string" || email.length > 320 || !/^[^@\s]+@[^@\s]+$/.test(email)) return no3("email");
   const name2 = typeof b["name"] === "string" && b["name"].trim() ? b["name"].trim().slice(0, 80) : email.split("@")[0];
   return { ok: true, value: { sub: b["sub"], email: email.toLowerCase(), name: name2, iat } };
 }
 
 // packages/server/src/adapters/idp-checker.ts
-import { createHash as createHash23, createPublicKey as createPublicKey10, verify as verify6 } from "node:crypto";
+import { createHash as createHash25, createPublicKey as createPublicKey11, verify as verify7 } from "node:crypto";
 var IDP_PROJECT = "automapal-orcie";
 var isIdpToken = (token) => {
   const b = part2(token.split(".")[1] ?? "");
@@ -20771,7 +22707,7 @@ function checkIdpToken(token, o) {
   const key3 = o.keys.get(h["kid"]);
   if (!key3) return void 0;
   try {
-    if (!verify6("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key3, Buffer.from(parts[2], "base64url"))) return void 0;
+    if (!verify7("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key3, Buffer.from(parts[2], "base64url"))) return void 0;
   } catch {
     return void 0;
   }
@@ -20780,15 +22716,15 @@ function checkIdpToken(token, o) {
   if (!num(b["iat"]) || b["iat"] > o.nowS + DRIFT_S2 || b["iat"] < o.nowS - IDP_MAX_IAT_AGE_S) return void 0;
   if (!num(b["auth_time"]) || b["auth_time"] > o.nowS + DRIFT_S2 || b["auth_time"] < o.nowS - IDP_MAX_AUTH_AGE_S) return void 0;
   if (o.notBeforeS !== void 0 && b["auth_time"] < o.notBeforeS - DRIFT_S2) return void 0;
-  const sub = b["sub"];
-  if (typeof sub !== "string" || sub.length < 1 || sub.length > 128 || b["user_id"] !== sub) return void 0;
+  const sub2 = b["sub"];
+  if (typeof sub2 !== "string" || sub2.length < 1 || sub2.length > 128 || b["user_id"] !== sub2) return void 0;
   const email = b["email"];
   if (typeof email !== "string" || email.length > 254 || !/^[^@\s]+@[^@\s]+$/.test(email)) return void 0;
   if (b["email_verified"] !== true) return void 0;
   const fb = b["firebase"];
   if (!fb || typeof fb !== "object" || fb["sign_in_provider"] !== "password") return void 0;
   const name2 = typeof b["name"] === "string" && b["name"].trim() ? b["name"].trim().slice(0, 80) : void 0;
-  return { uid: sub, email: email.toLowerCase(), ...name2 ? { name: name2 } : {} };
+  return { uid: sub2, email: email.toLowerCase(), ...name2 ? { name: name2 } : {} };
 }
 function createReplaySet(max = 1e5) {
   const seen = /* @__PURE__ */ new Map();
@@ -20799,7 +22735,7 @@ function createReplaySet(max = 1e5) {
         if (exp > nowS) break;
         seen.delete(k2);
       }
-      const k = createHash23("sha256").update(token).digest("base64url");
+      const k = createHash25("sha256").update(token).digest("base64url");
       if (seen.has(k)) return false;
       while (seen.size >= max) seen.delete(seen.keys().next().value);
       seen.set(k, expS);
@@ -20828,7 +22764,7 @@ function createIdpChecker(o) {
     for (const k of j.keys ?? []) {
       if (typeof k["kid"] !== "string" || k["kty"] !== "RSA") continue;
       try {
-        keys.set(k["kid"], createPublicKey10({ key: { kty: "RSA", n: k["n"], e: k["e"] }, format: "jwk" }));
+        keys.set(k["kid"], createPublicKey11({ key: { kty: "RSA", n: k["n"], e: k["e"] }, format: "jwk" }));
       } catch {
       }
     }
@@ -20866,12 +22802,12 @@ var rawX = (k) => k.export({ format: "jwk" }).x;
 function jws(typ, payload, key3, kid, extraHeader = {}) {
   const head = b64u3({ alg: "EdDSA", typ, ...kid ? { kid } : {}, ...extraHeader });
   const body = b64u3(payload);
-  return `${head}.${body}.${sign7(null, Buffer.from(`${head}.${body}`), key3).toString("base64url")}`;
+  return `${head}.${body}.${sign8(null, Buffer.from(`${head}.${body}`), key3).toString("base64url")}`;
 }
 function createTestCloud(nowS, issuer = CLOUD_ISSUER) {
   const root = generateKeyPairSync5("ed25519");
   const signing = /* @__PURE__ */ new Map();
-  const addKey = (kid = randomBytes27(6).toString("base64url")) => {
+  const addKey = (kid = randomBytes29(6).toString("base64url")) => {
     const k = generateKeyPairSync5("ed25519");
     signing.set(kid, { priv: k.privateKey, pub: k.publicKey });
     return kid;
@@ -20902,7 +22838,7 @@ function createTestCloud(nowS, issuer = CLOUD_ISSUER) {
         aud: p.instanceId,
         purpose: p.purpose,
         nonce: p.nonce,
-        jti: randomBytes27(18).toString("base64url"),
+        jti: randomBytes29(18).toString("base64url"),
         iat,
         nbf: iat,
         exp: iat + 120,
@@ -20928,16 +22864,16 @@ function createInProcessCloud(nowS, keep, opts = {}) {
   const codes = /* @__PURE__ */ new Map();
   const requests = /* @__PURE__ */ new Map();
   const google = testRsaKey("cloud-google");
-  const googleKid = randomBytes27(8).toString("hex");
+  const googleKid = randomBytes29(8).toString("hex");
   const googleKeys = {
     check: async (token, c) => verifyGoogleIdToken(token, { keys: /* @__PURE__ */ new Map([[googleKid, google.publicKey]]), clientId: c.clientId, nonce: c.nonce, nowS: c.nowS }),
     fetches: () => 0
   };
   const securetoken = testRsaKey("cloud-securetoken");
-  const idpKid = randomBytes27(8).toString("hex");
+  const idpKid = randomBytes29(8).toString("hex");
   const idpToken = (claims) => {
     const head = b64u3({ alg: "RS256", kid: idpKid, typ: "JWT" }), body = b64u3(claims);
-    return `${head}.${body}.${sign7("RSA-SHA256", Buffer.from(`${head}.${body}`), securetoken.privateKey).toString("base64url")}`;
+    return `${head}.${body}.${sign8("RSA-SHA256", Buffer.from(`${head}.${body}`), securetoken.privateKey).toString("base64url")}`;
   };
   const idp = createIdpChecker({
     project: TEST_IDP_PROJECT,
@@ -20946,7 +22882,7 @@ function createInProcessCloud(nowS, keep, opts = {}) {
   });
   const idToken = (claims) => {
     const head = b64u3({ alg: "RS256", kid: googleKid, typ: "JWT" }), body = b64u3(claims);
-    return `${head}.${body}.${sign7("RSA-SHA256", Buffer.from(`${head}.${body}`), google.privateKey).toString("base64url")}`;
+    return `${head}.${body}.${sign8("RSA-SHA256", Buffer.from(`${head}.${body}`), google.privateKey).toString("base64url")}`;
   };
   const instances = keep?.instances ?? /* @__PURE__ */ new Map();
   const names2 = keep?.names ?? /* @__PURE__ */ new Map();
@@ -20988,18 +22924,18 @@ function createInProcessCloud(nowS, keep, opts = {}) {
       }
       const pk = b["public_key"];
       if (typeof pk !== "string") return new Response("", { status: 400 });
-      const id2 = randomBytes27(9).toString("base64url"), challenge = randomBytes27(32).toString("base64url");
+      const id2 = randomBytes29(9).toString("base64url"), challenge = randomBytes29(32).toString("base64url");
       if (b["sig"] !== void 0) {
         const { name: name2, nonce, iat, sig } = b;
         if (typeof name2 !== "string" || checkName(name2) !== "ok" || typeof nonce !== "string" || nonce.length !== 43 || typeof iat !== "number" || Math.abs(iat - nowS()) > 300 || typeof sig !== "string") return Response.json({ error: "malformed" }, { status: 400 });
-        const key3 = createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" });
-        if (!verify7(null, Buffer.from(`orcie-d84-register
+        const key3 = createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" });
+        if (!verify8(null, Buffer.from(`orcie-d84-register
 ${pk}
 ${name2}
 ${nonce}
 ${iat}`), key3, Buffer.from(sig, "base64url"))) return Response.json({ error: "bad_request" }, { status: 400 });
         requests.set(id2, { pk, challenge, d94: { name: name2, nonce } });
-        return Response.json({ request_id: id2, challenge, user_code: "BCDF-GHJK", link_url: `${base}/link`, approve_url: `${base}/approve?t=${randomBytes27(32).toString("base64url")}`, expires_in: 600, interval: 5 });
+        return Response.json({ request_id: id2, challenge, user_code: "BCDF-GHJK", link_url: `${base}/link`, approve_url: `${base}/approve?t=${randomBytes29(32).toString("base64url")}`, expires_in: 600, interval: 5 });
       }
       requests.set(id2, { pk, challenge });
       return Response.json({ request_id: id2, challenge, approve_url: `${base}/approve/${id2}` });
@@ -21014,8 +22950,8 @@ ${iat}`), key3, Buffer.from(sig, "base64url"))) return Response.json({ error: "b
         sig = void 0;
       }
       if (!r || typeof sig !== "string") return new Response("", { status: 400 });
-      const key3 = createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: r.pk }, format: "jwk" });
-      if (!verify7(null, Buffer.from(`orcie-c0-register
+      const key3 = createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: r.pk }, format: "jwk" });
+      if (!verify8(null, Buffer.from(`orcie-c0-register
 ${r.challenge}`), key3, Buffer.from(sig, "base64url"))) return new Response("", { status: 404 });
       if (r.d94) {
         if (r.d94.taken) {
@@ -21024,12 +22960,12 @@ ${r.challenge}`), key3, Buffer.from(sig, "base64url"))) return new Response("", 
         }
         if (!r.d94.idToken) return Response.json({ status: "waiting" }, { status: 202 });
         requests.delete(m[1]);
-        const iid2 = opts.uniqueIds ? `inst_${randomBytes27(6).toString("hex")}` : "inst_test";
+        const iid2 = opts.uniqueIds ? `inst_${randomBytes29(6).toString("hex")}` : "inst_test";
         instances.set(iid2, r.pk);
         return Response.json({ instance_id: iid2, name: r.d94.name, id_token: r.d94.idToken });
       }
       requests.delete(m[1]);
-      const iid = opts.uniqueIds ? `inst_${randomBytes27(6).toString("hex")}` : "inst_test";
+      const iid = opts.uniqueIds ? `inst_${randomBytes29(6).toString("hex")}` : "inst_test";
       instances.set(iid, r.pk);
       return Response.json({ instance_id: iid });
     }
@@ -21044,8 +22980,8 @@ ${r.challenge}`), key3, Buffer.from(sig, "base64url"))) return new Response("", 
       const pk = typeof b["instance_id"] === "string" ? instances.get(b["instance_id"]) : void 0;
       const sig = new Headers(init?.headers).get("orcie-instance-signature") ?? "";
       if (!pk || typeof b["iat"] !== "number" || Math.abs(b["iat"] - nowS()) > 30 || typeof b["nonce"] !== "string" || nonces.has(b["nonce"])) return void 0;
-      if (!verify7(null, Buffer.from(`${label3}
-${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return void 0;
+      if (!verify8(null, Buffer.from(`${label3}
+${raw}`), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return void 0;
       nonces.add(b["nonce"]);
       return b;
     };
@@ -21067,7 +23003,7 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       if (c !== "ok") return Response.json({ error: c }, { status: 400 });
       const owner = [...names2].find(([, v]) => v.name === name2);
       if (owner && owner[0] !== b["instance_id"]) return Response.json({ error: "name_taken" }, { status: 409 });
-      const id2 = randomBytes27(16).toString("base64url");
+      const id2 = randomBytes29(16).toString("base64url");
       nameRequests.set(id2, { instanceId: String(b["instance_id"]), name: name2 });
       return Response.json({ request_id: id2, approve_url: `${base}/approve?request=${id2}&purpose=name` });
     }
@@ -21085,8 +23021,8 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       if (!pk) return Response.json({ error: "unknown_instance" }, { status: 404 });
       const sig = new Headers(init.headers).get("orcie-instance-signature") ?? "";
       if (typeof b["iat"] !== "number" || Math.abs(b["iat"] - nowS()) > 300 || typeof b["nonce"] !== "string" || nonces.has(b["nonce"])) return new Response("", { status: 404 });
-      if (!verify7(null, Buffer.from(`orcie-c1-delete
-${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return new Response("", { status: 404 });
+      if (!verify8(null, Buffer.from(`orcie-c1-delete
+${raw}`), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return new Response("", { status: 404 });
       nonces.add(b["nonce"]);
       if (state.failDelete) return new Response("", { status: 503 });
       instances.delete(id2);
@@ -21115,7 +23051,7 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       const method = init?.method ?? "GET", h = new Headers(init?.headers), raw = String(init?.body ?? "");
       const inst = h.get("orcie-instance-id") ?? "", iat = h.get("orcie-iat") ?? "", nonce = h.get("orcie-nonce") ?? "", sig = h.get("orcie-instance-signature") ?? "";
       const pk = instances.get(inst);
-      const auth = pk && /^\d{1,12}$/.test(iat) && nonce.length >= 16 && !inviteNonces.has(`${inst}.${nonce}`) && verify7(null, inviteRequestMessage({ method, path: u.pathname, iat: Number(iat), nonce, body: new TextEncoder().encode(raw) }), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"));
+      const auth = pk && /^\d{1,12}$/.test(iat) && nonce.length >= 16 && !inviteNonces.has(`${inst}.${nonce}`) && verify8(null, inviteRequestMessage({ method, path: u.pathname, iat: Number(iat), nonce, body: new TextEncoder().encode(raw) }), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"));
       if (!auth) return Response.json({ error: "auth" }, { status: 401 });
       if (Math.abs(nowS() - Number(iat)) > INVITE_REQUEST_SKEW_S) return Response.json({ error: "request_expired" }, { status: 400 });
       inviteNonces.add(`${inst}.${nonce}`);
@@ -21197,7 +23133,7 @@ ${raw}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
     if (look && opts.relayPublic && (init?.method ?? "GET") === "GET") {
       const h = new Headers(init?.headers), iat = h.get("orcie-relay-iat") ?? "", sig = h.get("orcie-relay-signature") ?? "";
       if (!h.has("orcie-relay-iat") && !h.has("orcie-relay-signature")) return Response.json({ error: "not_found" }, { status: 404 });
-      if (!/^\d{1,12}$/.test(iat) || Math.abs(nowS() - Number(iat)) > 60 || !verify7(null, Buffer.from(`orcie-c1-lookup
+      if (!/^\d{1,12}$/.test(iat) || Math.abs(nowS() - Number(iat)) > 60 || !verify8(null, Buffer.from(`orcie-c1-lookup
 ${look[1]}
 ${iat}`), opts.relayPublic, Buffer.from(sig, "base64url"))) return Response.json({ error: "relay_auth" }, { status: 401 });
       const rec2 = lookupName(look[1]);
@@ -21224,10 +23160,10 @@ ${iat}`), opts.relayPublic, Buffer.from(sig, "base64url"))) return Response.json
     if (opts.certs && cget && (init?.method ?? "GET") === "GET") {
       const h = new Headers(init?.headers), iid = h.get("orcie-instance-id") ?? "", iat = h.get("orcie-instance-iat") ?? "", sig = h.get("orcie-instance-signature") ?? "";
       const pk = instances.get(iid), o = certOrders.get(cget[1]);
-      if (!pk || !o || o.instanceId !== iid || !/^\d{1,12}$/.test(iat) || Math.abs(nowS() - Number(iat)) > 300 || !verify7(null, Buffer.from(`orcie-c1-cert-get
+      if (!pk || !o || o.instanceId !== iid || !/^\d{1,12}$/.test(iat) || Math.abs(nowS() - Number(iat)) > 300 || !verify8(null, Buffer.from(`orcie-c1-cert-get
 ${iid}
 ${cget[1]}
-${iat}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return Response.json({ error: "not_found" }, { status: 404 });
+${iat}`), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return Response.json({ error: "not_found" }, { status: 404 });
       if (o.state === "pending") return Response.json({ status: "pending" }, { status: 202 });
       return o.state === "done" ? Response.json({ chain_pem: o.chain }) : Response.json({ error: "acme_failed" }, { status: 502 });
     }
@@ -21310,7 +23246,7 @@ ${iat}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
      * `{ idp: uid }` (D149): an Automapal email account's sign-in instead, handing over Identity Platform's token for that uid.
      */
     authorize(p, google2) {
-      const code = randomBytes27(18).toString("base64url");
+      const code = randomBytes29(18).toString("base64url");
       const t = nowS();
       const tok = !google2 ? void 0 : "idp" in google2 ? idpToken({ iss: `https://securetoken.google.com/${TEST_IDP_PROJECT}`, aud: TEST_IDP_PROJECT, sub: google2.idp, user_id: google2.idp, email: p.email, email_verified: true, iat: t, auth_time: t - 5, exp: t + 3600, firebase: { sign_in_provider: "password", identities: {} }, ...google2.over }) : idToken({ iss: "https://accounts.google.com", aud: GOOGLE_CLIENT_ID, sub: google2.sub, email: p.email, email_verified: true, nonce: p.nonce, iat: t, exp: t + 3600, ...google2.over });
       codes.set(code, { assertion: cloud.assertion(p), exp: nowS() + 60, nonce: p.nonce, instanceId: p.instanceId, ...tok ? { idToken: tok } : {} });
@@ -21320,14 +23256,14 @@ ${iat}`), createPublicKey11({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
 }
 
 // packages/server/src/adapters/sqlite-netrooms.ts
-import { createRequire as createRequire17 } from "node:module";
-import { mkdirSync as mkdirSync34 } from "node:fs";
-import { join as join39 } from "node:path";
-var { DatabaseSync: DatabaseSync20 } = createRequire17(import.meta.url)("node:sqlite");
+import { createRequire as createRequire18 } from "node:module";
+import { mkdirSync as mkdirSync36 } from "node:fs";
+import { join as join42 } from "node:path";
+var { DatabaseSync: DatabaseSync21 } = createRequire18(import.meta.url)("node:sqlite");
 var ORG_REF = "*";
 function openSqliteNetRooms(dataDir2, workspaceId2) {
-  mkdirSync34(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync20(join39(dataDir2, "orcie.db"));
+  mkdirSync36(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync21(join42(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -21534,15 +23470,15 @@ function openSqliteNetRooms(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/sqlite-shared-agents.ts
-import { createRequire as createRequire18 } from "node:module";
-import { randomBytes as randomBytes28 } from "node:crypto";
-import { mkdirSync as mkdirSync35 } from "node:fs";
-import { join as join40 } from "node:path";
-var { DatabaseSync: DatabaseSync21 } = createRequire18(import.meta.url)("node:sqlite");
-var newRef = () => randomBytes28(12).toString("base64url");
+import { createRequire as createRequire19 } from "node:module";
+import { randomBytes as randomBytes30 } from "node:crypto";
+import { mkdirSync as mkdirSync37 } from "node:fs";
+import { join as join43 } from "node:path";
+var { DatabaseSync: DatabaseSync22 } = createRequire19(import.meta.url)("node:sqlite");
+var newRef = () => randomBytes30(12).toString("base64url");
 function openSqliteSharedAgents(dataDir2, workspaceId2) {
-  mkdirSync35(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync21(join40(dataDir2, "orcie.db"));
+  mkdirSync37(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync22(join43(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -21862,14 +23798,14 @@ ${roomId}`, last = slowAt.get(k);
     return true;
   };
   const changes = /* @__PURE__ */ new Map();
-  const changeOk = (peerId, n) => {
+  const changeOk = (peerId, n2) => {
     const t = d.now().getTime(), from = t - 36e5;
     const list2 = (changes.get(peerId) ?? []).filter((x) => x > from);
-    if (list2.length + n > ROOM_LIMITS.agentChangesPerHour) {
+    if (list2.length + n2 > ROOM_LIMITS.agentChangesPerHour) {
       changes.set(peerId, list2);
       return false;
     }
-    for (let i = 0; i < n; i++) list2.push(t);
+    for (let i = 0; i < n2; i++) list2.push(t);
     changes.set(peerId, list2);
     return true;
   };
@@ -22167,15 +24103,15 @@ function createRoomOutbox(d) {
   const maxAge = d.maxAgeMs ?? RESEND_LIMITS.maxAgeMs;
   const waiting = /* @__PURE__ */ new Set();
   const report = (rows) => {
-    const n = /* @__PURE__ */ new Map();
+    const n2 = /* @__PURE__ */ new Map();
     for (const r of rows) {
       const k = `${r.peerId}
 ${r.roomId}`;
-      const e = n.get(k) ?? { peerId: r.peerId, roomId: r.roomId, count: 0 };
+      const e = n2.get(k) ?? { peerId: r.peerId, roomId: r.roomId, count: 0 };
       e.count++;
-      n.set(k, e);
+      n2.set(k, e);
     }
-    for (const e of n.values()) {
+    for (const e of n2.values()) {
       try {
         d.notDelivered(e);
       } catch {
@@ -22273,11 +24209,11 @@ function createRoomFiles(d) {
       opened.stream.destroy();
       return d.audit("room.file_refused", `pairing ${peerId}: file ${f.fileId}: link_down`);
     }
-    let n = 0;
+    let n2 = 0;
     let sent = 0;
     let pending = Buffer.alloc(0);
     const flush = (b) => {
-      const ok4 = d.send(peerId, "room.file_chunk", { roomId: f.roomId, fileId: f.fileId, n: n++, data: b.toString("base64") });
+      const ok4 = d.send(peerId, "room.file_chunk", { roomId: f.roomId, fileId: f.fileId, n: n2++, data: b.toString("base64") });
       if (ok4) sent += b.length;
       return ok4;
     };
@@ -22287,7 +24223,7 @@ function createRoomFiles(d) {
         while (pending.length >= ROOM_LIMITS.fileChunkBytes) {
           if (!flush(pending.subarray(0, ROOM_LIMITS.fileChunkBytes))) throw new Error("link_down");
           pending = pending.subarray(ROOM_LIMITS.fileChunkBytes);
-          if (n % 16 === 0) await new Promise((ok4) => setImmediate(ok4));
+          if (n2 % 16 === 0) await new Promise((ok4) => setImmediate(ok4));
         }
       }
       if (pending.length > 0 && !flush(pending)) throw new Error("link_down");
@@ -22488,9 +24424,9 @@ function createRoomActivity(d) {
       const next = clean2(r.state, r.tool);
       const name2 = cleanName(r.name) ?? prevEntry?.name;
       if (!prevEntry) {
-        let n = 0;
-        for (const e of entries.values()) if (e.side === r.side && e.peerId === r.peerId && e.roomId === r.roomId) n++;
-        if (n >= AGENTS_MAX) {
+        let n2 = 0;
+        for (const e of entries.values()) if (e.side === r.side && e.peerId === r.peerId && e.roomId === r.roomId) n2++;
+        if (n2 >= AGENTS_MAX) {
           for (const [ek, e] of entries) if (e.side === r.side && e.peerId === r.peerId && e.roomId === r.roomId) {
             entries.delete(ek);
             break;
@@ -22616,7 +24552,7 @@ function createOwnActivity(d) {
 }
 
 // packages/server/src/domain/gitlab-token-check.ts
-import { createHash as createHash24 } from "node:crypto";
+import { createHash as createHash26 } from "node:crypto";
 var rec = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : void 0;
 var MAX_BODY = 64 * 1024;
 var BOT_USERNAME = /^(project|group)_\d+_bot(_[0-9a-z]+)?\d*$/;
@@ -22683,12 +24619,12 @@ async function checkGitlabTokenDetail(o) {
   const m = /^(project|group)_(\d+)_bot/.exec(r.username);
   if (!m) return { outcome: r.outcome };
   const base = `https://${o.host}${o.path ?? ""}/api/v4`, t = o.timeoutMs ?? 1e4;
-  const [url, field] = m[1] === "project" ? [`${base}/projects/${m[2]}`, "path_with_namespace"] : [`${base}/groups/${m[2]}`, "full_path"];
+  const [url, field2] = m[1] === "project" ? [`${base}/projects/${m[2]}`, "path_with_namespace"] : [`${base}/groups/${m[2]}`, "full_path"];
   for (const token of [o.token, void 0]) {
     const g = await getJson(o.fetch, url, token, t);
     const b = ok2(g) && g.status === 200 ? rec(g.body) : void 0;
     if (!b || b["id"] !== Number(m[2])) continue;
-    const path = codeHostRepoPath(b[field]);
+    const path = codeHostRepoPath(b[field2]);
     if (path !== void 0) return { outcome: r.outcome, path };
   }
   return { outcome: r.outcome };
@@ -22754,7 +24690,7 @@ function createGitlabChecks(o) {
   const done = /* @__PURE__ */ new Map();
   const running = /* @__PURE__ */ new Map();
   const pathOf = (host) => o.paths?.get(host.toLowerCase()) ?? "";
-  const keyOf3 = (host, secret, allowApi) => createHash24("sha256").update(`${host}\0${pathOf(host)}\0${allowApi ? 1 : 0}\0${secret}`).digest("hex");
+  const keyOf3 = (host, secret, allowApi) => createHash26("sha256").update(`${host}\0${pathOf(host)}\0${allowApi ? 1 : 0}\0${secret}`).digest("hex");
   const status = (id2, host, secret, allowApi) => {
     const d = done.get(id2);
     return d && d.key === keyOf3(host, secret, allowApi) && o.now() - d.at < ttl ? d.outcome : "pending";
@@ -22809,7 +24745,7 @@ function safeReturn(v) {
 }
 
 // packages/server/src/adapters/google-keys.ts
-import { createPublicKey as createPublicKey12 } from "node:crypto";
+import { createPublicKey as createPublicKey13 } from "node:crypto";
 var GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 var JWKS_MIN_REFRESH_MS = 6e4;
 var MAX_BYTES4 = 64 * 1024;
@@ -22837,7 +24773,7 @@ function openGoogleKeys(o = {}) {
         if (k["kty"] !== "RSA" || k["alg"] !== void 0 && k["alg"] !== "RS256" || k["use"] !== void 0 && k["use"] !== "sig") continue;
         if (typeof k["kid"] !== "string" || typeof k["n"] !== "string" || typeof k["e"] !== "string") continue;
         try {
-          next.set(k["kid"], createPublicKey12({ key: { kty: "RSA", n: k["n"], e: k["e"] }, format: "jwk" }));
+          next.set(k["kid"], createPublicKey13({ key: { kty: "RSA", n: k["n"], e: k["e"] }, format: "jwk" }));
         } catch {
         }
       }
@@ -22856,7 +24792,7 @@ function openGoogleKeys(o = {}) {
 }
 
 // packages/server/src/adapters/local-cloud.ts
-import { createPublicKey as createPublicKey13 } from "node:crypto";
+import { createPublicKey as createPublicKey14 } from "node:crypto";
 var LOOPBACK3 = /^https?:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})(\/[A-Za-z0-9/_.-]*)?$/;
 function parseLocalCloud(raw, testLogin) {
   if (raw === void 0) return void 0;
@@ -22881,7 +24817,7 @@ function parseLocalCloud(raw, testLogin) {
   for (const k of ["cloud", "googleCerts"]) if (String(v?.[k] ?? "").startsWith("https:")) throw new Error(`ORCIE_TEST_LOCAL_CLOUD.${k} must be http://127.0.0.1:<port>`);
   const x = v?.["root"];
   if (typeof x !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(x)) throw new Error("ORCIE_TEST_LOCAL_CLOUD.root must be a base64url Ed25519 public key");
-  return { base: url("cloud", false), relay: relayUrl, ...ca !== void 0 ? { relayCa: ca } : {}, googleCerts: url("googleCerts", true), root: createPublicKey13({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" }) };
+  return { base: url("cloud", false), relay: relayUrl, ...ca !== void 0 ? { relayCa: ca } : {}, googleCerts: url("googleCerts", true), root: createPublicKey14({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" }) };
 }
 function localCloudCerts(lc) {
   return (async (input, init) => {
@@ -22892,7 +24828,7 @@ function localCloudCerts(lc) {
 }
 
 // packages/server/src/adapters/http/ws.ts
-import { createHash as createHash25 } from "node:crypto";
+import { createHash as createHash27 } from "node:crypto";
 var GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 var MAX_FRAME2 = 1024 * 1024;
 var WsConn = class {
@@ -22954,7 +24890,7 @@ var WsConn = class {
       if (op === 2) this.frag = [payload];
       else if (op === 0) this.frag.push(payload);
       else return this.close(1002);
-      if (this.frag.reduce((n, p) => n + p.length, 0) > MAX_FRAME2) return this.close(1009);
+      if (this.frag.reduce((n2, p) => n2 + p.length, 0) > MAX_FRAME2) return this.close(1009);
       if (fin) {
         const data = Buffer.concat(this.frag);
         this.frag = [];
@@ -22965,15 +24901,15 @@ var WsConn = class {
   }
   frame(op, payload) {
     if (this.closed) return;
-    const n = payload.length;
+    const n2 = payload.length;
     let head;
-    if (n < 126) head = Buffer.from([128 | op, n]);
-    else if (n < 65536) head = Buffer.from([128 | op, 126, n >> 8, n & 255]);
+    if (n2 < 126) head = Buffer.from([128 | op, n2]);
+    else if (n2 < 65536) head = Buffer.from([128 | op, 126, n2 >> 8, n2 & 255]);
     else {
       head = Buffer.alloc(10);
       head[0] = 128 | op;
       head[1] = 127;
-      head.writeBigUInt64BE(BigInt(n), 2);
+      head.writeBigUInt64BE(BigInt(n2), 2);
     }
     this.sock.write(Buffer.concat([head, payload]));
   }
@@ -23004,7 +24940,7 @@ function acceptUpgrade(headers, sock, head, protocol, extra = "") {
     refuseUpgrade(sock, 400);
     return void 0;
   }
-  const accept = createHash25("sha1").update(key3 + GUID).digest("base64");
+  const accept = createHash27("sha1").update(key3 + GUID).digest("base64");
   sock.write(`HTTP/1.1 101 Switching Protocols\r
 Upgrade: websocket\r
 Connection: Upgrade\r
@@ -23032,13 +24968,13 @@ var RfbRefused = class extends Error {
 };
 var CUT_MAX = 256 * 1024;
 function filterEncodings(msg) {
-  const n = msg.readUInt16BE(2);
+  const n2 = msg.readUInt16BE(2);
   const keep = [];
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < n2; i++) {
     const e = msg.readInt32BE(4 + 4 * i);
     if (ALLOWED.has(e)) keep.push(e);
   }
-  if (keep.length === n) return msg;
+  if (keep.length === n2) return msg;
   if (keep.length === 0) keep.push(RFB_FALLBACK_ENCODING);
   const out = Buffer.alloc(4 + 4 * keep.length);
   out[0] = 2;
@@ -23152,9 +25088,9 @@ var RfbClientFilter = class {
       // SetPixelFormat
       case 2: {
         if (b.length < 4) return void 0;
-        const n = b.readUInt16BE(2);
-        if (n > 64) throw new RfbRefused("too many encodings");
-        return 4 + 4 * n;
+        const n2 = b.readUInt16BE(2);
+        if (n2 > 64) throw new RfbRefused("too many encodings");
+        return 4 + 4 * n2;
       }
       case 3:
         return 10;
@@ -23169,9 +25105,9 @@ var RfbClientFilter = class {
       }
       case 6: {
         if (b.length < 8) return void 0;
-        const n = b.readInt32BE(4);
-        if (n < 0 || n > CUT_MAX) throw new RfbRefused("clipboard");
-        return 8 + n;
+        const n2 = b.readInt32BE(4);
+        if (n2 < 0 || n2 > CUT_MAX) throw new RfbRefused("clipboard");
+        return 8 + n2;
       }
       case 150:
         return 10;
@@ -23183,13 +25119,13 @@ var RfbClientFilter = class {
 };
 
 // packages/server/src/adapters/sqlite-usage.ts
-import { createRequire as createRequire19 } from "node:module";
-import { mkdirSync as mkdirSync36 } from "node:fs";
-import { join as join41 } from "node:path";
-var { DatabaseSync: DatabaseSync22 } = createRequire19(import.meta.url)("node:sqlite");
+import { createRequire as createRequire20 } from "node:module";
+import { mkdirSync as mkdirSync38 } from "node:fs";
+import { join as join44 } from "node:path";
+var { DatabaseSync: DatabaseSync23 } = createRequire20(import.meta.url)("node:sqlite");
 function openSqliteUsage(dataDir2, workspaceId2) {
-  mkdirSync36(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync22(join41(dataDir2, "orcie.db"));
+  mkdirSync38(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync23(join44(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -23295,7 +25231,7 @@ function createHiring(d) {
     if (typeof o["manager"] === "string") {
       const m = o["manager"].trim();
       const asAgent = d.store.agents().find((x) => x.id === m) ?? d.store.agents().find((x) => agentNameKey(x.name) === agentNameKey(m));
-      const owner = (d.ownerNames?.() ?? []).some((n) => n.trim().toLowerCase() === m.toLowerCase() || n.trim().toLowerCase() === m.replace(/ \(owner\)$/i, "").toLowerCase());
+      const owner = (d.ownerNames?.() ?? []).some((n2) => n2.trim().toLowerCase() === m.toLowerCase() || n2.trim().toLowerCase() === m.replace(/ \(owner\)$/i, "").toLowerCase());
       if (m === "" || !asAgent && (["owner", "the owner", "none"].includes(m.toLowerCase()) || owner)) out.manager = "";
       else {
         const a = asAgent;
@@ -23391,354 +25327,6 @@ function createHiring(d) {
       d.audit.record({ kind: "hr.room_created", agentId: ctx.agentId, conversationId: ctx.conversationId, detail: `created ${room.title}` }, d.clock.now());
       d.store.publishEvent({ type: "conversation", conversationId: room.id, unread: 0 });
       return `created room ${room.title} (id ${room.id})`;
-    }
-  };
-}
-
-// packages/server/src/adapters/sqlite-vault.ts
-import { createRequire as createRequire20 } from "node:module";
-import { chmodSync as chmodSync11, existsSync as existsSync16, mkdirSync as mkdirSync37 } from "node:fs";
-import { join as join42 } from "node:path";
-import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, randomBytes as randomBytes29 } from "node:crypto";
-var { DatabaseSync: DatabaseSync23 } = createRequire20(import.meta.url)("node:sqlite");
-var VaultRefused = class extends Error {
-  constructor(code) {
-    super(code);
-    this.code = code;
-    this.name = "VaultRefused";
-  }
-  code;
-};
-var VaultUnavailable = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "VaultUnavailable";
-  }
-};
-var VAULT_ID_MISSING = "vault id missing while entries exist; restore the data folder";
-var VAULT_FP_MISSING = "vault key fingerprint missing while entries exist; restore the data folder";
-var VAULT_KEY_CHANGED = "the server key is not the one the vault was sealed with; restore the server key";
-var VAULT_ENTRY_UNREADABLE = "a vault entry could not be decrypted";
-var SERVICE = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,63}$/;
-var URL_RE = /^https:\/\/[^\s/@?#]{1,253}(\/.*)?$/;
-var SEAL_VERSION = "v1";
-var aad = (vaultId, entryId) => Buffer.from(`orcie/vault/${SEAL_VERSION}\0${vaultId}\0${entryId}`, "utf8");
-function sealSecret(key3, vaultId, entryId, secret) {
-  const iv = randomBytes29(12);
-  const c = createCipheriv3("aes-256-gcm", key3, iv);
-  c.setAAD(aad(vaultId, entryId));
-  const body = Buffer.concat([c.update(secret, "utf8"), c.final()]);
-  return [SEAL_VERSION, iv.toString("base64"), c.getAuthTag().toString("base64"), body.toString("base64")].join(".");
-}
-function openSecret(key3, vaultId, entryId, sealed) {
-  try {
-    const parts = sealed.split(".");
-    if (parts.length !== 4 || parts[0] !== SEAL_VERSION) throw new Error();
-    const [iv, tag, body] = parts.slice(1).map((p) => Buffer.from(p, "base64"));
-    if (iv.length !== 12 || tag.length !== 16) throw new Error();
-    const d = createDecipheriv3("aes-256-gcm", key3, iv, { authTagLength: 16 });
-    d.setAAD(aad(vaultId, entryId));
-    d.setAuthTag(tag);
-    return Buffer.concat([d.update(body), d.final()]).toString("utf8");
-  } catch {
-    throw new VaultUnavailable(VAULT_ENTRY_UNREADABLE);
-  }
-}
-var newEntryId = () => "v_" + randomBytes29(12).toString("base64url");
-var serviceKey = (service) => service.toLowerCase();
-function plusTagBase(requested) {
-  const m = /^([^@+\s]+)\+([^@+\s]+)@([^@\s]+)$/.exec(requested);
-  return m ? `${m[1]}@${m[3]}` : void 0;
-}
-var vaultDbPath = (dataDir2) => join42(dataDir2, "vault.db");
-function lockDown(dataDir2) {
-  for (const f of [vaultDbPath(dataDir2), `${vaultDbPath(dataDir2)}-wal`, `${vaultDbPath(dataDir2)}-shm`, `${vaultDbPath(dataDir2)}-journal`]) {
-    if (existsSync16(f)) chmodSync11(f, 384);
-  }
-}
-var prefixList = (raw) => {
-  try {
-    const v = JSON.parse(raw);
-    return Array.isArray(v) ? v.filter(isAgentPrefix) : [];
-  } catch {
-    return [];
-  }
-};
-var cleanPrefixes = (v) => {
-  if (v === void 0) return [];
-  if (!Array.isArray(v) || v.length > 100 || !v.every(isAgentPrefix)) return void 0;
-  return [...new Set(v.map((p) => p.trim()))];
-};
-function openSqliteVault(opts) {
-  const { dataDir: dataDir2, workspaceId: workspaceId2 } = opts;
-  const now = () => (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString();
-  mkdirSync37(dataDir2, { recursive: true, mode: 448 });
-  const path = vaultDbPath(dataDir2);
-  const oldUmask = process.umask(63);
-  let db;
-  let setupDone;
-  try {
-    db = new DatabaseSync23(path);
-    setupDone = beginSetup(db);
-    db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA busy_timeout = 5000;
-      PRAGMA secure_delete = ON;
-      CREATE TABLE IF NOT EXISTS vault_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS vault_entries (
-        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, service TEXT NOT NULL, service_lc TEXT NOT NULL, account TEXT NOT NULL,
-        url TEXT, secret_enc TEXT NOT NULL, short INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-        UNIQUE (workspace_id, service_lc));
-      CREATE TABLE IF NOT EXISTS vault_grants (
-        entry_id TEXT NOT NULL REFERENCES vault_entries(id) ON DELETE CASCADE, agent_id TEXT NOT NULL, PRIMARY KEY (entry_id, agent_id));
-      PRAGMA foreign_keys = ON;
-    `);
-    const cols = new Set(db.prepare("PRAGMA table_info(vault_entries)").all().map((c) => c.name));
-    if (!cols.has("kind")) db.exec("ALTER TABLE vault_entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'login'");
-    if (!cols.has("host")) db.exec("ALTER TABLE vault_entries ADD COLUMN host TEXT");
-    if (!cols.has("access")) db.exec("ALTER TABLE vault_entries ADD COLUMN access TEXT");
-    if (!cols.has("grant_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN grant_prefixes TEXT NOT NULL DEFAULT '[]'");
-    if (!cols.has("exclude_prefixes")) db.exec("ALTER TABLE vault_entries ADD COLUMN exclude_prefixes TEXT NOT NULL DEFAULT '[]'");
-    if (!cols.has("last_used_at")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_at TEXT");
-    if (!cols.has("last_used_by")) db.exec("ALTER TABLE vault_entries ADD COLUMN last_used_by TEXT");
-    if (!cols.has("allow_api")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_api INTEGER NOT NULL DEFAULT 0");
-    if (!cols.has("repo_scope")) db.exec("ALTER TABLE vault_entries ADD COLUMN repo_scope TEXT");
-    if (!cols.has("allow_unscoped")) db.exec("ALTER TABLE vault_entries ADD COLUMN allow_unscoped INTEGER NOT NULL DEFAULT 0");
-    if (!cols.has("unscoped_agents")) db.exec("ALTER TABLE vault_entries ADD COLUMN unscoped_agents TEXT NOT NULL DEFAULT '[]'");
-  } finally {
-    process.umask(oldUmask);
-  }
-  lockDown(dataDir2);
-  const q = (sql) => db.prepare(sql);
-  const tx = (f) => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const r = f();
-      db.exec("COMMIT");
-      return r;
-    } catch (e) {
-      try {
-        db.exec("ROLLBACK");
-      } catch {
-      }
-      throw e;
-    }
-  };
-  const meta = (k) => q("SELECT v FROM vault_meta WHERE k=?").get(k)?.v;
-  const entryCount = () => Number(q("SELECT COUNT(*) AS n FROM vault_entries").get().n);
-  let vaultId = meta("vault_id");
-  if (!vaultId) {
-    if (entryCount() > 0) {
-      db.close();
-      throw new VaultUnavailable(VAULT_ID_MISSING);
-    }
-    vaultId = randomBytes29(16).toString("hex");
-    q("INSERT INTO vault_meta (k, v) VALUES ('vault_id', ?)").run(vaultId);
-  }
-  let sealKey;
-  const key3 = () => {
-    if (sealKey) return sealKey;
-    const k = opts.serverKey.load(true);
-    if (!k) throw new VaultUnavailable(VAULT_KEY_CHANGED);
-    const fp = keyFingerprint(k), stored = meta("key_fp");
-    if (stored && stored !== fp) throw new VaultUnavailable(VAULT_KEY_CHANGED);
-    if (!stored) q("INSERT INTO vault_meta (k, v) VALUES ('key_fp', ?)").run(fp);
-    return sealKey = derive(k, "vault");
-  };
-  if (entryCount() > 0 && !meta("key_fp")) {
-    db.close();
-    throw new VaultUnavailable(VAULT_FP_MISSING);
-  }
-  if (entryCount() > 0) {
-    try {
-      key3();
-    } catch (e) {
-      db.close();
-      throw e;
-    }
-  }
-  lockDown(dataDir2);
-  const grantsOf = (id2) => q("SELECT agent_id FROM vault_grants WHERE entry_id=? ORDER BY agent_id").all(id2).map((r) => r.agent_id);
-  const coveredOf = (r) => {
-    if (r.kind !== "code_host" || Number(r.allow_unscoped) !== 1) return [];
-    try {
-      const l = JSON.parse(r.unscoped_agents);
-      return Array.isArray(l) ? l.filter((a) => typeof a === "string") : [];
-    } catch {
-      return [];
-    }
-  };
-  const view = (r) => {
-    const code = r.kind === "code_host";
-    return {
-      id: r.id,
-      service: r.service,
-      account: r.account,
-      ...r.url ? { url: r.url } : {},
-      grantedTo: grantsOf(r.id),
-      short: Number(r.short) === 1,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-      kind: code ? "code_host" : "login",
-      ...code && r.host ? { host: r.host } : {},
-      ...code ? { access: r.access === "write" ? "write" : "read", allowApi: Number(r.allow_api) === 1 } : {},
-      ...code && r.repo_scope ? { repoScope: r.repo_scope } : {},
-      ...code && Number(r.allow_unscoped) === 1 ? { allowUnscoped: true } : {},
-      unscopedAgents: coveredOf(r),
-      grantPrefixes: code ? prefixList(r.grant_prefixes) : [],
-      excludePrefixes: code ? prefixList(r.exclude_prefixes) : [],
-      ...r.last_used_at && r.last_used_by ? { lastUsedAt: r.last_used_at, lastUsedBy: r.last_used_by } : {}
-    };
-  };
-  const COLS = "id, service, account, url, short, created_at, updated_at, kind, host, access, grant_prefixes, exclude_prefixes, last_used_at, last_used_by, allow_api, repo_scope, allow_unscoped, unscoped_agents";
-  const row = (id2) => q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND id=?`).get(workspaceId2, id2);
-  const must = (id2) => {
-    const r = row(id2);
-    if (!r) throw new VaultRefused("not_found");
-    return r;
-  };
-  const text5 = (v, max = 512) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\0\r\n]/.test(v);
-  setupDone();
-  return {
-    list() {
-      return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? ORDER BY service_lc`).all(workspaceId2).map(view);
-    },
-    get(id2) {
-      const r = row(id2);
-      return r ? view(r) : void 0;
-    },
-    create(e) {
-      const code = e?.kind === "code_host";
-      if (e && e.kind !== void 0 && e.kind !== "login" && !code) throw new VaultRefused("bad_request");
-      if (e && code && (!isCodeHost(e.host) || e.url !== void 0 || e.access !== void 0 && e.access !== "read" && e.access !== "write")) throw new VaultRefused("bad_request");
-      if (e && !code && (e.host !== void 0 || e.access !== void 0 || e.allowApi !== void 0 || e.repoScope !== void 0)) throw new VaultRefused("bad_request");
-      const scope = e?.repoScope === void 0 ? void 0 : codeHostRepoPath(e.repoScope);
-      if (e && e.repoScope !== void 0 && scope === void 0) throw new VaultRefused("bad_request");
-      if (e && e.allowApi !== void 0 && typeof e.allowApi !== "boolean") throw new VaultRefused("bad_request");
-      if (e && code && (e.account === void 0 || e.account === "")) e = { ...e, account: codeHostDefaultAccount(typeof e.secret === "string" ? e.secret : "") };
-      if (e && code && typeof e.secret === "string" && e.secret.length > 0 && !codeHostSecretOk(e.host, e.secret)) throw new VaultRefused("not_a_token");
-      if (!e || !SERVICE.test(e.service ?? "") || !text5(e.account) || typeof e.secret !== "string" || e.secret.length === 0 || e.secret.length > VAULT_SECRET_MAX || e.url !== void 0 && !URL_RE.test(e.url)) throw new VaultRefused("bad_request");
-      const k = key3();
-      return tx(() => {
-        if (q("SELECT 1 FROM vault_entries WHERE workspace_id=? AND service_lc=?").get(workspaceId2, serviceKey(e.service))) throw new VaultRefused("duplicate_service");
-        const id2 = newEntryId(), at2 = now();
-        q("INSERT INTO vault_entries (id, workspace_id, service, service_lc, account, url, secret_enc, short, created_at, updated_at, kind, host, access, allow_api, repo_scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
-          id2,
-          workspaceId2,
-          e.service,
-          serviceKey(e.service),
-          e.account,
-          e.url ?? null,
-          sealSecret(k, vaultId, id2, e.secret),
-          e.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0,
-          at2,
-          at2,
-          code ? "code_host" : "login",
-          code ? e.host : null,
-          code ? e.access ?? "read" : null,
-          code && e.allowApi === true ? 1 : 0,
-          code ? scope ?? null : null
-        );
-        lockDown(dataDir2);
-        return view(must(id2));
-      });
-    },
-    update(id2, p) {
-      if (!p || p.account !== void 0 && !text5(p.account) || p.secret !== void 0 && (typeof p.secret !== "string" || p.secret.length === 0 || p.secret.length > VAULT_SECRET_MAX) || p.url !== void 0 && p.url !== "" && !URL_RE.test(p.url)) throw new VaultRefused("bad_request");
-      if (p.access !== void 0 && p.access !== "read" && p.access !== "write") throw new VaultRefused("bad_request");
-      if (p.allowApi !== void 0 && typeof p.allowApi !== "boolean") throw new VaultRefused("bad_request");
-      const scope = p.repoScope === void 0 || p.repoScope === "" ? void 0 : codeHostRepoPath(p.repoScope);
-      if (p.repoScope !== void 0 && p.repoScope !== "" && scope === void 0) throw new VaultRefused("bad_request");
-      const k = p.secret !== void 0 ? key3() : void 0;
-      return tx(() => {
-        const r = must(id2);
-        if ((p.access !== void 0 || p.allowApi !== void 0 || p.repoScope !== void 0) && r.kind !== "code_host") throw new VaultRefused("bad_request");
-        if (p.url !== void 0 && p.url !== "" && r.kind === "code_host") throw new VaultRefused("bad_request");
-        if (p.secret !== void 0 && r.kind === "code_host" && !codeHostSecretOk(r.host ?? "", p.secret)) throw new VaultRefused("not_a_token");
-        if (p.secret !== void 0 && p.secret.length < VAULT_MIN_GRANTABLE && (grantsOf(id2).length > 0 || prefixList(r.grant_prefixes).length > 0)) throw new VaultRefused("secret_too_short");
-        const at2 = now();
-        if (p.account !== void 0) q("UPDATE vault_entries SET account=? WHERE id=?").run(p.account, id2);
-        if (p.url !== void 0) q("UPDATE vault_entries SET url=? WHERE id=?").run(p.url === "" ? null : p.url, id2);
-        if (p.access !== void 0) q("UPDATE vault_entries SET access=? WHERE id=?").run(p.access, id2);
-        if (p.allowApi !== void 0) q("UPDATE vault_entries SET allow_api=? WHERE id=?").run(p.allowApi ? 1 : 0, id2);
-        if (p.repoScope !== void 0) q("UPDATE vault_entries SET repo_scope=? WHERE id=?").run(scope ?? null, id2);
-        if (p.secret !== void 0) q("UPDATE vault_entries SET allow_unscoped=0, unscoped_agents='[]' WHERE id=?").run(id2);
-        if (p.secret !== void 0) q("UPDATE vault_entries SET secret_enc=?, short=? WHERE id=?").run(sealSecret(k, vaultId, id2, p.secret), p.secret.length < VAULT_MIN_GRANTABLE ? 1 : 0, id2);
-        q("UPDATE vault_entries SET updated_at=? WHERE id=?").run(at2, r.id);
-        return view(must(id2));
-      });
-    },
-    remove(id2) {
-      tx(() => {
-        must(id2);
-        q("DELETE FROM vault_grants WHERE entry_id=?").run(id2);
-        q("DELETE FROM vault_entries WHERE id=?").run(id2);
-      });
-    },
-    setGrants(id2, agentIds, prefixes) {
-      if (!Array.isArray(agentIds) || agentIds.some((a) => !text5(a, 128))) throw new VaultRefused("bad_request");
-      const grantP = cleanPrefixes(prefixes?.grantPrefixes), excludeP = cleanPrefixes(prefixes?.excludePrefixes);
-      if (grantP === void 0 || excludeP === void 0) throw new VaultRefused("bad_request");
-      if (prefixes?.allowUnscoped !== void 0 && typeof prefixes.allowUnscoped !== "boolean") throw new VaultRefused("bad_request");
-      const unscoped = prefixes?.allowUnscoped === true;
-      const covered = prefixes?.unscopedAgents ?? [];
-      if (!Array.isArray(covered) || covered.some((a) => !text5(a, 128)) || covered.length > 0 && !unscoped) throw new VaultRefused("bad_request");
-      return tx(() => {
-        const r = must(id2);
-        const ids = [...new Set(agentIds)];
-        if (r.kind !== "code_host" && (grantP.length > 0 || excludeP.length > 0 || unscoped)) throw new VaultRefused("bad_request");
-        if ((ids.length > 0 || grantP.length > 0) && Number(r.short) === 1) throw new VaultRefused("secret_too_short");
-        q("DELETE FROM vault_grants WHERE entry_id=?").run(id2);
-        for (const a of ids) q("INSERT INTO vault_grants (entry_id, agent_id) VALUES (?, ?)").run(id2, a);
-        if (r.kind === "code_host") q("UPDATE vault_entries SET grant_prefixes=?, exclude_prefixes=?, allow_unscoped=?, unscoped_agents=? WHERE id=?").run(JSON.stringify(grantP), JSON.stringify(excludeP), unscoped ? 1 : 0, JSON.stringify([...new Set(covered)].sort()), id2);
-        return view(must(id2));
-      });
-    },
-    removeAgentGrants(agentId) {
-      return Number(q("DELETE FROM vault_grants WHERE agent_id=? AND entry_id IN (SELECT id FROM vault_entries WHERE workspace_id=?)").run(agentId, workspaceId2).changes);
-    },
-    grantedTo(agentId) {
-      return q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' ORDER BY e.service_lc`).all(workspaceId2, agentId).map(view);
-    },
-    grantedEntry(agentId, service) {
-      if (typeof service !== "string" || service.length === 0 || service.length > 256) return void 0;
-      const find = (name2) => q(`SELECT ${COLS.split(", ").map((c) => "e." + c).join(", ")} FROM vault_entries e JOIN vault_grants g ON g.entry_id=e.id WHERE e.workspace_id=? AND g.agent_id=? AND e.kind='login' AND e.service_lc=?`).all(workspaceId2, agentId, serviceKey(name2));
-      let rows = find(service);
-      if (rows.length === 0) {
-        const base = plusTagBase(service);
-        if (base !== void 0) rows = find(base);
-      }
-      return rows.length === 1 ? view(rows[0]) : void 0;
-    },
-    unscopedAgents(id2) {
-      const r = row(id2);
-      return r ? coveredOf(r) : [];
-    },
-    codeHostEntries(host) {
-      if (!isCodeHost(host)) return [];
-      return q(`SELECT ${COLS} FROM vault_entries WHERE workspace_id=? AND kind='code_host' AND host=? ORDER BY service_lc`).all(workspaceId2, host).map(view);
-    },
-    markUsed(id2, agentId) {
-      q("UPDATE vault_entries SET last_used_at=?, last_used_by=? WHERE workspace_id=? AND id=?").run(now(), agentId, workspaceId2, id2);
-    },
-    secretFor(id2) {
-      const r = q("SELECT secret_enc FROM vault_entries WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
-      if (!r) throw new VaultRefused("not_found");
-      return openSecret(key3(), vaultId, id2, r.secret_enc);
-    },
-    redactionSecrets(agentId) {
-      const rows = q("SELECT e.id, e.service, e.secret_enc, EXISTS (SELECT 1 FROM vault_grants g WHERE g.entry_id=e.id AND g.agent_id=?) AS granted FROM vault_entries e WHERE e.workspace_id=? AND e.short=0").all(agentId, workspaceId2);
-      const out = [];
-      for (const r of rows) {
-        try {
-          out.push({ service: r.service, secret: openSecret(key3(), vaultId, r.id, r.secret_enc), granted: Number(r.granted) === 1 });
-        } catch {
-        }
-      }
-      return out;
-    },
-    close() {
-      db.close();
     }
   };
 }
@@ -24026,8 +25614,8 @@ function codeHostEligibility(agent, o) {
   return { ok: true };
 }
 var startsWithAny = (name2, prefixes) => {
-  const n = name2.toLowerCase();
-  return prefixes.some((p) => p.trim() !== "" && n.startsWith(p.trim().toLowerCase()));
+  const n2 = name2.toLowerCase();
+  return prefixes.some((p) => p.trim() !== "" && n2.startsWith(p.trim().toLowerCase()));
 };
 function codeHostGrant(e, agent) {
   if (e.kind !== "code_host" || e.short) return void 0;
@@ -24037,8 +25625,8 @@ function codeHostGrant(e, agent) {
   return void 0;
 }
 var grantSpecificity = (e, name2) => {
-  const n = name2.toLowerCase();
-  return Math.max(0, ...e.grantPrefixes.map((p) => p.trim().toLowerCase()).filter((p) => p !== "" && n.startsWith(p)).map((p) => p.length));
+  const n2 = name2.toLowerCase();
+  return Math.max(0, ...e.grantPrefixes.map((p) => p.trim().toLowerCase()).filter((p) => p !== "" && n2.startsWith(p)).map((p) => p.length));
 };
 function pickCodeHost(entries, agent, path, pathOf = (e) => e.checkedPath ?? e.repoScope) {
   const byId = entries.filter((e) => codeHostGrant(e, agent) === "id");
@@ -24049,11 +25637,11 @@ function pickCodeHost(entries, agent, path, pathOf = (e) => e.checkedPath ?? e.r
     let best = -1;
     picked = [];
     for (const e of at2) {
-      const n = codeHostPathMatch(pathOf(e), path);
-      if (n > best) {
-        best = n;
+      const n2 = codeHostPathMatch(pathOf(e), path);
+      if (n2 > best) {
+        best = n2;
         picked = [e];
-      } else if (n === best && n >= 0) picked.push(e);
+      } else if (n2 === best && n2 >= 0) picked.push(e);
     }
     if (best < 0) return "no_match";
   }
@@ -24125,13 +25713,13 @@ function createCodeHost(o) {
 
 // packages/server/src/adapters/sqlite-reminders.ts
 import { createRequire as createRequire21 } from "node:module";
-import { mkdirSync as mkdirSync38 } from "node:fs";
-import { join as join43 } from "node:path";
-import { randomBytes as randomBytes30 } from "node:crypto";
+import { mkdirSync as mkdirSync39 } from "node:fs";
+import { join as join45 } from "node:path";
+import { randomBytes as randomBytes31 } from "node:crypto";
 var { DatabaseSync: DatabaseSync24 } = createRequire21(import.meta.url)("node:sqlite");
 function openSqliteReminders(dataDir2, workspaceId2) {
-  mkdirSync38(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync24(join43(dataDir2, "orcie.db"));
+  mkdirSync39(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync24(join45(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -24155,7 +25743,7 @@ function openSqliteReminders(dataDir2, workspaceId2) {
     ...r.ended_at ? { endedAt: r.ended_at } : {},
     overdue: r.state === "open" && r.due_at !== null && r.due_at <= now.toISOString()
   });
-  const newId = (prefix) => `${prefix}-${randomBytes30(6).toString("hex")}`;
+  const newId = (prefix) => `${prefix}-${randomBytes31(6).toString("hex")}`;
   const agentFilter = (agentId) => agentId ? { sql: " AND agent_id=?", args: [agentId] } : { sql: "", args: [] };
   const listFilter = (agentId, agentIds) => {
     const f = agentFilter(agentId);
@@ -24169,8 +25757,8 @@ function openSqliteReminders(dataDir2, workspaceId2) {
       return q("SELECT conversation_id FROM reminders WHERE workspace_id=? AND id=?").get(workspaceId2, id2)?.conversation_id ?? void 0;
     },
     addReminder(agentId, note, dueAt, now, conversationId) {
-      const n = q("SELECT COUNT(*) AS n FROM reminders WHERE workspace_id=? AND agent_id=? AND state='pending'").get(workspaceId2, agentId).n;
-      if (n >= REMINDER_LIMITS.pendingPerAgent) return "limit";
+      const n2 = q("SELECT COUNT(*) AS n FROM reminders WHERE workspace_id=? AND agent_id=? AND state='pending'").get(workspaceId2, agentId).n;
+      if (n2 >= REMINDER_LIMITS.pendingPerAgent) return "limit";
       const id2 = newId("r");
       q("INSERT INTO reminders (workspace_id, id, agent_id, note, due_at, created_at, conversation_id) VALUES (?,?,?,?,?,?,?)").run(workspaceId2, id2, agentId, note, dueAt.toISOString(), now.toISOString(), conversationId ?? null);
       return rView(q("SELECT * FROM reminders WHERE workspace_id=? AND id=?").get(workspaceId2, id2));
@@ -24195,8 +25783,8 @@ function openSqliteReminders(dataDir2, workspaceId2) {
       return q("SELECT * FROM reminders WHERE workspace_id=? AND state='pending' AND due_at<=? ORDER BY due_at, id LIMIT 100").all(workspaceId2, now.toISOString()).map(rView);
     },
     addPromise(agentId, text5, dueAt, now) {
-      const n = q("SELECT COUNT(*) AS n FROM promises WHERE workspace_id=? AND agent_id=? AND state='open'").get(workspaceId2, agentId).n;
-      if (n >= PROMISE_LIMITS.openPerAgent) return "limit";
+      const n2 = q("SELECT COUNT(*) AS n FROM promises WHERE workspace_id=? AND agent_id=? AND state='open'").get(workspaceId2, agentId).n;
+      if (n2 >= PROMISE_LIMITS.openPerAgent) return "limit";
       const id2 = newId("p");
       q("INSERT INTO promises (workspace_id, id, agent_id, text, due_at, created_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, id2, agentId, text5, dueAt?.toISOString() ?? null, now.toISOString());
       return pView(q("SELECT * FROM promises WHERE workspace_id=? AND id=?").get(workspaceId2, id2), now);
@@ -24217,13 +25805,13 @@ function openSqliteReminders(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-downloads.ts
 import { createRequire as createRequire22 } from "node:module";
-import { mkdirSync as mkdirSync39 } from "node:fs";
-import { join as join44 } from "node:path";
+import { mkdirSync as mkdirSync40 } from "node:fs";
+import { join as join46 } from "node:path";
 var { DatabaseSync: DatabaseSync25 } = createRequire22(import.meta.url)("node:sqlite");
 var DEFAULT_DOWNLOAD_MAX_MB = 100;
 function openSqliteDownloads(dataDir2) {
-  mkdirSync39(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync25(join44(dataDir2, "orcie.db"));
+  mkdirSync40(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync25(join46(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -24245,11 +25833,11 @@ function openSqliteDownloads(dataDir2) {
     list: (a) => db.prepare("SELECT name, size, sha256, saved_at, url FROM browser_downloads WHERE agent_id=? ORDER BY saved_at, name").all(a).map((r) => ({ name: r.name, size: Number(r.size), sha256: r.sha256, savedAt: r.saved_at, type: downloadType(r.name), ...r.url ? { url: r.url } : {} })),
     has: (a) => db.prepare("SELECT 1 FROM browser_downloads WHERE agent_id=? LIMIT 1").get(a) !== void 0,
     clear: (a) => Number(db.prepare("DELETE FROM browser_downloads WHERE agent_id=?").run(a).changes),
-    clearOne: (a, n) => Number(db.prepare("DELETE FROM browser_downloads WHERE agent_id=? AND name=?").run(a, n).changes) === 1,
+    clearOne: (a, n2) => Number(db.prepare("DELETE FROM browser_downloads WHERE agent_id=? AND name=?").run(a, n2).changes) === 1,
     maxMb: () => {
       const r = db.prepare("SELECT value FROM browser_download_settings WHERE key='downloadMaxMb'").get();
-      const n = r ? Number(r.value) : NaN;
-      return Number.isFinite(n) && n > 0 ? n : DEFAULT_DOWNLOAD_MAX_MB;
+      const n2 = r ? Number(r.value) : NaN;
+      return Number.isFinite(n2) && n2 > 0 ? n2 : DEFAULT_DOWNLOAD_MAX_MB;
     },
     setMaxMb: (mb) => {
       if (!Number.isSafeInteger(mb) || mb <= 0) throw new Error("the cap must be a whole number of MB, at least 1");
@@ -24272,8 +25860,8 @@ function openSqliteDownloads(dataDir2) {
 
 // packages/server/src/adapters/sqlite-skills.ts
 import { createRequire as createRequire23 } from "node:module";
-import { mkdirSync as mkdirSync40 } from "node:fs";
-import { join as join45 } from "node:path";
+import { mkdirSync as mkdirSync41 } from "node:fs";
+import { join as join47 } from "node:path";
 var { DatabaseSync: DatabaseSync26 } = createRequire23(import.meta.url)("node:sqlite");
 var strings = (t) => {
   try {
@@ -24287,8 +25875,8 @@ var toRow = (r) => {
   return { names: strings(r.names), folders: strings(r.folders), hash: r.hash, ...r.prev_hash ? { prevHash: r.prev_hash } : {}, updatedAt: r.updated_at };
 };
 function openSqliteSkills(dataDir2) {
-  mkdirSync40(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync26(join45(dataDir2, "orcie.db"));
+  mkdirSync41(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync26(join47(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -24318,338 +25906,11 @@ function openSqliteSkills(dataDir2) {
 
 // packages/server/src/adapters/sqlite-mcp-connectors.ts
 import { createRequire as createRequire24 } from "node:module";
-import { mkdirSync as mkdirSync41 } from "node:fs";
-import { join as join47 } from "node:path";
+import { mkdirSync as mkdirSync42 } from "node:fs";
+import { join as join48 } from "node:path";
 
 // packages/server/src/domain/mcp-openapi.ts
-import { createHash as createHash27 } from "node:crypto";
-
-// packages/server/src/domain/mcp-connectors.ts
-import { createHash as createHash26 } from "node:crypto";
-import { readFileSync as readFileSync16, lstatSync as lstatSync10 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { isAbsolute as isAbsolute5, join as join46 } from "node:path";
-var MCP_LIMITS = { configBytes: 4 * 1024 * 1024, answerBytes: 4 * 1024 * 1024, tools: 500, pages: 10, schemaBytes: 32 * 1024, descriptionMax: 1024, outputChars: 1e5, headers: 8 };
-var MCP_PROTOCOL = "2025-06-18";
-var STDIO_COMMANDS = /* @__PURE__ */ new Set(["npx", "uvx", "uv", "node", "python3", "python"]);
-var STDIO_LIMITS = { args: 32, argChars: 512, envNames: 16 };
-var STDIO_REFUSED = {
-  noCommand: "it has no command to run",
-  commandPath: "the command is a path on your machine: Orcie runs only npx, uvx, uv, node or python from its own connector image",
-  commandUnknown: "Orcie runs only npx, uvx, uv, node or python from its own connector image",
-  pathArg: "an argument is a path on your machine, and the connector sidecar can't see your files",
-  filesystem: "a filesystem server needs your files, and connectors that read your files aren't supported",
-  git: "a git server needs your repositories, and connectors that read your files aren't supported",
-  tooManyArgs: `more than ${STDIO_LIMITS.args} arguments, or an argument over ${STDIO_LIMITS.argChars} characters`,
-  tooManyEnv: `more than ${STDIO_LIMITS.envNames} env values`
-};
-var STDIO_REFUSED_CODE = {
-  noCommand: "no_command",
-  commandPath: "command_path",
-  commandUnknown: "command_unknown",
-  pathArg: "path_arg",
-  filesystem: "filesystem",
-  git: "git",
-  tooManyArgs: "too_many_args",
-  tooManyEnv: "too_many_env"
-};
-function stdioRefusedCode(refused) {
-  const key3 = Object.keys(STDIO_REFUSED).find((k) => STDIO_REFUSED[k] === refused);
-  return key3 ? STDIO_REFUSED_CODE[key3] : "command_unknown";
-}
-var isPathArg = (a) => /^(?:\/|~|[A-Za-z]:[\\/]|\\\\)/.test(a) || /=(?:\/|~)/.test(a) || /^\.\.?(?:[\\/]|$)/.test(a);
-var packageName = (a) => a.replace(/^@[^/]+\//, "").replace(/(?:@|==|>=|<=|~=)[^/]*$/, "").toLowerCase();
-var FS_SERVER = /(?:^|[-_.])(?:filesystem|fs)(?:[-_.]|$)/;
-var GIT_SERVER = /(?:^|[-_.])git(?:[-_.]|$)/;
-function stdioRefusal(command, args, envNames) {
-  if (typeof command !== "string" || !command.trim()) return STDIO_REFUSED.noCommand;
-  if (/[\\/]/.test(command) || command.startsWith("~") || command.startsWith(".")) return STDIO_REFUSED.commandPath;
-  if (!STDIO_COMMANDS.has(command)) return STDIO_REFUSED.commandUnknown;
-  if (args.length > STDIO_LIMITS.args || args.some((a) => typeof a !== "string" || a.length > STDIO_LIMITS.argChars || a.includes("\0"))) return STDIO_REFUSED.tooManyArgs;
-  if (envNames.length > STDIO_LIMITS.envNames) return STDIO_REFUSED.tooManyEnv;
-  const strs = args;
-  const pkgs = strs.filter((a) => !a.startsWith("-")).map(packageName);
-  if (pkgs.some((p) => FS_SERVER.test(p))) return STDIO_REFUSED.filesystem;
-  if (pkgs.some((p) => GIT_SERVER.test(p) || /^git\+/.test(p))) return STDIO_REFUSED.git;
-  if (strs.some(isPathArg)) return STDIO_REFUSED.pathArg;
-  return void 0;
-}
-function stdioPin(command, args, envNames) {
-  return createHash26("sha256").update(JSON.stringify({ command, args: [...args], env: [...envNames].sort() })).digest("hex");
-}
-function claudeJsonPath(env2 = process.env) {
-  return env2["CLAUDE_CONFIG_DIR"] ? join46(env2["CLAUDE_CONFIG_DIR"], ".claude.json") : join46(homedir3(), ".claude.json");
-}
-var obj3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : void 0;
-function readJsonFile(path) {
-  try {
-    const st = lstatSync10(path);
-    if (!st.isFile() || st.size > MCP_LIMITS.configBytes) return void 0;
-    return obj3(JSON.parse(readFileSync16(path, "utf8")));
-  } catch {
-    return void 0;
-  }
-}
-function connectorUrl(v) {
-  if (typeof v !== "string" || v.length > 2048) return void 0;
-  try {
-    const u = new URL(v);
-    return u.protocol === "https:" && !u.username && !u.password && u.hostname ? u : void 0;
-  } catch {
-    return void 0;
-  }
-}
-var names = (v) => Object.keys(obj3(v) ?? {}).filter((k) => /^[A-Za-z0-9_.-]{1,128}$/.test(k)).sort();
-function oneServer(name2, def, source) {
-  const d = obj3(def) ?? {};
-  const type = typeof d["type"] === "string" ? d["type"] : d["url"] !== void 0 ? "http" : "stdio";
-  const transport = type === "sse" ? "sse" : type === "http" || type === "streamable-http" ? "http" : "stdio";
-  const envNames = names(d["env"]), headerNames = names(d["headers"]);
-  const base = { name: name2, transport, envNames, headerNames, source };
-  const no4 = (refusedCode, refused) => ({ refused, refusedCode });
-  const nameRefused = !CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") ? no4("bad_name", "a name must be lower-case letters, digits, - or _ (at most 32)") : RESERVED_CONNECTORS.has(name2) ? no4("reserved_name", "this name is Orcie's own") : void 0;
-  if (transport === "stdio") {
-    const rawArgs = Array.isArray(d["args"]) ? d["args"] : [];
-    const command = typeof d["command"] === "string" ? d["command"].slice(0, 256) : void 0;
-    const shownArgs = rawArgs.slice(0, STDIO_LIMITS.args).map((a) => typeof a === "string" ? a.slice(0, STDIO_LIMITS.argChars) : String(a).slice(0, 40));
-    const shown2 = { ...base, ...command !== void 0 ? { command } : {}, args: shownArgs };
-    const stdioNo = stdioRefusal(d["command"], rawArgs, envNames);
-    const refused = nameRefused ?? (stdioNo !== void 0 ? no4(stdioRefusedCode(stdioNo), stdioNo) : void 0);
-    if (refused) return { ...shown2, ...refused };
-    return { ...shown2, pin: stdioPin(command, shownArgs, envNames) };
-  }
-  const u = connectorUrl(d["url"]);
-  if (!u) return { ...base, ...nameRefused ?? no4("bad_url", "the URL must be https, without a user name or password") };
-  const withHost = { ...base, host: u.hostname.toLowerCase(), url: u.toString() };
-  if (nameRefused) return { ...withHost, ...nameRefused };
-  if (transport === "sse") return { ...withHost, ...no4("sse", "the older SSE transport isn't supported yet: use the server's streamable http URL") };
-  if (headerNames.length > MCP_LIMITS.headers) return { ...withHost, ...no4("too_many_headers", `more than ${MCP_LIMITS.headers} headers`) };
-  return withHost;
-}
-function discoverMcp(src = {}) {
-  const cj = readJsonFile(src.claudeJson ?? claudeJsonPath());
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const add = (servers, source) => {
-    for (const [name2, def] of Object.entries(obj3(servers) ?? {})) {
-      const f = oneServer(name2, def, source);
-      if (seen.has(name2)) {
-        out.push({ ...f, refused: "another server already uses this name", refusedCode: "duplicate_name" });
-        continue;
-      }
-      seen.add(name2);
-      out.push(f);
-    }
-  };
-  add(cj?.["mcpServers"], { kind: "user" });
-  for (const folder of src.folders ?? []) {
-    if (!isAbsolute5(folder)) continue;
-    add(obj3(obj3(cj?.["projects"])?.[folder])?.["mcpServers"], { kind: "folder", folder });
-    add(readJsonFile(join46(folder, ".mcp.json"))?.["mcpServers"], { kind: "folder", folder });
-  }
-  return out;
-}
-var foundView = ({ url: _url, ...f }) => f.args ? { ...f, args: hideArgSecrets(f.args) } : f;
-var McpError = class extends Error {
-  constructor(message, code) {
-    super(message);
-    this.code = code;
-  }
-  code;
-};
-var OWN_HEADERS = /* @__PURE__ */ new Set(["host", "content-type", "content-length", "accept", "mcp-session-id", "mcp-protocol-version", "connection", "transfer-encoding", "cookie"]);
-var headerNameOk = (h) => /^[A-Za-z0-9-]{1,64}$/.test(h) && !OWN_HEADERS.has(h.toLowerCase());
-async function readCapped3(res) {
-  const reader = res.body?.getReader();
-  if (!reader) return "";
-  const parts = [];
-  let size = 0;
-  for (; ; ) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MCP_LIMITS.answerBytes) {
-      void reader.cancel();
-      throw new McpError("the connector's answer is too large", "too_large");
-    }
-    parts.push(value);
-  }
-  return Buffer.concat(parts).toString("utf8");
-}
-function pickAnswer(text5, eventStream, id2) {
-  const msgs = [];
-  if (eventStream) {
-    for (const ev of text5.replace(/\r\n?/g, "\n").split("\n\n")) {
-      const data = ev.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\n");
-      if (data) {
-        try {
-          msgs.push(JSON.parse(data));
-        } catch {
-        }
-      }
-    }
-  } else {
-    try {
-      const j = JSON.parse(text5);
-      msgs.push(...Array.isArray(j) ? j : [j]);
-    } catch {
-      throw new McpError("the connector's answer is not JSON", "not_json");
-    }
-  }
-  const m = msgs.map(obj3).find((x) => x !== void 0 && x["id"] === id2);
-  if (!m) throw new McpError("the connector sent no answer", "no_answer");
-  const err2 = obj3(m["error"]);
-  if (err2) throw new McpError(`the connector refused: ${typeof err2["message"] === "string" ? err2["message"].slice(0, 200) : "error"}`, "rpc_error");
-  return obj3(m["result"]) ?? {};
-}
-async function openMcp(fetchFn, url, headers, signal) {
-  let sessionId;
-  let nextId = 1;
-  const post = async (payload) => {
-    const h = { ...headers, "content-type": "application/json", accept: "application/json, text/event-stream" };
-    if (sessionId) h["mcp-session-id"] = sessionId;
-    if (payload["method"] !== "initialize") h["mcp-protocol-version"] = MCP_PROTOCOL;
-    let res;
-    try {
-      res = await fetchFn(url, { method: "POST", headers: h, body: JSON.stringify({ jsonrpc: "2.0", ...payload }), redirect: "error", ...signal ? { signal } : {} });
-    } catch (e) {
-      if (signal?.aborted) throw new McpError("the connector timed out", "timeout");
-      throw new McpError(`the connector can't be reached${e instanceof Error && /redirect/i.test(e.message) ? " (it redirected)" : ""}`, "unreachable");
-    }
-    if (res.status === 401 || res.status === 403) throw new McpError(`the connector refused the secret (HTTP ${res.status})`, "secret_refused");
-    if (res.status >= 300) throw new McpError(`the connector answered HTTP ${res.status}`, "http_error");
-    return res;
-  };
-  const request = async (method, params) => {
-    const id2 = nextId++;
-    const res = await post({ id: id2, method, params });
-    const sid = res.headers.get("mcp-session-id");
-    if (sid && /^[\x21-\x7e]{1,256}$/.test(sid)) sessionId = sid;
-    const ct = res.headers.get("content-type") ?? "";
-    return pickAnswer(await readCapped3(res), ct.includes("text/event-stream"), id2);
-  };
-  await request("initialize", { protocolVersion: MCP_PROTOCOL, capabilities: {}, clientInfo: { name: "orcie", version: "1" } });
-  const n = await post({ method: "notifications/initialized" });
-  await n.body?.cancel();
-  return { request };
-}
-var cutChars = (s, max) => [...s].length > max ? [...s].slice(0, max).join("") : s;
-async function listMcpTools(fetchFn, server2, url, headers, signal) {
-  return listToolsOn(await openMcp(fetchFn, url, headers, signal), server2);
-}
-async function listToolsOn(s, server2) {
-  const tools = [], dropped2 = [];
-  let cursor;
-  for (let page = 0; page < MCP_LIMITS.pages; page++) {
-    const r = await s.request("tools/list", cursor ? { cursor } : {});
-    for (const t of Array.isArray(r["tools"]) ? r["tools"] : []) {
-      const o = obj3(t);
-      const name2 = typeof o?.["name"] === "string" ? o["name"] : "";
-      const schema = obj3(o?.["inputSchema"]) ?? { type: "object" };
-      const fits = CONNECTOR_TOOL.test(name2) && `mcp__${server2}__${name2}`.length <= TOOL_NAME_MAX && JSON.stringify(schema).length <= MCP_LIMITS.schemaBytes;
-      if (!fits || tools.some((x) => x.name === name2) || tools.length >= MCP_LIMITS.tools) {
-        dropped2.push(cutChars(name2.replace(/[^\x20-\x7e]/g, "?"), 80));
-        continue;
-      }
-      const description = typeof o?.["description"] === "string" ? cutChars(o["description"].replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " "), MCP_LIMITS.descriptionMax) : void 0;
-      const ann = obj3(o?.["annotations"]);
-      const annotations = ann ? Object.fromEntries(["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"].filter((k) => typeof ann[k] === "boolean").map((k) => [k, ann[k]])) : void 0;
-      tools.push({ name: name2, inputSchema: schema, ...description ? { description } : {}, ...annotations && Object.keys(annotations).length ? { annotations } : {} });
-    }
-    cursor = typeof r["nextCursor"] === "string" && r["nextCursor"] ? r["nextCursor"] : void 0;
-    if (!cursor) break;
-  }
-  return { tools, dropped: dropped2 };
-}
-async function callMcpTool(fetchFn, url, headers, tool, args, signal) {
-  return callToolOn(await openMcp(fetchFn, url, headers, signal), tool, args);
-}
-async function callToolOn(s, tool, args) {
-  const r = await s.request("tools/call", { name: tool, arguments: obj3(args) ?? {} });
-  const parts = (Array.isArray(r["content"]) ? r["content"] : []).map((c) => {
-    const o = obj3(c);
-    if (o?.["type"] === "text" && typeof o["text"] === "string") return o["text"];
-    return `[${typeof o?.["type"] === "string" ? o["type"].replace(/[^a-z_]/g, "").slice(0, 20) : "part"} not shown]`;
-  });
-  let text5 = parts.join("\n");
-  if (!text5 && r["structuredContent"] !== void 0) text5 = JSON.stringify(r["structuredContent"]);
-  text5 = cutChars(text5, MCP_LIMITS.outputChars);
-  if (r["isError"] === true) throw new McpError(`the connector's tool failed: ${cutChars(text5, 500) || "no detail"}`, "tool_failed");
-  return text5;
-}
-function openStdioMcp(pipe, signal) {
-  let nextId = 1, buf = "", total = 0, dead;
-  const waiting = /* @__PURE__ */ new Map();
-  const die = (e) => {
-    if (dead) return;
-    dead = e;
-    for (const w of waiting.values()) w.fail(e);
-    waiting.clear();
-    pipe.close();
-  };
-  const onLine = (line3) => {
-    let m;
-    try {
-      m = obj3(JSON.parse(line3));
-    } catch {
-      return;
-    }
-    if (!m || typeof m["id"] !== "number" || m["method"] !== void 0) return;
-    const w = waiting.get(m["id"]);
-    if (!w) return;
-    waiting.delete(m["id"]);
-    const err2 = obj3(m["error"]);
-    if (err2) w.fail(new McpError(`the connector refused: ${typeof err2["message"] === "string" ? err2["message"].slice(0, 200) : "error"}`, "rpc_error"));
-    else w.ok(obj3(m["result"]) ?? {});
-  };
-  pipe.onData((d) => {
-    if (dead) return;
-    total += d.byteLength;
-    buf += d.toString("utf8");
-    if (total > MCP_LIMITS.answerBytes * 2 || buf.length > MCP_LIMITS.answerBytes) {
-      die(new McpError("the connector's answer is too large", "too_large"));
-      return;
-    }
-    let i;
-    while ((i = buf.indexOf("\n")) >= 0) {
-      const line3 = buf.slice(0, i).trim();
-      buf = buf.slice(i + 1);
-      if (line3) onLine(line3);
-    }
-  });
-  pipe.onEnd(() => die(new McpError("the connector stopped before it answered", "no_answer")));
-  const onAbort = () => die(new McpError("the connector timed out", "timeout"));
-  if (signal?.aborted) onAbort();
-  else signal?.addEventListener("abort", onAbort, { once: true });
-  const send = (payload) => {
-    if (!dead) pipe.write(`${JSON.stringify({ jsonrpc: "2.0", ...payload })}
-`);
-  };
-  const request = (method, params) => new Promise((ok4, fail2) => {
-    if (dead) {
-      fail2(dead);
-      return;
-    }
-    const id2 = nextId++;
-    waiting.set(id2, { ok: ok4, fail: fail2 });
-    send({ id: id2, method, params });
-  });
-  const close = () => {
-    signal?.removeEventListener("abort", onAbort);
-    if (!dead) {
-      dead = new McpError("closed", "no_answer");
-      waiting.clear();
-      pipe.close();
-    }
-  };
-  return request("initialize", { protocolVersion: MCP_PROTOCOL, capabilities: {}, clientInfo: { name: "orcie", version: "1" } }).then(() => {
-    send({ method: "notifications/initialized" });
-    return { request, close };
-  }, (e) => {
-    close();
-    throw e;
-  });
-}
+import { createHash as createHash28 } from "node:crypto";
 
 // packages/server/src/domain/openapi-yaml.ts
 var YamlError = class extends Error {
@@ -24914,8 +26175,8 @@ function plain(s) {
   if (t === "true" || t === "True" || t === "TRUE") return true;
   if (t === "false" || t === "False" || t === "FALSE") return false;
   if (/^[-+]?[0-9]+$/.test(t)) {
-    const n = Number(t);
-    return Number.isSafeInteger(n) ? n : t;
+    const n2 = Number(t);
+    return Number.isSafeInteger(n2) ? n2 : t;
   }
   if (/^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$/.test(t)) return Number(t);
   return t;
@@ -25126,26 +26387,26 @@ var TRANSPORT_HEADERS = /* @__PURE__ */ new Set(["content-type", "accept", "cont
 var HEADER_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
 var PARAM_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 function reservedHeader(name2, extra = /* @__PURE__ */ new Set()) {
-  const n = name2.toLowerCase();
-  return ALWAYS_RESERVED.has(n) || n.startsWith("proxy-") || extra.has(n);
+  const n2 = name2.toLowerCase();
+  return ALWAYS_RESERVED.has(n2) || n2.startsWith("proxy-") || extra.has(n2);
 }
-var isObj9 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-var cut2 = (s) => typeof s === "string" && s.trim() !== "" ? s.slice(0, MCP_LIMITS.descriptionMax) : void 0;
+var isObj12 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var cut3 = (s) => typeof s === "string" && s.trim() !== "" ? s.slice(0, MCP_LIMITS.descriptionMax) : void 0;
 function parseOpenApi(text5, opts = {}) {
   if (Buffer.byteLength(text5, "utf8") > OPENAPI_LIMITS.specBytes) throw new OpenApiError("too_large", "the spec is over 2 MB");
   const doc = readDoc(text5);
-  if (!isObj9(doc)) throw new OpenApiError("not_openapi", "the file isn't an OpenAPI document");
+  if (!isObj12(doc)) throw new OpenApiError("not_openapi", "the file isn't an OpenAPI document");
   const version = typeof doc.openapi === "string" ? doc.openapi : "";
   if (!/^3\.\d+(\.\d+)?$/.test(version)) {
     throw new OpenApiError("not_openapi", typeof doc.swagger === "string" ? "Swagger 2.0 isn't supported: convert it to OpenAPI 3" : "only OpenAPI 3.0 and 3.1 are supported");
   }
   checkRefs(doc);
-  const info = isObj9(doc.info) ? doc.info : {};
+  const info = isObj12(doc.info) ? doc.info : {};
   const resolver = new Resolver(doc);
   const extraHeaders = /* @__PURE__ */ new Set();
   const queryApiKeys = [];
   if (opts.authHeader) extraHeaders.add(opts.authHeader.toLowerCase());
-  const schemes = isObj9(doc.components) && isObj9(doc.components.securitySchemes) ? doc.components.securitySchemes : {};
+  const schemes = isObj12(doc.components) && isObj12(doc.components.securitySchemes) ? doc.components.securitySchemes : {};
   for (const raw of Object.values(schemes)) {
     let s;
     try {
@@ -25153,13 +26414,13 @@ function parseOpenApi(text5, opts = {}) {
     } catch {
       continue;
     }
-    if (!isObj9(s) || s.type !== "apiKey" || typeof s.name !== "string") continue;
+    if (!isObj12(s) || s.type !== "apiKey" || typeof s.name !== "string") continue;
     if (s.in === "header") extraHeaders.add(s.name.toLowerCase());
     else if (s.in === "query" && !queryApiKeys.includes(s.name)) queryApiKeys.push(s.name);
   }
   const operations = [];
   const names2 = /* @__PURE__ */ new Set();
-  const paths = isObj9(doc.paths) ? doc.paths : {};
+  const paths = isObj12(doc.paths) ? doc.paths : {};
   for (const [pathTemplate, rawItem] of Object.entries(paths)) {
     let item;
     try {
@@ -25167,17 +26428,17 @@ function parseOpenApi(text5, opts = {}) {
     } catch {
       item = void 0;
     }
-    if (!isObj9(item)) continue;
+    if (!isObj12(item)) continue;
     for (const m of METHODS) {
-      if (!isObj9(item[m])) continue;
+      if (!isObj12(item[m])) continue;
       if (operations.length >= OPENAPI_LIMITS.operations) throw new OpenApiError("too_many_operations", "the spec has more than 500 operations");
       operations.push(readOperation(resolver, pathTemplate, item, m, names2, extraHeaders, queryApiKeys));
     }
   }
   return {
     version,
-    title: cut2(info.title) ?? "",
-    specHash: createHash27("sha256").update(text5).digest("hex"),
+    title: cut3(info.title) ?? "",
+    specHash: createHash28("sha256").update(text5).digest("hex"),
     servers: readServers(doc.servers, opts.specUrl),
     operations,
     queryApiKeys
@@ -25248,7 +26509,7 @@ var Resolver = class {
   /** Follows a top-level ref only (for path items, params, bodies, schemes). */
   resolve(node) {
     let cur = node;
-    for (let hops = 0; isObj9(cur) && typeof cur.$ref === "string"; hops++) {
+    for (let hops = 0; isObj12(cur) && typeof cur.$ref === "string"; hops++) {
       if (hops >= OPENAPI_LIMITS.refDepth) throw new RefTooDeep();
       cur = pointer(this.doc, cur.$ref);
     }
@@ -25258,12 +26519,12 @@ var Resolver = class {
   inline(node, refs = 0) {
     if (--this.budget < 0) throw new RefTooDeep();
     if (Array.isArray(node)) return node.map((v) => this.inline(v, refs));
-    if (!isObj9(node)) return node;
+    if (!isObj12(node)) return node;
     if (typeof node.$ref === "string") {
       if (refs >= OPENAPI_LIMITS.refDepth) throw new RefTooDeep();
       const target = this.inline(pointer(this.doc, node.$ref), refs + 1);
       const { $ref: _ref, ...rest } = node;
-      if (Object.keys(rest).length === 0 || !isObj9(target)) return target;
+      if (Object.keys(rest).length === 0 || !isObj12(target)) return target;
       return { ...target, ...this.inline(rest, refs) };
     }
     const out = {};
@@ -25275,7 +26536,7 @@ function readOperation(resolver, pathTemplate, item, m, names2, extraHeaders, qu
   const op = item[m];
   const method = m.toUpperCase();
   const tool = toolName(op.operationId, m, pathTemplate, names2);
-  const description = cut2(op.summary) ?? cut2(op.description);
+  const description = cut3(op.summary) ?? cut3(op.description);
   const dropped2 = [];
   const blockedHeaders = /* @__PURE__ */ new Set();
   const blockedQuery = /* @__PURE__ */ new Set();
@@ -25293,7 +26554,7 @@ function readOperation(resolver, pathTemplate, item, m, names2, extraHeaders, qu
       if (!Array.isArray(list2)) continue;
       for (const raw of list2) {
         const p = resolver.resolve(raw);
-        if (!isObj9(p) || typeof p.name !== "string" || typeof p.in !== "string") {
+        if (!isObj12(p) || typeof p.name !== "string" || typeof p.in !== "string") {
           refuse3("a parameter has no name or location");
           continue;
         }
@@ -25353,13 +26614,13 @@ function readOperation(resolver, pathTemplate, item, m, names2, extraHeaders, qu
         continue;
       }
       seen.add(name2);
-      const schema = isObj9(p.schema) ? resolver.inline(p.schema) : {};
-      const desc = cut2(p.description);
-      params.push({ name: name2, in: where, required: required2, schema: desc && isObj9(schema) ? { ...schema, description: desc } : schema });
+      const schema = isObj12(p.schema) ? resolver.inline(p.schema) : {};
+      const desc = cut3(p.description);
+      params.push({ name: name2, in: where, required: required2, schema: desc && isObj12(schema) ? { ...schema, description: desc } : schema });
     }
     if (op.requestBody !== void 0) {
       const rb = resolver.resolve(op.requestBody);
-      const content = isObj9(rb) && isObj9(rb.content) ? rb.content : {};
+      const content = isObj12(rb) && isObj12(rb.content) ? rb.content : {};
       const json3 = Object.keys(content).find((t) => {
         const base = t.split(";")[0].trim().toLowerCase();
         return base === "application/json" || base.endsWith("+json");
@@ -25367,8 +26628,8 @@ function readOperation(resolver, pathTemplate, item, m, names2, extraHeaders, qu
       if (json3 === void 0) refuse3("the request body isn't JSON");
       else {
         const media = resolver.resolve(content[json3]);
-        bodySchema = isObj9(media) && isObj9(media.schema) ? resolver.inline(media.schema) : {};
-        bodyRequired = isObj9(rb) && rb.required === true;
+        bodySchema = isObj12(media) && isObj12(media.schema) ? resolver.inline(media.schema) : {};
+        bodyRequired = isObj12(rb) && rb.required === true;
         if (seen.has("body")) refuse3('a parameter is named "body" and the operation has a request body');
       }
     }
@@ -25414,26 +26675,26 @@ function checkTemplate(t, params) {
   if (/[{}]/.test(rest)) return "the path template has unbalanced braces";
   if (rest.split("/").some((seg) => seg === "." || seg === "..")) return "the path has a dot segment";
   const declared = new Set(params.filter((p) => p.in === "path").map((p) => p.name));
-  for (const n of inTemplate) if (!declared.has(n)) return `path param "${n}" isn't declared`;
-  for (const n of declared) if (!inTemplate.has(n)) return `path param "${n}" isn't in the path`;
+  for (const n2 of inTemplate) if (!declared.has(n2)) return `path param "${n2}" isn't declared`;
+  for (const n2 of declared) if (!inTemplate.has(n2)) return `path param "${n2}" isn't in the path`;
   return void 0;
 }
 function toolName(operationId, method, path, taken) {
   let base = typeof operationId === "string" && CONNECTOR_TOOL.test(operationId) ? operationId : `${method}_${path}`.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "");
   base = base.slice(0, TOOL_NAME_MAX) || method;
   let name2 = base;
-  for (let n = 2; taken.has(name2); n++) name2 = `${base.slice(0, TOOL_NAME_MAX - String(n).length - 1)}_${n}`;
+  for (let n2 = 2; taken.has(name2); n2++) name2 = `${base.slice(0, TOOL_NAME_MAX - String(n2).length - 1)}_${n2}`;
   taken.add(name2);
   return name2;
 }
 function readServers(raw, specUrl) {
   if (!Array.isArray(raw)) return [];
   return raw.slice(0, 50).map((s) => {
-    if (!isObj9(s) || typeof s.url !== "string") return { url: "", usable: false, reason: "no url" };
-    const vars = isObj9(s.variables) ? s.variables : {};
+    if (!isObj12(s) || typeof s.url !== "string") return { url: "", usable: false, reason: "no url" };
+    const vars = isObj12(s.variables) ? s.variables : {};
     const filled = s.url.replace(/\{([^{}]+)\}/g, (m, name2) => {
       const v = vars[name2];
-      return isObj9(v) && typeof v.default === "string" ? v.default : m;
+      return isObj12(v) && typeof v.default === "string" ? v.default : m;
     });
     const why = baseUrlProblem(filled, specUrl);
     return why ? { url: filled, usable: false, reason: why } : { url: normalBase(new URL(filled, specUrl)), usable: true };
@@ -25476,7 +26737,7 @@ function pickOperations(parsed, tools) {
   return out;
 }
 function buildOpenApiCall(op, baseUrl, args, opts = {}) {
-  if (args !== void 0 && args !== null && !isObj9(args)) throw new OpenApiCallError("bad_argument", "arguments must be an object");
+  if (args !== void 0 && args !== null && !isObj12(args)) throw new OpenApiCallError("bad_argument", "arguments must be an object");
   const a = args ?? {};
   const extra = new Set(op.blocked.headers);
   if (opts.authHeader) extra.add(opts.authHeader.toLowerCase());
@@ -25590,7 +26851,7 @@ function readOpenApiResponse(status, contentType, bytes) {
 }
 function stableJson(v) {
   if (Array.isArray(v)) return `[${v.map(stableJson).join(",")}]`;
-  if (isObj9(v)) return `{${Object.keys(v).filter((k) => v[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(",")}}`;
+  if (isObj12(v)) return `{${Object.keys(v).filter((k) => v[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(",")}}`;
   return JSON.stringify(v) ?? "null";
 }
 function opFields(o) {
@@ -25750,8 +27011,8 @@ var toRow2 = (r) => {
   };
 };
 function openSqliteMcpConnectors(dataDir2) {
-  mkdirSync41(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync27(join47(dataDir2, "orcie.db"));
+  mkdirSync42(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync27(join48(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -25770,8 +27031,8 @@ function openSqliteMcpConnectors(dataDir2) {
   const listQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors ORDER BY name`);
   const agentQ = db.prepare("SELECT server, tools FROM agent_mcp WHERE agent_id=? ORDER BY server");
   return {
-    get: (n) => {
-      const r = getQ.get(n);
+    get: (n2) => {
+      const r = getQ.get(n2);
       return r ? toRow2(r) : void 0;
     },
     list: () => listQ.all().map(toRow2),
@@ -25800,10 +27061,10 @@ function openSqliteMcpConnectors(dataDir2) {
           names2.add(x);
           continue;
         }
-        const n = typeof x === "object" && x !== null ? x["name"] : void 0;
-        if (typeof n !== "string") continue;
-        names2.add(n);
-        who[n] = parseWho(x["who"]) ?? "owners";
+        const n2 = typeof x === "object" && x !== null ? x["name"] : void 0;
+        if (typeof n2 !== "string") continue;
+        names2.add(n2);
+        who[n2] = parseWho(x["who"]) ?? "owners";
       }
       return { server: r.server, tools: [...names2].sort(), ...Object.keys(who).length > 0 ? { who } : {} };
     }).filter((c) => c.tools.length > 0),
@@ -25814,7 +27075,7 @@ function openSqliteMcpConnectors(dataDir2) {
         const ins = db.prepare("INSERT INTO agent_mcp (agent_id, server, tools) VALUES (?,?,?)");
         for (const c of pick2) {
           if (c.tools.length === 0) continue;
-          const ticks = [...new Set(c.tools)].sort().map((n) => c.who?.[n] !== void 0 ? { name: n, who: c.who[n] } : n);
+          const ticks = [...new Set(c.tools)].sort().map((n2) => c.who?.[n2] !== void 0 ? { name: n2, who: c.who[n2] } : n2);
           ins.run(a, c.server, JSON.stringify(ticks));
         }
         db.exec("COMMIT");
@@ -25826,20 +27087,20 @@ function openSqliteMcpConnectors(dataDir2) {
     removeAgent: (a) => {
       db.prepare("DELETE FROM agent_mcp WHERE agent_id=?").run(a);
     },
-    remove: (n) => {
+    remove: (n2) => {
       db.exec("BEGIN");
       try {
-        if (!getQ.get(n)) {
+        if (!getQ.get(n2)) {
           db.exec("ROLLBACK");
           return void 0;
         }
-        const had = db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n).filter((r) => {
+        const had = db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n2).filter((r) => {
           const t = json2(r.tools, []);
           return Array.isArray(t) && t.length > 0;
         }).map((r) => r.agent_id);
-        db.prepare("DELETE FROM agent_mcp WHERE server=?").run(n);
-        db.prepare("DELETE FROM mcp_tool_labels WHERE server=?").run(n);
-        db.prepare("DELETE FROM mcp_connectors WHERE name=?").run(n);
+        db.prepare("DELETE FROM agent_mcp WHERE server=?").run(n2);
+        db.prepare("DELETE FROM mcp_tool_labels WHERE server=?").run(n2);
+        db.prepare("DELETE FROM mcp_connectors WHERE name=?").run(n2);
         db.exec("COMMIT");
         return had;
       } catch (e) {
@@ -25847,18 +27108,18 @@ function openSqliteMcpConnectors(dataDir2) {
         throw e;
       }
     },
-    keepTicks: (n, keep) => {
+    keepTicks: (n2, keep) => {
       const k = new Set(keep), changed = [];
       db.exec("BEGIN");
       try {
-        for (const r of db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n)) {
+        for (const r of db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n2)) {
           const t = json2(r.tools, []);
           const tickName = (x) => typeof x === "string" ? x : typeof x === "object" && x !== null && typeof x["name"] === "string" ? x["name"] : void 0;
           const was = Array.isArray(t) ? t.filter((x) => tickName(x) !== void 0) : [];
           const now = was.filter((x) => k.has(tickName(x)));
           if (now.length === was.length) continue;
-          if (now.length) db.prepare("UPDATE agent_mcp SET tools=? WHERE agent_id=? AND server=?").run(JSON.stringify(now.sort((a, b) => tickName(a).localeCompare(tickName(b)))), r.agent_id, n);
-          else db.prepare("DELETE FROM agent_mcp WHERE agent_id=? AND server=?").run(r.agent_id, n);
+          if (now.length) db.prepare("UPDATE agent_mcp SET tools=? WHERE agent_id=? AND server=?").run(JSON.stringify(now.sort((a, b) => tickName(a).localeCompare(tickName(b)))), r.agent_id, n2);
+          else db.prepare("DELETE FROM agent_mcp WHERE agent_id=? AND server=?").run(r.agent_id, n2);
           changed.push(r.agent_id);
         }
         db.exec("COMMIT");
@@ -25882,7 +27143,7 @@ function openSqliteMcpConnectors(dataDir2) {
 }
 
 // packages/server/src/domain/mcp-oauth.ts
-import { createHash as createHash28, randomBytes as randomBytes31 } from "node:crypto";
+import { createHash as createHash29, randomBytes as randomBytes32 } from "node:crypto";
 var OAUTH_LIMITS = { flowTtlMs: 10 * 6e4, answerBytes: 64 * 1024, flows: 100, expirySkewMs: 3e4, clientIdChars: 256, scopes: 32 };
 var McpOAuthError = class extends Error {
   constructor(code, message) {
@@ -25894,7 +27155,7 @@ var McpOAuthError = class extends Error {
 };
 var oauthEntryName = (connector, which) => `mcp-oauth.${connector}.${which}`;
 var b64url3 = (b) => b.toString("base64url");
-var challengeOf = (verifier) => b64url3(createHash28("sha256").update(verifier).digest());
+var challengeOf = (verifier) => b64url3(createHash29("sha256").update(verifier).digest());
 var TOKEN3 = /^[A-Za-z0-9\-._~+/]+=*$/;
 var SCOPE2 = /^[\x21\x23-\x5b\x5d-\x7e]{1,128}$/;
 var CLIENT_ID2 = /^[\x21-\x7e]+$/;
@@ -26094,7 +27355,7 @@ function createMcpOAuth(o) {
       for (const [k, f] of flows) if (f.until <= t) flows.delete(k);
       for (const [k, f] of flows) if (f.sessionKey === p.sessionKey && f.connector === p.connector) flows.delete(k);
       if (flows.size >= OAUTH_LIMITS.flows) flows.delete(flows.keys().next().value);
-      const state = b64url3(randomBytes31(32)), verifier = b64url3(randomBytes31(32));
+      const state = b64url3(randomBytes32(32)), verifier = b64url3(randomBytes32(32));
       flows.set(state, { sessionKey: p.sessionKey, connector: p.connector, verifier, until: t + OAUTH_LIMITS.flowTtlMs, redirect, server: p.server, client: p.client, resource: p.resource, scopes });
       const q = auth.searchParams;
       q.set("response_type", "code");
@@ -26140,9 +27401,9 @@ function createMcpOAuth(o) {
         return hideTokens(await call({ authorization: `Bearer ${token}` }), [...known]);
       };
       const renew = async (a) => {
-        const n = await refresh(connector, a, opt.fetch);
-        opt.saved?.(n, a);
-        return n;
+        const n2 = await refresh(connector, a, opt.fetch);
+        opt.saved?.(n2, a);
+        return n2;
       };
       try {
         let a = auth;
@@ -26166,10 +27427,10 @@ function createMcpOAuth(o) {
 }
 
 // packages/server/src/domain/connector-sidecars.ts
-import { createHash as createHash29 } from "node:crypto";
+import { createHash as createHash30 } from "node:crypto";
 var CONNECTORS_IDLE_MS_DEFAULT = 10 * 6e4;
 var CONNECTORS_FAILED_NOTE = "Your local connectors are not available in this turn: their sidecar could not start. Their tools are left out; tell the owner if you need them.";
-var hashOf = (fp) => createHash29("sha256").update(JSON.stringify(Object.keys(fp).sort().map((k) => [k, fp[k]]))).digest("hex");
+var hashOf = (fp) => createHash30("sha256").update(JSON.stringify(Object.keys(fp).sort().map((k) => [k, fp[k]]))).digest("hex");
 function createConnectorSidecars(d) {
   const idleMs = d.idleMs ?? CONNECTORS_IDLE_MS_DEFAULT;
   const all = /* @__PURE__ */ new Map();
@@ -26273,69 +27534,17 @@ function createConnectorSidecars(d) {
   };
 }
 
-// packages/server/src/adapters/mcp-egress.ts
-import { isIP as isIP6 } from "node:net";
-import { networkInterfaces } from "node:os";
-function ownAddresses2() {
-  const out = /* @__PURE__ */ new Set();
-  for (const list2 of Object.values(networkInterfaces())) for (const a of list2 ?? []) {
-    const c = canonicalIp(a.address);
-    if (c) out.add(c);
-  }
-  return out;
-}
-function refusedAddress(ip, allowPrivate, own = ownAddresses2()) {
-  if (!isIP6(ip) || isForbiddenIp(ip) || isReservedIp(ip)) return "a link-local, metadata, multicast or reserved address";
-  if (isLoopbackIp(ip)) return "a loopback address";
-  const c = canonicalIp(ip);
-  if (c && own.has(c)) return "an address of this computer";
-  if (isPrivateIp(ip) && !allowPrivate) return "a private address";
-  return void 0;
-}
-async function checkMcpAddress(u, resolve7, allowPrivate, own) {
-  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  let ips;
-  if (isIP6(host)) ips = [host];
-  else {
-    try {
-      ips = await resolve7(host);
-    } catch {
-      throw new McpError("the connector's name does not resolve", "unreachable");
-    }
-  }
-  if (ips.length === 0) throw new McpError("the connector's name does not resolve", "unreachable");
-  const mine = own ?? ownAddresses2();
-  for (const ip of ips) {
-    const why = refusedAddress(ip, allowPrivate, mine);
-    if (why) throw new McpError(`the connector's address is ${why}, which a connector added in Orcie may not reach`, "private_address");
-  }
-  return ips[0];
-}
-function pinnedMcpFetch(ip, origin, tls2) {
-  return async (url, init) => {
-    const u = new URL(url);
-    if (u.origin !== origin) throw new McpError("the connector asked for another server", "unreachable");
-    const host = u.hostname.replace(/^\[|\]$/g, "");
-    return pinnedRequest(
-      { ip, port: u.port ? Number(u.port) : 443, https: true, host },
-      u,
-      { method: init.method, headers: init.headers, ...init.body !== void 0 ? { body: init.body } : {}, ...init.signal ? { signal: init.signal } : {} },
-      tls2
-    );
-  };
-}
-
 // packages/server/src/domain/skills.ts
-import { createHash as createHash30, randomBytes as randomBytes32 } from "node:crypto";
-import { chmodSync as chmodSync12, closeSync as closeSync4, constants as fsc, existsSync as existsSync17, fstatSync as fstatSync2, lstatSync as lstatSync11, mkdirSync as mkdirSync42, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync17, readSync, renameSync as renameSync6, rmSync as rmSync14, writeFileSync as writeFileSync15 } from "node:fs";
+import { createHash as createHash31, randomBytes as randomBytes33 } from "node:crypto";
+import { chmodSync as chmodSync13, closeSync as closeSync4, constants as fsc, existsSync as existsSync18, fstatSync as fstatSync2, lstatSync as lstatSync11, mkdirSync as mkdirSync43, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync18, readSync, renameSync as renameSync7, rmSync as rmSync15, writeFileSync as writeFileSync16 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { isAbsolute as isAbsolute6, join as join48, relative as relative5, resolve as resolve4, sep as sep4 } from "node:path";
+import { isAbsolute as isAbsolute6, join as join49, relative as relative5, resolve as resolve4, sep as sep4 } from "node:path";
 var SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 var SKILL_LIMITS = { filesPerSkill: 200, bytesPerSkill: 5 * 1024 * 1024, skillsPerAgent: 50, descriptionMax: 300 };
 var SNAPSHOT_HASH2 = /^[0-9a-f]{64}$/;
 function claudeConfigDir(env2 = process.env) {
   const d = env2.CLAUDE_CONFIG_DIR;
-  return d && isAbsolute6(d) ? d : join48(homedir4(), ".claude");
+  return d && isAbsolute6(d) ? d : join49(homedir4(), ".claude");
 }
 var lstatOrUndefined = (p) => {
   try {
@@ -26352,7 +27561,7 @@ function walk2(dir) {
   while (stack.length) {
     const d = stack.pop();
     for (const e of readdirSync8(d).sort()) {
-      const abs = join48(d, e), st = lstatOrUndefined(abs);
+      const abs = join49(d, e), st = lstatOrUndefined(abs);
       if (!st) {
         dropped2++;
         continue;
@@ -26390,13 +27599,13 @@ function readSkill(dir, name2, source) {
   const base = { name: name2, source, dir };
   if (st.isSymbolicLink()) return { ...base, description: "", files: 0, bytes: 0, refused: "the folder is a symlink (symlinks are never followed)", refusedCode: "symlink" };
   if (!st.isDirectory()) return void 0;
-  const md = lstatOrUndefined(join48(dir, "SKILL.md"));
+  const md = lstatOrUndefined(join49(dir, "SKILL.md"));
   if (!md?.isFile()) return void 0;
   const w = walk2(dir);
-  const bytes = w.files.reduce((n, f) => n + f.size, 0);
+  const bytes = w.files.reduce((n2, f) => n2 + f.size, 0);
   let description = "";
   try {
-    description = skillDescription(readRegular(join48(dir, "SKILL.md"))?.toString("utf8") ?? "");
+    description = skillDescription(readRegular(join49(dir, "SKILL.md"))?.toString("utf8") ?? "");
   } catch {
   }
   const refused = !SKILL_NAME.test(name2) ? { refused: "the name is not lower-case letters, digits and dashes (at most 64)", refusedCode: "bad_name" } : w.over ? { refused: w.over, refusedCode: w.overCode } : {};
@@ -26411,9 +27620,9 @@ function skillsIn(skillsDir, source) {
   } catch {
     return [];
   }
-  return names2.flatMap((n) => {
+  return names2.flatMap((n2) => {
     try {
-      const s = readSkill(join48(skillsDir, n), n, source);
+      const s = readSkill(join49(skillsDir, n2), n2, source);
       return s ? [s] : [];
     } catch {
       return [];
@@ -26424,14 +27633,14 @@ function pluginRoots(configDir) {
   const pluginsDir = resolve4(configDir, "plugins");
   let installed = {};
   try {
-    const j = JSON.parse(readFileSync17(join48(pluginsDir, "installed_plugins.json"), "utf8"));
+    const j = JSON.parse(readFileSync18(join49(pluginsDir, "installed_plugins.json"), "utf8"));
     installed = j && typeof j.plugins === "object" && j.plugins ? j.plugins : j;
   } catch {
     return [];
   }
   let enabled = {};
   try {
-    enabled = JSON.parse(readFileSync17(join48(configDir, "settings.json"), "utf8")).enabledPlugins ?? {};
+    enabled = JSON.parse(readFileSync18(join49(configDir, "settings.json"), "utf8")).enabledPlugins ?? {};
   } catch {
   }
   const out = [];
@@ -26450,9 +27659,9 @@ function pluginRoots(configDir) {
 }
 function discoverSkills(src = {}) {
   const configDir = src.configDir ?? claudeConfigDir();
-  const out = skillsIn(join48(configDir, "skills"), { kind: "user" });
-  for (const p of pluginRoots(configDir)) out.push(...skillsIn(join48(p.root, "skills"), { kind: "plugin", plugin: p.plugin }));
-  for (const f of src.folders ?? []) if (isAbsolute6(f)) out.push(...skillsIn(join48(f, ".claude", "skills"), { kind: "folder", folder: f }));
+  const out = skillsIn(join49(configDir, "skills"), { kind: "user" });
+  for (const p of pluginRoots(configDir)) out.push(...skillsIn(join49(p.root, "skills"), { kind: "plugin", plugin: p.plugin }));
+  for (const f of src.folders ?? []) if (isAbsolute6(f)) out.push(...skillsIn(join49(f, ".claude", "skills"), { kind: "folder", folder: f }));
   return out;
 }
 var SkillsRefused = class extends Error {
@@ -26474,15 +27683,15 @@ function readRegular(abs, max = SKILL_LIMITS.bytesPerSkill) {
     const st = fstatSync2(fd);
     if (!st.isFile() || st.size > max) return void 0;
     const buf = Buffer.alloc(Math.min(max + 1, st.size + 1));
-    let n = 0;
-    for (let r; n < buf.length && (r = readSync(fd, buf, n, buf.length - n, null)) > 0; ) n += r;
-    return n > max ? void 0 : buf.subarray(0, n);
+    let n2 = 0;
+    for (let r; n2 < buf.length && (r = readSync(fd, buf, n2, buf.length - n2, null)) > 0; ) n2 += r;
+    return n2 > max ? void 0 : buf.subarray(0, n2);
   } finally {
     closeSync4(fd);
   }
 }
-var skillsRoot = (dataDir2, agentId) => join48(dataDir2, "skills", agentId);
-var snapshotDir = (dataDir2, agentId, hash2) => join48(skillsRoot(dataDir2, agentId), hash2);
+var skillsRoot = (dataDir2, agentId) => join49(dataDir2, "skills", agentId);
+var snapshotDir = (dataDir2, agentId, hash2) => join49(skillsRoot(dataDir2, agentId), hash2);
 function buildSnapshot(dataDir2, agentId, picked) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(agentId)) throw new Error("bad agent id");
   const refused = [];
@@ -26517,7 +27726,7 @@ function buildSnapshot(dataDir2, agentId, picked) {
   }
   if (refused.length) throw new SkillsRefused(refused);
   walks.sort((a, b) => a.name < b.name ? -1 : 1);
-  const h = createHash30("sha256");
+  const h = createHash31("sha256");
   h.update(`.claude-plugin/plugin.json\0${PLUGIN_JSON.length}\0`).update(PLUGIN_JSON);
   const contents = [];
   for (const w of walks) {
@@ -26532,41 +27741,41 @@ function buildSnapshot(dataDir2, agentId, picked) {
     }
   }
   const hash2 = h.digest("hex");
-  const root = skillsRoot(dataDir2, agentId), dir = join48(root, hash2);
+  const root = skillsRoot(dataDir2, agentId), dir = join49(root, hash2);
   const result = { hash: hash2, dir, files: contents.length, names: walks.map((w) => w.name) };
-  if (existsSync17(join48(dir, ".claude-plugin", "plugin.json"))) return result;
-  mkdirSync42(root, { recursive: true, mode: 493 });
-  const tmp = join48(root, `.tmp-${randomBytes32(6).toString("hex")}`);
+  if (existsSync18(join49(dir, ".claude-plugin", "plugin.json"))) return result;
+  mkdirSync43(root, { recursive: true, mode: 493 });
+  const tmp = join49(root, `.tmp-${randomBytes33(6).toString("hex")}`);
   try {
-    mkdirSync42(join48(tmp, ".claude-plugin"), { recursive: true, mode: 493 });
-    writeFileSync15(join48(tmp, ".claude-plugin", "plugin.json"), PLUGIN_JSON, { mode: 420 });
+    mkdirSync43(join49(tmp, ".claude-plugin"), { recursive: true, mode: 493 });
+    writeFileSync16(join49(tmp, ".claude-plugin", "plugin.json"), PLUGIN_JSON, { mode: 420 });
     for (const c of contents) {
-      const dest = join48(tmp, ...c.rel.split("/"));
-      mkdirSync42(join48(dest, ".."), { recursive: true, mode: 493 });
-      writeFileSync15(dest, c.data, { mode: 420, flag: "wx" });
-      chmodSync12(dest, 420);
+      const dest = join49(tmp, ...c.rel.split("/"));
+      mkdirSync43(join49(dest, ".."), { recursive: true, mode: 493 });
+      writeFileSync16(dest, c.data, { mode: 420, flag: "wx" });
+      chmodSync13(dest, 420);
     }
-    renameSync6(tmp, dir);
+    renameSync7(tmp, dir);
   } catch (e) {
-    rmSync14(tmp, { recursive: true, force: true });
-    if (existsSync17(join48(dir, ".claude-plugin", "plugin.json"))) return result;
+    rmSync15(tmp, { recursive: true, force: true });
+    if (existsSync18(join49(dir, ".claude-plugin", "plugin.json"))) return result;
     throw e;
   }
   return result;
 }
 function snapshotFiles(dir) {
   const out = /* @__PURE__ */ new Map();
-  const skillsDir = join48(dir, "skills");
+  const skillsDir = join49(dir, "skills");
   if (!lstatOrUndefined(skillsDir)?.isDirectory()) return out;
   const stack = [skillsDir];
   while (stack.length) {
     const d = stack.pop();
     for (const e of readdirSync8(d)) {
-      const abs = join48(d, e), st = lstatSync11(abs);
+      const abs = join49(d, e), st = lstatSync11(abs);
       if (st.isDirectory()) stack.push(abs);
       else if (st.isFile()) {
         const data = readRegular(abs, Infinity);
-        if (data) out.set(relative5(skillsDir, abs).split(sep4).join("/"), createHash30("sha256").update(data).digest("hex"));
+        if (data) out.set(relative5(skillsDir, abs).split(sep4).join("/"), createHash31("sha256").update(data).digest("hex"));
       }
     }
   }
@@ -26580,7 +27789,7 @@ function pickFiles(picked) {
     if (w.over) continue;
     for (const f of w.files) {
       const data = readRegular(f.abs);
-      if (data) out.set(`${p.name}/${f.rel}`, createHash30("sha256").update(data).digest("hex"));
+      if (data) out.set(`${p.name}/${f.rel}`, createHash31("sha256").update(data).digest("hex"));
     }
   }
   return out;
@@ -26598,25 +27807,25 @@ function diffFiles(before, after) {
 function pruneSnapshots(dataDir2, agentId, keep) {
   const root = skillsRoot(dataDir2, agentId);
   if (!lstatOrUndefined(root)?.isDirectory()) return 0;
-  let n = 0;
+  let n2 = 0;
   for (const e of readdirSync8(root)) {
     if (e === keep) continue;
     if (!SNAPSHOT_HASH2.test(e) && !e.startsWith(".tmp-")) continue;
-    rmSync14(join48(root, e), { recursive: true, force: true });
-    n++;
+    rmSync15(join49(root, e), { recursive: true, force: true });
+    n2++;
   }
-  return n;
+  return n2;
 }
 
 // packages/server/src/adapters/sqlite-tasks.ts
 import { createRequire as createRequire25 } from "node:module";
-import { mkdirSync as mkdirSync43 } from "node:fs";
-import { join as join49 } from "node:path";
-import { randomBytes as randomBytes33 } from "node:crypto";
+import { mkdirSync as mkdirSync44 } from "node:fs";
+import { join as join50 } from "node:path";
+import { randomBytes as randomBytes34 } from "node:crypto";
 var { DatabaseSync: DatabaseSync28 } = createRequire25(import.meta.url)("node:sqlite");
 function openSqliteTasks(dataDir2, workspaceId2) {
-  mkdirSync43(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync28(join49(dataDir2, "orcie.db"));
+  mkdirSync44(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync28(join50(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -26659,9 +27868,9 @@ function openSqliteTasks(dataDir2, workspaceId2) {
   return {
     add(t, now) {
       return tx(() => {
-        const n = q("SELECT COUNT(*) AS n FROM tasks WHERE workspace_id=? AND agent_id=? AND state IN ('queued','blocked','running')").get(workspaceId2, t.agentId).n;
-        if (n >= TASK_LIMITS.queuedPerAgent) return "limit";
-        const id2 = `t-${randomBytes33(6).toString("hex")}`;
+        const n2 = q("SELECT COUNT(*) AS n FROM tasks WHERE workspace_id=? AND agent_id=? AND state IN ('queued','blocked','running')").get(workspaceId2, t.agentId).n;
+        if (n2 >= TASK_LIMITS.queuedPerAgent) return "limit";
+        const id2 = `t-${randomBytes34(6).toString("hex")}`;
         q("INSERT INTO tasks (workspace_id, id, agent_id, source, state, due_at, title, text, held, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, t.agentId, t.source, t.held ? "blocked" : "queued", t.dueAt.toISOString(), t.title, t.text, t.held ? 1 : 0, now.toISOString(), now.toISOString());
         return view(row(id2));
       });
@@ -26810,13 +28019,13 @@ function createTaskTools(d) {
 
 // packages/server/src/adapters/sqlite-self-edit.ts
 import { createRequire as createRequire26 } from "node:module";
-import { mkdirSync as mkdirSync44 } from "node:fs";
-import { join as join50 } from "node:path";
-import { randomBytes as randomBytes34 } from "node:crypto";
+import { mkdirSync as mkdirSync45 } from "node:fs";
+import { join as join51 } from "node:path";
+import { randomBytes as randomBytes35 } from "node:crypto";
 var { DatabaseSync: DatabaseSync29 } = createRequire26(import.meta.url)("node:sqlite");
 function openSqliteSelfEdit(dataDir2, workspaceId2) {
-  mkdirSync44(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync29(join50(dataDir2, "orcie.db"));
+  mkdirSync45(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync29(join51(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -26888,7 +28097,7 @@ function openSqliteSelfEdit(dataDir2, workspaceId2) {
       return r && vview(r);
     },
     addProposal(p) {
-      const id2 = `p-${randomBytes34(6).toString("hex")}`, [f, rb] = tcols(p.target);
+      const id2 = `p-${randomBytes35(6).toString("hex")}`, [f, rb] = tcols(p.target);
       q("INSERT INTO held_proposals (workspace_id, id, agent_id, created_at, reason, state, field, runbook, from_text, to_text) VALUES (?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, p.agentId, p.at.toISOString(), p.reason, "held", f, rb, p.from, p.to);
       return pview(prow(p.agentId, id2));
     },
@@ -26913,7 +28122,7 @@ function openSqliteSelfEdit(dataDir2, workspaceId2) {
 
 // packages/server/src/domain/self-edit.ts
 var ok3 = (value) => ({ ok: true, value });
-var no3 = (status, code) => ({ ok: false, status, code });
+var no4 = (status, code) => ({ ok: false, status, code });
 var KEYS2 = (a, allowed2) => {
   for (const k of Object.keys(a)) if (!allowed2.includes(k)) throw new Error(`unknown argument "${k}"`);
 };
@@ -27009,9 +28218,9 @@ function createSelfEdit(d) {
     names: (agentId) => store.runbooks(agentId).map((r) => r.name),
     history: (agentId) => store.versions(agentId),
     revert(agentId, v) {
-      if (typeof v !== "number" || !Number.isInteger(v) || v < 1) return no3(400, "bad_revert");
+      if (typeof v !== "number" || !Number.isInteger(v) || v < 1) return no4(400, "bad_revert");
       const ver = store.version(agentId, v);
-      if (!ver) return no3(404, "bad_version");
+      if (!ver) return no4(404, "bad_version");
       const t = ver.field ? { field: ver.field } : { runbook: ver.runbook };
       const now = d.clock.now(), r = apply(agentId, t, ver.from, "owner", now, v);
       d.audit.record({ kind: "agent.profile_revert", agentId, detail: `${label2(t)} to before v${v}, now v${r.v}` }, now);
@@ -27020,16 +28229,16 @@ function createSelfEdit(d) {
     runbooks: (agentId) => store.runbooks(agentId),
     runbook: (agentId, name2) => store.runbook(agentId, name2),
     putRunbook(agentId, name2, text5) {
-      if (typeof text5 !== "string" || !isRunbookName(name2)) return no3(400, "bad_runbook");
+      if (typeof text5 !== "string" || !isRunbookName(name2)) return no4(400, "bad_runbook");
       const p = runbookProblem(agentId, name2, text5);
-      if (p) return no3(p.status, p.code);
+      if (p) return no4(p.status, p.code);
       const now = d.clock.now(), v = apply(agentId, { runbook: name2 }, text5, "owner", now);
       d.audit.record({ kind: "agent.runbook_write", agentId, detail: `${name2} v${v.v}` }, now);
       return ok3(store.runbook(agentId, name2));
     },
     deleteRunbook(agentId, name2) {
-      if (!isRunbookName(name2)) return no3(400, "bad_runbook");
-      if (!store.runbook(agentId, name2)) return no3(404, "runbook_missing");
+      if (!isRunbookName(name2)) return no4(400, "bad_runbook");
+      if (!store.runbook(agentId, name2)) return no4(404, "runbook_missing");
       const now = d.clock.now(), v = apply(agentId, { runbook: name2 }, null, "owner", now);
       d.audit.record({ kind: "agent.runbook_delete", agentId, detail: `${name2} v${v.v}` }, now);
       return ok3(true);
@@ -27037,13 +28246,13 @@ function createSelfEdit(d) {
     proposals: (agentId, state) => store.proposals(agentId, state),
     approve(agentId, id2) {
       const p = store.proposal(agentId, id2);
-      if (!p) return no3(404, "proposal_missing");
-      if (p.state !== "held") return no3(409, "proposal_decided");
+      if (!p) return no4(404, "proposal_missing");
+      if (p.state !== "held") return no4(409, "proposal_decided");
       const t = p.field ? { field: p.field } : { runbook: p.runbook };
-      if (current(agentId, t) !== p.from) return no3(409, "proposal_stale");
+      if (current(agentId, t) !== p.from) return no4(409, "proposal_stale");
       if (p.to !== null && "runbook" in t) {
         const bad2 = runbookProblem(agentId, t.runbook, p.to);
-        if (bad2) return no3(bad2.status, bad2.code);
+        if (bad2) return no4(bad2.status, bad2.code);
       }
       const now = d.clock.now(), version = apply(agentId, t, p.to, "owner", now);
       const done = store.decide(agentId, id2, "approved", now);
@@ -27053,9 +28262,9 @@ function createSelfEdit(d) {
     },
     reject(agentId, id2, note = "") {
       const p = store.proposal(agentId, id2);
-      if (!p) return no3(404, "proposal_missing");
+      if (!p) return no4(404, "proposal_missing");
       const now = d.clock.now(), done = store.decide(agentId, id2, "rejected", now);
-      if (!done) return no3(409, "proposal_decided");
+      if (!done) return no4(409, "proposal_decided");
       d.audit.record({ kind: "agent.proposal_reject", agentId, detail: `${p.id} ${label2(p.field ? { field: p.field } : { runbook: p.runbook })}${note}` }, now);
       d.publish(agentId, done);
       return ok3(done);
@@ -27065,11 +28274,11 @@ function createSelfEdit(d) {
 
 // packages/server/src/adapters/sqlite-requests.ts
 import { createRequire as createRequire27 } from "node:module";
-import { mkdirSync as mkdirSync45 } from "node:fs";
-import { join as join51 } from "node:path";
+import { mkdirSync as mkdirSync46 } from "node:fs";
+import { join as join52 } from "node:path";
 
 // packages/server/src/domain/requests.ts
-import { createHash as createHash31 } from "node:crypto";
+import { createHash as createHash32 } from "node:crypto";
 var APPROVAL_OPTIONS = ["approve", "deny"];
 var APPROVAL_TTL_MS = REQUEST_LIMITS.approvalHours * 36e5;
 var FYI_LIMITS = { perMinute: 1, kept: 20 };
@@ -27145,10 +28354,10 @@ function parseAnswer(v, r) {
   if (keys.length !== 1 || keys[0] !== "option" && keys[0] !== "text") return "send exactly one of {option} or {text}";
   const o = v;
   if (keys[0] === "option") {
-    const n = o["option"];
+    const n2 = o["option"];
     const max = r.kind === "approval" ? APPROVAL_OPTIONS.length : r.options?.length ?? 0;
-    if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n >= max) return max === 0 ? "this request has no options; answer with {text}" : `option must be 0 to ${max - 1}`;
-    return { option: n };
+    if (typeof n2 !== "number" || !Number.isInteger(n2) || n2 < 0 || n2 >= max) return max === 0 ? "this request has no options; answer with {text}" : `option must be 0 to ${max - 1}`;
+    return { option: n2 };
   }
   if (r.kind === "approval") return "an approval is answered with {option}: 0 approve, 1 deny";
   const t = o["text"];
@@ -27162,7 +28371,7 @@ function parseSnooze(v) {
   if (keys.length !== 1 || keys[0] !== "minutes" || typeof m !== "number" || !Number.isInteger(m)) return void 0;
   return m >= REQUEST_LIMITS.snoozeMinMinutes && m <= REQUEST_LIMITS.snoozeMaxMinutes ? m : void 0;
 }
-var actionHash = (action) => createHash31("sha256").update(action, "utf8").digest("hex");
+var actionHash = (action) => createHash32("sha256").update(action, "utf8").digest("hex");
 var urgencyRank = (u) => u === "high" ? 0 : u === "normal" ? 1 : 2;
 var openOrder = (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency) || a.id - b.id;
 function agentRequestView(r) {
@@ -27187,8 +28396,8 @@ var PASSWORD_SAVED_ANSWER = "login saved in Passwords";
 var HOUR = 36e5;
 var PLATFORM = "platform";
 function openSqliteRequests(dataDir2, workspaceId2) {
-  mkdirSync45(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync30(join51(dataDir2, "orcie.db"));
+  mkdirSync46(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync30(join52(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -27390,12 +28599,12 @@ function openSqliteRequests(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-notification-prefs.ts
 import { createRequire as createRequire28 } from "node:module";
-import { mkdirSync as mkdirSync46 } from "node:fs";
-import { join as join52 } from "node:path";
+import { mkdirSync as mkdirSync47 } from "node:fs";
+import { join as join53 } from "node:path";
 var { DatabaseSync: DatabaseSync31 } = createRequire28(import.meta.url)("node:sqlite");
 function openSqliteNotificationPrefs(dataDir2, workspaceId2) {
-  mkdirSync46(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync31(join52(dataDir2, "orcie.db"));
+  mkdirSync47(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync31(join53(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -27428,13 +28637,13 @@ function openSqliteNotificationPrefs(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-plugins.ts
 import { createRequire as createRequire29 } from "node:module";
-import { mkdirSync as mkdirSync47 } from "node:fs";
-import { join as join53 } from "node:path";
-import { randomBytes as randomBytes35 } from "node:crypto";
+import { mkdirSync as mkdirSync48 } from "node:fs";
+import { join as join54 } from "node:path";
+import { randomBytes as randomBytes36 } from "node:crypto";
 var { DatabaseSync: DatabaseSync32 } = createRequire29(import.meta.url)("node:sqlite");
 function openSqlitePlugins(dataDir2, workspaceId2) {
-  mkdirSync47(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync32(join53(dataDir2, "orcie.db"));
+  mkdirSync48(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync32(join54(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -27468,7 +28677,7 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
   const dropKv = db.prepare("DELETE FROM plugin_kv WHERE workspace_id=? AND plugin_id=?");
   return {
     installId: (pluginId) => {
-      addInstall.run(workspaceId2, pluginId, randomBytes35(16).toString("base64url"));
+      addInstall.run(workspaceId2, pluginId, randomBytes36(16).toString("base64url"));
       return getInstall.get(workspaceId2, pluginId).install_id;
     },
     dropInstall: (pluginId) => {
@@ -27526,99 +28735,7 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/domain/plugin-host.ts
-import { createHash as createHash32, createHmac as createHmac6, randomBytes as randomBytes36 } from "node:crypto";
-
-// packages/server/src/domain/notifications.ts
-var CHANNEL_ID = /^[a-z][a-z0-9-]{1,31}$/;
-var NOTICE_LIMITS = { title: 120, text: 500 };
-var SEND_TIMEOUT_MS = 1e4;
-var PER_MINUTE = 20;
-var cut3 = (s, max) => s.length > max ? `${s.slice(0, max - 1)}\u2026` : s;
-var safeLink = (l) => l !== void 0 && /^\/(?!\/)[\x21-\x7e]*$/.test(l) && !l.includes("\\") ? l : void 0;
-function createNotifier(deps) {
-  const channels = /* @__PURE__ */ new Map();
-  const sent = /* @__PURE__ */ new Map();
-  const isOn = (personId, ch) => deps.prefs.get(personId, ch.id) ?? ch.defaultOn === true;
-  const allowed2 = (key3, t) => {
-    const recent = (sent.get(key3) ?? []).filter((x) => x > t - 6e4);
-    if (recent.length >= PER_MINUTE) {
-      sent.set(key3, recent);
-      return false;
-    }
-    recent.push(t);
-    sent.set(key3, recent);
-    return true;
-  };
-  const sendOne = async (ch, personId, n) => {
-    const at2 = deps.now();
-    if (!allowed2(`${ch.id} ${personId}`, at2.getTime())) {
-      deps.audit.record({ kind: "notify.limited", detail: `${ch.id} ${personId}` }, at2);
-      return;
-    }
-    let timer;
-    try {
-      await Promise.race([
-        Promise.resolve().then(() => ch.send({ personId }, n)),
-        new Promise((_, no4) => {
-          timer = setTimeout(() => no4(new Error("timed out")), deps.timeoutMs ?? SEND_TIMEOUT_MS);
-        })
-      ]);
-      deps.audit.record({ kind: "notify.sent", detail: `${ch.id} ${personId}` }, deps.now());
-    } catch {
-      deps.audit.record({ kind: "notify.failed", detail: `${ch.id} ${personId}` }, deps.now());
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-  return {
-    register(ch) {
-      if (!CHANNEL_ID.test(ch.id)) throw new Error(`notification channel id "${ch.id}" must match ${CHANNEL_ID}`);
-      if (channels.has(ch.id)) throw new Error(`notification channel "${ch.id}" is already registered`);
-      channels.set(ch.id, ch);
-    },
-    unregister(id2) {
-      if (!channels.delete(id2)) return false;
-      for (const key3 of [...sent.keys()]) if (key3.startsWith(`${id2} `)) sent.delete(key3);
-      return true;
-    },
-    list: (personId) => [...channels.values()].map((ch) => ({ id: ch.id, label: ch.label, on: isOn(personId, ch) })),
-    setOn(personId, channelId, on) {
-      if (!channels.has(channelId)) return false;
-      deps.prefs.set(personId, channelId, on);
-      return true;
-    },
-    async notify(personIds, n) {
-      const link = safeLink(n.link);
-      const notice = { title: cut3(n.title, NOTICE_LIMITS.title), text: cut3(n.text, NOTICE_LIMITS.text), ...link ? { link } : {} };
-      const jobs = [];
-      for (const personId of new Set(personIds)) for (const ch of channels.values()) if (isOn(personId, ch)) jobs.push(sendOne(ch, personId, notice));
-      await Promise.all(jobs);
-    }
-  };
-}
-
-// packages/server/src/domain/plugin-channel.ts
-var PLUGIN_ID_PART = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
-var REGISTER_FIELDS = /* @__PURE__ */ new Set(["port", "id", "label"]);
-var PLUGIN_LABEL_MAX = 80;
-function pluginChannelId(pluginId, id2) {
-  if (!PLUGIN_ID_PART.test(pluginId) || pluginId.length < 2) throw new Error(`plugin id "${pluginId}" must match ${PLUGIN_ID_PART}, 2 or more characters`);
-  if (!PLUGIN_ID_PART.test(id2)) throw new Error(`plugin channel id "${id2}" must match ${PLUGIN_ID_PART}`);
-  const full = `${pluginId}--${id2}`;
-  if (!CHANNEL_ID.test(full)) throw new Error(`notification channel id "${full}" must match ${CHANNEL_ID}`);
-  return full;
-}
-function buildPluginChannel(pluginId, reg, send) {
-  if (typeof reg !== "object" || reg === null || Array.isArray(reg)) throw new Error("notify register must be an object");
-  const r = reg;
-  const unknown = Object.keys(r).filter((k) => !REGISTER_FIELDS.has(k));
-  if (unknown.length > 0) throw new Error(`notify register has unknown field(s): ${unknown.join(", ")}`);
-  if (r.port !== void 0 && r.port !== "notify") throw new Error(`notify register has port "${String(r.port)}"`);
-  if (typeof r.id !== "string") throw new Error("notify register needs a string id");
-  if (typeof r.label !== "string" || r.label.trim() === "" || r.label.length > PLUGIN_LABEL_MAX) throw new Error(`notify register needs a label of 1 to ${PLUGIN_LABEL_MAX} characters`);
-  if (PLUGIN_UNSAFE_TEXT.test(r.label)) throw new Error("notify register's label holds control, direction or zero-width characters");
-  return Object.freeze({ id: pluginChannelId(pluginId, r.id), label: r.label, defaultOn: false, send });
-}
+import { createHash as createHash33, createHmac as createHmac6, randomBytes as randomBytes37 } from "node:crypto";
 
 // packages/server/src/domain/plugin-rpc.ts
 var PluginRpcError = class extends Error {
@@ -27745,10 +28862,10 @@ var UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u
 function escapeLogText(text5) {
   return text5.replace(UNSAFE, (c) => c === "\\" ? "\\\\" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
-var sha256 = (s) => createHash32("sha256").update(s).digest("hex");
+var sha256 = (s) => createHash33("sha256").update(s).digest("hex");
 var CORE_LINK_CODES = /* @__PURE__ */ new Set(["state_expired", "state_used", "other_session", "plugin_unavailable"]);
 var errCode = (e) => e instanceof PluginRpcError ? e.code : "error";
-function createPluginHost(deps) {
+function createPluginHost2(deps) {
   const slots = /* @__PURE__ */ new Map();
   const states = /* @__PURE__ */ new Map();
   const spent = /* @__PURE__ */ new Map();
@@ -27775,8 +28892,8 @@ function createPluginHost(deps) {
   const personRef = (pluginId, personId) => {
     const key3 = deps.serverKey.load(true);
     if (!key3) throw new Error("no server key");
-    const sub = createHmac6("sha256", key3).update(PERSON_REF_PURPOSE).digest();
-    return createHmac6("sha256", sub).update(`${pluginId}
+    const sub2 = createHmac6("sha256", key3).update(PERSON_REF_PURPOSE).digest();
+    return createHmac6("sha256", sub2).update(`${pluginId}
 ${deps.store.installId(pluginId)}
 ${personId}`).digest("base64url");
   };
@@ -27867,10 +28984,10 @@ ${personId}`).digest("base64url");
         const id2 = p.id;
         let ch;
         try {
-          ch = buildPluginChannel(s.plugin.pluginId, params, async (to, n) => {
+          ch = buildPluginChannel(s.plugin.pluginId, params, async (to, n2) => {
             const live = s.run;
             if (!live || !live.ready || live.rpc.closed) throw new Error("plugin not running");
-            const notice = n.link === void 0 ? { title: n.title, text: n.text } : { title: n.title, text: n.text, link: n.link };
+            const notice = n2.link === void 0 ? { title: n2.title, text: n2.text } : { title: n2.title, text: n2.text, link: n2.link };
             await live.rpc.call("notify.send", { id: id2, personRef: personRef(s.plugin.pluginId, to.personId), notice });
           });
           deps.notifier.register(ch);
@@ -28010,9 +29127,9 @@ ${personId}`).digest("base64url");
     while (spent.size >= LINK_STATE.max) spent.delete(spent.keys().next().value);
   };
   const firstLinkChannel = (pluginId) => {
-    const e = slots.get(pluginId)?.plugin.grants.ports.notify?.find((n) => n.link === true);
+    const e = slots.get(pluginId)?.plugin.grants.ports.notify?.find((n2) => n2.link === true);
     try {
-      return e ? pluginChannelId(pluginId, e.id) : pluginId;
+      return e ? pluginChannelId2(pluginId, e.id) : pluginId;
     } catch {
       return pluginId;
     }
@@ -28025,7 +29142,7 @@ ${personId}`).digest("base64url");
   return {
     add(p, enabled = true) {
       if (slots.has(p.pluginId)) throw new Error(`plugin ${p.pluginId} is already added`);
-      pluginChannelId(p.pluginId, "x");
+      pluginChannelId2(p.pluginId, "x");
       slots.set(p.pluginId, { plugin: p, status: enabled ? "stopped" : "disabled", crashes: [], log: "", window: { start: now(), bytes: 0, capped: false } });
       if (enabled) start(p.pluginId);
     },
@@ -28042,7 +29159,7 @@ ${personId}`).digest("base64url");
       stop2(s, "disabled");
       for (const e of s.plugin.grants.ports.notify ?? []) {
         try {
-          deps.prefs.forgetChannel(pluginChannelId(pluginId, e.id));
+          deps.prefs.forgetChannel(pluginChannelId2(pluginId, e.id));
         } catch {
         }
       }
@@ -28074,7 +29191,7 @@ ${personId}`).digest("base64url");
       const c = linkTarget(channelId);
       if (!c) throw new PluginRpcError("not_linkable");
       prune();
-      const state = randomBytes36(32).toString("base64url");
+      const state = randomBytes37(32).toString("base64url");
       const key3 = sha256(state);
       states.set(key3, { pluginId: c.s.plugin.pluginId, id: c.entry.id, sessionKey, personId, expires: now() + LINK_STATE.ttlMs });
       try {
@@ -28101,7 +29218,7 @@ ${personId}`).digest("base64url");
       if (!st) return refuse3(spent.has(key3) ? "state_used" : "state_expired");
       states.delete(key3);
       spent.set(key3, st.expires);
-      if (st.pluginId === pluginId) channelId = pluginChannelId(pluginId, st.id);
+      if (st.pluginId === pluginId) channelId = pluginChannelId2(pluginId, st.id);
       if (st.expires <= now()) return refuse3("state_expired");
       if (st.pluginId !== pluginId || st.sessionKey !== sessionKey || st.personId !== personId) return refuse3("other_session");
       const s = slots.get(pluginId);
@@ -28156,7 +29273,7 @@ ${personId}`).digest("base64url");
 }
 
 // packages/server/src/adapters/plugin-routes.ts
-import { createHash as createHash33, randomBytes as randomBytes37, timingSafeEqual as timingSafeEqual6 } from "node:crypto";
+import { createHash as createHash34, randomBytes as randomBytes38, timingSafeEqual as timingSafeEqual6 } from "node:crypto";
 var PLUGIN_ROUTES = [
   { method: "POST", pattern: "/plugins/:id/hook/:path", access: "public" },
   { method: "GET", pattern: "/plugins/:id/signin/start", access: "public" },
@@ -28172,10 +29289,10 @@ var PLUGIN_ROUTE_LIMITS = {
   /** Open sign-ins per client; a client's oldest is dropped past it. */
   statePerClient: 5
 };
-var PLUGIN_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+var PLUGIN_ID2 = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 var HOOK_PATH = /^[A-Za-z0-9_-]{1,64}$/;
 var BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-var validId = (id2) => id2.length >= 2 && id2.length <= 32 && PLUGIN_ID.test(id2);
+var validId = (id2) => id2.length >= 2 && id2.length <= 32 && PLUGIN_ID2.test(id2);
 var PluginPortError = class extends Error {
   constructor(code) {
     super(code);
@@ -28197,7 +29314,7 @@ async function callWithTimeout(p, method, params, ms) {
     clearTimeout(timer);
   }
 }
-var isObj10 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var isObj13 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var CONTROL2 = /[\u0000-\u001f\u007f]/;
 var text4 = (v, max) => typeof v === "string" && v.length > 0 && v.length <= max && !CONTROL2.test(v);
 function checkSigninUrl(url, net) {
@@ -28221,21 +29338,21 @@ function pluginSigninProvider(p, entry, timeoutMs = PLUGIN_ROUTE_LIMITS.timeoutM
     label: entry.label,
     async begin({ state, redirect }) {
       const r = await callWithTimeout(p, "signin.begin", { id: entry.id, state, redirect }, timeoutMs);
-      if (!isObj10(r)) throw new PluginPortError("bad_reply");
+      if (!isObj13(r)) throw new PluginPortError("bad_reply");
       const bad2 = checkSigninUrl(r["url"], p.net);
       if (bad2) throw new PluginPortError(bad2);
       return { url: r["url"] };
     },
     async complete({ query }) {
       const r = await callWithTimeout(p, "signin.complete", { id: entry.id, query }, timeoutMs);
-      if (!isObj10(r) || !text4(r["sub"], 255)) throw new PluginPortError("bad_identity");
+      if (!isObj13(r) || !text4(r["sub"], 255)) throw new PluginPortError("bad_identity");
       const email = r["email"], name2 = r["name"];
       if (email !== void 0 && !(text4(email, 254) && /^[^\s@]+@[^\s@]+$/.test(email))) throw new PluginPortError("bad_identity");
       if (name2 !== void 0 && !text4(name2, 200)) throw new PluginPortError("bad_identity");
       return { sub: r["sub"], ...email !== void 0 ? { email } : {}, ...name2 !== void 0 ? { name: name2 } : {} };
     },
-    linked({ sub, personRef }) {
-      const params = { id: entry.id, sub, personRef };
+    linked({ sub: sub2, personRef }) {
+      const params = { id: entry.id, sub: sub2, personRef };
       try {
         if (p.notify) p.notify("signin.linked", params);
         else void Promise.resolve().then(() => p.call("signin.linked", params)).catch(() => void 0);
@@ -28247,7 +29364,7 @@ function pluginSigninProvider(p, entry, timeoutMs = PLUGIN_ROUTE_LIMITS.timeoutM
 var OURS = new Set(PLUGIN_ROUTES.map((r) => `${r.method} ${r.pattern}`));
 var STRIPPED = /* @__PURE__ */ new Set(["cookie", "authorization", "proxy-authorization", "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer", "proxy-connection", "host"]);
 var COOKIE = "orcie_plugin_signin";
-var sha = (v) => createHash33("sha256").update(v).digest();
+var sha = (v) => createHash34("sha256").update(v).digest();
 function createPluginRoutes(o) {
   for (const p of PLUGIN_ROUTES) o.registry.register(p);
   const now = o.now ?? Date.now;
@@ -28352,7 +29469,7 @@ function createPluginRoutes(o) {
     } catch (e) {
       return answer(e instanceof PluginPortError && e.code === "timeout" ? 504 : 502);
     }
-    if (!isObj10(reply)) return answer(502);
+    if (!isObj13(reply)) return answer(502);
     const status = reply["status"], b = reply["body"];
     if (typeof status !== "number" || !Number.isInteger(status) || status < 200 || status > 599 || status >= 300 && status < 400) return answer(502);
     if (b === void 0) return answer(status);
@@ -28372,7 +29489,7 @@ function createPluginRoutes(o) {
     };
     if (!linkGranted(p)) return refuse3("people_not_granted");
     sweep();
-    const state = randomBytes37(32).toString("base64url"), pre = randomBytes37(24).toString("base64url");
+    const state = randomBytes38(32).toString("base64url"), pre = randomBytes38(24).toString("base64url");
     const provider = pluginSigninProvider(p, entry, timeoutMs);
     let target;
     try {
@@ -28464,7 +29581,7 @@ function createPluginRoutes(o) {
 }
 
 // packages/server/src/adapters/plugin-fetch.ts
-import { isIP as isIP7 } from "node:net";
+import { isIP as isIP8 } from "node:net";
 var PLUGIN_FETCH_LIMITS = { perMinute: 60, timeoutMs: 1e4, requestMaxBytes: 1024 * 1024, responseMaxBytes: 5 * 1024 * 1024 };
 var PluginFetchError = class extends Error {
   constructor(code) {
@@ -28477,11 +29594,13 @@ var PluginFetchError = class extends Error {
 var METHODS2 = /* @__PURE__ */ new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 var DROPPED = /* @__PURE__ */ new Set(["host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te", "trailer", "proxy-authorization", "proxy-connection"]);
 var PLACEHOLDER = /\{\{secret:([A-Za-z0-9_]{1,64})\}\}/g;
+var WHOLE_URL = /^\{\{secret:([A-Za-z0-9_]{1,64})\}\}$/;
 var TOKEN4 = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 function createPluginFetch(o) {
   const now = o.now ?? Date.now;
   const net = new Set(o.grants.net.map((h) => h.toLowerCase()));
   const slots = new Map(o.grants.secrets.map((s) => [s.name, new Set(s.hosts.map((h) => h.toLowerCase()))]));
+  const urlSlots = new Map(o.grants.secrets.filter((s) => typeof s.urlHost === "string" && s.urlHost !== "").map((s) => [s.name, s.urlHost.toLowerCase()]));
   const send = o.request ?? pinnedRequest;
   let calls = [];
   let rateAuditedAt = -Infinity;
@@ -28494,7 +29613,10 @@ function createPluginFetch(o) {
     o.audit.record({ kind: "plugin.refused", detail: `${o.pluginId} ${code}` }, new Date(now()));
     throw new PluginFetchError(code);
   };
-  const allSecrets = () => [...slots.keys()].map((n) => o.secretValue(n)).filter((v) => typeof v === "string" && v !== "").sort((a, b) => b.length - a.length);
+  const allSecrets = () => [...slots.keys()].flatMap((n2) => {
+    const v = o.secretValue(n2);
+    return typeof v !== "string" || v === "" ? [] : urlSlots.has(n2) ? [v, ...urlPath(v)] : [v];
+  }).sort((a, b) => b.length - a.length);
   const redact = (s, secrets) => secrets.reduce((acc, v) => acc.split(v).join("[secret]"), s);
   return async (req) => {
     const t0 = now();
@@ -28511,23 +29633,39 @@ function createPluginFetch(o) {
       const method = (req.method ?? "GET").toUpperCase();
       if (!METHODS2.has(method)) refuse3("bad_method");
       let u;
-      try {
-        u = new URL(req.url);
-      } catch {
-        return refuse3("bad_url");
+      let h;
+      const whole = WHOLE_URL.exec(req.url);
+      if (whole) {
+        const name2 = whole[1];
+        if (!slots.has(name2)) refuse3("unknown_secret");
+        const approved = urlSlots.get(name2);
+        if (approved === void 0) refuse3("secret_not_allowed");
+        const v = o.secretValue(name2);
+        if (v === void 0 || v === "") refuse3("secret_not_set");
+        const c = urlSlotSyntax(v);
+        if (!c.ok || c.host !== approved || /\{\{secret:|%7B%7Bsecret:/i.test(v) || httpsHost(c.url.href) !== approved) return refuse3("secret_not_allowed");
+        u = c.url;
+        h = approved;
+      } else {
+        try {
+          u = new URL(req.url);
+        } catch {
+          return refuse3("bad_url");
+        }
+        if (u.protocol !== "https:") refuse3("not_https");
+        if (u.username !== "" || u.password !== "") refuse3("userinfo");
+        if (u.port !== "") refuse3("bad_port");
+        if (/\{\{secret:|%7B%7Bsecret:/i.test(req.url) || /%7B%7Bsecret:/i.test(u.href)) refuse3("bad_url");
+        const host = httpsHost(u.href);
+        if (!host || isIP8(host.replace(/^\[|\]$/g, "")) || !net.has(host)) refuse3("host_not_granted");
+        h = host;
       }
-      if (u.protocol !== "https:") refuse3("not_https");
-      if (u.username !== "" || u.password !== "") refuse3("userinfo");
-      if (u.port !== "") refuse3("bad_port");
-      if (/\{\{secret:|%7B%7Bsecret:/i.test(req.url) || /%7B%7Bsecret:/i.test(u.href)) refuse3("bad_url");
-      const host = httpsHost(u.href);
-      if (!host || isIP7(host.replace(/^\[|\]$/g, "")) || !net.has(host)) refuse3("host_not_granted");
-      const h = host;
       const raw = req.headers ?? {};
       if (typeof raw !== "object" || Array.isArray(raw)) refuse3("bad_header");
       const fill = (s) => s.replace(PLACEHOLDER, (_m, name2) => {
         const allowed2 = slots.get(name2);
         if (!allowed2) return refuse3("unknown_secret");
+        if (urlSlots.has(name2)) return refuse3("secret_not_allowed");
         const v = o.secretValue(name2);
         if (v === void 0 || v === "") return refuse3("secret_not_set");
         if (!allowed2.has(h)) return refuse3("secret_not_allowed");
@@ -28560,15 +29698,15 @@ function createPluginFetch(o) {
         return refuse3(ac.signal.aborted ? "timeout" : "unreachable");
       }
       const chunks = [];
-      let n = 0;
+      let n2 = 0;
       if (res.body) {
         const reader = res.body.getReader();
         try {
           for (; ; ) {
             const r = await Promise.race([reader.read(), aborted]);
             if (r.done) break;
-            n += r.value.byteLength;
-            if (n > PLUGIN_FETCH_LIMITS.responseMaxBytes) {
+            n2 += r.value.byteLength;
+            if (n2 > PLUGIN_FETCH_LIMITS.responseMaxBytes) {
               ac.abort();
               void reader.cancel().catch(() => void 0);
               return refuse3("response_too_big");
@@ -28582,8 +29720,9 @@ function createPluginFetch(o) {
         }
       }
       const out = {};
+      const dropLocation = whole !== null && res.status >= 300 && res.status < 400;
       res.headers.forEach((v, k) => {
-        out[k] = redact(v, secrets);
+        if (!(dropLocation && k === "location")) out[k] = redact(v, secrets);
       });
       const text5 = redact(Buffer.concat(chunks).toString("utf8"), secrets);
       o.audit.record({ kind: "plugin.fetch", detail: `${o.pluginId} ${method} ${h} ${res.status} ${now() - t0}` }, new Date(now()));
@@ -28592,6 +29731,13 @@ function createPluginFetch(o) {
       clearTimeout(timer);
     }
   };
+}
+function urlPath(v) {
+  const s = urlSlotSyntax(v);
+  if (!s.ok) return [];
+  const rest = /^https:\/\/[^/?#]*([/?][^#]*)?$/i.exec(v.trim())?.[1] ?? "";
+  const rawPath = rest.split("?")[0];
+  return [.../* @__PURE__ */ new Set([s.url.pathname + s.url.search, s.url.pathname, rest, rawPath])].filter((x) => x !== "" && x !== "/");
 }
 function pluginFetcher(o) {
   return (p) => {
@@ -28614,12 +29760,12 @@ function pluginFetcher(o) {
 
 // packages/server/src/adapters/sqlite-control.ts
 import { createRequire as createRequire30 } from "node:module";
-import { mkdirSync as mkdirSync48 } from "node:fs";
-import { join as join54 } from "node:path";
+import { mkdirSync as mkdirSync49 } from "node:fs";
+import { join as join55 } from "node:path";
 var { DatabaseSync: DatabaseSync33 } = createRequire30(import.meta.url)("node:sqlite");
 function openSqliteControl(dataDir2, workspaceId2) {
-  mkdirSync48(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync33(join54(dataDir2, "orcie.db"));
+  mkdirSync49(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync33(join55(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -28754,12 +29900,12 @@ function openSqliteControl(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-activity.ts
 import { createRequire as createRequire31 } from "node:module";
-import { mkdirSync as mkdirSync49 } from "node:fs";
-import { join as join55 } from "node:path";
+import { mkdirSync as mkdirSync50 } from "node:fs";
+import { join as join56 } from "node:path";
 var { DatabaseSync: DatabaseSync34 } = createRequire31(import.meta.url)("node:sqlite");
 function openSqliteActivity(dataDir2, workspaceId2) {
-  mkdirSync49(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync34(join55(dataDir2, "orcie.db"));
+  mkdirSync50(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync34(join56(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -28898,12 +30044,12 @@ function openSqliteActivity(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-delivery.ts
 import { createRequire as createRequire32 } from "node:module";
-import { mkdirSync as mkdirSync50 } from "node:fs";
-import { join as join56 } from "node:path";
+import { mkdirSync as mkdirSync51 } from "node:fs";
+import { join as join57 } from "node:path";
 var { DatabaseSync: DatabaseSync35 } = createRequire32(import.meta.url)("node:sqlite");
 function openSqliteDelivery(dataDir2, workspaceId2) {
-  mkdirSync50(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync35(join56(dataDir2, "orcie.db"));
+  mkdirSync51(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync35(join57(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -29018,12 +30164,12 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
     },
     trailingAgentRun(c) {
       const rows = q("SELECT sender_role FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND sender_role != 'system' ORDER BY seq DESC LIMIT 100").all(workspaceId2, c);
-      let n = 0;
+      let n2 = 0;
       for (const r of rows) {
         if (r.sender_role !== "agent") break;
-        n++;
+        n2++;
       }
-      return n;
+      return n2;
     },
     setWake(a, at2, conversationId) {
       q("INSERT INTO wake_requests (workspace_id, agent_id, due_at_ms, conversation_id) VALUES (?,?,?,?) ON CONFLICT (workspace_id, agent_id) DO UPDATE SET due_at_ms=excluded.due_at_ms, conversation_id=excluded.conversation_id").run(workspaceId2, a, at2, conversationId ?? null);
@@ -29083,14 +30229,14 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
 
 // packages/server/src/adapters/sqlite-memory.ts
 import { createRequire as createRequire33 } from "node:module";
-import { mkdirSync as mkdirSync51 } from "node:fs";
-import { join as join57 } from "node:path";
+import { mkdirSync as mkdirSync52 } from "node:fs";
+import { join as join58 } from "node:path";
 var { DatabaseSync: DatabaseSync36 } = createRequire33(import.meta.url)("node:sqlite");
 var MAX_NOTES = 2e4;
 var keywords = (text5, minLength = 4) => [...new Set(text5.toLowerCase().match(new RegExp(`[\\p{L}\\p{N}]{${minLength},}`, "gu")) ?? [])].slice(0, 30);
 function openSqliteMemory(dataDir2, workspaceId2) {
-  mkdirSync51(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync36(join57(dataDir2, "orcie.db"));
+  mkdirSync52(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync36(join58(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -29105,7 +30251,7 @@ function openSqliteMemory(dataDir2, workspaceId2) {
   if (!db.prepare("PRAGMA table_info(agent_block_hashes)").all().some((c) => c.name === "note_hash")) db.exec("ALTER TABLE agent_block_hashes ADD COLUMN note_hash TEXT");
   db.function("orcie_hits", { deterministic: true }, (text5, wordsJson) => {
     const l = String(text5).toLowerCase();
-    return JSON.parse(String(wordsJson)).reduce((n, w) => n + (l.includes(w) ? 1 : 0), 0);
+    return JSON.parse(String(wordsJson)).reduce((n2, w) => n2 + (l.includes(w) ? 1 : 0), 0);
   });
   const q = (sql) => db.prepare(sql);
   const msg = (r) => ({ conversationId: r.conversation_id, conversationTitle: r.title, seq: r.seq, senderName: r.sender_name, text: r.text, createdAt: r.created_at, ...r.mine === 1 ? { mine: true } : {}, ...r.sender_org ? { senderOrg: r.sender_org, senderRole: r.sender_role } : {} });
@@ -29205,8 +30351,8 @@ function openSqliteMemory(dataDir2, workspaceId2) {
     },
     readRoom(agentId, conversationId, limit, before, turn) {
       if (!conversationIds(agentId, turn).includes(conversationId) && !mirrorsOf(agentId, turn).some((m) => m.id === conversationId)) return void 0;
-      const n = Math.max(1, Math.min(100, Math.floor(limit)));
-      const rows = before !== void 0 ? q(`${SELECT()} WHERE m.workspace_id=? AND m.conversation_id=? AND m.sender_role != 'system' AND m.seq < ? ORDER BY m.seq DESC LIMIT ?`).all(workspaceId2, conversationId, Math.floor(before), n) : q(`${SELECT()} WHERE m.workspace_id=? AND m.conversation_id=? AND m.sender_role != 'system' ORDER BY m.seq DESC LIMIT ?`).all(workspaceId2, conversationId, n);
+      const n2 = Math.max(1, Math.min(100, Math.floor(limit)));
+      const rows = before !== void 0 ? q(`${SELECT()} WHERE m.workspace_id=? AND m.conversation_id=? AND m.sender_role != 'system' AND m.seq < ? ORDER BY m.seq DESC LIMIT ?`).all(workspaceId2, conversationId, Math.floor(before), n2) : q(`${SELECT()} WHERE m.workspace_id=? AND m.conversation_id=? AND m.sender_role != 'system' ORDER BY m.seq DESC LIMIT ?`).all(workspaceId2, conversationId, n2);
       return rows.reverse().map(msg);
     },
     others(agentId, exceptConversationId, limit) {
@@ -29555,12 +30701,12 @@ function inviteRefusal(e) {
 
 // packages/server/src/adapters/sqlite-mirrors.ts
 import { createRequire as createRequire34 } from "node:module";
-import { mkdirSync as mkdirSync52 } from "node:fs";
-import { join as join58 } from "node:path";
+import { mkdirSync as mkdirSync53 } from "node:fs";
+import { join as join59 } from "node:path";
 var { DatabaseSync: DatabaseSync37 } = createRequire34(import.meta.url)("node:sqlite");
 function openSqliteMirrors(dataDir2, workspaceId2) {
-  mkdirSync52(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync37(join58(dataDir2, "orcie.db"));
+  mkdirSync53(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync37(join59(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`CREATE TABLE IF NOT EXISTS net_mirrors (
     workspace_id TEXT NOT NULL, conversation_id TEXT NOT NULL, peer_id TEXT NOT NULL, room_id TEXT NOT NULL, room_name TEXT NOT NULL,
@@ -29658,14 +30804,14 @@ function createRoomGuest(d) {
   const orgAudited = /* @__PURE__ */ new Set();
   const refuse3 = (peerId, type, reason) => d.audit("room.refused", `pairing ${peerId}: ${type} refused: ${reason}`);
   const turns = /* @__PURE__ */ new Map();
-  const turnOk = (peerId, n) => {
+  const turnOk = (peerId, n2) => {
     const t = d.now().getTime(), from = t - 6e4;
     const list2 = (turns.get(peerId) ?? []).filter((x) => x > from);
-    if (list2.length + n > ROOM_LIMITS.repliesPerMinute) {
+    if (list2.length + n2 > ROOM_LIMITS.repliesPerMinute) {
       turns.set(peerId, list2);
       return false;
     }
-    for (let i = 0; i < n; i++) list2.push(t);
+    for (let i = 0; i < n2; i++) list2.push(t);
     turns.set(peerId, list2);
     return true;
   };
@@ -29991,7 +31137,7 @@ function createRoomHost(d) {
       if (d.store.hasLeft(conversationId, peerId, ORG_REF)) return refusal3("already_shared");
       if (d.store.sharedWith(conversationId, now).includes(peerId)) return refusal3("already_shared");
       if (d.store.sharedWith(conversationId, now).length >= ROOM_LIMITS.orgsMax) return refusal3("limit");
-      const orgs2 = d.store.sharedWith(conversationId, now).map((id2) => d.peer(id2)?.name).filter((n) => !!n).slice(0, ROOM_LIMITS.orgsMax);
+      const orgs2 = d.store.sharedWith(conversationId, now).map((id2) => d.peer(id2)?.name).filter((n2) => !!n2).slice(0, ROOM_LIMITS.orgsMax);
       if (!d.send(peerId, "room.invite", { roomId: conversationId, roomName: room.name.slice(0, ROOM_LIMITS.nameMax), orgs: orgs2 })) return refusal3("peer_unreachable");
       d.store.addInvite({ roomId: conversationId, peerId, agentRef: ORG_REF, delivery: "all", createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + ROOM_LIMITS.inviteTtlMs).toISOString() });
       d.audit("room.shared", `room ${conversationId} shared with pairing ${peerId}`);
@@ -29999,7 +31145,7 @@ function createRoomHost(d) {
       if (existing2.length) {
         const all = d.store.sharedWith(conversationId, now);
         for (const id2 of existing2) {
-          const others = all.filter((o) => o !== id2).map((o) => d.peer(o)?.name).filter((n) => !!n).slice(0, ROOM_LIMITS.orgsMax);
+          const others = all.filter((o) => o !== id2).map((o) => d.peer(o)?.name).filter((n2) => !!n2).slice(0, ROOM_LIMITS.orgsMax);
           d.send(id2, "room.orgs", { roomId: conversationId, orgs: others });
         }
       }
@@ -30070,6 +31216,7 @@ var NAME_TEXT = {
   cloud_unreachable: "the cloud can't be reached; try again",
   not_registered: "connect to the cloud first"
 };
+var PLUGIN_UPLOAD_BODY_MAX = PLUGIN_LIMITS.packageBytes + PLUGIN_LIMITS.signatureBytes + 64 * 1024;
 var BROWSER_HELD = { error: "the browser isn't available in this version yet", code: "browser_unavailable" };
 var DOCTOR_CACHE_MS = 1e4;
 var LOOPBACK_BIND = /* @__PURE__ */ new Set(["127.0.0.1", "::1", "localhost"]);
@@ -30135,9 +31282,9 @@ var PUBLIC_SIGNIN_TTL_MS = 10 * 6e4;
 var PUBLIC_SIGNIN = { method: "GET", pattern: "/api/public-signin", access: "public" };
 var PUBLIC_HOST_RE = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 var hostCount2 = (raw) => {
-  let n = 0;
-  for (let i = 0; i < raw.length; i += 2) if (raw[i].toLowerCase() === "host") n++;
-  return n;
+  let n2 = 0;
+  for (let i = 0; i < raw.length; i += 2) if (raw[i].toLowerCase() === "host") n2++;
+  return n2;
 };
 var PUBLIC_ACCESS = /* @__PURE__ */ new Set(["health", "public", "session", "viewer", "member", "owner"]);
 var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/2fa/local-enroll", "/api/2fa/local-confirm", "/api/2fa/local-status", "/api/cloud/device", "/api/local/drain", "/api/local/stop", "/api/owner/password/reset"];
@@ -30169,10 +31316,10 @@ async function hostTunnelRequest(req, res, d, path) {
   let body;
   if (req.method === "POST") {
     const chunks = [];
-    let n = 0;
+    let n2 = 0;
     for await (const c of req) {
-      n += c.length;
-      if (n > MODEL_BODY_MAX) {
+      n2 += c.length;
+      if (n2 > MODEL_BODY_MAX) {
         req.destroy();
         res.writeHead(413, { "content-type": "application/json" });
         res.end(JSON.stringify({ type: "error", error: { type: "request_too_large", message: "request too large" } }));
@@ -30279,9 +31426,9 @@ async function startServer(given) {
   const tsCookieAttrs = `Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.floor(sessionMaxMs / 1e3)}`;
   const cookieAttrsOf = (req) => isTs(req) ? tsCookieAttrs : isLanTls(req) ? lanTlsCookieAttrs : isLan(req) ? lanCookieAttrs : isPub(req) ? publicCookieAttrs : localCookieAttrs;
   const workspaceId2 = opts.workspaceId ?? "default";
-  const exportsDir = join59(opts.dataDir, "exports");
-  rmSync15(exportsDir, { recursive: true, force: true });
-  mkdirSync53(exportsDir, { recursive: true, mode: 448 });
+  const exportsDir = join60(opts.dataDir, "exports");
+  rmSync16(exportsDir, { recursive: true, force: true });
+  mkdirSync54(exportsDir, { recursive: true, mode: 448 });
   const exportsById = /* @__PURE__ */ new Map();
   const exportNeeds2fa = (res) => {
     audit.record({ kind: "export.refused", detail: "two-step sign-in not set up or not passed" }, clock.now());
@@ -30291,10 +31438,10 @@ async function startServer(given) {
   const skillFolderOk = (f) => isAbsolute7(f) && f.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(f);
   const skillPick = (found, names2) => {
     const ok4 = [], refused = [];
-    for (const n of names2) {
-      const all = found.filter((s2) => s2.name === n), s = all.find((x) => !x.refused);
-      if (s) ok4.push({ name: n, dir: s.dir });
-      else refused.push({ name: n.slice(0, 64), reason: all[0]?.refused ?? "not found", code: all[0]?.refusedCode ?? "not_found" });
+    for (const n2 of names2) {
+      const all = found.filter((s2) => s2.name === n2), s = all.find((x) => !x.refused);
+      if (s) ok4.push({ name: n2, dir: s.dir });
+      else refused.push({ name: n2.slice(0, 64), reason: all[0]?.refused ?? "not found", code: all[0]?.refusedCode ?? "not_found" });
     }
     return { ok: ok4, refused };
   };
@@ -30307,7 +31454,7 @@ async function startServer(given) {
   const sweepExports = () => {
     const now = clock.now().getTime();
     for (const [k, e] of exportsById) if (e.view.expiresAt && Date.parse(e.view.expiresAt) <= now) {
-      rmSync15(e.file, { force: true });
+      rmSync16(e.file, { force: true });
       exportsById.delete(k);
     }
   };
@@ -30563,19 +31710,19 @@ async function startServer(given) {
   const stdioEnv = (env2) => {
     if (!vault) throw new McpError("the vault is not open", "vault_closed");
     const out = {}, secrets = [];
-    for (const [n, m] of Object.entries(env2)) {
+    for (const [n2, m] of Object.entries(env2)) {
       let secret;
       try {
         secret = vault.secretFor(m.entry);
       } catch {
-        throw new McpError(`the vault entry for ${n} can't be used`, "entry_unusable");
+        throw new McpError(`the vault entry for ${n2} can't be used`, "entry_unusable");
       }
-      out[n] = secret;
+      out[n2] = secret;
       secrets.push(secret);
     }
     return { env: out, secrets };
   };
-  const stdioPrint = (def, env2) => createHash34("sha256").update(JSON.stringify([def.pin, Object.keys(env2).sort().map((k) => [k, env2[k]])])).digest("hex");
+  const stdioPrint = (def, env2) => createHash35("sha256").update(JSON.stringify([def.pin, Object.keys(env2).sort().map((k) => [k, env2[k]])])).digest("hex");
   const stdioRun = async (agentId, def, e, fn) => {
     let session;
     try {
@@ -31074,7 +32221,7 @@ async function startServer(given) {
     }
   });
   const lastRetry = /* @__PURE__ */ new Map();
-  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash34("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
+  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash35("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
   const roomFiles = createRoomFiles({
     peer: c4Peer,
     audit: c4Audit,
@@ -31084,7 +32231,7 @@ async function startServer(given) {
     file: (id2) => store.file(id2),
     disk: fileDisk,
     store: { addFile: (f) => store.addFile(f), setFileState: (id2, st, ready) => store.setFileState?.(id2, st, ready?.size, ready?.contentType) },
-    newId: () => `f_${randomBytes38(16).toString("base64url")}`,
+    newId: () => `f_${randomBytes39(16).toString("base64url")}`,
     budget: () => uploads.start(),
     changed: roomChanged
   });
@@ -31240,16 +32387,28 @@ async function startServer(given) {
     id: "inbox",
     label: "In Orcie",
     defaultOn: true,
-    send: (to, n) => {
-      store.publishEvent({ type: "notify", personId: to.personId, title: n.title, text: n.text, ...n.link ? { link: n.link } : {} });
+    send: (to, n2) => {
+      store.publishEvent({ type: "notify", personId: to.personId, title: n2.title, text: n2.text, ...n2.link ? { link: n2.link } : {} });
     }
   });
   for (const ch of opts.notificationChannels ?? []) notifier.register(ch);
-  const pluginStore = openSqlitePlugins(opts.dataDir, workspaceId2);
-  const pluginHost = createPluginHost({
+  const pluginStore = openPluginStore(opts.dataDir, workspaceId2, () => derive(serverKey.load(true), "plugin-secrets"));
+  const pluginResolve = opts.plugins?.resolve ?? (async (h) => (await dnsLookup(h, { all: true })).map((a) => a.address));
+  const plugins = createPluginHost({
+    store: pluginStore,
+    audit,
     notifier,
     prefs: notifyPrefs,
-    store: pluginStore,
+    now: () => clock.now(),
+    urlSlot: { resolve: pluginResolve },
+    ...opts.pluginOrcieKeys ? { orcieKeys: opts.pluginOrcieKeys } : {},
+    ...opts.pluginHooks ? { hooks: opts.pluginHooks } : {}
+  });
+  const pluginRuntimeStore = openSqlitePlugins(opts.dataDir, workspaceId2);
+  const pluginHost = createPluginHost2({
+    notifier,
+    prefs: notifyPrefs,
+    store: pluginRuntimeStore,
     serverKey,
     audit,
     now: () => clock.now(),
@@ -31261,7 +32420,7 @@ async function startServer(given) {
     fetcher: pluginFetcher({
       audit,
       secretValue: () => void 0,
-      resolve: opts.plugins?.resolve ?? (async (h) => (await dnsLookup(h, { all: true })).map((a) => a.address))
+      resolve: pluginResolve
     })
   });
   for (const p of opts.plugins?.installed ?? []) pluginHost.add(p);
@@ -31314,21 +32473,21 @@ async function startServer(given) {
     const nowS = () => Math.floor(cloudMs() / 1e3);
     const p = createPairingStore({
       record: pairingRecord,
-      client: createInviteClient({ base, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key3), nowS, nonce: () => randomBytes38(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
+      client: createInviteClient({ base, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key3), nowS, nonce: () => randomBytes39(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
       myName: () => cloudStore.nameState().active,
       myKey: () => peerId.publicKey,
       sign: (m) => edSign(null, m, key3),
       verify: (k, m, sg) => {
         try {
-          return edVerify(null, m, createPublicKey14({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(k).toString("base64url") }, format: "jwk" }), sg);
+          return edVerify(null, m, createPublicKey15({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(k).toString("base64url") }, format: "jwk" }), sg);
         } catch {
           return false;
         }
       },
       statement: nameStatementOf = createNameStatement({ base, fetch, root, ...profile ? { issuer: profile.cloud } : {}, keyList: () => cloudStore.keyList(), refreshKeys: () => cloud.refreshKeys(), nowS }),
       now: () => clock.now().getTime(),
-      random: (n) => randomBytes38(n),
-      newId: () => randomBytes38(12).toString("base64url"),
+      random: (n2) => randomBytes39(n2),
+      newId: () => randomBytes39(12).toString("base64url"),
       audit: (event, detail) => audit.record({ kind: event, detail: Object.entries(detail).map(([k, v]) => `${k}=${v}`).join(" ") }, clock.now()),
       // D101: a pairing that reached `paired` is a C2 peer too: the same row a relay pairing makes once both owners confirmed (the owner
       // confirmed here by accepting the code), so a room can be shared over it. The key is the one the cloud-signed statement gave.
@@ -31361,13 +32520,13 @@ async function startServer(given) {
       c1DeregisterLater();
     }
   };
-  const bindConnected = async (f, instanceId, name2, sub, email) => {
+  const bindConnected = async (f, instanceId, name2, sub2, email) => {
     const owner = people.get(OWNER_ID);
-    const bound = bindOwnerTo(sub, email, "cloud connect");
+    const bound = bindOwnerTo(sub2, email, "cloud connect");
     if (!bound.ok) return await undoConnect(f, instanceId, bound.code, bound.code === "google_account_disabled" ? "a blocked person's Google account" : "a member's Google account");
     cloudStore.setRegistration({ instanceId, registeredAt: new Date(clock.now().getTime()).toISOString() });
     void cloud.refreshKeys();
-    if (owner.googleSub && owner.googleSub !== sub) audit.record({ kind: "owner.rebound", detail: "from a cloud pairwise sub to Google's sub" }, clock.now());
+    if (owner.googleSub && owner.googleSub !== sub2) audit.record({ kind: "owner.rebound", detail: "from a cloud pairwise sub to Google's sub" }, clock.now());
     cloudStore.setAccountEmail(email);
     cloudStore.setLinkNotice(true);
     audit.record({ kind: "owner.linked", detail: email }, clock.now());
@@ -31440,8 +32599,8 @@ async function startServer(given) {
     const now = clock.now().getTime();
     for (const [k, v] of flows) if (now - v.created > FLOW_MS) flows.delete(k);
     while (flows.size >= 1e3) flows.delete(flows.keys().next().value);
-    const state = randomBytes38(24).toString("base64url");
-    const flow = { ...f, created: now, used: false, nonce: randomBytes38(24).toString("base64url"), verifier: randomBytes38(48).toString("base64url") };
+    const state = randomBytes39(24).toString("base64url");
+    const flow = { ...f, created: now, used: false, nonce: randomBytes39(24).toString("base64url"), verifier: randomBytes39(48).toString("base64url") };
     flows.set(state, flow);
     return { state, flow };
   };
@@ -31459,7 +32618,7 @@ async function startServer(given) {
     hits.set(key3, list2);
     return count2 ? list2.length > max : list2.length >= max;
   };
-  const twoStepSkipFile = join59(opts.dataDir, "twofa-skipped");
+  const twoStepSkipFile = join60(opts.dataDir, "twofa-skipped");
   const twofa = createTwoFactor({
     store: twofaStore,
     clock,
@@ -31492,8 +32651,8 @@ async function startServer(given) {
     const taken = [...store.agents().map((a) => a.name), ...store.conversations().map((c) => c.title), ...people.list().filter((o) => o.role !== "owner").map((o) => o.displayName)];
     const base = sanitizeDisplayName(raw, taken, p.email ?? "").replace(/ \(member\)$/, " (name)");
     const same = owners.filter((o) => nameKey2(sanitizeDisplayName(o.displayName.trim().toLowerCase() === "owner" ? "" : o.displayName, taken, o.email ?? "")) === nameKey2(sanitizeDisplayName(raw, taken, p.email ?? "")));
-    const n = same.findIndex((o) => o.id === p.id);
-    return n > 0 ? `${base.slice(0, 34)} #${n + 1}` : base;
+    const n2 = same.findIndex((o) => o.id === p.id);
+    return n2 > 0 ? `${base.slice(0, 34)} #${n2 + 1}` : base;
   };
   const ownerName = (p) => {
     const l = ownerLabel(p);
@@ -31567,8 +32726,8 @@ async function startServer(given) {
   const reportWidening = (s, person, before, after) => {
     for (const w of widensAccess(before, after)) recordSensitive(s, w.action, { person: person.displayName, ...w.room ? { roomId: w.room } : {} });
   };
-  const dropOwnRequest = (sub) => {
-    const id2 = people.removePending(sub);
+  const dropOwnRequest = (sub2) => {
+    const id2 = people.removePending(sub2);
     if (!id2) return;
     notifyPrefs.forget(id2);
     void pluginHost.forgetPerson(id2);
@@ -31585,8 +32744,8 @@ async function startServer(given) {
     }
     if (gone.length) publishAccess();
   };
-  const bindOwnerTo = (sub, email, path) => {
-    const r = people.bindOwner(sub, email);
+  const bindOwnerTo = (sub2, email, path) => {
+    const r = people.bindOwner(sub2, email);
     if (r.ok && r.tookOver) {
       notifyPrefs.forget(r.tookOver);
       void pluginHost.forgetPerson(r.tookOver);
@@ -31836,7 +32995,7 @@ async function startServer(given) {
       }
       let logBytes2;
       try {
-        logBytes2 = (await stat(join59(opts.dataDir, "server.log"))).size;
+        logBytes2 = (await stat(join60(opts.dataDir, "server.log"))).size;
       } catch {
       }
       diskCache = { at: now, diskFreeBytes: diskFreeBytes2, logBytes: logBytes2 };
@@ -31972,8 +33131,8 @@ async function startServer(given) {
     publishRequest(r);
     const who = r.agentId === PLATFORM_AGENT ? "Orcie" : store.agent(r.agentId)?.name ?? "An agent";
     const what = r.kind === "approval" ? "approval" : r.kind === "password" ? "login" : r.kind === "decision" ? "decision" : "answer";
-    const n = r.kind === "fyi" ? { title: `${who} has a notice for you`, text: `Request #${r.id} is in Needs you.` } : { title: `${who} needs your ${what}`, text: `Request #${r.id} is waiting in Needs you.` };
-    void notifier.notify(requestAudience(r), { ...n, link: "/needs" });
+    const n2 = r.kind === "fyi" ? { title: `${who} has a notice for you`, text: `Request #${r.id} is in Needs you.` } : { title: `${who} needs your ${what}`, text: `Request #${r.id} is waiting in Needs you.` };
+    void notifier.notify(requestAudience(r), { ...n2, link: "/needs" });
   };
   const settlePasswordRequests = (e, by) => {
     if (e.kind !== "login" || e.short || !e.url) return;
@@ -32544,7 +33703,7 @@ async function startServer(given) {
     onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error"),
     imagesBuilding: () => {
       try {
-        return Date.now() - Date.parse(readFileSync18(join59(opts.dataDir, "images-building"), "utf8").trim()) < 30 * 6e4;
+        return Date.now() - Date.parse(readFileSync19(join60(opts.dataDir, "images-building"), "utf8").trim()) < 30 * 6e4;
       } catch {
         return false;
       }
@@ -32587,13 +33746,13 @@ async function startServer(given) {
   const sessions = openSqliteWebSessions(opts.dataDir, workspaceId2);
   sessions.purge(clock.now().getTime(), sessionIdleMs, sessionMaxMs);
   const touchEvery = Math.min(6e4, Math.floor(sessionIdleMs / 100));
-  const hash2 = (t) => createHash34("sha256").update(t).digest("hex");
-  mkdirSync53(opts.dataDir, { recursive: true, mode: 448 });
-  const serviceToken = randomBytes38(32).toString("base64url");
+  const hash2 = (t) => createHash35("sha256").update(t).digest("hex");
+  mkdirSync54(opts.dataDir, { recursive: true, mode: 448 });
+  const serviceToken = randomBytes39(32).toString("base64url");
   let drainSkip = false;
   let drainTimer;
-  writeFileSync16(join59(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
-  chmodSync13(join59(opts.dataDir, "service-token"), 384);
+  writeFileSync17(join60(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
+  chmodSync14(join60(opts.dataDir, "service-token"), 384);
   const signInTokens = /* @__PURE__ */ new Map();
   const streams = /* @__PURE__ */ new Set();
   const streamsByKey = /* @__PURE__ */ new Map();
@@ -32650,16 +33809,16 @@ async function startServer(given) {
   const vmHost = () => ({ cpus: hostSize.cpus, memGiB: Math.floor(hostSize.memoryMb / 1024) });
   const vmAgentsCeiling = () => {
     const mine = store.agents().filter((a) => !noBox(a));
-    return { cpus: Math.round(mine.reduce((n, a) => n + a.cpus, 0) * 10) / 10, memGiB: Math.round(mine.reduce((n, a) => n + a.memoryMb, 0) / 1024 * 10) / 10 };
+    return { cpus: Math.round(mine.reduce((n2, a) => n2 + a.cpus, 0) * 10) / 10, memGiB: Math.round(mine.reduce((n2, a) => n2 + a.memoryMb, 0) / 1024 * 10) / 10 };
   };
   const vmAlsoStops = async () => {
     const own = `automapal-orcie-${workspaceId2}-`.toLowerCase();
     const stacks = /* @__PURE__ */ new Map(), others = [];
-    for (const n of await opts.vm.containers().catch(() => [])) {
-      if (n.toLowerCase().startsWith(own)) continue;
-      const m = /^automapal-orcie-([a-z0-9_]+)-/i.exec(n);
+    for (const n2 of await opts.vm.containers().catch(() => [])) {
+      if (n2.toLowerCase().startsWith(own)) continue;
+      const m = /^automapal-orcie-([a-z0-9_]+)-/i.exec(n2);
       if (m) stacks.set(m[1], (stacks.get(m[1]) ?? 0) + 1);
-      else others.push({ kind: "container", name: n });
+      else others.push({ kind: "container", name: n2 });
     }
     return [...[...stacks].map(([name2, count2]) => ({ kind: "orcie-stack", name: name2, count: count2 })), ...others];
   };
@@ -32726,7 +33885,7 @@ async function startServer(given) {
     });
   }, 2e3);
   browserPoll.unref();
-  const webRoot = opts.webDir && existsSync18(opts.webDir) ? realpathSync6.native(opts.webDir) : void 0;
+  const webRoot = opts.webDir && existsSync19(opts.webDir) ? realpathSync6.native(opts.webDir) : void 0;
   const baseHeaders = (res) => {
     res.setHeader("Content-Security-Policy", CSP);
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -32881,7 +34040,7 @@ async function startServer(given) {
   const SETUP_CODE_MS = 10 * 6e4, SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   let setupCode;
   let enrollingSession;
-  const setupHash = (c) => createHash34("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
+  const setupHash = (c) => createHash35("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
   const tsLocked = (res, until) => send(res, 429, {
     error: `Sign-in over Tailscale is locked until ${new Date(until).toISOString().slice(11, 16)} UTC after too many failed attempts. This computer and your cloud address still work.`,
     code: "tailscale_locked",
@@ -32894,8 +34053,8 @@ async function startServer(given) {
   const rotate = (req, res, oldKey, passed, personId = OWNER_ID) => {
     const old = sessions.get(oldKey);
     sessions.delete(oldKey);
-    const sid = randomBytes38(32).toString("base64url");
-    addSession(req, sid, randomBytes38(24).toString("base64url"), passed, personId, old ? { created: old.created, ...old.device !== void 0 ? { device: old.device } : {}, ...old.deviceNew !== void 0 ? { deviceNew: old.deviceNew } : {} } : void 0);
+    const sid = randomBytes39(32).toString("base64url");
+    addSession(req, sid, randomBytes39(24).toString("base64url"), passed, personId, old ? { created: old.created, ...old.device !== void 0 ? { device: old.device } : {}, ...old.deviceNew !== void 0 ? { deviceNew: old.deviceNew } : {} } : void 0);
     res.setHeader("Set-Cookie", `${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`);
     const newKey = hash2(sid);
     for (const f of flows.values()) if (f.sessionKey === oldKey) f.sessionKey = newKey;
@@ -32961,22 +34120,54 @@ async function startServer(given) {
     req.on("error", () => done({ ok: false, status: 400 }));
   });
   const notFound = (res) => send(res, 404, { error: "not_found" });
+  const readPackage = (req) => new Promise((done) => {
+    const chunks = [];
+    let size = 0, settled = false;
+    const onData = (c) => {
+      size += c.length;
+      if (size > PLUGIN_UPLOAD_BODY_MAX) {
+        settled = true;
+        req.off("data", onData);
+        done(void 0);
+      } else chunks.push(c);
+    };
+    req.on("data", onData);
+    req.on("end", () => {
+      if (!settled) {
+        settled = true;
+        done(Buffer.concat(chunks));
+      }
+    });
+    req.on("error", () => {
+      if (!settled) {
+        settled = true;
+        done(Buffer.alloc(0));
+      }
+    });
+  });
+  const pluginNeeds2fa = (res, id2) => {
+    audit.record({ kind: "plugin.refused", detail: `${id2 ?? "-"} needs_2fa` }, clock.now());
+    return send(res, 403, { error: "needs_2fa", code: "needs_2fa" });
+  };
+  const pluginFail = (res, r) => r.code === "not_found" ? notFound(res) : send(res, r.status, { error: r.code, code: r.code, ...r.field ? { field: r.field } : {}, ...r.range ? { range: r.range } : {}, ...r.reason ? { reason: r.reason } : {} });
+  const pluginBy = (s) => s.person.id === OWNER_ID ? "owner" : `co-owner ${s.person.id}`;
+  const pluginSend = (res, r) => !r.ok ? pluginFail(res, r) : r.status === 204 ? (res.writeHead(204), res.end()) : send(res, r.status, r.value);
   function serveStatic(req, res, path) {
     if (!webRoot || req.method !== "GET" && req.method !== "HEAD") return notFound(res);
     let file;
     if (isSafeStaticPath(path)) {
-      const candidate = resolve5(join59(webRoot, decodeURIComponent(path)));
-      if (candidate.startsWith(webRoot + sep5) && existsSync18(candidate) && statSync9(candidate).isFile()) {
+      const candidate = resolve5(join60(webRoot, decodeURIComponent(path)));
+      if (candidate.startsWith(webRoot + sep5) && existsSync19(candidate) && statSync9(candidate).isFile()) {
         const real2 = realpathSync6.native(candidate);
         if (real2.startsWith(webRoot + sep5)) file = real2;
       }
     }
     const hashed = file !== void 0 && isHashedAsset(path);
-    file ??= join59(webRoot, "index.html");
-    if (!existsSync18(file)) return notFound(res);
+    file ??= join60(webRoot, "index.html");
+    if (!existsSync19(file)) return notFound(res);
     const enc = hashed ? pickEncoding(req.headers["accept-encoding"]) : void 0;
     const packed = enc ? precompressed(webRoot, file, enc) : void 0;
-    const data = readFileSync18(packed ?? file);
+    const data = readFileSync19(packed ?? file);
     res.writeHead(200, {
       "Content-Type": MIME[extname(file)] ?? "application/octet-stream",
       "Content-Length": data.length,
@@ -33383,7 +34574,7 @@ async function startServer(given) {
     const answers = canPost(me);
     const agents = c.memberIds.map((id2) => ({ id: id2, name: store.agent(id2)?.name ?? "" })).filter((a) => a.name !== "").map((a) => ({ name: a.name, answersYou: answers, id: a.id }));
     const named = roomReaders(c.id);
-    const folk = [...people.list().filter((p) => p.role === "owner").map((p) => ({ name: ownerName(p) })), ...named.map((n) => n.p.id === me.id ? { name: n.name, you: true } : { name: n.name })];
+    const folk = [...people.list().filter((p) => p.role === "owner").map((p) => ({ name: ownerName(p) })), ...named.map((n2) => n2.p.id === me.id ? { name: n2.name, you: true } : { name: n2.name })];
     return { ...base, memberIds: [...c.memberIds], people: folk, agents };
   };
   const canPost = (p) => p.role === "member" && p.state === "approved" && p.canSend;
@@ -33459,13 +34650,13 @@ data: ${json3}
     if (!carry) {
       let dev = readCookie(req.headers.cookie, deviceCookieName(secureReq(req)));
       if (!dev || !/^[A-Za-z0-9_-]{43}$/.test(dev)) {
-        dev = randomBytes38(32).toString("base64url");
+        dev = randomBytes39(32).toString("base64url");
         devCookie = deviceCookie({ publicMode: secureReq(req), value: dev });
       }
       deviceNew = !sessions.knownDevice(personId, hash2(dev), now, !secureReq(req));
       device = deviceLabel(req.headers["user-agent"]);
     }
-    sessions.add(hash2(sid), { csrf, created: carry?.created ?? now, last: now, passed, personId, publicId: randomBytes38(16).toString("base64url"), host: isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? lanTlsSessionHost(lanPort) : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "" : "", device: device ?? "", deviceNew: deviceNew === true }, MAX_SESSIONS);
+    sessions.add(hash2(sid), { csrf, created: carry?.created ?? now, last: now, passed, personId, publicId: randomBytes39(16).toString("base64url"), host: isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? lanTlsSessionHost(lanPort) : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "" : "", device: device ?? "", deviceNew: deviceNew === true }, MAX_SESSIONS);
     return devCookie;
   };
   const liveViews = /* @__PURE__ */ new Map();
@@ -33480,7 +34671,7 @@ data: ${json3}
     const now = clock.now().getTime();
     for (const [k, exp] of signInTokens) if (exp < now) signInTokens.delete(k);
     while (signInTokens.size >= MAX_PENDING_LINKS) signInTokens.delete(signInTokens.keys().next().value);
-    const token = randomBytes38(32).toString("base64url");
+    const token = randomBytes39(32).toString("base64url");
     signInTokens.set(hash2(token), clock.now().getTime() + SIGNIN_TTL_MS);
     return `http://${linkHost()}/api/local-signin?token=${token}`;
   };
@@ -33489,7 +34680,7 @@ data: ${json3}
     const now = clock.now().getTime();
     for (const [k, exp] of publicSignInTokens) if (exp < now) publicSignInTokens.delete(k);
     while (publicSignInTokens.size >= MAX_PENDING_LINKS) publicSignInTokens.delete(publicSignInTokens.keys().next().value);
-    const token = randomBytes38(32).toString("base64url");
+    const token = randomBytes39(32).toString("base64url");
     publicSignInTokens.set(hash2(token), now + PUBLIC_SIGNIN_TTL_MS);
     return `https://${publicHost}/api/public-signin?token=${token}`;
   };
@@ -33498,7 +34689,7 @@ data: ${json3}
     const now = clock.now().getTime();
     for (const [k, exp] of tsSignInTokens) if (exp < now) tsSignInTokens.delete(k);
     while (tsSignInTokens.size >= MAX_PENDING_LINKS) tsSignInTokens.delete(tsSignInTokens.keys().next().value);
-    const token = randomBytes38(32).toString("base64url");
+    const token = randomBytes39(32).toString("base64url");
     tsSignInTokens.set(hash2(token), now + PUBLIC_SIGNIN_TTL_MS);
     return `https://${tsName}/api/tailscale-signin?token=${token}`;
   };
@@ -33511,7 +34702,7 @@ data: ${json3}
     const now = clock.now().getTime();
     for (const [k, t] of lanSignInTokens) if (t.exp < now) lanSignInTokens.delete(k);
     while (lanSignInTokens.size >= MAX_PENDING_LINKS) lanSignInTokens.delete(lanSignInTokens.keys().next().value);
-    const token = randomBytes38(32).toString("base64url");
+    const token = randomBytes39(32).toString("base64url");
     lanSignInTokens.set(hash2(token), { exp: now + PUBLIC_SIGNIN_TTL_MS, tls: tls2 });
     const base = tls2 ? `https://${st.tls.name}:${st.port}` : first;
     return `${base}/api/lan-signin?token=${token}`;
@@ -33520,7 +34711,7 @@ data: ${json3}
   const recentModelMismatch = () => {
     const out = /* @__PURE__ */ new Map();
     const since24 = clock.now().getTime() - 864e5;
-    for (let before, n = 0; n < 10; n++) {
+    for (let before, n2 = 0; n2 < 10; n2++) {
       const page = audit.page({ limit: 200, kind: "turn.model_mismatch", ...before !== void 0 ? { before } : {} });
       for (const e of page) {
         if (Date.parse(e.at) < since24) return out;
@@ -33707,6 +34898,9 @@ data: ${json3}
         audit.record({ kind: "owner.refused", detail: `${method} ${hit.policy.pattern}` }, clock.now());
         return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
       }
+      if (session && session.person.role !== "owner" && hit && hit.policy.pattern.startsWith("/api/plugins")) {
+        audit.record({ kind: "owner.refused", detail: `${method} ${hit.policy.pattern}` }, clock.now());
+      }
       if (session && session.person.role !== "owner") {
         const pat = hit?.policy.pattern;
         const open2 = !!hit && (hit.policy.access === "public" || hit.policy.access === "health" || hit.policy.access === "session" && (!hit.policy.pattern.startsWith("/api/2fa") || passwords.has(session.person.id)));
@@ -33746,8 +34940,8 @@ data: ${json3}
         }
       }
       if ((pub || lan || ts) && session && session.person.id === OWNER_ID) {
-        if (twofa.enrolled() && existsSync18(twoStepSkipFile)) rmSync15(twoStepSkipFile, { force: true });
-        const cloudNoTwoStep = pub && !twofa.enrolled() && existsSync18(twoStepSkipFile);
+        if (twofa.enrolled() && existsSync19(twoStepSkipFile)) rmSync16(twoStepSkipFile, { force: true });
+        const cloudNoTwoStep = pub && !twofa.enrolled() && existsSync19(twoStepSkipFile);
         const pat = hit?.policy.pattern ?? "";
         const before2fa = pat === "/api/session" || pat === "/api/session/logout" || pat === "/api/auth/methods";
         const setupRoute = pat === "/api/2fa" || pat === "/api/2fa/enroll" || pat === "/api/2fa/confirm";
@@ -33822,8 +35016,8 @@ data: ${json3}
           const expiry = signInTokens.get(key4);
           if (token === "" || expiry === void 0 || expiry < clock.now().getTime()) return send(res, 401);
           signInTokens.delete(key4);
-          const sid = randomBytes38(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes38(24).toString("base64url"));
+          const sid = randomBytes39(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes39(24).toString("base64url"));
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
         }
@@ -33952,8 +35146,8 @@ data: ${json3}
             return send(res, 401);
           }
           tsSignInTokens.delete(k);
-          const sid = randomBytes38(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes38(24).toString("base64url"));
+          const sid = randomBytes39(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes39(24).toString("base64url"));
           audit.record({ kind: "tailscale.signin", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
@@ -33971,8 +35165,8 @@ data: ${json3}
           if (token === "" || minted === void 0 || minted.exp < clock.now().getTime()) return send(res, 401);
           if (minted.tls !== isLanTls(req)) return send(res, 401);
           lanSignInTokens.delete(k);
-          const sid = randomBytes38(32).toString("base64url");
-          addSession(req, sid, randomBytes38(24).toString("base64url"));
+          const sid = randomBytes39(32).toString("base64url");
+          addSession(req, sid, randomBytes39(24).toString("base64url"));
           audit.record({ kind: "lan.signin", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`], "Content-Length": 0 });
           return res.end();
@@ -33984,8 +35178,8 @@ data: ${json3}
           const expiry = publicSignInTokens.get(key4);
           if (token === "" || expiry === void 0 || expiry < clock.now().getTime()) return send(res, 401);
           publicSignInTokens.delete(key4);
-          const sid = randomBytes38(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes38(24).toString("base64url"));
+          const sid = randomBytes39(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes39(24).toString("base64url"));
           audit.record({ kind: "signin.public", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
@@ -34140,8 +35334,8 @@ data: ${json3}
             if (found.state === "disabled") return send(res, 403, { error: "disabled" });
             personId = found.id;
           }
-          const token = randomBytes38(32).toString("base64url");
-          const dev = addSession(req, token, randomBytes38(24).toString("base64url"), false, personId);
+          const token = randomBytes39(32).toString("base64url");
+          const dev = addSession(req, token, randomBytes39(24).toString("base64url"), false, personId);
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${token}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           return send(res, 200, { ok: true });
         }
@@ -34212,8 +35406,8 @@ data: ${json3}
           audit.record({ kind: linkUse ? "invite.link_used" : "invite.used", detail: `${linkUse ? `${linkUse.id}: ` : ""}${person.id} with a password` }, clock.now());
           audit.record({ kind: "password.set", detail: person.id }, clock.now());
           if (admitted) for (const r of grants.rooms) clearTrust(r, "invite_accepted");
-          const sid = randomBytes38(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes38(24).toString("base64url"), !passwordNeedsSecondFactor(req, people.get(person.id)), person.id);
+          const sid = randomBytes39(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes39(24).toString("base64url"), !passwordNeedsSecondFactor(req, people.get(person.id)), person.id);
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           audit.record({ kind: "person.signed_in", detail: `${person.id} with a password` }, clock.now());
           return send(res, admitted ? 201 : 202, { state: admitted ? "approved" : "pending", signedIn: true, ...passwordNeedsSecondFactor(req, people.get(person.id)) ? { secondFactor: "enrol" } : {} });
@@ -34247,8 +35441,8 @@ data: ${json3}
           passwords.clearFailures(email);
           passwords.clearBackoff(email);
           const needs = person.id === OWNER_ID || passwordNeedsSecondFactor(req, person);
-          const sid = randomBytes38(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes38(24).toString("base64url"), !needs, person.id);
+          const sid = randomBytes39(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes39(24).toString("base64url"), !needs, person.id);
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           audit.record({ kind: "person.signed_in", detail: `${person.id} with a password` }, clock.now());
           return send(res, 200, { state: person.state, ...needs ? { secondFactor: person.id === OWNER_ID ? "verify" : memberTwofa(person.id, person.email ?? person.id).enrolled() ? "verify" : "enrol" } : {} });
@@ -34440,7 +35634,7 @@ data: ${json3}
             if (cloudFlow) return redirect(cloud.authorizeUrl({ purpose: "link", state: state2, nonce: flow2.nonce, redirectUri }));
             return redirect(idp.authorizeUrl({ clientId: client.clientId, redirectUri, state: state2, nonce: flow2.nonce, codeChallenge: pkceChallenge(flow2.verifier) }));
           }
-          const pre = randomBytes38(24).toString("base64url");
+          const pre = randomBytes39(24).toString("base64url");
           const joinToken = url.searchParams.get("join");
           let joinHash;
           if (joinToken !== null) {
@@ -34595,8 +35789,8 @@ data: ${json3}
             audit.record({ kind: "google.signin_refused", detail: `${person.id} is disabled` }, clock.now());
             return land("/?signin=disabled");
           }
-          const sid = randomBytes38(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes38(24).toString("base64url"), false, person.id);
+          const sid = randomBytes39(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes39(24).toString("base64url"), false, person.id);
           audit.record({ kind: "person.signed_in", detail: `${person.id} with Google` }, clock.now());
           return land(flow.returnTo ?? "/", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
         }
@@ -34983,10 +36177,10 @@ data: ${json3}
           const auth = req.headers.authorization ?? "";
           const given2 = auth.startsWith("Bearer ") ? auth.slice(7) : "";
           if (!fakeIdp || !local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
-          const state = url.searchParams.get("state") ?? "", sub = url.searchParams.get("sub") ?? "", email = (url.searchParams.get("email") ?? "").toLowerCase();
+          const state = url.searchParams.get("state") ?? "", sub2 = url.searchParams.get("sub") ?? "", email = (url.searchParams.get("email") ?? "").toLowerCase();
           const flow = flows.get(state);
-          if (!flow || !/^[A-Za-z0-9_-]{1,255}$/.test(sub) || !email.includes("@")) return send(res, 400, { error: "bad_request" });
-          const code = fakeIdp.issue({ clientId: googleClient().clientId, redirectUri: flow.redirectUri, challenge: pkceChallenge(flow.verifier), nonce: flow.nonce, sub, email, verified: url.searchParams.get("verified") !== "false", ...url.searchParams.get("name") ? { name: url.searchParams.get("name") } : {} });
+          if (!flow || !/^[A-Za-z0-9_-]{1,255}$/.test(sub2) || !email.includes("@")) return send(res, 400, { error: "bad_request" });
+          const code = fakeIdp.issue({ clientId: googleClient().clientId, redirectUri: flow.redirectUri, challenge: pkceChallenge(flow.verifier), nonce: flow.nonce, sub: sub2, email, verified: url.searchParams.get("verified") !== "false", ...url.searchParams.get("name") ? { name: url.searchParams.get("name") } : {} });
           return send(res, 200, { callback: `/api/auth/google/callback?${new URLSearchParams({ code, state })}` });
         }
         case "GET /api/update":
@@ -35063,8 +36257,8 @@ data: ${json3}
           return send(res, 200, { notices: notices.open() });
         case "POST /api/notices/:id/dismiss": {
           req.resume();
-          const n = /^[0-9]{1,15}$/.test(id2 ?? "") ? Number(id2) : NaN;
-          if (!Number.isSafeInteger(n) || !notices.dismiss(n)) return send(res, 404, { error: "not_found" });
+          const n2 = /^[0-9]{1,15}$/.test(id2 ?? "") ? Number(id2) : NaN;
+          if (!Number.isSafeInteger(n2) || !notices.dismiss(n2)) return send(res, 404, { error: "not_found" });
           store.publishEvent({ type: "notices", open: notices.open().length });
           return send(res, 204);
         }
@@ -35091,7 +36285,7 @@ data: ${json3}
             if (check !== "ok") return send(res, 400, { error: check === "name_reserved" ? "that name is reserved" : "3 to 32 characters: a-z, 0-9 and inner -", code: check });
             if (staticPublic) return send(res, 409, { error: "this Orcie has a fixed public address", code: "public_fixed" });
             if (pub) return notFound(res);
-            const nonce = randomBytes38(32).toString("base64url");
+            const nonce = randomBytes39(32).toString("base64url");
             const c = await cloud.connect(wantName, nonce);
             if (!c.ok) {
               audit.record({ kind: "cloud.register_failed", detail: c.reason }, clock.now());
@@ -35163,7 +36357,7 @@ data: ${json3}
             const check = checkName(rb2["name"]);
             if (check !== "ok") return send(res, 400, { error: check, code: check });
             if (cloudStore.pendingDelete() && await c1Deregister() === "pending") return send(res, 409, { error: "disconnect_pending", code: "disconnect_pending" });
-            const nonce = randomBytes38(32).toString("base64url");
+            const nonce = randomBytes39(32).toString("base64url");
             const c = await cloud.connect(rb2["name"], nonce);
             if (!c.ok) {
               audit.record({ kind: "cloud.register_failed", detail: c.reason }, clock.now());
@@ -35239,9 +36433,9 @@ data: ${json3}
             const out = r.ok ? await r.finish() : r.reason;
             return send(res, 200, { instanceId: cloud.instanceId(), available: cloud.available(), result: out });
           }
-          const state = url.searchParams.get("state") ?? "", sub = url.searchParams.get("sub") ?? "", email = (url.searchParams.get("email") ?? "").toLowerCase();
+          const state = url.searchParams.get("state") ?? "", sub2 = url.searchParams.get("sub") ?? "", email = (url.searchParams.get("email") ?? "").toLowerCase();
           const flow = flows.get(state);
-          if (!flow || flow.via !== "cloud" || !/^[A-Za-z0-9_-]{1,255}$/.test(sub) || !email.includes("@")) return send(res, 400, { error: "bad_request" });
+          if (!flow || flow.via !== "cloud" || !/^[A-Za-z0-9_-]{1,255}$/.test(sub2) || !email.includes("@")) return send(res, 400, { error: "bad_request" });
           const over = {};
           for (const [k, v] of url.searchParams) if (k.startsWith("over.")) over[k.slice(5)] = /^-?[0-9]+$/.test(v) ? Number(v) : v === "true" ? true : v === "false" ? false : v;
           const gsub = url.searchParams.get("google_sub");
@@ -35249,7 +36443,7 @@ data: ${json3}
           for (const [k, v] of url.searchParams) if (k.startsWith("gover.")) gover[k.slice(6)] = /^-?[0-9]+$/.test(v) ? Number(v) : v === "true" ? true : v === "false" ? false : v;
           const iuid = url.searchParams.get("idp_uid");
           const code = testCloud.authorize(
-            { instanceId: cloud.instanceId(), purpose: flow.kind, nonce: flow.nonce, sub, email, ...url.searchParams.get("name") ? { name: url.searchParams.get("name") } : {}, over },
+            { instanceId: cloud.instanceId(), purpose: flow.kind, nonce: flow.nonce, sub: sub2, email, ...url.searchParams.get("name") ? { name: url.searchParams.get("name") } : {}, over },
             iuid && /^[A-Za-z0-9_-]{1,128}$/.test(iuid) ? { idp: iuid, over: gover } : gsub && /^[0-9]{1,64}$/.test(gsub) ? { sub: gsub, over: gover } : void 0
           );
           return send(res, 200, { callback: `/api/auth/cloud/callback?${new URLSearchParams({ code, state })}` });
@@ -35431,7 +36625,7 @@ data: ${json3}
           req.resume();
           if (!local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
           if (twofa.enrolled()) return send(res, 409, { error: "already_enrolled" });
-          const bytes = randomBytes38(8);
+          const bytes = randomBytes39(8);
           let raw = "";
           for (const b of bytes) raw += SETUP_CODE_ALPHABET[b % SETUP_CODE_ALPHABET.length];
           const until = clock.now().getTime() + SETUP_CODE_MS;
@@ -35480,7 +36674,7 @@ data: ${json3}
             const check = checkName(rb["name"]);
             if (check !== "ok") return send(res, 400, { error: check, code: check });
             if (cloudStore.pendingDelete() && await c1Deregister() === "pending") return send(res, 409, { error: "disconnect_pending", code: "disconnect_pending" });
-            const nonce = randomBytes38(32).toString("base64url");
+            const nonce = randomBytes39(32).toString("base64url");
             const c = await cloud.connect(rb["name"], nonce);
             if (!c.ok) {
               audit.record({ kind: "cloud.register_failed", detail: c.reason }, clock.now());
@@ -35518,12 +36712,12 @@ data: ${json3}
           const cb = await readJson(req);
           const skip = cb.ok && typeof cb.value === "object" && cb.value !== null && cb.value["twoStep"] === "skip" && !twofa.enrolled();
           if (skip) {
-            writeFileSync16(twoStepSkipFile, "skip\n", { mode: 384 });
+            writeFileSync17(twoStepSkipFile, "skip\n", { mode: 384 });
             audit.record({ kind: "2fa.skipped_at_connect", detail: "owner chose cloud sign-in without two-step" }, clock.now());
           }
           await bindConnected(flow, cf.instanceId, cf.name, cf.sub, cf.email);
           if (flow.failed) {
-            if (skip) rmSync15(twoStepSkipFile, { force: true });
+            if (skip) rmSync16(twoStepSkipFile, { force: true });
             return send(res, 409, { error: flow.failed, code: flow.failed });
           }
           return send(res, 200, { state: "done", name: cf.name });
@@ -35559,7 +36753,7 @@ data: ${json3}
           const r = twofa.confirm(code, { session: "local-enroll", client: "local" });
           if (!r.ok) return twofaRefuse(res, r.refusal);
           sessions.deleteOthers("", false);
-          rmSync15(twoStepSkipFile, { force: true });
+          rmSync16(twoStepSkipFile, { force: true });
           audit.record({ kind: "2fa.local_enrolled", detail: "orcie 2fa enroll" }, clock.now());
           return send(res, 200, { recoveryCodes: r.recoveryCodes });
         }
@@ -36377,8 +37571,8 @@ data: ${json3}
           const on = key3 === "POST /api/pause";
           if (control.setPaused(on, clock.now())) {
             if (on) {
-              const n = router.pauseAll();
-              audit.record({ kind: "pause.on", detail: `cancelled ${n} running turn(s)` }, clock.now());
+              const n2 = router.pauseAll();
+              audit.record({ kind: "pause.on", detail: `cancelled ${n2} running turn(s)` }, clock.now());
               for (const x of store.agents()) if (x.browser && opts.containers) void sidecars.remove(x.id);
             } else {
               audit.record({ kind: "pause.off", detail: "resumed" }, clock.now());
@@ -36633,12 +37827,12 @@ data: ${json3}
             if (!agent) return send(res, 404, { error: "not_found", code: "not_found" });
             if (before?.stdio && rawSecrets === void 0 && before.stdio.pin !== found.pin && found.envNames.length > 0) return send(res, 409, { error: "this local connector now runs another command: map its env values to vault entries again", code: "secrets_needed" });
             const env2 = {};
-            for (const [n, m] of Object.entries(rawSecrets ?? before?.stdio?.env ?? {})) {
+            for (const [n2, m] of Object.entries(rawSecrets ?? before?.stdio?.env ?? {})) {
               const o = m;
-              if (!found.envNames.includes(n) || !o || typeof o !== "object" || Array.isArray(o) || Object.keys(o).some((k) => k !== "entry" && k !== "bearer") || typeof o["entry"] !== "string") return send(res, 400, { error: `${n.slice(0, 64)} is not an env value this server reads`, code: "bad_env" });
-              env2[n] = { entry: o["entry"] };
+              if (!found.envNames.includes(n2) || !o || typeof o !== "object" || Array.isArray(o) || Object.keys(o).some((k) => k !== "entry" && k !== "bearer") || typeof o["entry"] !== "string") return send(res, 400, { error: `${n2.slice(0, 64)} is not an env value this server reads`, code: "bad_env" });
+              env2[n2] = { entry: o["entry"] };
             }
-            const unmappedEnv = found.envNames.filter((n) => !env2[n]);
+            const unmappedEnv = found.envNames.filter((n2) => !env2[n2]);
             if (unmappedEnv.length) return send(res, 409, { error: "map every env value the server reads to a vault entry", code: "env_unmapped", env: unmappedEnv });
             if (!vault) return send(res, 503, { error: vaultDown ?? "the vault is not open", code: "vault_unavailable" });
             if (Object.values(env2).some((m) => !vault.get(m.entry))) return send(res, 409, { error: "a vault entry was not found", code: "entry_not_found" });
@@ -36898,9 +38092,9 @@ data: ${json3}
           let redirectUri;
           if (isPub(req)) redirectUri = `https://${publicHost}/api/mcp-oauth/callback`;
           else if (isLanTls(req)) {
-            const n = lanTlsName(), p = lanPort;
-            if (!n || !p) return send(res, 400, { error: "this address has no name to come back to", code: "bad_endpoint" });
-            redirectUri = `https://${n}${p === 443 ? "" : `:${p}`}/api/mcp-oauth/callback`;
+            const n2 = lanTlsName(), p = lanPort;
+            if (!n2 || !p) return send(res, 400, { error: "this address has no name to come back to", code: "bad_endpoint" });
+            redirectUri = `https://${n2}${p === 443 ? "" : `:${p}`}/api/mcp-oauth/callback`;
           } else if (isTs(req) || isLan(req)) return send(res, 400, { error: "sign in from this machine, the public address or the home network's https address", code: "bad_endpoint" });
           else redirectUri = `http://127.0.0.1:${uiPort}/api/mcp-oauth/callback`;
           const allowPrivate = before ? rowAllowsPrivate(before) : mcpStore.allowPrivate();
@@ -37122,8 +38316,8 @@ data: ${json3}
           }
           if (control.setAgentPaused(a.id, on, clock.now(), manager)) {
             if (on) {
-              const n = router.pauseAgent(a.id);
-              audit.record({ kind: "agent.pause", agentId: a.id, detail: `cancelled ${n} running turn(s)${byManager}` }, clock.now());
+              const n2 = router.pauseAgent(a.id);
+              audit.record({ kind: "agent.pause", agentId: a.id, detail: `cancelled ${n2} running turn(s)${byManager}` }, clock.now());
               if (a.browser && opts.containers) void sidecars.remove(a.id);
             } else {
               audit.record({ kind: "agent.resume", agentId: a.id, detail: `resumed${byManager}` }, clock.now());
@@ -37791,11 +38985,11 @@ data: ${json3}
             if (!e) sum.set(id3, e = { messages: 0, turns: 0, actions: 0, tasksDone: 0, prs: /* @__PURE__ */ new Set() });
             return e;
           };
-          for (const [id3, n] of store.agentPostCounts(sinceIso)) at2(id3).messages = n;
+          for (const [id3, n2] of store.agentPostCounts(sinceIso)) at2(id3).messages = n2;
           for (const u of usageStore.rows(from)) at2(u.agentId).turns += u.turns;
           for (const id3 of known.keys()) for (const d of days) {
-            const n = control.usage(id3, d).actions;
-            if (n > 0) at2(id3).actions += n;
+            const n2 = control.usage(id3, d).actions;
+            if (n2 > 0) at2(id3).actions += n2;
           }
           const prUrl = /https?:\/\/[^\s)>\]"']+\/pull\/\d+/g;
           for (const m of store.agentPostsContaining(sinceIso, "/pull/")) for (const u of m.text.match(prUrl) ?? []) at2(m.agentId).prs.add(u);
@@ -38177,10 +39371,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             }
             let archive;
             if (b["archive"] === true && !noBox(a) && a.providerId !== HOST_PROVIDER) {
-              const dir = opts.containers?.storageDir(a.id) ?? join59(opts.dataDir, "agents", a.id);
-              const outDir = join59(opts.dataDir, "archives");
-              mkdirSync53(outDir, { recursive: true, mode: 448 });
-              mkdirSync53(dir, { recursive: true, mode: 448 });
+              const dir = opts.containers?.storageDir(a.id) ?? join60(opts.dataDir, "agents", a.id);
+              const outDir = join60(opts.dataDir, "archives");
+              mkdirSync54(outDir, { recursive: true, mode: 448 });
+              mkdirSync54(dir, { recursive: true, mode: 448 });
               const name2 = `${a.id}-${clock.now().toISOString().replace(/[:.]/g, "-")}.tar.gz`;
               if (opts.containers && !noBox(a)) {
                 try {
@@ -38192,12 +39386,12 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
               let ok4;
               try {
                 const packed = await opts.containers?.archive?.(a.id, outDir, name2) ?? false;
-                ok4 = packed ? await listsBack(join59(outDir, name2)) : await packArchive(dir, join59(outDir, name2));
+                ok4 = packed ? await listsBack(join60(outDir, name2)) : await packArchive(dir, join60(outDir, name2));
               } catch {
                 ok4 = false;
               }
               if (!ok4) {
-                rmSync15(join59(outDir, name2), { force: true });
+                rmSync16(join60(outDir, name2), { force: true });
                 if (opts.containers && !noBox(a)) {
                   try {
                     await opts.containers.ensure(a.id);
@@ -38213,7 +39407,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             mcpStore.removeAgent(a.id);
             void connectorSidecars.remove(a.id);
             skillStore.remove(a.id);
-            rmSync15(skillsRoot(opts.dataDir, a.id), { recursive: true, force: true });
+            rmSync16(skillsRoot(opts.dataDir, a.id), { recursive: true, force: true });
             downloads.clear(a.id);
             if (notices.dismissDownloads(a.id) > 0) store.publishEvent({ type: "notices", open: notices.open().length });
             control.clearReport(a.id);
@@ -38425,7 +39619,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
                   if (!u.ok) return send(res, u.status, { error: u.code, code: u.code });
                   return send(res, 202, { status: "pairing", identifier: ib.identifier });
                 }
-                const nameCheck = opts.nameHeld ?? (nameStatementOf ? (n, k) => nameHeldBy(nameStatementOf, n, k) : void 0);
+                const nameCheck = opts.nameHeld ?? (nameStatementOf ? (n2, k) => nameHeldBy(nameStatementOf, n2, k) : void 0);
                 {
                   let held;
                   try {
@@ -38630,7 +39824,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             }
             return refuseUpload(req, res, 413, { error: "the file is over 25 MB", code: "too_large" });
           }
-          const fid = `f_${randomBytes38(16).toString("base64url")}`;
+          const fid = `f_${randomBytes39(16).toString("base64url")}`;
           const name2 = cleanFileName(typeof req.headers[FILE_NAME_HEADER.toLowerCase()] === "string" ? req.headers[FILE_NAME_HEADER.toLowerCase()] : void 0);
           const contentType = detectType(got.head);
           try {
@@ -38663,10 +39857,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const live = new Set(store.agents().map((a) => a.id));
           if (ids.some((a) => !live.has(a))) return notFound(res);
           if ([...exportsById.values()].some((e) => e.view.state === "running")) return send(res, 409, { error: "export_running" });
-          const id3 = randomBytes38(16).toString("base64url");
+          const id3 = randomBytes39(16).toString("base64url");
           const createdAt = clock.now().toISOString();
           const view = { id: id3, state: "running", scope: "agents", agents: ids.length, createdAt, progress: { done: 0, total: 0 } };
-          const file = join59(exportsDir, `${id3}.orcie-bundle`);
+          const file = join60(exportsDir, `${id3}.orcie-bundle`);
           exportsById.set(id3, { view, file });
           const passphrase = parsed.value.passphrase;
           void exportAgents({
@@ -38714,7 +39908,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             return r.code === "not_found" ? notFound(res) : send(res, r.status, { error: r.code, code: r.code });
           }
           const v = r.value;
-          audit.record({ kind: "import.previewed", detail: `agents ${v.agents.length}; messages ${v.agents.reduce((n, a) => n + a.messages, 0)}; schedules ${v.schedules}` }, clock.now());
+          audit.record({ kind: "import.previewed", detail: `agents ${v.agents.length}; messages ${v.agents.reduce((n2, a) => n2 + a.messages, 0)}; schedules ${v.schedules}` }, clock.now());
           return send(res, 200, v);
         }
         case "POST /api/imports/:id/apply": {
@@ -38733,6 +39927,79 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const r = imports.delete(id2);
           return r.ok ? send(res, 200, r.value) : r.code === "not_found" ? notFound(res) : send(res, r.status, { error: r.code, code: r.code });
         }
+        // #1440 slice 5 (plugin-host.md §7): full owners and co-owners only; the gate above answered a member the unknown-route 404 and a scoped owner 403 full_owner_only.
+        case "GET /api/plugins":
+          return send(res, 200, plugins.list());
+        case "POST /api/plugins/packages": {
+          if (!secondStepPassed(session)) {
+            req.resume();
+            return pluginNeeds2fa(res, void 0);
+          }
+          const tooBig = { error: "the package is too large", code: "too_big" };
+          const declared = Number(req.headers["content-length"]);
+          if (Number.isFinite(declared) && declared > PLUGIN_UPLOAD_BODY_MAX) return refuseUpload(req, res, 413, tooBig);
+          const boundary = multipartBoundary(req.headers["content-type"]);
+          if (!boundary) {
+            req.resume();
+            return send(res, 400, { error: "bad_body", code: "bad_body" });
+          }
+          const body = await readPackage(req);
+          if (!body) return refuseUpload(req, res, 413, tooBig);
+          const parts = parseMultipart(body, boundary);
+          const file = parts?.get("file");
+          if (!parts || !file) return send(res, 400, { error: "bad_body", code: "bad_body" });
+          if (file.length > PLUGIN_LIMITS.packageBytes) return send(res, 413, tooBig);
+          const sig = parts.get("sig");
+          if (sig && (sig.length === 0 || sig.length > PLUGIN_LIMITS.signatureBytes)) return send(res, 400, { error: "bad_signature", code: "bad_signature" });
+          return pluginSend(res, await plugins.upload(file, sig));
+        }
+        case "GET /api/plugins/packages/:pendingId":
+          return pluginSend(res, plugins.getPending(hit.params["pendingId"] ?? ""));
+        case "DELETE /api/plugins/packages/:pendingId": {
+          req.resume();
+          if (!secondStepPassed(session)) return pluginNeeds2fa(res, void 0);
+          return pluginSend(res, await plugins.cancel(hit.params["pendingId"] ?? ""));
+        }
+        case "POST /api/plugins/:id/approve": {
+          if (!secondStepPassed(session)) {
+            req.resume();
+            return pluginNeeds2fa(res, id2);
+          }
+          const body = await readJson(req, 64 * 1024);
+          if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
+          return pluginSend(res, await plugins.approve(id2, body.value, pluginBy(session)));
+        }
+        case "POST /api/plugins/:id/enable": {
+          req.resume();
+          if (!secondStepPassed(session)) return pluginNeeds2fa(res, id2);
+          return pluginSend(res, await plugins.enable(id2, pluginBy(session)));
+        }
+        // The kill switch: never behind two-step (§8).
+        case "POST /api/plugins/:id/disable": {
+          req.resume();
+          return pluginSend(res, await plugins.disable(id2, pluginBy(session)));
+        }
+        case "DELETE /api/plugins/:id": {
+          req.resume();
+          if (!secondStepPassed(session)) return pluginNeeds2fa(res, id2);
+          return pluginSend(res, await plugins.remove(id2));
+        }
+        case "PUT /api/plugins/:id/secrets/:name": {
+          if (!secondStepPassed(session)) {
+            req.resume();
+            return pluginNeeds2fa(res, id2);
+          }
+          const body = await readJson(req, 16 * 1024);
+          if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
+          return pluginSend(res, await plugins.setSecret(id2, hit.params["name"] ?? "", body.value));
+        }
+        case "DELETE /api/plugins/:id/secrets/:name": {
+          req.resume();
+          if (!secondStepPassed(session)) return pluginNeeds2fa(res, id2);
+          return pluginSend(res, plugins.clearSecret(id2, hit.params["name"] ?? ""));
+        }
+        case "GET /api/plugins/:id/audit":
+          return send(res, 200, plugins.audit(id2));
         case "GET /api/lan": {
           const st = lanManager?.status();
           const tlsState = lanTlsOrderer ? { tlsOrder: lanTlsOrderer.state() } : {};
@@ -38753,7 +40020,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           if (!secondStepPassed(session)) return exportNeeds2fa(res);
           sweepExports();
           const e = exportsById.get(id2);
-          if (!e || e.view.state !== "ready" || !existsSync18(e.file)) return notFound(res);
+          if (!e || e.view.state !== "ready" || !existsSync19(e.file)) return notFound(res);
           audit.record({ kind: "export.downloaded", detail: e.view.sha256 ?? "" }, clock.now());
           res.setHeader("Cache-Control", "private, no-store");
           res.writeHead(200, {
@@ -38771,7 +40038,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const e = exportsById.get(id2);
           if (!e) return notFound(res);
           if (e.view.state === "running") return send(res, 409, { error: "export_running" });
-          rmSync15(e.file, { force: true });
+          rmSync16(e.file, { force: true });
           exportsById.delete(id2);
           return send(res, 200, { ok: true });
         }
@@ -38949,7 +40216,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
   let lanPort;
   let lanTlsTimer;
   let lanTlsWhy;
-  const lanTlsDir = tlsCfg?.dir ?? join59(opts.dataDir, "lan-tls");
+  const lanTlsDir = tlsCfg?.dir ?? join60(opts.dataDir, "lan-tls");
   const lanDomain = tlsCfg?.domain ?? "lan.orcie.automapal.com";
   const lanTlsName = () => {
     const t = tlsCfg;
@@ -38967,7 +40234,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     const t = tlsCfg;
     const name2 = lanTlsName();
     if (!t || !name2) return void 0;
-    const r = loadLanTls({ keyFile: t.keyFile ?? join59(lanTlsDir, "key.pem"), certFile: t.certFile ?? join59(lanTlsDir, "chain.pem"), name: name2, now: clock.now().getTime() });
+    const r = loadLanTls({ keyFile: t.keyFile ?? join60(lanTlsDir, "key.pem"), certFile: t.certFile ?? join60(lanTlsDir, "chain.pem"), name: name2, now: clock.now().getTime() });
     const why = r.ok ? void 0 : r.why;
     if (why !== lanTlsWhy) {
       lanTlsWhy = why;
@@ -39099,7 +40366,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     return publicPortBound;
   };
   const c1Cert = instanceCertSource(opts.instanceTlsDir);
-  const c1Limits = new InstanceLimits({ file: join59(opts.dataDir, "unauth-budget.json") });
+  const c1Limits = new InstanceLimits({ file: join60(opts.dataDir, "unauth-budget.json") });
   const certsOn = opts.instanceCerts ?? process.env["ORCIE_INSTANCE_CERTS"] === "1";
   const certDir = opts.instanceTlsDir ?? defaultTlsDir();
   const c1Orderer = certsOn && cloud ? createCertOrderer({ dir: certDir, cloud, nameDomain, name: () => cloud?.instanceId() ? cloudStore.nameState().active : void 0 }) : void 0;
@@ -39121,7 +40388,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     lanTlsEnsure();
     if (!c1Orderer || c1Stopped) return;
     try {
-      ensureInstanceTlsKey({ dataDir: opts.dataDir, ...opts.repoDir ? { repoDir: opts.repoDir } : {}, path: join59(certDir, TLS_KEY_FILE) });
+      ensureInstanceTlsKey({ dataDir: opts.dataDir, ...opts.repoDir ? { repoDir: opts.repoDir } : {}, path: join60(certDir, TLS_KEY_FILE) });
     } catch {
       return;
     }
@@ -39191,14 +40458,14 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           c1Why = st.why.slice(0, 40);
         }
       },
-      onNotice: (n) => {
-        if (n["kind"] === "traffic") c1Traffic = { month: n["month"], usedBytes: n["usedBytes"], shareBytes: n["shareBytes"], globalUsedBytes: n["globalUsedBytes"], globalCapBytes: n["globalCapBytes"] };
-        if (n["kind"] === "traffic_warning") {
-          const pct = Number(n["pct"]);
-          c1Traffic = { ...c1Traffic ?? {}, warningPct: Number.isFinite(pct) ? pct : 80, warningScope: n["scope"] === "global" ? "global" : "name" };
-          audit.record({ kind: "cloud.traffic_warning", detail: `${n["scope"] === "global" ? "all names" : name2}: ${Number.isFinite(pct) ? pct : 80}% of this month's allowance` }, clock.now());
+      onNotice: (n2) => {
+        if (n2["kind"] === "traffic") c1Traffic = { month: n2["month"], usedBytes: n2["usedBytes"], shareBytes: n2["shareBytes"], globalUsedBytes: n2["globalUsedBytes"], globalCapBytes: n2["globalCapBytes"] };
+        if (n2["kind"] === "traffic_warning") {
+          const pct = Number(n2["pct"]);
+          c1Traffic = { ...c1Traffic ?? {}, warningPct: Number.isFinite(pct) ? pct : 80, warningScope: n2["scope"] === "global" ? "global" : "name" };
+          audit.record({ kind: "cloud.traffic_warning", detail: `${n2["scope"] === "global" ? "all names" : name2}: ${Number.isFinite(pct) ? pct : 80}% of this month's allowance` }, clock.now());
         }
-        if (n["kind"] === "closed" && typeof n["why"] === "string") c1Why = n["why"].slice(0, 40);
+        if (n2["kind"] === "closed" && typeof n2["why"] === "string") c1Why = n2["why"].slice(0, 40);
       }
     });
     c1Tunnel = t;
@@ -39427,8 +40694,8 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
         if (aid) cancelPeerTurn(aid, cid, `pairing ${id2} cut`);
       }
       for (const m of remoteDms.endPending(id2, clock.now().toISOString())) store.publishEvent({ type: REMOTE_DM_EVENT, peerId: id2, ref: m.ref, dmId: m.dmId });
-      const n = sharedAgents.dropPeer(id2);
-      if (n) audit.record({ kind: "peer.unshare", detail: `pairing ${id2} cut: ${n} shared agent(s) no longer shared` }, clock.now());
+      const n2 = sharedAgents.dropPeer(id2);
+      if (n2) audit.record({ kind: "peer.unshare", detail: `pairing ${id2} cut: ${n2} shared agent(s) no longer shared` }, clock.now());
     }
   });
   const guestTap = { isMirror: roomGuest.isMirror, ...roomGuest.hooks };
@@ -39922,7 +41189,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
         mcpStore.close();
         requests.close();
         notifyPrefs.close();
-        pluginStore.close();
+        pluginRuntimeStore.close();
         control.close();
         activity.close();
         turns.close();
@@ -39954,14 +41221,14 @@ function isSafeStaticPath(path) {
 
 // packages/server/src/adapters/colima-vm.ts
 import { execFile as execFile6 } from "node:child_process";
-import { existsSync as existsSync19 } from "node:fs";
+import { existsSync as existsSync20 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import { join as join60 } from "node:path";
+import { join as join61 } from "node:path";
 var COLIMA_PROFILE2 = "orcie";
 var COLIMA_CONTEXT = `colima-${COLIMA_PROFILE2}`;
 var BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
 var GiB = 1024 ** 3;
-var COLIMA_LIMA_HOME = join60(".colima", "_lima");
+var COLIMA_LIMA_HOME = join61(".colima", "_lima");
 var OWN_INSTANCE = `colima-${COLIMA_PROFILE2}`;
 var SAFE_NAME2 = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function stopCommand(instance) {
@@ -39994,15 +41261,15 @@ var kib = (text5, key3) => {
   const m = text5.match(new RegExp(`^${key3}:\\s+(\\d+)\\s*kB`, "m"));
   return m ? Number(m[1]) : void 0;
 };
-var round1 = (n) => Math.round(n * 10) / 10;
+var round1 = (n2) => Math.round(n2 * 10) / 10;
 function openColimaVm(o = {}) {
   const platform2 = o.platform ?? process.platform;
   const exec = o.exec ?? realExec;
-  const exists = o.exists ?? existsSync19;
+  const exists = o.exists ?? existsSync20;
   const restartMs = o.restartMs ?? 10 * 6e4;
-  const colima = BIN_DIRS.map((d) => join60(d, "colima")).find((p) => exists(p));
-  const docker2 = BIN_DIRS.map((d) => join60(d, "docker")).find((p) => exists(p)) ?? "docker";
-  const limactl = BIN_DIRS.map((d) => join60(d, "limactl")).find((p) => exists(p));
+  const colima = BIN_DIRS.map((d) => join61(d, "colima")).find((p) => exists(p));
+  const docker2 = BIN_DIRS.map((d) => join61(d, "docker")).find((p) => exists(p)) ?? "docker";
+  const limactl = BIN_DIRS.map((d) => join61(d, "limactl")).find((p) => exists(p));
   const home = o.home ?? homedir6();
   const profile = async () => {
     if (!colima) return void 0;
@@ -40056,7 +41323,7 @@ function openColimaVm(o = {}) {
     },
     async others() {
       if (platform2 !== "darwin" || !limactl) return [];
-      const lists = await Promise.all([exec(limactl, ["list", "--json"], 15e3), exec(limactl, ["list", "--json"], 15e3, { LIMA_HOME: join60(home, COLIMA_LIMA_HOME) })]);
+      const lists = await Promise.all([exec(limactl, ["list", "--json"], 15e3), exec(limactl, ["list", "--json"], 15e3, { LIMA_HOME: join61(home, COLIMA_LIMA_HOME) })]);
       const seen = /* @__PURE__ */ new Map();
       for (const r of lists) if (r.code === 0) {
         for (const v of parseLimaList(r.stdout)) if (!seen.has(v.name)) seen.set(v.name, v);
@@ -40070,9 +41337,9 @@ function pick(k, v) {
 }
 
 // packages/server/src/adapters/data-dir-lock.ts
-import { closeSync as closeSync5, linkSync, openSync as openSync5, readFileSync as readFileSync19, rmSync as rmSync16, statSync as statSync10, writeSync as writeSync2 } from "node:fs";
+import { closeSync as closeSync5, linkSync, openSync as openSync5, readFileSync as readFileSync20, rmSync as rmSync17, statSync as statSync10, writeSync as writeSync2 } from "node:fs";
 import { uptime } from "node:os";
-import { join as join61 } from "node:path";
+import { join as join62 } from "node:path";
 var DataDirLockedError = class extends Error {
   constructor(pid, dataDir2) {
     super(`another Orcie server (pid ${pid}) is already using ${dataDir2}. Stop it first (orcie down), or point this one at its own data directory.`);
@@ -40082,7 +41349,7 @@ var DataDirLockedError = class extends Error {
   pid;
   dataDir;
 };
-var lockPath = (dataDir2) => join61(dataDir2, "server.lock");
+var lockPath = (dataDir2) => join62(dataDir2, "server.lock");
 var pidAlive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -40133,22 +41400,22 @@ function acquireDataDirLock(dataDir2, opts = {}) {
       }
       place(tmp, `${pid}
 `);
-      rmSync16(tmp, { force: true });
+      rmSync17(tmp, { force: true });
       return { release: () => {
         try {
-          if (Number(readFileSync19(path, "utf8").trim()) === pid) rmSync16(path, { force: true });
+          if (Number(readFileSync20(path, "utf8").trim()) === pid) rmSync17(path, { force: true });
         } catch {
         }
       } };
     } catch (e) {
-      rmSync16(tmp, { force: true });
+      rmSync17(tmp, { force: true });
       if (e.code !== "EEXIST") throw e;
     }
     let other = NaN;
     let mtime = 0;
     let text5 = "";
     try {
-      text5 = readFileSync19(path, "utf8").trim();
+      text5 = readFileSync20(path, "utf8").trim();
       other = Number(text5);
       mtime = statSync10(path).mtimeMs;
     } catch {
@@ -40172,18 +41439,18 @@ function acquireDataDirLock(dataDir2, opts = {}) {
     }
     let got = "";
     try {
-      got = readFileSync19(mine, "utf8").trim();
+      got = readFileSync20(mine, "utf8").trim();
     } catch {
     }
     if (got === "") {
       sleep2(100);
       try {
-        got = readFileSync19(mine, "utf8").trim();
+        got = readFileSync20(mine, "utf8").trim();
       } catch {
       }
     }
     if (got === String(other) || got === "") {
-      rmSync16(mine, { force: true });
+      rmSync17(mine, { force: true });
       continue;
     }
     try {
@@ -40191,7 +41458,7 @@ function acquireDataDirLock(dataDir2, opts = {}) {
 `);
     } catch {
     }
-    rmSync16(mine, { force: true });
+    rmSync17(mine, { force: true });
   }
   throw new Error(`could not take the lock on ${dataDir2}`);
 }
@@ -40218,7 +41485,7 @@ function parseTestMcpEgress(raw, testLogin) {
 }
 
 // packages/server/src/adapters/cloud-profile.ts
-import { createPublicKey as createPublicKey15 } from "node:crypto";
+import { createPublicKey as createPublicKey16 } from "node:crypto";
 var HTTPS_ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
 var LOOPBACK_HTTP = /^http:\/\/(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$/;
 var DOMAIN = /^(?=.{3,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -40241,7 +41508,7 @@ function parseCloudProfile(env2) {
   if (idp !== void 0 && !IDP_PROJECT_ID.test(idp)) throw new Error("ORCIE_IDP_PROJECT is not an Identity Platform project id");
   let root;
   try {
-    root = createPublicKey15({ key: { kty: "OKP", crv: "Ed25519", x: rootX }, format: "jwk" });
+    root = createPublicKey16({ key: { kty: "OKP", crv: "Ed25519", x: rootX }, format: "jwk" });
   } catch {
     throw new Error("ORCIE_CLOUD_ROOT_PUBLIC is not an Ed25519 public key");
   }
@@ -40249,7 +41516,7 @@ function parseCloudProfile(env2) {
 }
 
 // packages/server/src/cli/update.ts
-import { basename as basename3, dirname as dirname6, join as join62 } from "node:path";
+import { basename as basename3, dirname as dirname6, join as join63 } from "node:path";
 var NPM_NAME = "@automapal/orcie";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
@@ -40260,20 +41527,20 @@ function newer(a, b) {
 }
 function installKind(p) {
   if (p.exists(p.serverEnv)) return "server";
-  if (!p.exists(join62(p.root, "RELEASE"))) return "clone";
+  if (!p.exists(join63(p.root, "RELEASE"))) return "clone";
   try {
-    if (JSON.parse(p.read(join62(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
+    if (JSON.parse(p.read(join63(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
   } catch {
   }
   if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
   return "release";
 }
 function currentVersion(read, root) {
-  const v = (read(join62(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
+  const v = (read(join63(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
   return validVersion(v) ? v : void 0;
 }
 var CHECK_EVERY_MS = 24 * 36e5;
-var cacheFile = (dataDir2) => join62(dataDir2, "update-check.json");
+var cacheFile = (dataDir2) => join63(dataDir2, "update-check.json");
 function parseCache(text5) {
   try {
     const j = JSON.parse(text5 ?? "");
@@ -40302,8 +41569,8 @@ function startUpdateChecks(d) {
 
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile7, spawn as spawn2 } from "node:child_process";
-import { existsSync as existsSync20, mkdirSync as mkdirSync54, readFileSync as readFileSync20, writeFileSync as writeFileSync17 } from "node:fs";
-import { dirname as dirname8, join as join63 } from "node:path";
+import { existsSync as existsSync21, mkdirSync as mkdirSync55, readFileSync as readFileSync21, writeFileSync as writeFileSync18 } from "node:fs";
+import { dirname as dirname8, join as join64 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // packages/server/src/cli/self-spawn.ts
@@ -40327,12 +41594,12 @@ function selfArgs(script2, args = [], binary = runningAsBinary()) {
 // packages/server/src/cli/update-npm.ts
 function readCacheText(dataDir2) {
   try {
-    return readFileSync20(cacheFile(dataDir2), "utf8");
+    return readFileSync21(cacheFile(dataDir2), "utf8");
   } catch {
     return void 0;
   }
 }
-function refreshInBackground(dataDir2, script2 = join63(dirname8(fileURLToPath(import.meta.url)), "update-check.js")) {
+function refreshInBackground(dataDir2, script2 = join64(dirname8(fileURLToPath(import.meta.url)), "update-check.js")) {
   try {
     const p = spawn2(process.execPath, selfArgs(script2, [dataDir2]), { detached: true, stdio: "ignore", windowsHide: true });
     p.on("error", () => {
@@ -40346,13 +41613,13 @@ function refreshInBackground(dataDir2, script2 = join63(dirname8(fileURLToPath(i
 var env = process.env;
 var releaseRoot = resolve6(dirname9(fileURLToPath2(import.meta.url)), "../../..");
 var testSwitches = Object.keys(env).filter((k) => k.startsWith("ORCIE_TEST_")).sort();
-if (testSwitches.length > 0 && existsSync21(join64(releaseRoot, "RELEASE"))) {
+if (testSwitches.length > 0 && existsSync22(join65(releaseRoot, "RELEASE"))) {
   console.error(`orcie: not starting: ${testSwitches.join(", ")} ${testSwitches.length === 1 ? "is a test-only setting" : "are test-only settings"}, and this is a release build. Unset ${testSwitches.length === 1 ? "it" : "them"} and start again.`);
   process.exit(1);
 }
 var dataDir = resolve6(env["ORCIE_DATA_DIR"] ?? ".data/local");
 var workspaceId = env["ORCIE_WORKSPACE"] ?? "default";
-mkdirSync55(dataDir, { recursive: true });
+mkdirSync56(dataDir, { recursive: true });
 var dataLock;
 try {
   dataLock = acquireDataDirLock(dataDir);
@@ -40394,7 +41661,7 @@ if (image) {
   let agentKnown = () => false;
   const plan = enginePlan(process.platform, process.platform === "darwin" ? await dockerOperatingSystem() : void 0);
   const vmBlock = process.platform === "darwin" ? createVmHostBlock({
-    env: { platform: "darwin", host: { cpus: cpus2().length, memGiB: totalmem2() / 1024 ** 3 }, home: homedir7(), path: env["PATH"] ?? "", exists: existsSync21 },
+    env: { platform: "darwin", host: { cpus: cpus2().length, memGiB: totalmem2() / 1024 ** 3 }, home: homedir7(), path: env["PATH"] ?? "", exists: existsSync22 },
     cask: false,
     interactive: false,
     yes: false,
@@ -40557,16 +41824,16 @@ var onPath = (name2) => findOnPath(name2, {
 var hostTmux = env["ORCIE_TMUX"] ?? onPath("tmux");
 var hostClaude = env["ORCIE_CLAUDE_BIN"] ?? onPath("claude");
 var hostAgents = real && process.platform === "darwin" && env["ORCIE_SERVER_MODE"] !== "1" && hostTmux && hostClaude ? { tmux: hostTmux, claude: hostClaude, node: process.execPath, ...runningAsBinary() ? { nodeArgs: ["__hook"] } : {} } : void 0;
-var updateKind = installKind({ root: releaseRoot, exists: existsSync21, read: (p) => {
+var updateKind = installKind({ root: releaseRoot, exists: existsSync22, read: (p) => {
   try {
-    return readFileSync21(p, "utf8");
+    return readFileSync22(p, "utf8");
   } catch {
     return void 0;
   }
 }, serverEnv: env["ORCIE_SERVER_ENV_FILE"] ?? "/etc/orcie/orcie.env" });
 var updateCurrent = currentVersion((p) => {
   try {
-    return readFileSync21(p, "utf8");
+    return readFileSync22(p, "utf8");
   } catch {
     return void 0;
   }
@@ -40577,7 +41844,7 @@ var stopUpdateChecks = startUpdateChecks({
   disabled: updateOff,
   cache: () => parseCache(readCacheText(dataDir)),
   now: Date.now,
-  refresh: () => refreshInBackground(dataDir, join64(releaseRoot, "packages/server/dist/cli/update-check.js")),
+  refresh: () => refreshInBackground(dataDir, join65(releaseRoot, "packages/server/dist/cli/update-check.js")),
   every: (fn, ms) => {
     const t = setInterval(fn, ms);
     t.unref();
@@ -40629,7 +41896,7 @@ var server = await startServer({
   // D136: home-network access, only with the port `orcie lan on` saved.
   ...env["ORCIE_LAN_PORT"] && Number.isInteger(Number(env["ORCIE_LAN_PORT"])) ? { lan: { on: true, port: Number(env["ORCIE_LAN_PORT"]) } } : {},
   // D144: TLS on the home network's port once the cloud has issued the certificate for `<cloud name>.lan.…`; the server's own key and the chain live in <data>/lan-tls.
-  lanTls: { dir: join64(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
+  lanTls: { dir: join65(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
   // D107: the Tailscale listener, only with the port and tailnet name `orcie public tailscale on` saved (the server refuses a bad name).
   ...env["ORCIE_TAILSCALE_PORT"] && Number.isInteger(Number(env["ORCIE_TAILSCALE_PORT"])) && env["ORCIE_TAILSCALE_NAME"] ? { tailscale: { on: true, port: Number(env["ORCIE_TAILSCALE_PORT"]), name: env["ORCIE_TAILSCALE_NAME"] } } : {},
   // L2.3: member posting is off unless this is 1; each person also needs the owner's can-send grant.
