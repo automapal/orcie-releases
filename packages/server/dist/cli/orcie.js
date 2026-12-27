@@ -7,11 +7,11 @@ var URL_OK = /^https?:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-
 var IMAGE_OK = new RegExp(`^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?(?:/[a-z0-9._-]+)*/${NODE_IMAGE_TAG.replace(/[.]/g, "\\.")}$`);
 function mirrorsFromEnv(env) {
   const m = {};
-  const url3 = (key, field) => {
+  const url3 = (key, field2) => {
     const v = env[key]?.trim();
     if (!v) return void 0;
     if (v.length > 300 || !URL_OK.test(v)) return `${key} must be a plain http(s) address, like https://mirror.example.org/path`;
-    m[field] = v.replace(/\/+$/, "");
+    m[field2] = v.replace(/\/+$/, "");
     return void 0;
   };
   const errs = [url3("ORCIE_NPM_REGISTRY", "npmRegistry"), url3("ORCIE_APT_MIRROR", "aptMirror"), url3("ORCIE_PROTOC_BASE", "protocBase"), url3("ORCIE_FFMPEG_BASE", "ffmpegBase"), url3("ORCIE_WHISPER_SRC_BASE", "whisperSrcBase"), url3("ORCIE_WHISPER_BASE", "whisperBase")];
@@ -217,8 +217,8 @@ function createDeviceSignIns(o) {
     const host = o.signinHost ?? SIGNIN_HOST;
     if (vu.hostname !== host || vu.protocol !== "https:" && o.signinHost === void 0) return { ok: false, code: "provider_unreachable" };
     if (current && statusOf(current) === "waiting") return { ok: false, code: "signin_in_progress" };
-    const n = Number(typeof uc.interval === "string" ? uc.interval.trim() : uc.interval);
-    const interval = Math.max(o.minIntervalMs ?? 1e3, (uc.interval !== void 0 && Number.isFinite(n) && n >= 0 ? Math.min(n, 60) : 5) * 1e3);
+    const n2 = Number(typeof uc.interval === "string" ? uc.interval.trim() : uc.interval);
+    const interval = Math.max(o.minIntervalMs ?? 1e3, (uc.interval !== void 0 && Number.isFinite(n2) && n2 >= 0 ? Math.min(n2, 60) : 5) * 1e3);
     let stopped = false;
     let timer;
     const flow = { id: randomBytes(24).toString("base64url"), session, status: "waiting", expires: now() + DEVICE_TTL_MS, stop: () => {
@@ -582,6 +582,18 @@ var UNPACKED_MAX_BYTES = 100 * 1024 ** 3;
 var SELF_EDIT_FIELD_MAX = { instructions: PROFILE_LIMITS.instructions, skills: PROFILE_LIMITS.skills };
 
 // packages/contract/src/plugins.ts
+var PLUGIN_MANIFEST_FILE = "orcie-plugin.json";
+var PLUGIN_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+var PLUGIN_ID_MIN = 2;
+var PLUGIN_ID_MAX = 32;
+var PLUGIN_PORT_ID = PLUGIN_ID;
+var PLUGIN_CHANNEL_ID = /^[a-z][a-z0-9-]{1,31}$/;
+var PLUGIN_CHANNEL_SEPARATOR = "--";
+var pluginChannelId = (pluginId, portId) => `${pluginId}${PLUGIN_CHANNEL_SEPARATOR}${portId}`;
+var PLUGIN_UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
+var PLUGIN_API_VERSION = "1.0.0";
+var PLUGIN_RUNTIMES = ["node20"];
+var PLUGIN_PEOPLE_GRANTS = ["link"];
 var PLUGIN_LIMITS = {
   /** §7: the package's files together, unpacked. */
   unpackedBytes: 20 * 1024 * 1024,
@@ -608,6 +620,17 @@ var PLUGIN_LIMITS = {
   messageBytes: 1024 * 1024,
   kvBytes: 1024 * 1024
 };
+var PLUGIN_SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+var PLUGIN_HOOK_PATH = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+var pluginAuthorMessage = (id, version2, sha256Hex2) => `orcie-plugin-author/v1
+${id}
+${version2}
+${sha256Hex2}`;
+var pluginOrcieMessage = (id, version2, sha256Hex2, authorKey) => `orcie-plugin-verified/v1
+${id}
+${version2}
+${sha256Hex2}
+${authorKey}`;
 
 // packages/server/src/adapters/gemini-rules.ts
 var CODE_ASSIST = "https://cloudcode-pa.googleapis.com";
@@ -927,10 +950,10 @@ async function readCapped(r, max) {
     return void 0;
   }
   const parts = [];
-  let n = 0;
+  let n2 = 0;
   for await (const c of r.body) {
-    n += c.length;
-    if (n > max) {
+    n2 += c.length;
+    if (n2 > max) {
       await r.body?.cancel().catch(() => void 0);
       return void 0;
     }
@@ -970,7 +993,7 @@ function anthropicRules(base = ANTHROPIC_API) {
 }
 var OPENROUTER_KEY = /^sk-or-v1-[A-Za-z0-9_-]{20,200}$/;
 var DEEPSEEK_KEY = /^sk-[A-Za-z0-9]{24,40}$/;
-function capOutput(raw, n) {
+function capOutput(raw, n2) {
   let b;
   try {
     b = JSON.parse(Buffer.from(raw).toString("utf8"));
@@ -979,7 +1002,7 @@ function capOutput(raw, n) {
   }
   if (typeof b !== "object" || b === null || Array.isArray(b)) return raw;
   const o = b;
-  for (const k of ["max_tokens", "max_output_tokens", "max_completion_tokens"]) if (k in o || k === "max_tokens") o[k] = typeof o[k] === "number" ? Math.min(o[k], n) : n;
+  for (const k of ["max_tokens", "max_output_tokens", "max_completion_tokens"]) if (k in o || k === "max_tokens") o[k] = typeof o[k] === "number" ? Math.min(o[k], n2) : n2;
   delete o["thinking"];
   const out = new TextEncoder().encode(JSON.stringify(o));
   return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
@@ -1052,8 +1075,8 @@ function resetAt(h, now) {
     const s = v?.trim();
     if (!s) return void 0;
     if (/^[0-9]{1,12}(\.[0-9]+)?$/.test(s)) {
-      const n = Number(s);
-      return secondsAreDelta || n < 1e9 ? now + n * 1e3 : n * 1e3;
+      const n2 = Number(s);
+      return secondsAreDelta || n2 < 1e9 ? now + n2 * 1e3 : n2 * 1e3;
     }
     const t = Date.parse(s);
     return Number.isFinite(t) ? t : void 0;
@@ -1073,7 +1096,7 @@ function resetAt(h, now) {
 }
 function durationMs(s) {
   let ms = 0;
-  for (const [, n, u] of s.matchAll(/([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)/g)) ms += Number(n) * { h: 36e5, m: 6e4, s: 1e3, ms: 1 }[u];
+  for (const [, n2, u] of s.matchAll(/([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)/g)) ms += Number(n2) * { h: 36e5, m: 6e4, s: 1e3, ms: 1 }[u];
   return ms;
 }
 async function proxyModelCall(d, l, signal) {
@@ -1082,7 +1105,7 @@ async function proxyModelCall(d, l, signal) {
   const reply = async (status2, type, body) => {
     await d.fetch(`${d.base}/modelresponse/${l.id}`, { method: "POST", headers: { ...auth, "x-orcie-status": String(status2), "x-orcie-content-type": type }, body, signal, ...body && typeof body !== "string" ? { duplex: "half" } : {} }).then((r) => r.body?.cancel(), () => void 0);
   };
-  const refuse = async (status2, message) => {
+  const refuse2 = async (status2, message) => {
     d.audit?.(d.agentId, `refused ${status2} ${l.method} ${l.path.split("?")[0]?.slice(0, 120)}: ${message}`);
     await reply(status2, "application/json", JSON.stringify({ type: "error", error: { type: status2 === 429 ? "rate_limit_error" : "permission_error", message } }));
   };
@@ -1090,15 +1113,15 @@ async function proxyModelCall(d, l, signal) {
     d.audit?.(d.agentId, "refused: a model_request with a malformed id");
     return;
   }
-  if (l.provider !== d.rules.provider) return refuse(403, `this agent's provider is ${{ anthropic: "Anthropic", openai: "OpenAI", gemini: "Gemini" }[d.rules.provider]}`);
-  if (!d.rules.allowed(l.method, l.path)) return refuse(403, `${l.method} ${l.path.split("?")[0]?.slice(0, 80)} is not allowed through the platform`);
-  if (typeof l.length === "number" && l.length > MODEL_BODY_MAX) return refuse(413, "request too large");
+  if (l.provider !== d.rules.provider) return refuse2(403, `this agent's provider is ${{ anthropic: "Anthropic", openai: "OpenAI", gemini: "Gemini" }[d.rules.provider]}`);
+  if (!d.rules.allowed(l.method, l.path)) return refuse2(403, `${l.method} ${l.path.split("?")[0]?.slice(0, 80)} is not allowed through the platform`);
+  if (typeof l.length === "number" && l.length > MODEL_BODY_MAX) return refuse2(413, "request too large");
   const hdr = d.rules.headerRefusal(typeof l.headers === "object" && l.headers !== null ? l.headers : void 0);
-  if (hdr) return refuse(403, hdr);
+  if (hdr) return refuse2(403, hdr);
   const credential = await d.credential();
-  if (!credential) return refuse(503, "the provider is not signed in");
+  if (!credential) return refuse2(503, "the provider is not signed in");
   const target = d.rules.upstream(l.path, l.headers, credential);
-  if ("refused" in target) return refuse(503, target.refused);
+  if ("refused" in target) return refuse2(503, target.refused);
   const ck = d.cooldownKey ?? "", cooled = d.cooldown?.until(ck);
   if (cooled !== void 0) {
     const message = `the provider's usage limit was reached; it resumes at ${resumeLabel(cooled)}`;
@@ -1106,7 +1129,7 @@ async function proxyModelCall(d, l, signal) {
     d.audit?.(d.agentId, `refused 429 ${l.method} ${l.path.split("?")[0]?.slice(0, 120)}: ${message}`, `429:${d.cooldown.gen(ck)}`);
     return reply(429, "application/json", JSON.stringify({ type: "error", error: { type: "rate_limit_error", message } }));
   }
-  if (!d.limiter.take(d.agentId)) return refuse(429, "too many model calls from this agent; slow down");
+  if (!d.limiter.take(d.agentId)) return refuse2(429, "too many model calls from this agent; slow down");
   const prev = lastOutcome.get(d.limiter)?.get(d.agentId);
   const retried = prev !== void 0 && prev.path === l.path.split("?")[0] && (prev.status >= 429 || prev.status === 0);
   const note = (phase, extra = {}) => d.log?.(modelCallLine({ agentId: d.agentId, method: l.method, path: l.path, phase, retried, ...phase === "start" ? {} : { totalMs: Date.now() - started }, ...extra }));
@@ -1122,12 +1145,12 @@ async function proxyModelCall(d, l, signal) {
       const b = await d.fetch(`${d.base}/modelbody/${l.id}`, { headers: auth, signal });
       if (!b.ok) {
         await b.body?.cancel();
-        return refuse(502, "the request body could not be read");
+        return refuse2(502, "the request body could not be read");
       }
       body = await readCapped(b, MODEL_BODY_MAX);
-      if (!body) return refuse(413, "request too large");
+      if (!body) return refuse2(413, "request too large");
       const why = d.rules.bodyRefusal(d.hiredModel, body, d.webAllowed(), l.path);
-      if (why) return refuse(403, why);
+      if (why) return refuse2(403, why);
       if (d.rules.rewrite) body = d.rules.rewrite(body, l.path, credential);
       if (d.maxTokens !== void 0) body = capOutput(body, d.maxTokens);
     }
@@ -1139,11 +1162,11 @@ async function proxyModelCall(d, l, signal) {
       note("failed", { status: 0 });
       if (signal.aborted) return;
       d.onUnreachable?.();
-      return refuse(502, "the provider could not be reached");
+      return refuse2(502, "the provider could not be reached");
     }
     if (up2.status >= 300 && up2.status < 400) {
       await up2.body?.cancel();
-      return refuse(502, "the provider answered with a redirect, which is refused");
+      return refuse2(502, "the provider answered with a redirect, which is refused");
     }
     const gone = droppedBetas(l.headers);
     const resume = up2.status === 429 ? resetAt(up2.headers, Date.now()) : void 0;
@@ -1355,8 +1378,8 @@ function findOnPath(name2, l, extra = []) {
     const exts = (l.pathext ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
     const names = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
     const dirs2 = [...l.path.split(";").filter((d) => d !== "" && win32.isAbsolute(d) && /^([A-Za-z]:\\|\\\\)/.test(d)), ...extra];
-    for (const d of dirs2) for (const n of names) {
-      const p = win32.join(d, n);
+    for (const d of dirs2) for (const n2 of names) {
+      const p = win32.join(d, n2);
       if (l.exists(p)) return p;
     }
     return void 0;
@@ -1369,9 +1392,9 @@ function findOnPath(name2, l, extra = []) {
   return void 0;
 }
 var CMD_SAFE_ARG = /^[A-Za-z0-9@._\/:=+,-]+$/;
-function spawnPlan(cmd2, args, os, resolve4) {
+function spawnPlan(cmd2, args, os, resolve5) {
   if (os !== "win32") return { cmd: cmd2, args, shell: false };
-  const full = win32.isAbsolute(cmd2) ? cmd2 : resolve4(cmd2) ?? cmd2;
+  const full = win32.isAbsolute(cmd2) ? cmd2 : resolve5(cmd2) ?? cmd2;
   if (!/\.(cmd|bat)$/i.test(full)) return { cmd: full, args, shell: false };
   if (/["%!^&|<>\r\n]/.test(full) || !args.every((a) => CMD_SAFE_ARG.test(a))) return void 0;
   return { cmd: `"${full}"`, args, shell: true };
@@ -1403,7 +1426,7 @@ function childEnv(src, os = hostPlatform.os) {
 }
 var lookupCaseless = (src, k) => {
   const u = k.toUpperCase();
-  for (const [n, v] of Object.entries(src)) if (n.toUpperCase() === u) return v;
+  for (const [n2, v] of Object.entries(src)) if (n2.toUpperCase() === u) return v;
   return void 0;
 };
 function launcherSpawn(launcher, args, os = hostPlatform.os, execPath = process.execPath) {
@@ -1500,7 +1523,7 @@ function accountCredentials(base, accountId) {
   let v = m.get(accountId);
   if (!v) {
     const map = (kind2, name2) => kind2 === "provider" ? accountCredentialName(name2, accountId) : name2;
-    v = { put: (k, n, s) => base.put(k, map(k, n), s), get: (k, n) => base.get(k, map(k, n)), remove: (k, n) => base.remove(k, map(k, n)), list: (k) => base.list(k) };
+    v = { put: (k, n2, s) => base.put(k, map(k, n2), s), get: (k, n2) => base.get(k, map(k, n2)), remove: (k, n2) => base.remove(k, map(k, n2)), list: (k) => base.list(k) };
     m.set(accountId, v);
   }
   return v;
@@ -1568,7 +1591,7 @@ function locateBin(name2, o) {
   if (o.override && o.exists(o.override)) return o.override;
   return findOnPath(name2, { os: process.platform, path: o.env["PATH"] ?? "", exists: o.exists }, extraBinDirs(o.env, o.nodeDir));
 }
-var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve4, reject) => {
+var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise((resolve5, reject) => {
   const child = spawn(c.cmd, c.args, { stdio: ["inherit", "pipe", "inherit"] });
   let out = "";
   let pending = "";
@@ -1605,7 +1628,7 @@ var runCliSignIn = (c = { cmd: "claude", args: ["setup-token"] }) => new Promise
     cut = "";
     if (pending) echo(pending);
     pending = "";
-    return code === 0 ? resolve4(out) : reject(new Error(`claude sign-in exited with code ${code}`));
+    return code === 0 ? resolve5(out) : reject(new Error(`claude sign-in exited with code ${code}`));
   });
 });
 function createClaudeProvider(opts) {
@@ -1819,14 +1842,14 @@ function runContainerTurn(t, input) {
           const errorSummary = typeof l["errorSummary"] === "string" && l["errorSummary"] !== "" && l["ok"] === false && signal === void 0 && exitCode === void 0 ? l["errorSummary"].slice(0, 200) : void 0;
           yield { type: "tool_end", id: l["id"], ok: l["ok"], ...!l["ok"] && reason ? { reason } : {}, ...output !== void 0 ? { output } : {}, ...signal !== void 0 ? { signal } : {}, ...signal === void 0 && exitCode !== void 0 ? { exitCode } : {}, ...errorSummary !== void 0 ? { errorSummary } : {} };
         } else if (l.type === "usage") {
-          const n = (v) => Math.max(0, Math.round(Number(v) || 0));
-          yield { type: "usage", inputTokens: n(l["inputTokens"]), cacheWriteTokens: n(l["cacheWriteTokens"]), cacheReadTokens: n(l["cacheReadTokens"]), outputTokens: n(l["outputTokens"]), ...l["estimated"] === true ? { estimated: true } : {} };
+          const n2 = (v) => Math.max(0, Math.round(Number(v) || 0));
+          yield { type: "usage", inputTokens: n2(l["inputTokens"]), cacheWriteTokens: n2(l["cacheWriteTokens"]), cacheReadTokens: n2(l["cacheReadTokens"]), outputTokens: n2(l["outputTokens"]), ...l["estimated"] === true ? { estimated: true } : {} };
         } else if (l.type === "ran" && typeof l["model"] === "string" && MODEL_ID.test(l["model"])) yield { type: "ran", model: l["model"] };
         else if (l.type === "models" && Array.isArray(l["models"])) {
-          const n = (v) => Math.max(0, Math.round(Number(v) || 0));
+          const n2 = (v) => Math.max(0, Math.round(Number(v) || 0));
           const models = l["models"].slice(0, 8).flatMap((m) => {
             const o = m;
-            return o && typeof o["model"] === "string" && MODEL_ID.test(o["model"]) ? [{ model: o["model"], inputTokens: n(o["inputTokens"]), cacheWriteTokens: n(o["cacheWriteTokens"]), cacheReadTokens: n(o["cacheReadTokens"]), outputTokens: n(o["outputTokens"]) }] : [];
+            return o && typeof o["model"] === "string" && MODEL_ID.test(o["model"]) ? [{ model: o["model"], inputTokens: n2(o["inputTokens"]), cacheWriteTokens: n2(o["cacheWriteTokens"]), cacheReadTokens: n2(o["cacheReadTokens"]), outputTokens: n2(o["outputTokens"]) }] : [];
           });
           if (models.length > 0) yield { type: "models", models };
         } else if (l.type === "model_request" && typeof l["id"] === "string" && typeof l["path"] === "string" && typeof l["method"] === "string") runModel(l);
@@ -1905,10 +1928,10 @@ var cleanOpenRouterKey = (raw) => {
 };
 
 // packages/server/src/cli/orcie.ts
-import { execFileSync as execFileSync2, spawn as spawn3 } from "node:child_process";
-import { accessSync, closeSync as closeSync3, constants as fsConstants, existsSync as existsSync17, mkdirSync as mkdirSync13, openSync as openSync3, readFileSync as readFileSync14 } from "node:fs";
+import { execFileSync as execFileSync2, spawn as spawn3, spawnSync } from "node:child_process";
+import { accessSync, closeSync as closeSync3, constants as fsConstants, existsSync as existsSync18, mkdirSync as mkdirSync14, openSync as openSync3, readFileSync as readFileSync16 } from "node:fs";
 import { createServer as createServer2 } from "node:net";
-import { dirname as dirname9, join as join22, resolve as resolve3 } from "node:path";
+import { dirname as dirname10, join as join24, resolve as resolve4 } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { Writable } from "node:stream";
@@ -2015,7 +2038,7 @@ function createDisks(opts) {
     async ensure(s) {
       id(s.agentId);
       dirOk(s.dir);
-      if (!USER.test(s.user) || s.user.split(":").some((n) => Number(n) === 0)) throw new Error("invalid user");
+      if (!USER.test(s.user) || s.user.split(":").some((n2) => Number(n2) === 0)) throw new Error("invalid user");
       if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB) throw new Error("invalid disk size");
       const img = await imageId(s.image);
       mkdirSync(s.dir, { recursive: true, mode: 448 });
@@ -2092,7 +2115,7 @@ function createDisks(opts) {
     async shrink(s) {
       id(s.agentId);
       dirOk(s.dir);
-      if (!USER.test(s.user) || s.user.split(":").some((n) => Number(n) === 0)) throw new Error("invalid user");
+      if (!USER.test(s.user) || s.user.split(":").some((n2) => Number(n2) === 0)) throw new Error("invalid user");
       if (!Number.isInteger(s.gb) || s.gb < 1 || s.gb > DISK_MAX_GB) throw new Error("invalid disk size");
       const name2 = fileName(s.agentId, s.kind), path = join(s.dir, name2), bytes = s.gb * 1024 ** 3;
       if (!existsSync(path)) throw new Error("the agent has no disk yet");
@@ -2150,10 +2173,10 @@ function createDisks(opts) {
 // packages/server/src/adapters/docker-runtime.ts
 var LOG_LIMIT = ["--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"];
 var cliSpawn = (argv) => nodeSpawn("docker", [...argv], { stdio: ["pipe", "pipe", "ignore"] });
-var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resolve4) => {
+var cliExec = (bin = "docker") => (argv, input, timeoutMs) => new Promise((resolve5) => {
   const child = execFile(bin, [...argv], { maxBuffer: 32 * 1024 * 1024, ...timeoutMs ? { timeout: timeoutMs } : {} }, (err, stdout, stderr) => {
     const code = err ? typeof err.code === "number" ? err.code : 1 : 0;
-    resolve4({ code, stdout: String(stdout), stderr: String(stderr) });
+    resolve5({ code, stdout: String(stdout), stderr: String(stderr) });
   });
   if (input !== void 0) child.stdin?.end(input);
   else child.stdin?.end();
@@ -2185,13 +2208,13 @@ function envLabel(key, imageId, env) {
 var BROWSER_PIDS_LIMIT = 512;
 var SIDECAR_POOL = { a: 10, b: 213 };
 var SIDECAR_SUBNETS = 4096;
-function sidecarSubnet(n) {
-  const i = (n % SIDECAR_SUBNETS + SIDECAR_SUBNETS) % SIDECAR_SUBNETS;
+function sidecarSubnet(n2) {
+  const i = (n2 % SIDECAR_SUBNETS + SIDECAR_SUBNETS) % SIDECAR_SUBNETS;
   const c = i >> 4, d = (i & 15) << 4;
   return { subnet: `${SIDECAR_POOL.a}.${SIDECAR_POOL.b}.${c}.${d}/28`, addr: `${SIDECAR_POOL.a}.${SIDECAR_POOL.b}.${c}.${d + 10}` };
 }
 function addrOfSubnet(subnet) {
-  for (let n = 0; n < SIDECAR_SUBNETS; n++) if (sidecarSubnet(n).subnet === subnet) return sidecarSubnet(n).addr;
+  for (let n2 = 0; n2 < SIDECAR_SUBNETS; n2++) if (sidecarSubnet(n2).subnet === subnet) return sidecarSubnet(n2).addr;
   return void 0;
 }
 var EGRESS_ALIAS = "orcie-egress";
@@ -2207,8 +2230,8 @@ var WrongProfileError = class extends Error {
   code = "wrong_profile";
 };
 function sidecarStatusOk(status2) {
-  const field = (k) => new RegExp(`^${k}:\\s*(\\S+)\\s*$`, "m").exec(status2)?.[1];
-  return field("Seccomp") === "2" && field("NoNewPrivs") === "1" && /^0+$/.test(field("CapEff") ?? "x");
+  const field2 = (k) => new RegExp(`^${k}:\\s*(\\S+)\\s*$`, "m").exec(status2)?.[1];
+  return field2("Seccomp") === "2" && field2("NoNewPrivs") === "1" && /^0+$/.test(field2("CapEff") ?? "x");
 }
 function sidecarInspectOk(j, net) {
   const h = j.HostConfig;
@@ -2372,8 +2395,8 @@ function createDockerRuntime(opts) {
     try {
       return await serial(`a:${agentId}`, fn);
     } finally {
-      const n = (stopping.get(agentId) ?? 1) - 1;
-      if (n > 0) stopping.set(agentId, n);
+      const n2 = (stopping.get(agentId) ?? 1) - 1;
+      if (n2 > 0) stopping.set(agentId, n2);
       else stopping.delete(agentId);
     }
   };
@@ -2426,9 +2449,9 @@ function createDockerRuntime(opts) {
     if (r.code !== 0) throw new Error(`container runtime failed: ${argv[0]} (${r.stderr.trim().split("\n")[0] ?? ""})`);
     return r;
   };
-  const num = (n, what) => {
-    if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid ${what}`);
-    return String(n);
+  const num = (n2, what) => {
+    if (!Number.isFinite(n2) || n2 <= 0) throw new Error(`invalid ${what}`);
+    return String(n2);
   };
   async function lookup(agentId, suffix = "") {
     const r = await exec(["container", "inspect", "--format", "{{json .}}", nameOf(agentId) + suffix]);
@@ -2535,8 +2558,8 @@ function createDockerRuntime(opts) {
       }
       return await f(vols);
     } finally {
-      const n = (roStarting.get(id) ?? 1) - 1;
-      if (n > 0) roStarting.set(id, n);
+      const n2 = (roStarting.get(id) ?? 1) - 1;
+      if (n2 > 0) roStarting.set(id, n2);
       else roStarting.delete(id);
     }
   }
@@ -2943,9 +2966,9 @@ function createDockerRuntime(opts) {
     await serial("egress", async () => {
       if ((await lookupName(egressName)).kind === "ours") await exec(["network", "disconnect", "--force", `${base}-browser-net`, egressName]);
     });
-    for (const [kind2, n] of [["network", `${base}-browser-net`], ["volume", `${base}-browser-sock`]]) {
-      const r = await exec([kind2, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n]);
-      if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind2, "rm", n]);
+    for (const [kind2, n2] of [["network", `${base}-browser-net`], ["volume", `${base}-browser-sock`]]) {
+      const r = await exec([kind2, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n2]);
+      if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind2, "rm", n2]);
     }
   }
   async function ensureConnectorsNow(spec, user) {
@@ -3054,9 +3077,9 @@ function createDockerRuntime(opts) {
     await serial("egress", async () => {
       if ((await lookupName(egressName)).kind === "ours") await exec(["network", "disconnect", "--force", `${base}-connectors-net`, egressName]);
     });
-    for (const [kind2, n] of [["network", `${base}-connectors-net`], ["volume", `${base}-connectors-cache`]]) {
-      const r = await exec([kind2, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n]);
-      if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind2, "rm", n]);
+    for (const [kind2, n2] of [["network", `${base}-connectors-net`], ["volume", `${base}-connectors-cache`]]) {
+      const r = await exec([kind2, "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, n2]);
+      if (r.code === 0 && r.stdout.trim() === opts.workspaceId) await exec([kind2, "rm", n2]);
     }
   }
   return {
@@ -3171,7 +3194,7 @@ function createDockerRuntime(opts) {
         if (spec.skills && (!SKILLS_HASH.test(spec.skills.hash) || !hostPathOk(spec.skills.dir, platform2))) throw new Error("invalid skills snapshot");
         const user = spec.user ?? "1000:1000";
         if (!USER_SPEC.test(user)) throw new Error("invalid user");
-        if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
+        if (user.split(":").some((n2) => Number(n2) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
         const cpus2 = num(spec.cpus, "cpus"), mem = num(spec.memoryMb, "memory");
         const port = Number(num(spec.servicePort, "port"));
         const l = await lookup(spec.agentId);
@@ -3377,7 +3400,7 @@ function createDockerRuntime(opts) {
     async startBrowser(b) {
       const user = b.user ?? "1000:1000";
       if (!USER_SPEC.test(user)) throw new Error("invalid user");
-      if (user.split(":").some((n) => Number(n) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
+      if (user.split(":").some((n2) => Number(n2) === 0)) throw new Error("containers must not run as root (uid or gid 0)");
       await ensureSocketVolume(b.agentId);
       await ensureBrowser({ agentId: b.agentId, browser: { image: b.image, storageDir: b.storageDir, seccompProfile: b.seccompProfile, ...b.downloadMaxMb ? { downloadMaxMb: b.downloadMaxMb } : {}, ...b.disk ? { disk: b.disk } : {} } }, user, num(b.cpus, "cpus"));
     },
@@ -3541,7 +3564,7 @@ function openFileCredentials(dataDir2, workspaceId2, platform2 = hostPlatform) {
     list: (kind2) => {
       const d = pathOf(kind2);
       if (!existsSync3(d)) return [];
-      return readdirSync(d).filter((n) => isValidId(n)).sort();
+      return readdirSync(d).filter((n2) => isValidId(n2)).sort();
     }
   };
 }
@@ -3551,7 +3574,7 @@ import { BlockList, isIPv4, isIPv6 } from "node:net";
 var NO_LAN_INTERFACE = "Home-network access needs a LAN interface: this machine's network is point-to-point (a cloud VM), so no device can reach it on a home network.";
 var PRIVATE = (() => {
   const b = new BlockList();
-  for (const [n, p] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16]]) b.addSubnet(n, p, "ipv4");
+  for (const [n2, p] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16]]) b.addSubnet(n2, p, "ipv4");
   b.addSubnet("fc00::", 7, "ipv6");
   return b;
 })();
@@ -4217,8 +4240,8 @@ Home network access is not on (see above). Orcie runs on http://127.0.0.1:${port
 }
 function serverNamespace(io) {
   try {
-    const n = JSON.parse(io.read(`${SERVER_DATA}/settings.json`) ?? "").dockerNamespace;
-    return typeof n === "string" && /^[a-z0-9]{1,40}$/.test(n) ? n : void 0;
+    const n2 = JSON.parse(io.read(`${SERVER_DATA}/settings.json`) ?? "").dockerNamespace;
+    return typeof n2 === "string" && /^[a-z0-9]{1,40}$/.test(n2) ? n2 : void 0;
   } catch {
     return void 0;
   }
@@ -4289,11 +4312,11 @@ async function removeOrcieImages(io) {
   if (ls?.code !== 0) return void 0;
   let removed = 0;
   let kept = 0;
-  for (const n of ls.stdout.split("\n").map((x) => x.trim()).filter((x) => ORCIE_IMAGE_NAME.test(x))) {
-    const b = await io.run("docker", ["image", "inspect", "--format", `{{ index .Config.Labels "${IMAGE_BUILD_LABEL}" }}`, n]);
-    const build = b.code === 0 ? b.stdout.trim() : "";
-    if (!build || build === "<no value>") continue;
-    if ((await io.run("docker", ["image", "rm", n])).code === 0) removed++;
+  for (const n2 of ls.stdout.split("\n").map((x) => x.trim()).filter((x) => ORCIE_IMAGE_NAME.test(x))) {
+    const b = await io.run("docker", ["image", "inspect", "--format", `{{ index .Config.Labels "${IMAGE_BUILD_LABEL}" }}`, n2]);
+    const build2 = b.code === 0 ? b.stdout.trim() : "";
+    if (!build2 || build2 === "<no value>") continue;
+    if ((await io.run("docker", ["image", "rm", n2])).code === 0) removed++;
     else kept++;
   }
   return { removed, kept };
@@ -4312,18 +4335,18 @@ function imageRegistryOf(env, release2, testBuild2) {
 }
 function noRegistryText(d, tag) {
   const cant = "and this install (the single binary) can't build images itself.";
-  const n = d.noRegistry;
+  const n2 = d.noRegistry;
   if (d.imageRegistry && !d.buildId) return `There's no prebuilt ${tag} for this package (it has no release build id), ${cant}`;
-  if (!n) return `Couldn't pull the prebuilt ${tag}: no image registry is set (ORCIE_IMAGE_REGISTRY), ${cant}`;
-  switch (n.why) {
+  if (!n2) return `Couldn't pull the prebuilt ${tag}: no image registry is set (ORCIE_IMAGE_REGISTRY), ${cant}`;
+  switch (n2.why) {
     case "off":
       return `Couldn't pull the prebuilt ${tag}: ORCIE_IMAGE_REGISTRY=off turns pulling off, ${cant} Unset ORCIE_IMAGE_REGISTRY, then run setup again.`;
     case "invalid":
-      return `Couldn't pull the prebuilt ${tag}: ORCIE_IMAGE_REGISTRY (${JSON.stringify(n.value)}) isn't a registry address like ghcr.io/automapal, ${cant} Fix or unset it, then run setup again.`;
+      return `Couldn't pull the prebuilt ${tag}: ORCIE_IMAGE_REGISTRY (${JSON.stringify(n2.value)}) isn't a registry address like ghcr.io/automapal, ${cant} Fix or unset it, then run setup again.`;
     case "test-build":
       return `Couldn't pull the prebuilt ${tag}: this is a test build (TEST-BUILD), which has no published images, ${cant} Set ORCIE_IMAGE_REGISTRY to a registry that has this build's images, or use a clone.`;
     case "mirrors":
-      return `Couldn't pull the prebuilt ${tag}: a mirror setting (${n.vars.join(", ")}) means build here instead of pulling, ${cant} Unset it (or set ORCIE_IMAGE_REGISTRY), then run setup again.`;
+      return `Couldn't pull the prebuilt ${tag}: a mirror setting (${n2.vars.join(", ")}) means build here instead of pulling, ${cant} Unset it (or set ORCIE_IMAGE_REGISTRY), then run setup again.`;
   }
 }
 var NO_ENGINE_ENV = { platform: "other", host: { cpus: 4, memGiB: 16 }, home: "/nonexistent", path: "", exists: () => false };
@@ -4459,8 +4482,8 @@ var pidFile = (d) => join7(d.dataDir, "server.pid");
 var lockHolder = (d) => {
   try {
     const f = join7(d.dataDir, "server.lock");
-    const n = Number(readFileSync5(f, "utf8").trim());
-    return Number.isInteger(n) && n > 0 && statSync5(f).mtimeMs >= Date.now() - uptime() * 1e3 ? n : void 0;
+    const n2 = Number(readFileSync5(f, "utf8").trim());
+    return Number.isInteger(n2) && n2 > 0 && statSync5(f).mtimeMs >= Date.now() - uptime() * 1e3 ? n2 : void 0;
   } catch {
     return void 0;
   }
@@ -4494,8 +4517,8 @@ function writeSettings(d, s) {
 }
 var readPid = (d) => {
   try {
-    const n = Number(readFileSync5(pidFile(d), "utf8").trim());
-    return Number.isInteger(n) && n > 0 ? n : void 0;
+    const n2 = Number(readFileSync5(pidFile(d), "utf8").trim());
+    return Number.isInteger(n2) && n2 > 0 ? n2 : void 0;
   } catch {
     return void 0;
   }
@@ -4507,7 +4530,7 @@ var SETUP_HELP = [
   "AI providers are signed in on the page (Settings \u2192 AI providers) or with `orcie provider signin <name>`."
 ].join("\n");
 var SETUP_PROVIDER_NEXT = "Next: sign in to an AI provider on the page (Settings \u2192 AI providers).";
-var validPort = (n) => Number.isInteger(n) && n >= 1024 && n <= 65535;
+var validPort = (n2) => Number.isInteger(n2) && n2 >= 1024 && n2 <= 65535;
 async function checkPrerequisites(d, mode) {
   const major = Number(d.nodeVersion.replace(/^v/, "").split(".")[0]);
   const nodeFix = d.prebuilt && d.os === "linux" ? "Orcie's bundled Node.js is too old. Reinstall Orcie with its installer to restore the supported version." : "Install Node.js 22 or newer from nodejs.org (or your version manager) and open a new terminal.";
@@ -4542,7 +4565,7 @@ async function status(d) {
   const pid = readPid(d);
   const health = await d.get(`${url(s.port)}/api/health`);
   const running = health?.status === 200 && pid !== void 0 && d.alive(pid);
-  let version2, build;
+  let version2, build2;
   if (running) {
     const token = (() => {
       try {
@@ -4554,9 +4577,9 @@ async function status(d) {
     const st = await d.get(`${url(s.port)}/api/status`, token ? { authorization: `Bearer ${token}` } : {});
     const b = st?.status === 200 ? st.body : void 0;
     version2 = b?.version;
-    build = b?.build;
+    build2 = b?.build;
   }
-  return { setUp: true, running, ...running && pid !== void 0 ? { pid } : {}, port: s.port, ...running ? { url: url(s.port) } : {}, mode: s.mode, ...version2 ? { version: version2 } : {}, ...build ? { build } : {}, providers };
+  return { setUp: true, running, ...running && pid !== void 0 ? { pid } : {}, port: s.port, ...running ? { url: url(s.port) } : {}, mode: s.mode, ...version2 ? { version: version2 } : {}, ...build2 ? { build: build2 } : {}, providers };
 }
 var RELAY_TRUST_LINE = "Your public address goes through the Automapal cloud, which could read or change this traffic. 127.0.0.1 does not.";
 async function printStatus(d) {
@@ -4803,10 +4826,10 @@ async function drainServer(d, timeoutMs = DRAIN_TIMEOUT_MS) {
   if (!st) return 0;
   let waited = 0, said = -1;
   while ((st.running?.length ?? 0) > 0 && waited < timeoutMs && !st.skip) {
-    const n = st.running.length;
-    if (n !== said) {
-      d.log(`Updating Orcie: waiting for ${n} running turn${n === 1 ? "" : "s"} to finish (${st.running.map((r) => r.name ?? "an agent").join(", ")}).`);
-      said = n;
+    const n2 = st.running.length;
+    if (n2 !== said) {
+      d.log(`Updating Orcie: waiting for ${n2} running turn${n2 === 1 ? "" : "s"} to finish (${st.running.map((r) => r.name ?? "an agent").join(", ")}).`);
+      said = n2;
     }
     await d.sleep(1e3);
     waited += 1e3;
@@ -5131,17 +5154,17 @@ async function uninstall(d, o = {}) {
   const pid = readPid(d);
   const running = pid !== void 0 && d.alive(pid) || s !== void 0 && (await d.get(`http://127.0.0.1:${s.port}/api/health`))?.status === 200;
   const ls = await d.run("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}	{{.Size}}"]);
-  const images = ls.code === 0 ? ls.stdout.split("\n").map((x) => x.trim().split("	")).filter(([n]) => /^orcie-(agent|agent-codex|agent-gemini|browser|connectors):[A-Za-z0-9_.-]+$/.test(n ?? "")) : [];
+  const images = ls.code === 0 ? ls.stdout.split("\n").map((x) => x.trim().split("	")).filter(([n2]) => /^orcie-(agent|agent-codex|agent-gemini|browser|connectors):[A-Za-z0-9_.-]+$/.test(n2 ?? "")) : [];
   if (images.length) {
     d.log("2/4 Orcie images on this machine:");
-    for (const [n, size] of images) {
-      const b = await imageBuild(d, n);
-      d.log(`  ${n}  ${size ?? ""}  ${b === void 0 ? "build unknown" : b === d.buildId ? `this install (${b})` : `other build (${b})`}`);
+    for (const [n2, size] of images) {
+      const b = await imageBuild(d, n2);
+      d.log(`  ${n2}  ${size ?? ""}  ${b === void 0 ? "build unknown" : b === d.buildId ? `this install (${b})` : `other build (${b})`}`);
     }
     if (await d.confirm(`2/4 Remove all ${images.length} Orcie image(s) above, other builds' included? Docker keeps any image a container still uses; another install rebuilds what it needs on its next up.`, false)) {
       let removed = 0;
-      for (const [n] of images) if ((await d.run("docker", ["image", "rm", n])).code === 0) removed++;
-      else d.log(`  kept ${n} (in use, or Docker refused)`);
+      for (const [n2] of images) if ((await d.run("docker", ["image", "rm", n2])).code === 0) removed++;
+      else d.log(`  kept ${n2} (in use, or Docker refused)`);
       done.push(`${removed} image(s) removed`);
       if (removed < images.length) kept.push(`${images.length - removed} image(s) still in use`);
     } else kept.push("the images");
@@ -5232,9 +5255,9 @@ async function reset(d, r, o = {}) {
   await d.runtime.removeLegacy?.(d.workspaceId, d.dataDir).catch(() => void 0);
   done.unshift(ws ? `server stopped; ${ws.containers} container(s), ${ws.networks} network(s), ${ws.volumes} volume(s) removed${ws.left ? ` (${ws.left.join(", ")} left: Docker didn't remove them)` : ""}` : "server stopped");
   const ls = own ? { code: 1, stdout: "", stderr: "" } : await d.run("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]);
-  const images = ls.code === 0 ? ls.stdout.split("\n").map((x) => x.trim()).filter((n) => /^orcie-(agent|agent-codex|agent-gemini|browser|connectors)[^\s]*:/.test(n)) : [];
+  const images = ls.code === 0 ? ls.stdout.split("\n").map((x) => x.trim()).filter((n2) => /^orcie-(agent|agent-codex|agent-gemini|browser|connectors)[^\s]*:/.test(n2)) : [];
   let removed = 0;
-  for (const n of images) if ((await d.run("docker", ["image", "rm", n])).code === 0) removed++;
+  for (const n2 of images) if ((await d.run("docker", ["image", "rm", n2])).code === 0) removed++;
   if (images.length) done.push(`${removed} of ${images.length} image(s) removed`);
   if (existsSync7(d.dataDir)) {
     const target = real(d.dataDir);
@@ -5884,7 +5907,7 @@ async function browserProfileCommand(d, args) {
 }
 
 // packages/server/src/cli/orcie.ts
-import { createPrivateKey as createPrivateKey3 } from "node:crypto";
+import { createPrivateKey as createPrivateKey4 } from "node:crypto";
 
 // packages/server/src/adapters/sqlite-cloud.ts
 import { createRequire } from "node:module";
@@ -5962,8 +5985,8 @@ function openSqliteCloud(dataDir2) {
         return {};
       }
     },
-    setNameState(n) {
-      put("c1_name", JSON.stringify(n));
+    setNameState(n2) {
+      put("c1_name", JSON.stringify(n2));
     },
     pendingDelete() {
       const v = get("pending_delete");
@@ -6020,7 +6043,7 @@ function readCloudName(dataDir2) {
 import { createHash as createHash7, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { chmodSync as chmodSync4, existsSync as existsSync9, mkdirSync as mkdirSync8, readFileSync as readFileSync6, writeFileSync as writeFileSync7 } from "node:fs";
 import { join as join9 } from "node:path";
-var len = (n) => n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([129, n]) : Buffer.from([130, n >> 8, n & 255]);
+var len = (n2) => n2 < 128 ? Buffer.from([n2]) : n2 < 256 ? Buffer.from([129, n2]) : Buffer.from([130, n2 >> 8, n2 & 255]);
 var tlv = (tag, ...parts) => {
   const b = Buffer.concat(parts);
   return Buffer.concat([Buffer.from([tag]), len(b.length), b]);
@@ -6256,12 +6279,12 @@ async function capped(r) {
   }
   const reader = r.body.getReader();
   const parts = [];
-  let n = 0;
+  let n2 = 0;
   for (; ; ) {
     const { done, value } = await reader.read();
     if (done) break;
-    n += value.length;
-    if (n > MAX_BYTES2) {
+    n2 += value.length;
+    if (n2 > MAX_BYTES2) {
       await reader.cancel().catch(() => void 0);
       return void 0;
     }
@@ -7008,8 +7031,8 @@ function scanForSecrets(dir, secrets) {
       skipped++;
       return;
     }
-    for (const n of names) {
-      const p = join14(d, n);
+    for (const n2 of names) {
+      const p = join14(d, n2);
       let st;
       try {
         st = lstatSync3(p);
@@ -7137,8 +7160,8 @@ async function logs(d, o = {}) {
     d.log(`No server log yet in ${d.dataDir}. Start Orcie with \`orcie up\`.`);
     return 1;
   }
-  const n = String(Math.max(1, Math.min(1e4, Math.floor(o.lines ?? 100))));
-  const r = await d.run("tail", [...o.follow ? ["-F"] : [], "-n", n, f], { inherit: true });
+  const n2 = String(Math.max(1, Math.min(1e4, Math.floor(o.lines ?? 100))));
+  const r = await d.run("tail", [...o.follow ? ["-F"] : [], "-n", n2, f], { inherit: true });
   return r.code === 0 ? 0 : 1;
 }
 async function fleet(d, port) {
@@ -7363,8 +7386,8 @@ async function doctor(d) {
         if (vm.kind === "own") {
           const colima = vm.colima;
           const r = await d.run(colima, ["ssh", "-p", COLIMA_PROFILE, "--", "sudo", "iptables", "-S", "DOCKER-USER"], { timeoutMs: 3e4 }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
-          const n = r.stdout.split("\n").filter((l) => l.includes(`--comment ${GATEWAY_COMMENT}`) && l.includes("-j DROP")).length;
-          add(r.code === 0 && n === 1 ? { name: "Agents and localhost", level: "ok", detail: "Orcie's VM blocks agents from this computer's localhost" } : { name: "Agents and localhost", level: "warn", detail: "the VM firewall rule isn't set, so agents can reach this computer's localhost", fix: "Run `orcie up` to set it again. Orcie's own pages still need your sign-in." });
+          const n2 = r.stdout.split("\n").filter((l) => l.includes(`--comment ${GATEWAY_COMMENT}`) && l.includes("-j DROP")).length;
+          add(r.code === 0 && n2 === 1 ? { name: "Agents and localhost", level: "ok", detail: "Orcie's VM blocks agents from this computer's localhost" } : { name: "Agents and localhost", level: "warn", detail: "the VM firewall rule isn't set, so agents can reach this computer's localhost", fix: "Run `orcie up` to set it again. Orcie's own pages still need your sign-in." });
         } else {
           if (vm.kind === "shared") {
             const c = readConsent(d.dataDir)[vm.profile];
@@ -7814,15 +7837,15 @@ function knownSecrets(d) {
 var JOURNAL_MARKER = /^-- .* --$/;
 function readTail(f) {
   try {
-    const size = statSync7(f).size, n = Math.min(size, LOG_TAIL_BYTES), buf = Buffer.alloc(n);
+    const size = statSync7(f).size, n2 = Math.min(size, LOG_TAIL_BYTES), buf = Buffer.alloc(n2);
     const fd = openSync2(f, "r");
     try {
-      readSync(fd, buf, 0, n, size - n);
+      readSync(fd, buf, 0, n2, size - n2);
     } finally {
       closeSync2(fd);
     }
     const text = buf.toString("utf8");
-    return n < size ? text.slice(text.indexOf("\n") + 1) : text;
+    return n2 < size ? text.slice(text.indexOf("\n") + 1) : text;
   } catch {
     return void 0;
   }
@@ -7895,13 +7918,776 @@ function leaveStartFolder(serverMode, home, chdir = process.chdir) {
 }
 
 // packages/server/src/cli/orcie.ts
-import { chmodSync as chmodSync8, rmSync as rmSyncFs, realpathSync as realpathSync5, statSync as statSync8, writeFileSync as writeFileSync12 } from "node:fs";
+import { chmodSync as chmodSync8, rmSync as rmSyncFs, realpathSync as realpathSync5, statSync as statSync9, writeFileSync as writeFileSync13 } from "node:fs";
+
+// packages/plugin-sdk/src/semver.ts
+var NUM = "(0|[1-9][0-9]{0,8})";
+var IDENT = "(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)";
+var SEMVER = new RegExp(`^${NUM}\\.${NUM}\\.${NUM}(?:-${IDENT}(?:\\.${IDENT})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`);
+var isSemver = (v) => typeof v === "string" && v.length <= 64 && SEMVER.test(v);
+var cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+var n = (s) => s === void 0 ? void 0 : Number(s);
+var X = "(?:x|\\*)";
+var CARET = new RegExp(`^\\^${NUM}(?:\\.${NUM}(?:\\.${NUM})?)?$`);
+var TILDE = new RegExp(`^~${NUM}\\.${NUM}(?:\\.${NUM})?$`);
+var PLAIN = new RegExp(`^${NUM}(?:\\.(?:${NUM}|${X})(?:\\.(?:${NUM}|${X}))?)?$`);
+function parseApiRange(s) {
+  if (s.length > 32) return void 0;
+  let m = CARET.exec(s);
+  if (m) {
+    const a = n(m[1]), b = n(m[2]), c = n(m[3]);
+    const min = [a, b ?? 0, c ?? 0];
+    if (a > 0 || b === void 0) return { min, max: [a + 1, 0, 0] };
+    if (b > 0 || c === void 0) return { min, max: [0, b + 1, 0] };
+    return { min, max: [0, 0, c + 1] };
+  }
+  m = TILDE.exec(s);
+  if (m) {
+    const a = n(m[1]), b = n(m[2]);
+    return { min: [a, b, n(m[3]) ?? 0], max: [a, b + 1, 0] };
+  }
+  m = PLAIN.exec(s);
+  if (m) {
+    const parts = s.split(".");
+    const a = Number(parts[0]);
+    const b = parts[1] === void 0 || /^[x*]$/.test(parts[1]) ? void 0 : Number(parts[1]);
+    const cs = parts[2];
+    if (b === void 0) return cs !== void 0 && !/^[x*]$/.test(cs) ? void 0 : { min: [a, 0, 0], max: [a + 1, 0, 0] };
+    if (cs === void 0 || /^[x*]$/.test(cs)) return { min: [a, b, 0], max: [a, b + 1, 0] };
+    const c = Number(cs);
+    return { min: [a, b, c], max: [a, b, c + 1] };
+  }
+  return void 0;
+}
+function apiSatisfies(r, version2) {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(version2);
+  if (!m) return false;
+  const v = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return cmp(v, r.min) >= 0 && cmp(v, r.max) < 0;
+}
+
+// packages/plugin-sdk/src/paths.ts
+var BAD_CHARS = /[\u0000-\u001f\u007f\\:*?"<>|]/;
+function safePath(p) {
+  let s = p;
+  while (s.startsWith("./")) s = s.slice(2);
+  if (s.length === 0 || s.length > PLUGIN_LIMITS.pathChars || s.startsWith("/") || BAD_CHARS.test(s)) return void 0;
+  if (s.split("/").some((seg) => seg === "" || seg === "." || seg === "..")) return void 0;
+  return s;
+}
+
+// packages/plugin-sdk/src/manifest.ts
+var isObj5 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var UNSAFE_TEXT = PLUGIN_UNSAFE_TEXT;
+var LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+function isNetHost(h) {
+  if (typeof h !== "string" || h.length > 253) return false;
+  const labels = h.split(".");
+  return labels.length >= 2 && labels.every((l) => LABEL.test(l)) && !/^[0-9]+$/.test(labels[labels.length - 1]);
+}
+var TOP = ["id", "name", "version", "author", "orcieApi", "entry", "runtime", "ports", "net", "secrets", "people"];
+function validateManifest(raw, o = {}) {
+  const problems = [];
+  const bad = (path, code, message) => {
+    problems.push({ path, code, message });
+  };
+  if (!isObj5(raw)) return { ok: false, problems: [{ path: "", code: "not_object", message: "the manifest must be a JSON object" }] };
+  for (const k of Object.keys(raw)) if (!TOP.includes(k)) bad(k, "unknown_field", `unknown field "${k}"`);
+  const text = (path, v, max) => {
+    if (typeof v !== "string" || v.trim().length === 0) {
+      bad(path, "required", `${path} must be a non-empty string`);
+      return false;
+    }
+    if (v.length > max) {
+      bad(path, "too_long", `${path} is longer than ${max} characters`);
+      return false;
+    }
+    if (UNSAFE_TEXT.test(v)) {
+      bad(path, "unsafe_text", `${path} holds control or direction characters`);
+      return false;
+    }
+    return true;
+  };
+  const list = (path, v, max, required) => {
+    if (v === void 0 && !required) return [];
+    if (!Array.isArray(v)) {
+      bad(path, "not_list", `${path} must be a list`);
+      return [];
+    }
+    if (v.length > max) {
+      bad(path, "too_many", `${path} has more than ${max} entries`);
+      return [];
+    }
+    return v;
+  };
+  const fields = (path, v, allowed) => {
+    for (const k of Object.keys(v)) if (!allowed.includes(k)) bad(`${path}.${k}`, "unknown_field", `unknown field "${path}.${k}"`);
+  };
+  const id = raw["id"];
+  const idOk = typeof id === "string" && id.length >= PLUGIN_ID_MIN && id.length <= PLUGIN_ID_MAX && PLUGIN_ID.test(id);
+  if (!idOk) bad("id", "id_invalid", `id must be ${PLUGIN_ID_MIN} to ${PLUGIN_ID_MAX} characters of a-z, 0-9 and single inner "-", starting with a letter`);
+  text("name", raw["name"], PLUGIN_LIMITS.nameChars);
+  text("author", raw["author"], PLUGIN_LIMITS.authorChars);
+  if (!isSemver(raw["version"])) bad("version", "version_invalid", "version must be a strict semver version, like 1.0.0");
+  const range = typeof raw["orcieApi"] === "string" ? parseApiRange(raw["orcieApi"]) : void 0;
+  if (!range) bad("orcieApi", "api_invalid", 'orcieApi must be a range like "^1", "^1.2", "~1.2.0", "1.x" or "1.2.3"');
+  else if (!apiSatisfies(range, o.api ?? PLUGIN_API_VERSION)) bad("orcieApi", "api_unsupported", `orcieApi "${raw["orcieApi"]}" doesn't include this host's plugin API ${o.api ?? PLUGIN_API_VERSION}`);
+  const entry = raw["entry"];
+  if (typeof entry !== "string" || safePath(entry) !== entry || !/\.(m|c)?js$/.test(entry)) bad("entry", "entry_invalid", "entry must be a relative path to a .js, .mjs or .cjs file in the package, with no . or .. parts");
+  if (!PLUGIN_RUNTIMES.includes(raw["runtime"])) bad("runtime", "runtime_invalid", `runtime must be one of: ${PLUGIN_RUNTIMES.join(", ")}`);
+  const net = [];
+  list("net", raw["net"], PLUGIN_LIMITS.netHosts, true).forEach((h, i) => {
+    if (!isNetHost(h)) bad(`net[${i}]`, "host_invalid", `net[${i}] must be an exact lowercase DNS name: no scheme, port, wildcard or IP`);
+    else if (net.includes(h)) bad(`net[${i}]`, "duplicate", `net[${i}] "${h}" is listed twice`);
+    else net.push(h);
+  });
+  let portCount = 0;
+  const ports = raw["ports"];
+  if (!isObj5(ports)) bad("ports", "required", "ports must be an object");
+  else {
+    fields("ports", ports, ["signin", "notify", "hooks"]);
+    for (const kind2 of ["signin", "notify"]) {
+      const seen = /* @__PURE__ */ new Set();
+      list(`ports.${kind2}`, ports[kind2], PLUGIN_LIMITS.portsPerKind, false).forEach((e, i) => {
+        const p = `ports.${kind2}[${i}]`;
+        portCount++;
+        if (!isObj5(e)) {
+          bad(p, "not_object", `${p} must be an object`);
+          return;
+        }
+        fields(p, e, kind2 === "notify" ? ["id", "label", "link"] : ["id", "label"]);
+        const pid = e["id"];
+        if (typeof pid !== "string" || pid.length > PLUGIN_ID_MAX || !PLUGIN_PORT_ID.test(pid)) bad(`${p}.id`, "port_id_invalid", `${p}.id must be a-z, 0-9 and single inner "-", starting with a letter`);
+        else if (seen.has(pid)) bad(`${p}.id`, "duplicate", `${p}.id "${pid}" is listed twice`);
+        else {
+          seen.add(pid);
+          if (kind2 === "notify" && idOk) {
+            const full = pluginChannelId(id, pid);
+            if (!PLUGIN_CHANNEL_ID.test(full)) bad(`${p}.id`, "channel_id_too_long", `the channel id "${full}" must be 32 characters at most`);
+          }
+        }
+        text(`${p}.label`, e["label"], PLUGIN_LIMITS.labelChars);
+        if (kind2 === "notify" && e["link"] !== void 0 && typeof e["link"] !== "boolean") bad(`${p}.link`, "not_boolean", `${p}.link must be true or false`);
+      });
+    }
+    const paths = /* @__PURE__ */ new Set();
+    list("ports.hooks", ports["hooks"], PLUGIN_LIMITS.portsPerKind, false).forEach((e, i) => {
+      const p = `ports.hooks[${i}]`;
+      portCount++;
+      if (!isObj5(e)) {
+        bad(p, "not_object", `${p} must be an object`);
+        return;
+      }
+      fields(p, e, ["path", "maxBody"]);
+      const hp = e["path"];
+      if (typeof hp !== "string" || !PLUGIN_HOOK_PATH.test(hp)) bad(`${p}.path`, "hook_path_invalid", `${p}.path must be one path segment of A-Z, a-z, 0-9, _ and -`);
+      else if (paths.has(hp)) bad(`${p}.path`, "duplicate", `${p}.path "${hp}" is listed twice`);
+      else paths.add(hp);
+      const mb = e["maxBody"];
+      if (mb !== void 0 && !(Number.isSafeInteger(mb) && mb >= 1 && mb <= PLUGIN_LIMITS.hookBodyMax)) bad(`${p}.maxBody`, "max_body_invalid", `${p}.maxBody must be a whole number of bytes from 1 to ${PLUGIN_LIMITS.hookBodyMax}`);
+    });
+    if (portCount === 0 && problems.every((x) => !x.path.startsWith("ports"))) bad("ports", "no_ports", "the plugin must implement at least one port (signin, notify or hooks)");
+  }
+  const names = /* @__PURE__ */ new Set();
+  let urlSlots = 0;
+  list("secrets", raw["secrets"], PLUGIN_LIMITS.secrets, false).forEach((s, i) => {
+    const p = `secrets[${i}]`;
+    if (!isObj5(s)) {
+      bad(p, "not_object", `${p} must be an object`);
+      return;
+    }
+    fields(p, s, ["name", "label", "hosts", "url"]);
+    const n2 = s["name"];
+    if (typeof n2 !== "string" || !PLUGIN_SECRET_NAME.test(n2)) bad(`${p}.name`, "secret_name_invalid", `${p}.name must be upper case: A-Z, 0-9 and _, starting with a letter`);
+    else if (names.has(n2)) bad(`${p}.name`, "duplicate", `${p}.name "${n2}" is listed twice`);
+    else names.add(n2);
+    text(`${p}.label`, s["label"], PLUGIN_LIMITS.labelChars);
+    if ("url" in s) {
+      if (s["url"] !== true) bad(`${p}.url`, "url_invalid", `${p}.url must be true (or left out)`);
+      else if (++urlSlots > PLUGIN_LIMITS.urlSlots) bad(`${p}.url`, "too_many_url_slots", `at most ${PLUGIN_LIMITS.urlSlots} secrets may be URL slots`);
+      if ("hosts" in s) bad(`${p}.hosts`, "hosts_with_url", `${p} is a URL slot, so it can't list hosts`);
+      return;
+    }
+    const hosts = list(`${p}.hosts`, s["hosts"], PLUGIN_LIMITS.netHosts, true);
+    if (Array.isArray(s["hosts"]) && hosts.length === 0) bad(`${p}.hosts`, "required", `${p}.hosts must name at least one host`);
+    const seen = /* @__PURE__ */ new Set();
+    hosts.forEach((h, j) => {
+      if (seen.has(h)) bad(`${p}.hosts[${j}]`, "duplicate", `${p}.hosts[${j}] is listed twice`);
+      seen.add(h);
+      if (!isNetHost(h)) bad(`${p}.hosts[${j}]`, "host_invalid", `${p}.hosts[${j}] must be an exact lowercase DNS name`);
+      else if (!net.includes(h)) bad(`${p}.hosts[${j}]`, "host_not_in_net", `${p}.hosts[${j}] "${h}" must also be in net`);
+    });
+  });
+  const people = /* @__PURE__ */ new Set();
+  list("people", raw["people"], PLUGIN_PEOPLE_GRANTS.length, false).forEach((g, i) => {
+    if (!PLUGIN_PEOPLE_GRANTS.includes(g)) bad(`people[${i}]`, "people_invalid", `people[${i}] must be one of: ${PLUGIN_PEOPLE_GRANTS.join(", ")}`);
+    else if (people.has(g)) bad(`people[${i}]`, "duplicate", `people[${i}] is listed twice`);
+    people.add(g);
+  });
+  if (problems.length > 0) return { ok: false, problems };
+  return { ok: true, manifest: raw };
+}
+
+// packages/plugin-sdk/src/tar.ts
+import { gunzipSync } from "node:zlib";
+var BLOCK = 512;
+var no2 = (code, detail) => ({ ok: false, code, detail });
+var utf8 = new TextDecoder("utf-8", { fatal: true });
+function field(h, off, len2) {
+  const raw = h.subarray(off, off + len2);
+  const end = raw.indexOf(0);
+  try {
+    return utf8.decode(end < 0 ? raw : raw.subarray(0, end));
+  } catch {
+    return void 0;
+  }
+}
+function octal(h, off, len2) {
+  const s = field(h, off, len2);
+  if (s === void 0) return void 0;
+  const t = s.replace(/[ ]+$/, "").replace(/^[ ]+/, "");
+  if (!/^[0-7]{1,12}$/.test(t)) return void 0;
+  return parseInt(t, 8);
+}
+var isZero = (b) => b.every((x) => x === 0);
+function checksumOk(h) {
+  const want = octal(h, 148, 8);
+  if (want === void 0) return false;
+  let sum = 0;
+  for (let i = 0; i < BLOCK; i++) sum += i >= 148 && i < 156 ? 32 : h[i];
+  return sum === want;
+}
+function paxRecords(body) {
+  const out = /* @__PURE__ */ new Map();
+  let i = 0;
+  while (i < body.length) {
+    const sp = body.indexOf(32, i);
+    if (sp < 0 || sp - i > 8) return void 0;
+    const lenS = String.fromCharCode(...body.subarray(i, sp));
+    if (!/^[1-9][0-9]*$/.test(lenS)) return void 0;
+    const len2 = Number(lenS);
+    if (i + len2 > body.length || len2 <= sp - i + 1 || body[i + len2 - 1] !== 10) return void 0;
+    let rec;
+    try {
+      rec = utf8.decode(body.subarray(sp + 1, i + len2 - 1));
+    } catch {
+      return void 0;
+    }
+    const eq = rec.indexOf("=");
+    if (eq <= 0) return void 0;
+    out.set(rec.slice(0, eq), rec.slice(eq + 1));
+    i += len2;
+  }
+  return out;
+}
+function readTar(input) {
+  if (input.length > PLUGIN_LIMITS.packageBytes) return no2("too_large", `the package is over ${PLUGIN_LIMITS.packageBytes} bytes`);
+  let bytes = input;
+  if (input.length >= 2 && input[0] === 31 && input[1] === 139) {
+    try {
+      bytes = gunzipSync(input, { maxOutputLength: PLUGIN_LIMITS.packageBytes });
+    } catch (e) {
+      return e.code === "ERR_BUFFER_TOO_LARGE" || e instanceof RangeError ? no2("too_large", `the package unpacks to over ${PLUGIN_LIMITS.packageBytes} bytes`) : no2("gzip_invalid", "the package isn't valid gzip");
+    }
+  }
+  if (bytes.length % BLOCK !== 0) return no2("tar_invalid", "the tar's length isn't a whole number of 512-byte blocks");
+  const files = [];
+  const fileSet = /* @__PURE__ */ new Set();
+  const dirSet = /* @__PURE__ */ new Set();
+  let total = 0, entries = 0, pax;
+  let off = 0;
+  const folded = /* @__PURE__ */ new Map();
+  const claim = (p) => {
+    const k = foldPath(p);
+    const prev = folded.get(k);
+    if (prev === void 0) folded.set(k, p);
+    else if (prev !== p) return no2("path_case_conflict", `"${p}" and "${prev}" are the same path on a case-insensitive disk`);
+    return void 0;
+  };
+  const addParents = (p) => {
+    const segs = p.split("/");
+    for (let i = 1; i < segs.length; i++) {
+      const parent = segs.slice(0, i).join("/");
+      if (fileSet.has(parent)) return no2("path_conflict", `"${p}" is inside "${parent}", which is a file`);
+      const c = claim(parent);
+      if (c) return c;
+      dirSet.add(parent);
+    }
+    return void 0;
+  };
+  while (true) {
+    if (off + BLOCK > bytes.length) return no2("tar_truncated", "the tar ends without its end marker");
+    const h = bytes.subarray(off, off + BLOCK);
+    if (isZero(h)) {
+      if (pax) return no2("tar_invalid", "a pax header isn't followed by an entry");
+      if (!isZero(bytes.subarray(off))) return no2("tar_trailing", "there are bytes after the tar's end marker");
+      break;
+    }
+    if (++entries > PLUGIN_LIMITS.entries * 2) return no2("too_many_entries", `the package has over ${PLUGIN_LIMITS.entries} entries`);
+    if (!checksumOk(h)) return no2("tar_checksum", `the header at byte ${off} has a bad checksum`);
+    const magic = field(h, 257, 6);
+    if (magic !== "ustar" && magic !== "ustar ") return no2("tar_format", "only ustar and pax archives are accepted");
+    const type = String.fromCharCode(h[156]);
+    let size = octal(h, 124, 12);
+    if (size === void 0) return no2("tar_invalid", `the header at byte ${off} has a bad size`);
+    const dataStart = off + BLOCK;
+    const next = (sz) => dataStart + Math.ceil(sz / BLOCK) * BLOCK;
+    if (type === "x" || type === "g") {
+      if (size > PLUGIN_LIMITS.manifestBytes) return no2("tar_invalid", "a pax header is too large");
+      if (next(size) > bytes.length) return no2("tar_truncated", "the tar ends inside a pax header");
+      const recs = paxRecords(bytes.subarray(dataStart, dataStart + size));
+      if (!recs) return no2("tar_invalid", "a pax header is malformed");
+      if (type === "g") {
+        for (const k of recs.keys()) if (k !== "comment") return no2("tar_unsupported", `the global pax key "${k}" isn't supported`);
+      } else {
+        if (pax) return no2("tar_invalid", "two pax headers in a row");
+        if (recs.has("linkpath")) return no2("link", "links aren't allowed in a package");
+        for (const k of recs.keys()) if (k.startsWith("GNU.sparse")) return no2("tar_unsupported", "sparse files aren't supported");
+        pax = recs;
+      }
+      off = next(size);
+      continue;
+    }
+    const paxPath = pax?.get("path");
+    const paxSize = pax?.get("size");
+    pax = void 0;
+    if (paxSize !== void 0) {
+      if (!/^(0|[1-9][0-9]{0,15})$/.test(paxSize)) return no2("tar_invalid", "a pax size is malformed");
+      size = Number(paxSize);
+    }
+    let name2;
+    if (paxPath !== void 0) name2 = paxPath;
+    else {
+      const base = field(h, 0, 100), prefix = magic === "ustar" ? field(h, 345, 155) : "";
+      if (base === void 0 || prefix === void 0) return no2("path_invalid", `the path at byte ${off} isn't UTF-8`);
+      name2 = prefix ? `${prefix}/${base}` : base;
+    }
+    if (type === "1" || type === "2") return no2("link", `"${name2}" is a link; links aren't allowed in a package`);
+    if (type === "L" || type === "K") return no2("tar_unsupported", "GNU long names aren't supported; use pax (the default of modern tar)");
+    const isDir = type === "5";
+    if (!isDir && type !== "0" && type !== "\0" && type !== "7") return no2("tar_unsupported", `"${name2}" has entry type "${type}"; only files and directories are allowed`);
+    const raw = isDir && name2.endsWith("/") ? name2.slice(0, -1) : name2;
+    const path = safePath(raw);
+    if (path === void 0) return no2("path_invalid", `"${name2}" isn't a safe relative path`);
+    if (isDir) {
+      if (size !== 0) return no2("tar_invalid", `the directory "${path}" has a size`);
+      if (fileSet.has(path)) return no2("path_conflict", `"${path}" is both a file and a directory`);
+      const r2 = addParents(path) ?? claim(path);
+      if (r2) return r2;
+      dirSet.add(path);
+      off = next(0);
+      continue;
+    }
+    if (fileSet.has(path)) return no2("duplicate_path", `"${path}" appears twice`);
+    if (dirSet.has(path)) return no2("path_conflict", `"${path}" is both a file and a directory`);
+    const r = addParents(path) ?? claim(path);
+    if (r) return r;
+    if (files.length >= PLUGIN_LIMITS.entries) return no2("too_many_entries", `the package has over ${PLUGIN_LIMITS.entries} files`);
+    total += size;
+    if (total > PLUGIN_LIMITS.unpackedBytes) return no2("too_large", `the package's files come to over ${PLUGIN_LIMITS.unpackedBytes} bytes`);
+    if (next(size) > bytes.length) return no2("tar_truncated", `the tar ends inside "${path}"`);
+    fileSet.add(path);
+    files.push({ path, size, data: bytes.subarray(dataStart, dataStart + size) });
+    off = next(size);
+  }
+  return { ok: true, files, dirs: [...dirSet].sort() };
+}
+function foldPath(p) {
+  return p.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
+}
+
+// packages/plugin-sdk/src/signature.ts
+import { createHash as createHash10, createPublicKey as createPublicKey6, sign as sign3, verify as verify2 } from "node:crypto";
+var B64U2 = /^[A-Za-z0-9_-]+$/;
+var KID2 = /^[A-Za-z0-9_-]{1,64}$/;
+var isObj6 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var onlyKeys = (o, keys) => Object.keys(o).every((k) => keys.includes(k));
+var sig64 = (s) => {
+  if (typeof s !== "string" || !B64U2.test(s)) return void 0;
+  const b = Buffer.from(s, "base64url");
+  return b.length === 64 && b.toString("base64url") === s ? b : void 0;
+};
+var sha256Hex = (bytes) => createHash10("sha256").update(bytes).digest("hex");
+function ed25519PublicKey(x) {
+  if (typeof x !== "string" || !B64U2.test(x)) return void 0;
+  const raw = Buffer.from(x, "base64url");
+  if (raw.length !== 32 || raw.toString("base64url") !== x) return void 0;
+  try {
+    return createPublicKey6({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" });
+  } catch {
+    return void 0;
+  }
+}
+function ed25519Raw(key) {
+  const pub = key.type === "private" ? createPublicKey6(key) : key;
+  const jwk = pub.export({ format: "jwk" });
+  if (jwk.crv !== "Ed25519" || typeof jwk.x !== "string") throw new Error("not an Ed25519 key");
+  return jwk.x;
+}
+function parseSignatureFile(bytes) {
+  if (bytes.length > PLUGIN_LIMITS.signatureBytes) return void 0;
+  let v;
+  try {
+    v = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return void 0;
+  }
+  if (!isObj6(v) || !onlyKeys(v, ["v", "author", "orcie"]) || v["v"] !== 1) return void 0;
+  const a = v["author"], o = v["orcie"];
+  if (!isObj6(a) || !onlyKeys(a, ["key", "sig"]) || typeof a["key"] !== "string" || typeof a["sig"] !== "string") return void 0;
+  if (o !== void 0 && (!isObj6(o) || !onlyKeys(o, ["kid", "sig"]) || typeof o["kid"] !== "string" || typeof o["sig"] !== "string")) return void 0;
+  return v;
+}
+function verifyPackageSignatures(o) {
+  if (o.signature === void 0) {
+    if (o.pinnedAuthorKey !== void 0) return { ok: false, code: "author_key_missing", detail: "this plugin was installed signed by its author, and this package isn't signed" };
+    return { ok: true, badge: "unsigned" };
+  }
+  const f = parseSignatureFile(o.signature);
+  if (!f) return { ok: false, code: "signature_malformed", detail: "the signature file isn't a valid v1 plugin signature" };
+  const authorKey = ed25519PublicKey(f.author.key);
+  const authorSig = sig64(f.author.sig);
+  if (!authorKey || !authorSig) return { ok: false, code: "signature_malformed", detail: "the author key or signature isn't valid Ed25519" };
+  if (!verify2(null, Buffer.from(pluginAuthorMessage(o.id, o.version, o.digest)), authorKey, authorSig)) {
+    return { ok: false, code: "author_signature_invalid", detail: "the author's signature doesn't match this package" };
+  }
+  if (o.pinnedAuthorKey !== void 0 && o.pinnedAuthorKey !== f.author.key) {
+    return { ok: false, code: "author_key_changed", detail: "this package is signed by a different author key than the installed version" };
+  }
+  if (!f.orcie) return { ok: true, badge: "unverified", authorKey: f.author.key };
+  const unverified = (reason) => ({ ok: true, badge: "unverified", authorKey: f.author.key, reason });
+  const kid = f.orcie.kid;
+  const key = KID2.test(kid) ? (o.orcieKeys ?? []).find((k) => k.kid === kid) : void 0;
+  if (!key) return unverified("orcie_unknown_kid");
+  const orcieSig = sig64(f.orcie.sig);
+  if (!orcieSig || !verify2(null, Buffer.from(pluginOrcieMessage(o.id, o.version, o.digest, f.author.key)), key.key, orcieSig)) {
+    return unverified("orcie_signature_invalid");
+  }
+  return { ok: true, badge: "verified", authorKey: f.author.key, orcieKid: kid };
+}
+function signPackage(o) {
+  const digest = sha256Hex(o.bytes);
+  const sig = sign3(null, Buffer.from(pluginAuthorMessage(o.id, o.version, digest)), o.privateKey).toString("base64url");
+  return { v: 1, author: { key: ed25519Raw(o.privateKey), sig } };
+}
+var encodeSignatureFile = (f) => Buffer.from(`${JSON.stringify(f)}
+`);
+
+// packages/plugin-sdk/src/package.ts
+function checkPackage(bytes, o = {}) {
+  const tar = readTar(bytes);
+  if (!tar.ok) return tar;
+  const mf = tar.files.find((f) => f.path === PLUGIN_MANIFEST_FILE);
+  if (!mf) return { ok: false, code: "manifest_missing", detail: `the package has no ${PLUGIN_MANIFEST_FILE} at its root` };
+  if (mf.size > PLUGIN_LIMITS.manifestBytes) return { ok: false, code: "manifest_too_large", detail: `${PLUGIN_MANIFEST_FILE} is over ${PLUGIN_LIMITS.manifestBytes} bytes` };
+  let raw;
+  try {
+    raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(mf.data));
+  } catch {
+    return { ok: false, code: "manifest_json", detail: `${PLUGIN_MANIFEST_FILE} isn't valid UTF-8 JSON` };
+  }
+  const m = validateManifest(raw, { api: o.api });
+  if (!m.ok) return { ok: false, code: "manifest_invalid", detail: m.problems.map((p) => p.message).join("; "), problems: m.problems };
+  const manifest = m.manifest;
+  if (!tar.files.some((f) => f.path === manifest.entry)) return { ok: false, code: "entry_missing", detail: `the entry "${manifest.entry}" isn't a file in the package` };
+  const digest = sha256Hex(bytes);
+  const s = verifyPackageSignatures({ id: manifest.id, version: manifest.version, digest, signature: o.signature, orcieKeys: o.orcieKeys, pinnedAuthorKey: o.pinnedAuthorKey });
+  if (!s.ok) return s;
+  return {
+    ok: true,
+    manifest,
+    digest,
+    files: tar.files,
+    badge: s.badge,
+    ...s.authorKey !== void 0 ? { authorKey: s.authorKey } : {},
+    ...s.orcieKid !== void 0 ? { orcieKid: s.orcieKid } : {},
+    ...s.reason !== void 0 ? { reason: s.reason } : {}
+  };
+}
+
+// packages/plugin-sdk/src/pack.ts
+import { readdirSync as readdirSync3, readFileSync as readFileSync13, statSync as statSync8 } from "node:fs";
+import { join as join19, relative as relative4 } from "node:path";
+import { gzipSync } from "node:zlib";
+var PLUGIN_DEV_ONLY = [
+  /^README(\..+)?\.md$/,
+  /^try\.mjs$/,
+  /^test\//,
+  /^node_modules\//,
+  /^package(-lock)?\.json$/,
+  /\.orcieplugin$/,
+  /\.sig$/,
+  /^releases\//,
+  /^author\.json$/
+];
+function pluginFiles(dir) {
+  return listFiles(dir).filter((f) => !PLUGIN_DEV_ONLY.some((re) => re.test(f)));
+}
+function packPlugin(dir) {
+  return packTar(dir, pluginFiles(dir));
+}
+function packTar(dir, files) {
+  const blocks = [];
+  const header = (name2, size, type, mode) => {
+    const h = Buffer.alloc(512);
+    const octal2 = (off, len2, n2) => {
+      h.write(`${n2.toString(8).padStart(len2 - 1, "0")}\0`, off, len2, "ascii");
+    };
+    h.write(name2, 0, 100, "utf8");
+    octal2(100, 8, mode);
+    octal2(108, 8, 0);
+    octal2(116, 8, 0);
+    octal2(124, 12, size);
+    octal2(136, 12, 0);
+    h.write(type, 156, 1, "ascii");
+    h.write("ustar\x0000", 257, 8, "ascii");
+    h.fill(32, 148, 156);
+    let sum = 0;
+    for (const b of h) sum += b;
+    h.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+    blocks.push(h);
+  };
+  const body = (data) => {
+    blocks.push(data, Buffer.alloc((512 - data.length % 512) % 512));
+  };
+  for (const f of [...files].sort()) {
+    const data = readFileSync13(join19(dir, f));
+    if (Buffer.byteLength(f) > 100) {
+      const rest2 = ` path=${f}
+`;
+      const restLen = Buffer.byteLength(rest2);
+      let n2 = restLen;
+      while (n2 !== restLen + String(n2).length) n2 = restLen + String(n2).length;
+      const rec = Buffer.from(`${n2}${rest2}`);
+      header("PaxHeader", rec.length, "x", 420);
+      body(rec);
+    }
+    header(Buffer.byteLength(f) > 100 ? "long-path" : f, data.length, "0", statSync8(join19(dir, f)).mode & 73 ? 493 : 420);
+    body(data);
+  }
+  blocks.push(Buffer.alloc(1024));
+  const gz = gzipSync(Buffer.concat(blocks), { level: 9 });
+  gz[9] = 3;
+  return new Uint8Array(gz.buffer, gz.byteOffset, gz.length);
+}
+function listFiles(dir, base = dir) {
+  const out = [];
+  for (const name2 of readdirSync3(dir).sort()) {
+    const p = join19(dir, name2);
+    if (statSync8(p).isDirectory()) out.push(...listFiles(p, base));
+    else out.push(relative4(base, p).split("\\").join("/"));
+  }
+  return out;
+}
+
+// packages/plugin-sdk/src/cli.ts
+import { createPrivateKey as createPrivateKey3, generateKeyPairSync as generateKeyPairSync2 } from "node:crypto";
+import { existsSync as existsSync16, mkdirSync as mkdirSync12, readdirSync as readdirSync4, readFileSync as readFileSync14, writeFileSync as writeFileSync11 } from "node:fs";
+import { basename as basename3, dirname as dirname6, isAbsolute as isAbsolute3, join as join20, resolve as resolve3 } from "node:path";
+var AUTHOR_KEY_FILE = join20(".config", "orcie", "plugin-author.key");
+var PLUGIN_CLI_USAGE = [
+  "Usage: orcie plugin keygen [--key <file>]",
+  "       orcie plugin pack <dir> [--out <file>]",
+  "       orcie plugin publish <dir> [--key <file>] [--no-pr]"
+].join("\n");
+var RELEASE = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
+var triple = (v) => {
+  const m = RELEASE.exec(v);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : void 0;
+};
+var cmp2 = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+function versionRule(version2, published) {
+  const v = triple(version2);
+  if (!v) return { code: "version_invalid", detail: `version "${version2}" must be a plain X.Y.Z, with no prerelease or build tag` };
+  const all = published.map(triple).filter((t) => t !== void 0);
+  if (all.some((p) => cmp2(p, v) === 0)) return { code: "version_exists", detail: `${version2} is already published` };
+  const sameMajor = all.filter((p) => p[0] === v[0]);
+  const above = (sameMajor.length > 0 ? sameMajor : all).filter((p) => cmp2(p, v) > 0);
+  if (above.length > 0) {
+    const top = above.sort(cmp2).at(-1).join(".");
+    return {
+      code: "version_backwards",
+      detail: sameMajor.length > 0 ? `${version2} is below ${top}, already published in that major` : `a new major must be above every published version, and ${top} is published`
+    };
+  }
+  return void 0;
+}
+function publishedState(dir) {
+  const rel = join20(dir, "releases");
+  const versions = existsSync16(rel) ? readdirSync4(rel).filter((f) => f.endsWith(".sig")).map((f) => f.slice(0, -4)).filter((v) => triple(v) !== void 0).sort((a2, b) => cmp2(triple(a2), triple(b))) : [];
+  const af = join20(dir, "author.json");
+  if (!existsSync16(af)) {
+    if (versions.length > 0) return { ok: false, code: "author_json_missing", detail: "releases/ has versions but there is no author.json with the author key" };
+    return { ok: true, versions };
+  }
+  let a;
+  try {
+    a = JSON.parse(readFileSync14(af, "utf8"));
+  } catch {
+    a = void 0;
+  }
+  const key = typeof a === "object" && a !== null && a["v"] === 1 ? a["key"] : void 0;
+  if (typeof key !== "string" || !ed25519PublicKey(key)) return { ok: false, code: "author_json_invalid", detail: 'author.json must be {"v":1,"key":"<Ed25519 public key, base64url>"}' };
+  return { ok: true, versions, authorKey: key };
+}
+function runPluginCli(args, io) {
+  const [cmd2, ...rest2] = args;
+  if (cmd2 === void 0 || cmd2 === "help" || cmd2 === "--help" || cmd2 === "-h") {
+    io.out(PLUGIN_CLI_USAGE);
+    return cmd2 === void 0 ? 1 : 0;
+  }
+  const opts = parseArgs(rest2, cmd2 === "keygen" ? ["--key"] : cmd2 === "pack" ? ["--out"] : cmd2 === "publish" ? ["--key"] : [], cmd2 === "publish" ? ["--no-pr"] : []);
+  if (typeof opts === "string" || !["keygen", "pack", "publish"].includes(cmd2)) {
+    io.err(typeof opts === "string" ? `orcie plugin ${cmd2}: ${opts}` : `unknown command: plugin ${cmd2}`);
+    io.out(PLUGIN_CLI_USAGE);
+    return 1;
+  }
+  const path = (p) => isAbsolute3(p) ? p : resolve3(io.cwd, p);
+  const keyPath = opts.values["--key"] !== void 0 ? path(opts.values["--key"]) : join20(io.home, AUTHOR_KEY_FILE);
+  if (cmd2 === "keygen") {
+    if (opts.positional.length > 0) return usage(io);
+    return keygen(keyPath, io);
+  }
+  if (opts.positional.length !== 1) return usage(io);
+  const dir = path(opts.positional[0]);
+  if (cmd2 === "pack") return pack(dir, opts.values["--out"] !== void 0 ? path(opts.values["--out"]) : void 0, io);
+  return publish(dir, keyPath, !opts.flags.has("--no-pr"), io);
+}
+function parseArgs(args, valued, bare) {
+  const positional = [];
+  const values = {};
+  const flags = /* @__PURE__ */ new Set();
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!a.startsWith("-")) {
+      positional.push(a);
+      continue;
+    }
+    const eq = a.indexOf("=");
+    const name2 = eq >= 0 ? a.slice(0, eq) : a;
+    if (valued.includes(name2)) {
+      const v = eq >= 0 ? a.slice(eq + 1) : args[++i];
+      if (v === void 0 || v === "") return `${name2} needs a value`;
+      values[name2] = v;
+    } else if (bare.includes(a)) {
+      flags.add(a);
+    } else {
+      return `unknown option ${a}`;
+    }
+  }
+  return { positional, values, flags };
+}
+var usage = (io) => {
+  io.out(PLUGIN_CLI_USAGE);
+  return 1;
+};
+var refuse = (io, r) => {
+  io.err(`refused (${r.code}): ${r.detail}`);
+  return 1;
+};
+function keygen(file, io) {
+  const { privateKey } = generateKeyPairSync2("ed25519");
+  mkdirSync12(dirname6(file), { recursive: true, mode: 448 });
+  try {
+    writeFileSync11(file, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 384, flag: "wx" });
+  } catch (e) {
+    if (e.code === "EEXIST") return refuse(io, { code: "key_exists", detail: `${file} is already there; it is not overwritten` });
+    throw e;
+  }
+  io.out(`Wrote your plugin author key to ${file}. Keep it private and backed up: every later version of your plugins must be signed with it.`);
+  io.out(`Public key: ${ed25519Raw(privateKey)}`);
+  return 0;
+}
+function build(dir) {
+  if (!existsSync16(dir)) return { ok: false, code: "no_folder", detail: `${dir} isn't there` };
+  const bytes = packPlugin(dir);
+  const c = checkPackage(bytes);
+  if (!c.ok) return { ok: false, code: c.code, detail: c.detail };
+  return { ok: true, bytes, id: c.manifest.id, version: c.manifest.version };
+}
+function pack(dir, outFile, io) {
+  const b = build(dir);
+  if (!b.ok) return refuse(io, b);
+  const file = outFile ?? join20(io.cwd, `${b.id}-${b.version}.orcieplugin`);
+  writeFileSync11(file, b.bytes);
+  io.out(`Wrote ${file} (${b.bytes.length} bytes).`);
+  return 0;
+}
+function loadKey(file) {
+  if (!existsSync16(file)) return { ok: false, code: "no_key", detail: `there is no author key at ${file}. Make one with: orcie plugin keygen` };
+  let key;
+  try {
+    key = createPrivateKey3(readFileSync14(file));
+  } catch {
+    return { ok: false, code: "key_invalid", detail: `${file} isn't a private key` };
+  }
+  if (key.asymmetricKeyType !== "ed25519") return { ok: false, code: "key_invalid", detail: `${file} isn't an Ed25519 key` };
+  return { ok: true, key };
+}
+function publish(dir, keyFile, pr, io) {
+  const b = build(dir);
+  if (!b.ok) return refuse(io, b);
+  const { id, version: version2, bytes } = b;
+  if (basename3(dirname6(dir)) !== "plugins") {
+    return refuse(io, { code: "not_in_checkout", detail: `publish runs on a plugins/<folder> in an orcie-plugins checkout, and ${dir} isn't one` });
+  }
+  const folder = basename3(dir);
+  const repo = dirname6(dirname6(dir));
+  const state = publishedState(dir);
+  if (!state.ok) return refuse(io, state);
+  const rule = versionRule(version2, state.versions);
+  if (rule) return refuse(io, rule);
+  const k = loadKey(keyFile);
+  if (!k.ok) return refuse(io, k);
+  const pub = ed25519Raw(k.key);
+  if (state.authorKey !== void 0 && state.authorKey !== pub) {
+    return refuse(io, { code: "author_key_changed", detail: `${id} is published with author key ${state.authorKey}, and ${keyFile} is another key` });
+  }
+  const sig = encodeSignatureFile(signPackage({ id, version: version2, bytes, privateKey: k.key }));
+  const c = checkPackage(bytes, { signature: sig, pinnedAuthorKey: state.authorKey ?? pub });
+  if (!c.ok) return refuse(io, c);
+  mkdirSync12(join20(dir, "releases"), { recursive: true });
+  writeFileSync11(join20(dir, "releases", `${version2}.sig`), sig);
+  if (state.authorKey === void 0) writeFileSync11(join20(dir, "author.json"), `${JSON.stringify({ v: 1, key: pub })}
+`);
+  io.out(`Signed ${id} ${version2} (sha256 ${c.digest}) and wrote plugins/${folder}/releases/${version2}.sig${state.authorKey === void 0 ? ` and plugins/${folder}/author.json` : ""}.`);
+  const branch = `publish/${id}-${version2}`;
+  const title = `${id} ${version2}`;
+  const steps = [
+    ["git", ["checkout", "-b", branch]],
+    ["git", ["add", "--", `plugins/${folder}`]],
+    ["git", ["commit", "-m", title]],
+    ["git", ["push", "-u", "origin", branch]],
+    ["gh", ["pr", "create", "--title", title, "--body", `Publishes ${id} ${version2}. CI rebuilds the package from this source and checks the signature (plugin-store.md \xA74.3).`]]
+  ];
+  const show = (s) => [s[0], ...s[1].filter((a) => a !== "--").map(quote)].join(" ");
+  const printRest = (from) => {
+    io.out(`In ${repo}, run:`);
+    for (const s of steps.slice(from)) io.out(`  ${show(s)}`);
+  };
+  if (!pr || io.run("gh", ["--version"], repo).status !== 0) {
+    printRest(0);
+    return 0;
+  }
+  for (let i = 0; i < steps.length; i++) {
+    const [cmd2, a] = steps[i];
+    if (io.run(cmd2, a, repo).status !== 0) {
+      io.err(`${show(steps[i])} failed.`);
+      printRest(i);
+      return 1;
+    }
+  }
+  return 0;
+}
+var quote = (s) => /^[\w./@:=+-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
+
+// packages/server/src/cli/orcie.ts
 import { cpus, homedir as homedir3, release, tmpdir as tmpdir2, totalmem, userInfo } from "node:os";
 import { delimiter as delimiter2 } from "node:path";
 
 // packages/server/src/cli/stack.ts
-import { createHash as createHash10 } from "node:crypto";
-import { dirname as dirname6, join as join19 } from "node:path";
+import { createHash as createHash11 } from "node:crypto";
+import { dirname as dirname7, join as join21 } from "node:path";
 var NAME = /^[a-z][a-z0-9-]{0,19}$/;
 function argStack(argv) {
   for (let i = 0; i < argv.length; i++) {
@@ -7937,9 +8723,9 @@ function stackOf(env, argv) {
   return raw;
 }
 function stackLayout(name2, mainDataDir2) {
-  const h = createHash10("sha256").update(name2).digest().readUInt16BE(0);
+  const h = createHash11("sha256").update(name2).digest().readUInt16BE(0);
   const port = 18e3 + h % 1e3 * 2;
-  return { name: name2, dataDir: join19(dirname6(mainDataDir2), `stack-${name2}`), port, peerPort: port + 1 };
+  return { name: name2, dataDir: join21(dirname7(mainDataDir2), `stack-${name2}`), port, peerPort: port + 1 };
 }
 function stackRefusal(stack2, cmd2, flags) {
   if (!stack2) return void 0;
@@ -7948,7 +8734,7 @@ function stackRefusal(stack2, cmd2, flags) {
 }
 
 // packages/server/src/cli/update.ts
-import { basename as basename3, dirname as dirname7, join as join20 } from "node:path";
+import { basename as basename4, dirname as dirname8, join as join22 } from "node:path";
 var NPM_NAME = "@automapal/orcie";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
@@ -7959,23 +8745,23 @@ function newer(a, b) {
 }
 function installKind(p) {
   if (p.exists(p.serverEnv)) return "server";
-  if (!p.exists(join20(p.root, "RELEASE"))) return "clone";
+  if (!p.exists(join22(p.root, "RELEASE"))) return "clone";
   try {
-    if (JSON.parse(p.read(join20(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
+    if (JSON.parse(p.read(join22(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
   } catch {
   }
   if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
   return "release";
 }
 function npmPrefixOf(root2, platform2) {
-  const scope = dirname7(root2);
-  if (basename3(root2) !== "orcie" || basename3(scope) !== "@automapal" || basename3(dirname7(scope)) !== "node_modules") return void 0;
-  const above = dirname7(dirname7(scope));
+  const scope = dirname8(root2);
+  if (basename4(root2) !== "orcie" || basename4(scope) !== "@automapal" || basename4(dirname8(scope)) !== "node_modules") return void 0;
+  const above = dirname8(dirname8(scope));
   if (platform2 === "win32") return above;
-  return basename3(above) === "lib" ? dirname7(above) : void 0;
+  return basename4(above) === "lib" ? dirname8(above) : void 0;
 }
 function currentVersion(read, root2) {
-  const v = (read(join20(root2, "RELEASE")) ?? "").split("\n")[0]?.trim();
+  const v = (read(join22(root2, "RELEASE")) ?? "").split("\n")[0]?.trim();
   return validVersion(v) ? v : void 0;
 }
 var OTHER = {
@@ -8050,7 +8836,7 @@ async function update(d, o = {}) {
   return 1;
 }
 var CHECK_EVERY_MS2 = 24 * 36e5;
-var cacheFile = (dataDir2) => join20(dataDir2, "update-check.json");
+var cacheFile = (dataDir2) => join22(dataDir2, "update-check.json");
 function parseCache(text) {
   try {
     const j = JSON.parse(text ?? "");
@@ -8078,15 +8864,15 @@ async function waitHealthy(probe2, sleep, o = {}) {
 
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
-import { existsSync as existsSync16, mkdirSync as mkdirSync12, readFileSync as readFileSync13, writeFileSync as writeFileSync11 } from "node:fs";
-import { dirname as dirname8, join as join21 } from "node:path";
+import { existsSync as existsSync17, mkdirSync as mkdirSync13, readFileSync as readFileSync15, writeFileSync as writeFileSync12 } from "node:fs";
+import { dirname as dirname9, join as join23 } from "node:path";
 import { fileURLToPath } from "node:url";
-function npmCommand(execPath = process.execPath, platform2 = process.platform, exists = existsSync16) {
+function npmCommand(execPath = process.execPath, platform2 = process.platform, exists = existsSync17) {
   if (platform2 === "win32") {
-    const local2 = join21(dirname8(execPath), "npm.cmd");
+    const local2 = join23(dirname9(execPath), "npm.cmd");
     return { cmd: exists(local2) ? `"${local2}"` : "npm.cmd", shell: true };
   }
-  const local = join21(dirname8(execPath), "npm");
+  const local = join23(dirname9(execPath), "npm");
   return { cmd: exists(local) ? local : "npm", shell: false };
 }
 function npmLatest(timeoutMs = 15e3) {
@@ -8116,21 +8902,21 @@ function npmInstall(prefix, version2) {
 }
 function readCacheText(dataDir2) {
   try {
-    return readFileSync13(cacheFile(dataDir2), "utf8");
+    return readFileSync15(cacheFile(dataDir2), "utf8");
   } catch {
     return void 0;
   }
 }
 function writeCache(dataDir2, c) {
   try {
-    mkdirSync12(dataDir2, { recursive: true });
+    mkdirSync13(dataDir2, { recursive: true });
     const tmp = `${cacheFile(dataDir2)}.${process.pid}.tmp`;
-    writeFileSync11(tmp, JSON.stringify(c), { mode: 384 });
+    writeFileSync12(tmp, JSON.stringify(c), { mode: 384 });
     renameWithRetry(tmp, cacheFile(dataDir2));
   } catch {
   }
 }
-function refreshInBackground(dataDir2, script = join21(dirname8(fileURLToPath(import.meta.url)), "update-check.js")) {
+function refreshInBackground(dataDir2, script = join23(dirname9(fileURLToPath(import.meta.url)), "update-check.js")) {
   try {
     const p = spawn2(process.execPath, selfArgs(script, [dataDir2]), { detached: true, stdio: "ignore", windowsHide: true });
     p.on("error", () => {
@@ -8141,18 +8927,18 @@ function refreshInBackground(dataDir2, script = join21(dirname8(fileURLToPath(im
 }
 
 // packages/server/src/cli/orcie.ts
-var root = resolve3(dirname9(fileURLToPath2(import.meta.url)), "../../../..");
+var root = resolve4(dirname10(fileURLToPath2(import.meta.url)), "../../../..");
 if (process.platform === "darwin") {
   const have = (process.env["PATH"] ?? "").split(delimiter2);
   process.env["PATH"] = [...have, ...BREW_BIN_DIRS.filter((d) => !have.includes(d))].filter(Boolean).join(delimiter2);
 }
-var testBuild = existsSync17(join22(root, "TEST-BUILD")) || binaryIsTestBuild();
+var testBuild = existsSync18(join24(root, "TEST-BUILD")) || binaryIsTestBuild();
 var workspaceId = process.env["ORCIE_WORKSPACE"] ?? "default";
-var mainDataDir = resolve3(process.env["ORCIE_DATA_DIR"] ?? join22(root, ".data/local"));
+var mainDataDir = resolve4(process.env["ORCIE_DATA_DIR"] ?? join24(root, ".data/local"));
 var stack = (() => {
   try {
-    const n = stackOf(process.env, process.argv.slice(2));
-    return n ? stackLayout(n, mainDataDir) : void 0;
+    const n2 = stackOf(process.env, process.argv.slice(2));
+    return n2 ? stackLayout(n2, mainDataDir) : void 0;
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
     process.exit(1);
@@ -8163,7 +8949,7 @@ if (stack) process.env["ORCIE_DATA_DIR"] = dataDir;
 var credentials = openFileCredentials(dataDir, workspaceId);
 var dockerNamespace = (() => {
   try {
-    const j = JSON.parse(readFileSync14(join22(dataDir, "settings.json"), "utf8"));
+    const j = JSON.parse(readFileSync16(join24(dataDir, "settings.json"), "utf8"));
     if (typeof j.dockerNamespace === "string" && /^[a-z0-9]{1,40}$/.test(j.dockerNamespace)) return j.dockerNamespace;
   } catch {
   }
@@ -8194,9 +8980,9 @@ async function askHidden(prompt = "Paste the token printed by the Claude tool, t
   }
 }
 function buildIdOf(dir) {
-  const rel = join22(dir, "RELEASE");
-  if (existsSync17(rel)) {
-    const [v, c] = readFileSync14(rel, "utf8").split("\n").map((x) => x.trim());
+  const rel = join24(dir, "RELEASE");
+  if (existsSync18(rel)) {
+    const [v, c] = readFileSync16(rel, "utf8").split("\n").map((x) => x.trim());
     return /^[0-9A-Za-z.-]{1,40}$/.test(v ?? "") && /^[0-9a-f]{7,40}$/.test(c ?? "") ? `${v}+${c}` : void 0;
   }
   try {
@@ -8214,12 +9000,12 @@ var deps = {
   mirrors: mirrorsFromEnv(process.env),
   // Owner #581: a release pulls its prebuilt images; ORCIE_IMAGE_REGISTRY moves it, `off` (or any mirror setting) builds here.
   // #643 step 5: a test build is a package with a TEST-BUILD file, or a single binary with a test-build asset.
-  ...imageRegistryOf(process.env, existsSync17(join22(root, "RELEASE")), testBuild),
+  ...imageRegistryOf(process.env, existsSync18(join24(root, "RELEASE")), testBuild),
   // #643 [automapal-orcie-be-4]: the single binary's image build files (it has no checkout).
   imageContext: imageContextOf(process.env, root),
   ...process.env["ORCIE_IMAGE_CONTEXT"] ? { imageContextSet: process.env["ORCIE_IMAGE_CONTEXT"] } : {},
   root,
-  prebuilt: existsSync17(join22(root, "RELEASE")),
+  prebuilt: existsSync18(join24(root, "RELEASE")),
   testBuild,
   dataDir,
   workspaceId,
@@ -8247,7 +9033,7 @@ var deps = {
     }
   },
   run: (cmd2, args, opts = {}) => new Promise((res) => {
-    const plan = spawnPlan(cmd2, args, process.platform, (n) => findOnPath(n, { os: process.platform, path: process.env["PATH"] ?? "", pathext: process.env["PATHEXT"], exists: existsSync17 }));
+    const plan = spawnPlan(cmd2, args, process.platform, (n2) => findOnPath(n2, { os: process.platform, path: process.env["PATH"] ?? "", pathext: process.env["PATHEXT"], exists: existsSync18 }));
     if (!plan) {
       res({ code: 126, stdout: "", stderr: `${cmd2}: refused, an argument has characters the Windows command shell would read
 ` });
@@ -8283,9 +9069,9 @@ var deps = {
   post: (url3, headers, o) => http("POST", url3, headers, o),
   mayNotStart: () => serverStartRefusal(process.env),
   spawnServer: (env) => {
-    mkdirSync13(dataDir, { recursive: true, mode: 448 });
+    mkdirSync14(dataDir, { recursive: true, mode: 448 });
     const fd = openSync3(logFile(deps), "a", 384);
-    const child = spawn3(process.execPath, selfArgs(join22(root, "packages/server/dist/main.js")), {
+    const child = spawn3(process.execPath, selfArgs(join24(root, "packages/server/dist/main.js")), {
       // windowsHide: a detached child gets its own console window on Windows otherwise (Windows audit B4).
       cwd: root,
       detached: true,
@@ -8313,7 +9099,7 @@ var deps = {
       return false;
     }
     try {
-      return !/^\d+ \(.*\) Z/.test(readFileSync14(`/proc/${pid}/stat`, "utf8"));
+      return !/^\d+ \(.*\) Z/.test(readFileSync16(`/proc/${pid}/stat`, "utf8"));
     } catch {
       return true;
     }
@@ -8331,7 +9117,7 @@ var deps = {
   // Lead #200: the single binary (#643, Node's single executable application, or Bun) checks no Node.js version: it carries its own.
   ownNode: typeof process.versions["bun"] === "string" || runningAsBinary(),
   bundled: runningAsBinary(),
-  npmBin: join22(dirname9(process.execPath), "npm"),
+  npmBin: join24(dirname10(process.execPath), "npm"),
   now: () => Date.now(),
   engineEnv: {
     platform: process.platform,
@@ -8339,10 +9125,10 @@ var deps = {
     host: { cpus: cpus().length, memGiB: totalmem() / 1024 ** 3 },
     home: homedir3(),
     path: process.env["PATH"] ?? "",
-    exists: existsSync17,
+    exists: existsSync18,
     ...process.platform === "linux" ? { osRelease: (() => {
       try {
-        return readFileSync14("/etc/os-release", "utf8");
+        return readFileSync16("/etc/os-release", "utf8");
       } catch {
         return "";
       }
@@ -8415,7 +9201,7 @@ Google then shows a code. Paste it here.`);
     credentials.put("provider", "deepseek", key);
   },
   signInClaude: (paste) => {
-    const found = { env: process.env, nodeDir: dirname9(process.execPath), exists: (f) => {
+    const found = { env: process.env, nodeDir: dirname10(process.execPath), exists: (f) => {
       try {
         accessSync(f, fsConstants.X_OK);
         return true;
@@ -8455,11 +9241,11 @@ var serverIo = () => ({
   interactive: process.stdin.isTTY === true,
   launcher: launcherFrom(process.env, root),
   root,
-  path: unitPath(dirname9(process.execPath)),
-  exists: (p) => existsSync17(p),
+  path: unitPath(dirname10(process.execPath)),
+  exists: (p) => existsSync18(p),
   stat: (p) => {
     try {
-      const st = statSync8(p);
+      const st = statSync9(p);
       return { uid: st.uid, mode: st.mode };
     } catch {
       return void 0;
@@ -8474,17 +9260,17 @@ var serverIo = () => ({
   },
   read: (p) => {
     try {
-      return readFileSync14(p, "utf8");
+      return readFileSync16(p, "utf8");
     } catch {
       return void 0;
     }
   },
   write: (p, c, m) => {
-    writeFileSync12(p, c, { mode: m });
+    writeFileSync13(p, c, { mode: m });
     chmodSync8(p, m);
   },
   mkdir: (p, m) => {
-    mkdirSync13(p, { recursive: true, mode: m });
+    mkdirSync14(p, { recursive: true, mode: m });
   },
   remove: (p, rec) => rmSyncFs(p, { recursive: rec === true, force: true }),
   run: (c, a, o) => deps.run(c, a, o),
@@ -8499,17 +9285,17 @@ var serverIo = () => ({
   }
 });
 var serverFlags = () => {
-  const n = rest.find((a) => a.startsWith("--name="));
-  return { yes: flag("--yes"), purge: flag("--purge"), ...n ? { name: n.slice(7) } : {}, ...portValue !== void 0 ? { port: portValue } : {} };
+  const n2 = rest.find((a) => a.startsWith("--name="));
+  return { yes: flag("--yes"), purge: flag("--purge"), ...n2 ? { name: n2.slice(7) } : {}, ...portValue !== void 0 ? { port: portValue } : {} };
 };
 var readText = (p) => {
   try {
-    return readFileSync14(p, "utf8");
+    return readFileSync16(p, "utf8");
   } catch {
     return void 0;
   }
 };
-var kind = installKind({ root, exists: existsSync17, read: readText, serverEnv: process.env["ORCIE_SERVER_ENV_FILE"] ?? "/etc/orcie/orcie.env" });
+var kind = installKind({ root, exists: existsSync18, read: readText, serverEnv: process.env["ORCIE_SERVER_ENV_FILE"] ?? "/etc/orcie/orcie.env" });
 var version = currentVersion(readText, root);
 var notice = () => updateNotice({
   kind,
@@ -8598,20 +9384,20 @@ var run = async () => {
     }
     case "logs": {
       const i = rest.indexOf("-n");
-      const n = i >= 0 ? Number(rest[i + 1]) : void 0;
-      if (n !== void 0 && !(Number.isInteger(n) && n > 0)) {
+      const n2 = i >= 0 ? Number(rest[i + 1]) : void 0;
+      if (n2 !== void 0 && !(Number.isInteger(n2) && n2 > 0)) {
         console.error("-n needs a number of lines");
         return 1;
       }
-      return logs(deps, { ...n !== void 0 ? { lines: n } : {}, follow: flag("-f") || flag("--follow") });
+      return logs(deps, { ...n2 !== void 0 ? { lines: n2 } : {}, follow: flag("-f") || flag("--follow") });
     }
     case "doctor":
       return flag("--vault-leaks") ? vaultLeaks(deps) : flag("--report") ? doctorReport(deps) : doctor(deps);
     case "watch": {
       {
-        const no2 = serverStartRefusal(process.env);
-        if (no2 !== void 0) {
-          console.log(no2);
+        const no3 = serverStartRefusal(process.env);
+        if (no3 !== void 0) {
+          console.log(no3);
           return 1;
         }
       }
@@ -8619,10 +9405,10 @@ var run = async () => {
       for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => {
         stop = true;
       });
-      return watch(deps, { stopped: () => stop, ownFile: runningAsBinary() ? process.execPath : join22(root, "packages/server/dist/cli/orcie.js") });
+      return watch(deps, { stopped: () => stop, ownFile: runningAsBinary() ? process.execPath : join24(root, "packages/server/dist/cli/orcie.js") });
     }
     case "autostart": {
-      const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname9(process.execPath)];
+      const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname10(process.execPath)];
       return autostart(deps, {
         platform: process.platform,
         home: homedir3(),
@@ -8654,14 +9440,27 @@ var run = async () => {
       return browserProfileCommand(deps, rest);
     case "disk-cleanup":
       return diskCleanupCommand(deps, rest);
+    // #1538: the plugin author tools (plugin-store.md §4.1). They touch no Orcie data: only the author key and a plugin folder.
+    case "plugin":
+      return runPluginCli(rest, {
+        // the launchers cd to the install folder first, and pass on where the command was typed
+        home: homedir3(),
+        cwd: process.env["ORCIE_START_DIR"] || process.cwd(),
+        out: (l) => console.log(l),
+        err: (l) => console.error(l),
+        run: (c, a, cwd) => {
+          const r = spawnSync(c, a, { cwd, stdio: "inherit" });
+          return { status: r.error ? null : r.status };
+        }
+      });
     // ORCIE_SERVER_KEY given: there is no key file of ours to offer.
     case "reset": {
-      const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname9(process.execPath)];
+      const binDirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname10(process.execPath)];
       return reset(deps, {
         // The cloud release, signed with this Orcie's own key, as Disconnect does (C1). Only reads what is there: never makes a
         // database or a key.
         deregister: async () => {
-          if (!existsSync17(join22(dataDir, "orcie.db")) || !existsSync17(join22(dataDir, "peer-key.pem"))) return "none";
+          if (!existsSync18(join24(dataDir, "orcie.db")) || !existsSync18(join24(dataDir, "peer-key.pem"))) return "none";
           const store = openSqliteCloud(dataDir);
           try {
             const id = store.registration()?.instanceId ?? store.pendingDelete();
@@ -8671,7 +9470,7 @@ var run = async () => {
             const c = createCloudSignIn({
               store,
               root: profile?.root ?? pinnedCloudRoot(),
-              instanceKey: createPrivateKey3(me.keyPem),
+              instanceKey: createPrivateKey4(me.keyPem),
               instancePublic: me.publicKey,
               nowS: () => Math.floor(Date.now() / 1e3),
               nowMs: () => Date.now(),
@@ -8684,7 +9483,7 @@ var run = async () => {
           }
         },
         autostartOff: async () => {
-          if (process.platform !== "darwin" && process.platform !== "linux" || !existsSync17(join22(dataDir, "settings.json"))) return;
+          if (process.platform !== "darwin" && process.platform !== "linux" || !existsSync18(join24(dataDir, "settings.json"))) return;
           await autostart(deps, {
             platform: process.platform,
             home: homedir3(),
@@ -8716,7 +9515,7 @@ var run = async () => {
       if (flag("--server")) return serverUninstall(serverIo(), serverFlags());
       return uninstall(deps, process.env["ORCIE_SERVER_KEY"] ? {} : { keyPath: defaultKeyPath() });
     default:
-      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | disk-cleanup [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor [--report] | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N] [--wait]|off|status|link | owner-password reset | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|signin deepseek|remove claude|openai|openrouter|deepseek | images [list|prune] | uninstall | reset [--offline]");
+      console.log("Usage: setup [--fake|--docker] [--yes] [--port=N] | up | browser-profile [on|off|status] | disk-cleanup [on|off|status] | down | restart [--now] [--wait=SECONDS] | status | logs [-n N] [-f] | doctor [--report] | recreate <agent>|--all [--now] | public on <name> [--port=N]|off|status|link | lan on [--port=N] [--wait]|off|status|link | owner-password reset | autostart on|off|status | watch | provider list|signin claude [--paste]|signin openai [--browser]|signin openrouter|signin deepseek|remove claude|openai|openrouter|deepseek | images [list|prune] | plugin keygen|pack|publish | uninstall | reset [--offline]");
       return cmd === void 0 || cmd === "help" ? 0 : 1;
   }
 };
