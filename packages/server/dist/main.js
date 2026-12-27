@@ -13705,10 +13705,16 @@ function createPluginHost(o) {
     if (r.pending.version !== r.current.version) store.dropPackage(r.id, r.pending.version);
     store.put({ ...r, pending: void 0 });
   };
+  const expiredFirst = /* @__PURE__ */ new Map();
+  const EXPIRED_FIRST_MAX = 100;
   const expire = () => {
     const t = o.now().getTime();
     for (const r of store.list()) {
       if (!r.pending || isHeld(r) || busy.has(r.id) || t - Date.parse(r.pending.uploadedAt) < PLUGIN_PENDING_MS) continue;
+      if (!r.current) {
+        expiredFirst.set(r.pending.pendingId, r.id);
+        if (expiredFirst.size > EXPIRED_FIRST_MAX) expiredFirst.delete(expiredFirst.keys().next().value);
+      }
       dropPending(r);
       audit("plugin.expired", `${r.id} ${r.pending.version}`);
     }
@@ -13879,7 +13885,7 @@ function createPluginHost(o) {
       expire();
       return exclusive(id2, async () => {
         const r = store.get(id2);
-        if (!r) return fail3(404, "not_found");
+        if (!r) return isObj9(body) && typeof body.pendingId === "string" && expiredFirst.get(body.pendingId) === id2 ? fail3(410, "expired") : fail3(404, "not_found");
         if (!isObj9(body) || Object.keys(body).some((k) => !APPROVE_KEYS.has(k)) || typeof body.pendingId !== "string") return fail3(400, "bad_body");
         if (body.acceptUnsigned !== void 0 && typeof body.acceptUnsigned !== "boolean") return fail3(400, "bad_body");
         const p = r.pending;
