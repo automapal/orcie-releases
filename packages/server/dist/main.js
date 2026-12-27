@@ -27850,7 +27850,12 @@ ${personId}`).digest("base64url");
         appendRecord(s, `[${level}]`, typeof p.text === "string" ? p.text : "");
         return { ok: true };
       }
-      case "fetch":
+      case "fetch": {
+        if (s.run !== r || r.rpc.closed) throw new PluginRpcError("closed");
+        const f = s.fetch ?? (s.fetch = deps.fetcher?.(s.plugin));
+        if (!f) throw new PluginRpcError("not_implemented");
+        return f(params);
+      }
       case "kv.get":
       case "kv.put":
       case "kv.delete":
@@ -28073,6 +28078,155 @@ ${personId}`).digest("base64url");
       deps.store.dropLink(c.s.plugin.pluginId, c.entry.id, ref);
     },
     stderrLog: (pluginId) => slots.get(pluginId)?.log ?? ""
+  };
+}
+
+// packages/server/src/adapters/plugin-fetch.ts
+import { isIP as isIP7 } from "node:net";
+var PLUGIN_FETCH_LIMITS = { perMinute: 60, timeoutMs: 1e4, requestMaxBytes: 1024 * 1024, responseMaxBytes: 5 * 1024 * 1024 };
+var PluginFetchError = class extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+    this.name = "PluginFetchError";
+  }
+  code;
+};
+var METHODS2 = /* @__PURE__ */ new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+var DROPPED = /* @__PURE__ */ new Set(["host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te", "trailer", "proxy-authorization", "proxy-connection"]);
+var PLACEHOLDER = /\{\{secret:([A-Za-z0-9_]{1,64})\}\}/g;
+var TOKEN4 = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+function createPluginFetch(o) {
+  const now = o.now ?? Date.now;
+  const net = new Set(o.grants.net.map((h) => h.toLowerCase()));
+  const slots = new Map(o.grants.secrets.map((s) => [s.name, new Set(s.hosts.map((h) => h.toLowerCase()))]));
+  const send = o.request ?? pinnedRequest;
+  let calls = [];
+  let rateAuditedAt = -Infinity;
+  const refuse3 = (code) => {
+    if (code === "rate_limited") {
+      const t = now();
+      if (t - rateAuditedAt < 6e4) throw new PluginFetchError(code);
+      rateAuditedAt = t;
+    }
+    o.audit.record({ kind: "plugin.refused", detail: `${o.pluginId} ${code}` }, new Date(now()));
+    throw new PluginFetchError(code);
+  };
+  const allSecrets = () => [...slots.keys()].map((n) => o.secretValue(n)).filter((v) => typeof v === "string" && v !== "").sort((a, b) => b.length - a.length);
+  const redact = (s, secrets) => secrets.reduce((acc, v) => acc.split(v).join("[secret]"), s);
+  return async (req) => {
+    const t0 = now();
+    calls = calls.filter((t) => t > t0 - 6e4);
+    if (calls.length >= PLUGIN_FETCH_LIMITS.perMinute) refuse3("rate_limited");
+    calls.push(t0);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), PLUGIN_FETCH_LIMITS.timeoutMs);
+    const aborted = new Promise((_ok, fail2) => ac.signal.addEventListener("abort", () => fail2(new Error("aborted")), { once: true }));
+    aborted.catch(() => void 0);
+    try {
+      if (typeof req !== "object" || req === null || typeof req.url !== "string") refuse3("bad_request");
+      if (req.body !== void 0 && typeof req.body !== "string") refuse3("bad_request");
+      const method = (req.method ?? "GET").toUpperCase();
+      if (!METHODS2.has(method)) refuse3("bad_method");
+      let u;
+      try {
+        u = new URL(req.url);
+      } catch {
+        return refuse3("bad_url");
+      }
+      if (u.protocol !== "https:") refuse3("not_https");
+      if (u.username !== "" || u.password !== "") refuse3("userinfo");
+      if (u.port !== "") refuse3("bad_port");
+      if (/\{\{secret:|%7B%7Bsecret:/i.test(req.url) || /%7B%7Bsecret:/i.test(u.href)) refuse3("bad_url");
+      const host = httpsHost(u.href);
+      if (!host || isIP7(host.replace(/^\[|\]$/g, "")) || !net.has(host)) refuse3("host_not_granted");
+      const h = host;
+      const raw = req.headers ?? {};
+      if (typeof raw !== "object" || Array.isArray(raw)) refuse3("bad_header");
+      const fill = (s) => s.replace(PLACEHOLDER, (_m, name2) => {
+        const allowed2 = slots.get(name2);
+        if (!allowed2) return refuse3("unknown_secret");
+        const v = o.secretValue(name2);
+        if (v === void 0 || v === "") return refuse3("secret_not_set");
+        if (!allowed2.has(h)) return refuse3("secret_not_allowed");
+        return v;
+      });
+      const headers = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (!TOKEN4.test(k) || typeof v !== "string" || /[\r\n\0]/.test(v)) refuse3("bad_header");
+        if (DROPPED.has(k.toLowerCase())) continue;
+        if (/\{\{secret:/i.test(k)) refuse3("bad_header");
+        headers[k] = fill(v);
+      }
+      for (const v of Object.values(headers)) if (/[\r\n\0]/.test(v)) refuse3("bad_header");
+      const body = req.body === void 0 ? void 0 : fill(req.body);
+      if (body !== void 0 && Buffer.byteLength(body) > PLUGIN_FETCH_LIMITS.requestMaxBytes) refuse3("too_big");
+      let ips;
+      try {
+        ips = await Promise.race([o.resolve(h), aborted]);
+      } catch {
+        return refuse3(ac.signal.aborted ? "timeout" : "unreachable");
+      }
+      if (ips.length === 0) refuse3("unreachable");
+      const own = o.own ?? ownAddresses2();
+      if (ips.some((ip) => refusedAddress(ip, false, own) !== void 0)) refuse3("private_address");
+      const secrets = allSecrets();
+      let res;
+      try {
+        res = await send({ ip: ips[0], port: 443, https: true, host: h }, u, { method, headers, ...body !== void 0 && method !== "GET" && method !== "HEAD" ? { body } : {}, signal: ac.signal }, o.tls);
+      } catch {
+        return refuse3(ac.signal.aborted ? "timeout" : "unreachable");
+      }
+      const chunks = [];
+      let n = 0;
+      if (res.body) {
+        const reader = res.body.getReader();
+        try {
+          for (; ; ) {
+            const r = await Promise.race([reader.read(), aborted]);
+            if (r.done) break;
+            n += r.value.byteLength;
+            if (n > PLUGIN_FETCH_LIMITS.responseMaxBytes) {
+              ac.abort();
+              void reader.cancel().catch(() => void 0);
+              return refuse3("response_too_big");
+            }
+            chunks.push(Buffer.from(r.value));
+          }
+        } catch (e) {
+          if (e instanceof PluginFetchError) throw e;
+          void reader.cancel().catch(() => void 0);
+          return refuse3(ac.signal.aborted ? "timeout" : "unreachable");
+        }
+      }
+      const out = {};
+      res.headers.forEach((v, k) => {
+        out[k] = redact(v, secrets);
+      });
+      const text4 = redact(Buffer.concat(chunks).toString("utf8"), secrets);
+      o.audit.record({ kind: "plugin.fetch", detail: `${o.pluginId} ${method} ${h} ${res.status} ${now() - t0}` }, new Date(now()));
+      return { status: res.status, headers: out, body: text4 };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+function pluginFetcher(o) {
+  return (p) => {
+    const granted = new Set(p.grants.secrets);
+    const f = createPluginFetch({
+      ...o,
+      pluginId: p.pluginId,
+      grants: { net: p.grants.net, secrets: (p.secretSlots ?? []).filter((s) => granted.has(s.name)) },
+      secretValue: (name2) => o.secretValue(p.pluginId, name2)
+    });
+    return async (params) => {
+      try {
+        return await f(params);
+      } catch (e) {
+        throw new PluginRpcError(e instanceof PluginFetchError ? e.code : "unreachable");
+      }
+    };
   };
 }
 
@@ -30719,6 +30873,13 @@ async function startServer(given) {
     now: () => clock.now(),
     processes: opts.plugins?.processes ?? (() => {
       throw new Error("no plugin runtime");
+    }),
+    // #1440 slice 3 [automapal-orcie-be-4]: a plugin's `fetch`. No slot can be set yet (secret storage comes with the settings slice),
+    // so a `{{secret:..}}` answers secret_not_set.
+    fetcher: pluginFetcher({
+      audit,
+      secretValue: () => void 0,
+      resolve: opts.plugins?.resolve ?? (async (h) => (await dnsLookup(h, { all: true })).map((a) => a.address))
     })
   });
   for (const p of opts.plugins?.installed ?? []) pluginHost.add(p);
