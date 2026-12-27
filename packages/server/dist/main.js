@@ -14082,6 +14082,10 @@ function createStoreInstaller(o) {
       if (got.bytes.length !== v.size || sha256Hex(got.bytes) !== v.sha256.toLowerCase()) return mismatch();
       const up = await o.host.upload(got.bytes, encodeSignatureFile(v.sig), "store");
       if (!up.ok) return up;
+      if (up.value.manifest.id !== id2 || up.value.manifest.version !== v.version) {
+        await o.host.cancel(up.value.pendingId);
+        return mismatch();
+      }
       return { ok: true, status: up.status, value: { ...up.value, store: { version: v.version, seq: index.seq } } };
     }
   };
