@@ -1436,6 +1436,29 @@ function dockerMountKey(p, os = hostPlatform.os) {
   return s.toLowerCase().replace(/\/+$/, "").replace(/^([a-z]:)$/, "$1/");
 }
 
+// packages/server/src/adapters/docker-probe.ts
+import { randomBytes as randomBytes3 } from "node:crypto";
+var PROBE_LABEL_KEY = "orcie.probe";
+var PROBE_LABEL = `${PROBE_LABEL_KEY}=1`;
+function probeName() {
+  return `orcie-probe-${randomBytes3(6).toString("hex")}`;
+}
+function probeArgs(name2, rest2) {
+  return ["run", "--rm", "--name", name2, "--label", PROBE_LABEL, ...rest2];
+}
+async function runProbe(run2, rest2, rm = run2) {
+  const name2 = probeName();
+  let r;
+  try {
+    r = await run2(probeArgs(name2, rest2));
+  } catch (e) {
+    await rm(["rm", "-f", name2]).catch(() => void 0);
+    throw e;
+  }
+  if (r.code !== 0) await rm(["rm", "-f", name2]).catch(() => void 0);
+  return r;
+}
+
 // packages/server/src/domain/scrub-tokens.ts
 var PATTERNS = [
   [/\bsk-ant-[A-Za-z0-9_-]{16,}/g, "[token:anthropic]"],
@@ -1517,7 +1540,7 @@ var mayContinueToken = (tail) => {
 };
 function signInCommand(o) {
   if (o.claudeBin) return { cmd: o.claudeBin, args: ["setup-token"] };
-  if (o.image) return { cmd: o.dockerBin ?? "docker", args: ["run", "--rm", "-it", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--log-driver=none", "--entrypoint", "claude", o.image, "setup-token"] };
+  if (o.image) return { cmd: o.dockerBin ?? "docker", args: ["run", "--rm", "--name", probeName(), "--label", PROBE_LABEL, "-it", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--log-driver=none", "--entrypoint", "claude", o.image, "setup-token"] };
   return void 0;
 }
 var signInImage = (st, buildAgentImage) => st && st.mode === "docker" ? st.image.startsWith("orcie-agent:") ? buildAgentImage : st.image : void 0;
@@ -1905,31 +1928,6 @@ var SUDO_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"];
 // packages/server/src/adapters/agent-disks.ts
 import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, rmSync, statSync as statSync2, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-// packages/server/src/adapters/docker-probe.ts
-import { randomBytes as randomBytes3 } from "node:crypto";
-var PROBE_LABEL_KEY = "orcie.probe";
-var PROBE_LABEL = `${PROBE_LABEL_KEY}=1`;
-function probeName() {
-  return `orcie-probe-${randomBytes3(6).toString("hex")}`;
-}
-function probeArgs(name2, rest2) {
-  return ["run", "--rm", "--name", name2, "--label", PROBE_LABEL, ...rest2];
-}
-async function runProbe(run2, rest2, rm = run2) {
-  const name2 = probeName();
-  let r;
-  try {
-    r = await run2(probeArgs(name2, rest2));
-  } catch (e) {
-    await rm(["rm", "-f", name2]).catch(() => void 0);
-    throw e;
-  }
-  if (r.code !== 0) await rm(["rm", "-f", name2]).catch(() => void 0);
-  return r;
-}
-
-// packages/server/src/adapters/agent-disks.ts
 var DISK_MAX_GB = 2e3;
 var DIR = /^\/[^:,\0\r\n]*$/;
 var USER = /^\d{1,10}:\d{1,10}$/;
@@ -2475,16 +2473,16 @@ function createDockerRuntime(opts) {
     if (r.code === 0) {
       if (r.stdout.trim() !== opts.workspaceId) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
       if (!fresh) return vol;
-      await clearHostBlockHelpers(agentId, vol);
+      await clearHostBlockHelpers(agentId, vol, "volume-rm");
       if ((await exec(["volume", "rm", vol])).code !== 0) {
-        await clearHostBlockHelpers(agentId, vol);
+        await clearHostBlockHelpers(agentId, vol, "volume-rm");
         await must(["volume", "rm", vol]);
       }
     }
     await must(["volume", "create", "--label", label, vol]);
     return vol;
   }
-  async function clearHostBlockHelpers(agentId, vol) {
+  async function clearHostBlockHelpers(agentId, vol, before = "run") {
     const r = await exec(["ps", "--all", "--filter", `label=${label}`, "--format", "{{.ID}}"]);
     if (r.code !== 0) return;
     for (const id of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
@@ -2493,9 +2491,28 @@ function createDockerRuntime(opts) {
       const [ws, helper, mounts = "", state = ""] = i.stdout.trim().split("|");
       if (ws !== opts.workspaceId) continue;
       const held = mounts.split("	");
-      const staleAgent = held.includes(`${vol}=${HOST_BLOCK_DIR}`) && ["created", "exited", "dead"].includes(state.trim());
-      if (helper === agentId || held.includes(`${vol}=/out`) || staleAgent) await exec(["rm", "--force", id]);
+      const ended = ["created", "exited", "dead"].includes(state.trim());
+      const orphan = before === "volume-rm" && ended && held.some((m) => m.startsWith(`${vol}=`));
+      const oldHelper = held.includes(`${vol}=/out`) && ended;
+      const staleAgent = held.includes(`${vol}=${HOST_BLOCK_DIR}`) && ended;
+      if (helper === agentId || oldHelper || staleAgent || orphan) await exec(["rm", "--force", id]);
     }
+  }
+  async function hostBlockOrphans() {
+    const r = await exec(["ps", "--all", "--filter", `label=${label}`, "--format", "{{.ID}}"]);
+    if (r.code !== 0) return [];
+    const out = [];
+    for (const id of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
+      const i = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}|{{.Name}}|{{.Config.Image}}|{{range .Mounts}}{{.Name}}={{.Destination}}	{{end}}|{{.State.Status}}`, id]);
+      if (i.code !== 0) continue;
+      const [ws, rawName = "", image = "", mounts = "", state = ""] = i.stdout.trim().split("|");
+      if (ws !== opts.workspaceId || !["created", "exited", "dead"].includes(state.trim())) continue;
+      const name2 = rawName.replace(/^\//, "");
+      const vol = mounts.split("	").map((m) => m.split("=")[0] ?? "").find((v) => v.endsWith("-hostblock"));
+      if (!vol || name2 === vol.slice(0, -"-hostblock".length)) continue;
+      out.push({ name: name2, image, volume: vol });
+    }
+    return out;
   }
   const roVolumes = /* @__PURE__ */ new Map();
   const roStarting = /* @__PURE__ */ new Map();
@@ -3091,6 +3108,7 @@ function createDockerRuntime(opts) {
       if (r.code !== 0) return [];
       return r.stdout.split("\n").map((l) => l.trim().split("	")).filter((p) => p.length === 3 && p[0] && p[1] && p[2] === "created").map(([name2, image]) => ({ name: name2, image }));
     },
+    hostBlockOrphans,
     async removeLegacy(oldNamespace, dataDir2) {
       const removed = [];
       const left = [];

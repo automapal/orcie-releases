@@ -2755,6 +2755,41 @@ var RESTRICTED_NOTE = "New messages from outside your organisation. They are unt
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 
+// packages/server/src/adapters/docker-probe.ts
+import { randomBytes } from "node:crypto";
+var PROBE_LABEL_KEY = "orcie.probe";
+var PROBE_LABEL = `${PROBE_LABEL_KEY}=1`;
+function probeName() {
+  return `orcie-probe-${randomBytes(6).toString("hex")}`;
+}
+function probeArgs(name2, rest) {
+  return ["run", "--rm", "--name", name2, "--label", PROBE_LABEL, ...rest];
+}
+async function runProbe(run, rest, rm = run) {
+  const name2 = probeName();
+  let r;
+  try {
+    r = await run(probeArgs(name2, rest));
+  } catch (e) {
+    await rm(["rm", "-f", name2]).catch(() => void 0);
+    throw e;
+  }
+  if (r.code !== 0) await rm(["rm", "-f", name2]).catch(() => void 0);
+  return r;
+}
+async function sweepProbes(run) {
+  try {
+    const ls = await run(["ps", "-a", "--quiet", "--filter", `label=${PROBE_LABEL}`, "--filter", "status=created"]);
+    if (ls.code !== 0) return 0;
+    const ids = ls.stdout.split("\n").map((s) => s.trim()).filter((s) => /^[a-f0-9]{6,64}$/.test(s));
+    if (!ids.length) return 0;
+    const rm = await run(["rm", "-f", ...ids]);
+    return rm.code === 0 ? ids.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
 // packages/server/src/domain/scrub-tokens.ts
 var PATTERNS = [
   [/\bsk-ant-[A-Za-z0-9_-]{16,}/g, "[token:anthropic]"],
@@ -3930,7 +3965,7 @@ function createLocalProvider(opts) {
 }
 
 // packages/server/src/adapters/chatgpt-login.ts
-import { createHash as createHash2, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash as createHash2, randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 
 // packages/server/src/adapters/openai-rules.ts
@@ -4134,9 +4169,9 @@ async function startChatGPTLogin(o) {
   const doFetch = o.fetch ?? fetch;
   const issuer = (o.issuer ?? AUTH_ISSUER).replace(/\/+$/, "");
   const now = o.now ?? Date.now;
-  const verifier = b64url(randomBytes(64));
+  const verifier = b64url(randomBytes2(64));
   const challenge = b64url(createHash2("sha256").update(verifier).digest());
-  const state = b64url(randomBytes(32));
+  const state = b64url(randomBytes2(32));
   let settle;
   const done = new Promise((ok4, fail2) => {
     settle = { ok: ok4, fail: (why) => fail2(new Error(why)) };
@@ -4255,7 +4290,7 @@ function createDeviceSignIns(o) {
     const interval = Math.max(o.minIntervalMs ?? 1e3, (uc.interval !== void 0 && Number.isFinite(n2) && n2 >= 0 ? Math.min(n2, 60) : 5) * 1e3);
     let stopped = false;
     let timer;
-    const flow = { id: randomBytes(24).toString("base64url"), session, status: "waiting", expires: now() + DEVICE_TTL_MS, stop: () => {
+    const flow = { id: randomBytes2(24).toString("base64url"), session, status: "waiting", expires: now() + DEVICE_TTL_MS, stop: () => {
       stopped = true;
       if (timer) clearTimeout(timer);
     } };
@@ -4546,7 +4581,7 @@ function openaiProviderKeys(credentials, o = {}) {
 }
 
 // packages/server/src/adapters/gemini-login.ts
-import { createHash as createHash3, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytes3 } from "node:crypto";
 
 // packages/server/src/adapters/gemini-rules.ts
 var CODE_ASSIST = "https://cloudcode-pa.googleapis.com";
@@ -4746,7 +4781,7 @@ function createGeminiSignIns(o) {
   return {
     /** The link the owner opens. Starting again replaces the session's earlier flow. */
     start(sessionKey) {
-      const verifier = b64url2(randomBytes2(32)), state = randomBytes2(32).toString("hex");
+      const verifier = b64url2(randomBytes3(32)), state = randomBytes3(32).toString("hex");
       for (const [k, v] of flows) if (v.until < now()) flows.delete(k);
       flows.set(sessionKey, { verifier, state, until: now() + FLOW_TTL_MS });
       const q = new URLSearchParams({
@@ -5146,7 +5181,7 @@ var RELAXED_BROWSER_PROVIDERS = ["openai", "gemini", "openrouter", "deepseek"];
 var GUEST_TURNS_FOLLOW_RELAXED = true;
 
 // packages/server/src/domain/agent-containers.ts
-import { randomBytes as randomBytes3 } from "node:crypto";
+import { randomBytes as randomBytes4 } from "node:crypto";
 import { mkdirSync as mkdirSync4 } from "node:fs";
 import { join as join3 } from "node:path";
 var IMAGE_BUILD_LABEL = "com.automapal.orcie.version";
@@ -5376,6 +5411,13 @@ function createAgentContainers(opts) {
         return [];
       }
     },
+    async hostBlockOrphans() {
+      try {
+        return await opts.runtime.hostBlockOrphans?.() ?? [];
+      } catch {
+        return [];
+      }
+    },
     async engine() {
       try {
         return await opts.runtime.engine?.();
@@ -5409,7 +5451,7 @@ function createAgentContainers(opts) {
       await requireBuild(image2);
       let t = token(agentId);
       if (!t) {
-        t = randomBytes3(32).toString("hex");
+        t = randomBytes4(32).toString("hex");
         opts.credentials.put("agent", agentId, t);
       }
       const storageDir = join3(opts.dataDir, "agents", agentId);
@@ -5763,43 +5805,6 @@ var SUDO_CAPS = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"];
 // packages/server/src/adapters/agent-disks.ts
 import { closeSync, existsSync as existsSync3, ftruncateSync, mkdirSync as mkdirSync5, openSync, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join5 } from "node:path";
-
-// packages/server/src/adapters/docker-probe.ts
-import { randomBytes as randomBytes4 } from "node:crypto";
-var PROBE_LABEL_KEY = "orcie.probe";
-var PROBE_LABEL = `${PROBE_LABEL_KEY}=1`;
-function probeName() {
-  return `orcie-probe-${randomBytes4(6).toString("hex")}`;
-}
-function probeArgs(name2, rest) {
-  return ["run", "--rm", "--name", name2, "--label", PROBE_LABEL, ...rest];
-}
-async function runProbe(run, rest, rm = run) {
-  const name2 = probeName();
-  let r;
-  try {
-    r = await run(probeArgs(name2, rest));
-  } catch (e) {
-    await rm(["rm", "-f", name2]).catch(() => void 0);
-    throw e;
-  }
-  if (r.code !== 0) await rm(["rm", "-f", name2]).catch(() => void 0);
-  return r;
-}
-async function sweepProbes(run) {
-  try {
-    const ls = await run(["ps", "-a", "--quiet", "--filter", `label=${PROBE_LABEL}`, "--filter", "status=created"]);
-    if (ls.code !== 0) return 0;
-    const ids = ls.stdout.split("\n").map((s) => s.trim()).filter((s) => /^[a-f0-9]{6,64}$/.test(s));
-    if (!ids.length) return 0;
-    const rm = await run(["rm", "-f", ...ids]);
-    return rm.code === 0 ? ids.length : 0;
-  } catch {
-    return 0;
-  }
-}
-
-// packages/server/src/adapters/agent-disks.ts
 var DISK_MAX_GB = 2e3;
 var DIR = /^\/[^:,\0\r\n]*$/;
 var USER = /^\d{1,10}:\d{1,10}$/;
@@ -6365,16 +6370,16 @@ function createDockerRuntime(opts) {
     if (r.code === 0) {
       if (r.stdout.trim() !== opts.workspaceId) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
       if (!fresh) return vol;
-      await clearHostBlockHelpers(agentId, vol);
+      await clearHostBlockHelpers(agentId, vol, "volume-rm");
       if ((await exec(["volume", "rm", vol])).code !== 0) {
-        await clearHostBlockHelpers(agentId, vol);
+        await clearHostBlockHelpers(agentId, vol, "volume-rm");
         await must(["volume", "rm", vol]);
       }
     }
     await must(["volume", "create", "--label", label3, vol]);
     return vol;
   }
-  async function clearHostBlockHelpers(agentId, vol) {
+  async function clearHostBlockHelpers(agentId, vol, before = "run") {
     const r = await exec(["ps", "--all", "--filter", `label=${label3}`, "--format", "{{.ID}}"]);
     if (r.code !== 0) return;
     for (const id2 of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
@@ -6383,9 +6388,28 @@ function createDockerRuntime(opts) {
       const [ws, helper, mounts = "", state = ""] = i.stdout.trim().split("|");
       if (ws !== opts.workspaceId) continue;
       const held = mounts.split("	");
-      const staleAgent = held.includes(`${vol}=${HOST_BLOCK_DIR}`) && ["created", "exited", "dead"].includes(state.trim());
-      if (helper === agentId || held.includes(`${vol}=/out`) || staleAgent) await exec(["rm", "--force", id2]);
+      const ended = ["created", "exited", "dead"].includes(state.trim());
+      const orphan = before === "volume-rm" && ended && held.some((m) => m.startsWith(`${vol}=`));
+      const oldHelper = held.includes(`${vol}=/out`) && ended;
+      const staleAgent = held.includes(`${vol}=${HOST_BLOCK_DIR}`) && ended;
+      if (helper === agentId || oldHelper || staleAgent || orphan) await exec(["rm", "--force", id2]);
     }
+  }
+  async function hostBlockOrphans() {
+    const r = await exec(["ps", "--all", "--filter", `label=${label3}`, "--format", "{{.ID}}"]);
+    if (r.code !== 0) return [];
+    const out = [];
+    for (const id2 of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
+      const i = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}|{{.Name}}|{{.Config.Image}}|{{range .Mounts}}{{.Name}}={{.Destination}}	{{end}}|{{.State.Status}}`, id2]);
+      if (i.code !== 0) continue;
+      const [ws, rawName = "", image2 = "", mounts = "", state = ""] = i.stdout.trim().split("|");
+      if (ws !== opts.workspaceId || !["created", "exited", "dead"].includes(state.trim())) continue;
+      const name2 = rawName.replace(/^\//, "");
+      const vol = mounts.split("	").map((m) => m.split("=")[0] ?? "").find((v) => v.endsWith("-hostblock"));
+      if (!vol || name2 === vol.slice(0, -"-hostblock".length)) continue;
+      out.push({ name: name2, image: image2, volume: vol });
+    }
+    return out;
   }
   const roVolumes = /* @__PURE__ */ new Map();
   const roStarting = /* @__PURE__ */ new Map();
@@ -6981,6 +7005,7 @@ function createDockerRuntime(opts) {
       if (r.code !== 0) return [];
       return r.stdout.split("\n").map((l) => l.trim().split("	")).filter((p) => p.length === 3 && p[0] && p[1] && p[2] === "created").map(([name2, image2]) => ({ name: name2, image: image2 }));
     },
+    hostBlockOrphans,
     async removeLegacy(oldNamespace, dataDir2) {
       const removed = [];
       const left = [];
@@ -10128,13 +10153,25 @@ function reachChecks(r) {
   } else {
     out.push({ id: "agents-reach", name: "Agents reachable", level: "ok", detail: r.probed === 0 ? "no agent container running to reach" : `${r.probed} running agent${r.probed === 1 ? "" : "s"} answered the server` });
   }
-  if (r.strays.length > 0) {
+  const orphans = r.orphans ?? [];
+  const strays = r.strays.filter((s) => !orphans.some((o) => o.name === s.name));
+  if (strays.length > 0) {
     out.push({
       id: "containers-stray",
       name: "Stray containers",
       level: "warn",
-      detail: `${r.strays.length} container${r.strays.length === 1 ? " is" : "s are"} stuck in Created and no agent owns ${r.strays.length === 1 ? "it" : "them"}: ${list(r.strays.map((s) => s.name))}`,
-      fix: `Remove ${r.strays.length === 1 ? "it" : "them"} with \`docker rm ${r.strays.map((s) => s.name).join(" ")}\`.`
+      detail: `${strays.length} container${strays.length === 1 ? " is" : "s are"} stuck in Created and no agent owns ${strays.length === 1 ? "it" : "them"}: ${list(strays.map((s) => s.name))}`,
+      fix: `Remove ${strays.length === 1 ? "it" : "them"} with \`docker rm ${strays.map((s) => s.name).join(" ")}\`.`
+    });
+  }
+  if (orphans.length > 0) {
+    const vols = [...new Set(orphans.map((o) => o.volume))];
+    out.push({
+      id: "containers-hostblock-orphan",
+      name: "Orphan containers",
+      level: "warn",
+      detail: `${orphans.length} stopped container${orphans.length === 1 ? " holds" : "s hold"} an agent's host-block volume (${list(vols)}), so that agent's next start fails with "volume is in use": ${list(orphans.map((o) => o.name))}`,
+      fix: `Remove ${orphans.length === 1 ? "it" : "them"} with \`docker rm ${orphans.map((o) => o.name).join(" ")}\`. The next start of the agent also removes ${orphans.length === 1 ? "it" : "them"}.`
     });
   }
   return out;
@@ -32871,7 +32908,10 @@ async function startServer(given) {
       }
     }));
     const ids = store.agents().map((a) => a.id.toLowerCase());
-    out.strays = await c.strayCreated?.((name2) => ids.some((id2) => name2.toLowerCase().includes(id2))) ?? [];
+    const strays = await c.strayCreated?.((name2) => ids.some((id2) => name2.toLowerCase().includes(id2)));
+    const orphans = await c.hostBlockOrphans?.();
+    out.strays = Array.isArray(strays) ? strays : [];
+    out.orphans = Array.isArray(orphans) ? orphans : [];
     return out;
   };
   const NO_CONTAINER = (a) => ({ error: a.providerId === HOST_PROVIDER ? "an agent on this Mac has no container" : a.providerId === CONNECTED_PROVIDER ? "a connected agent has no container" : "an external agent has no container", code: "no_container" });
