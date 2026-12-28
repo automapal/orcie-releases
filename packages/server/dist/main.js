@@ -13047,7 +13047,9 @@ function openStoreSettings(dataDir2, workspaceId2) {
     failed: (id2) => [...s.failed?.[id2] ?? []],
     markFailed: (id2, version) => mark("failed", id2, version),
     moreGrants: (id2) => [...s.moreGrants?.[id2] ?? []],
-    markMoreGrants: (id2, version) => mark("moreGrants", id2, version)
+    markMoreGrants: (id2, version) => mark("moreGrants", id2, version),
+    held: (id2) => [...s.held?.[id2] ?? []],
+    markHeld: (id2, version) => mark("held", id2, version)
   };
 }
 
@@ -14359,7 +14361,7 @@ function updateFor(r, index) {
   const top = newer(r, index)[0];
   return top ? { version: top.version } : void 0;
 }
-function autoUpdateFor(r, index, s) {
+function decide(r, index, s) {
   const no5 = (reason) => ({ ok: false, reason });
   if (r.source !== "store") return no5("not_store");
   if (r.pending) return no5("owner_reviewing");
@@ -14374,8 +14376,16 @@ function autoUpdateFor(r, index, s) {
   if (!verified.length) return no5("not_verified");
   const fresh = verified.filter((v) => !s.failed.includes(v.version));
   if (!fresh.length) return no5("failed_before");
-  if (hintAsksMore(r, fresh[0]) || s.moreGrants?.includes(fresh[0].version)) return no5("more_grants");
+  if (hintAsksMore(r, fresh[0]) || s.moreGrants?.includes(fresh[0].version)) return { ok: false, reason: "more_grants", held: fresh[0].version };
   return { ok: true, version: fresh[0].version };
+}
+function autoUpdateFor(r, index, s) {
+  const d = decide(r, index, s);
+  return d.ok ? d : { ok: false, reason: d.reason };
+}
+function heldFor(r, index, s) {
+  const d = decide(r, index, s);
+  return d.ok ? void 0 : d.held;
 }
 function storeRowUpdate(r, index, s) {
   const u = updateFor(r, index);
@@ -14385,10 +14395,16 @@ function storeRowUpdate(r, index, s) {
 }
 async function runAutoUpdates(o) {
   const out = [];
+  const held = (id2, version) => {
+    if (!o.audit || o.settings.held(id2).includes(version)) return;
+    o.settings.markHeld(id2, version);
+    o.audit("plugin.store.held", `${id2} ${version}`);
+  };
   for (const r of o.store.list()) {
     if (!r.current) continue;
-    const d = autoUpdateFor(r, o.index, { autoUpdate: o.settings.autoUpdate(), failed: o.settings.failed(r.id), moreGrants: o.settings.moreGrants(r.id) });
+    const d = decide(r, o.index, { autoUpdate: o.settings.autoUpdate(), failed: o.settings.failed(r.id), moreGrants: o.settings.moreGrants(r.id) });
     if (!d.ok) {
+      if (d.held !== void 0) held(r.id, d.held);
       if (d.reason !== "no_update") out.push({ id: r.id, outcome: "skipped", reason: d.reason });
       continue;
     }
@@ -14422,6 +14438,7 @@ async function runAutoUpdates(o) {
         continue;
       }
       o.settings.markMoreGrants(r.id, version);
+      held(r.id, version);
       out.push({ id: r.id, outcome: "skipped", reason: "more_grants" });
       continue;
     }
@@ -14617,7 +14634,7 @@ function createPluginStoreIndex(o) {
       return { bytes: got.bytes, signature: encodeSignatureFile(v.sig) };
     };
     try {
-      const out = await runAutoUpdates({ host: o.host, store: o.store, settings: o.settings, index: { stale: stale(), plugins: ix.plugins }, fetchPackage });
+      const out = await runAutoUpdates({ host: o.host, store: o.store, settings: o.settings, index: { stale: stale(), plugins: ix.plugins }, fetchPackage, audit: o.audit });
       for (const r of out) if (r.outcome !== "updated" && r.outcome !== "skipped") log(`plugin store: auto-update ${r.id} ${r.version} ${r.outcome}`);
     } catch (e) {
       log(`plugin store: auto-update stopped (${e instanceof Error ? e.message : "error"})`);
@@ -14646,16 +14663,18 @@ function createPluginStoreIndex(o) {
       await refresh(force);
       const head = { autoUpdate: o.settings.autoUpdate(), fetchedAt: fetchedAt === void 0 ? null : new Date(fetchedAt).toISOString() };
       if (!index) {
-        return { seq: null, generatedAt: null, ...head, stale: false, offline: true, lastError: o.key ? lastError : "store_disabled", plugins: [] };
+        return { seq: null, generatedAt: null, ...head, stale: false, offline: true, lastError: o.key ? lastError : "store_disabled", plugins: [], held: 0 };
       }
       const recs = new Map(o.store.list().map((r) => [r.id, r]));
       const ix = { stale: stale(), plugins: index.plugins };
       const rows = [];
+      let held = 0;
       for (const p of index.plugins) {
         const v = p.versions.find(fits3);
         if (!v) continue;
         const r = recs.get(p.id);
         const u = r && storeRowUpdate(r, ix, settingsFor(r.id));
+        if (r?.current && heldFor(r, ix, settingsFor(r.id)) !== void 0) held++;
         rows.push({
           id: p.id,
           name: p.name,
@@ -14668,7 +14687,7 @@ function createPluginStoreIndex(o) {
           ...u ? { update: u } : {}
         });
       }
-      return { seq: index.seq, generatedAt: index.generatedAt, ...head, stale: ix.stale, ...lastError ? { lastError } : {}, plugins: rows };
+      return { seq: index.seq, generatedAt: index.generatedAt, ...head, stale: ix.stale, ...lastError ? { lastError } : {}, plugins: rows, held };
     },
     async current() {
       await refresh(false);
@@ -17313,9 +17332,9 @@ var hostConnectorServer = (s) => connectorName(`mcp__${s}__x`)?.server === s;
 function createHostTurns() {
   const running = /* @__PURE__ */ new Map();
   return {
-    begin(agentId, decide, call, connectors, skills) {
+    begin(agentId, decide2, call, connectors, skills) {
       if (running.has(agentId)) return void 0;
-      const entry = { decide, call, connectors: hostConnectorNames(connectors), skills: [...skills ?? []] };
+      const entry = { decide: decide2, call, connectors: hostConnectorNames(connectors), skills: [...skills ?? []] };
       running.set(agentId, entry);
       return () => {
         if (running.get(agentId) === entry) running.delete(agentId);
@@ -20123,7 +20142,7 @@ function createRouter(d) {
           return d.relaxed?.(conversationId, agentId) === true && rt === void 0 && (RELAXED_LINKED_ORCIES || taintOrgs().length === 0);
         }
       };
-      const decide = (tool, input) => {
+      const decide2 = (tool, input) => {
         if (!allowed2(tool)) {
           refusedGuestTool = true;
           return { allow: false, reason: "not available in this conversation" };
@@ -20343,14 +20362,14 @@ ${l.note}`;
           ...offered.length > 0 ? { connectorTools: offered } : {},
           // D46: the agent's web setting as it is now, read on each model call, so switching web off mid-turn applies at once.
           webNow: () => rt === void 0 && d.store.agent(agentId)?.web === true,
-          decide,
+          decide: decide2,
           ...d.codeHost ? { codeHost: (host, path) => d.codeHost(ctx, host, path) } : {},
           ...handler ? {
             onToolCall: async (n2, raw, io) => {
               await checkCalls();
               const a = redactDeep(redactor, raw);
               usedTools = true;
-              const dec = decide(n2, a);
+              const dec = decide2(n2, a);
               if (!dec.allow) throw new Error(dec.reason ?? "refused by the platform");
               const argsHash = argsKey(a);
               const k = `${toolLabel(n2)}\0${argsHash}`;
@@ -26652,6 +26671,7 @@ function createCodeHost(o) {
       };
       if (!o.enabled) return refuse3("vault_off");
       if (guarded(ctx)) return refuse3("tainted");
+      if (ctx.relaxed !== true && o.agentTainted(ctx.agentId)) return refuse3("agent_tainted");
       const agent = o.agent(ctx.agentId);
       if (!agent) return refuse3("no_agent");
       const el = eligible(agent);
@@ -34649,6 +34669,8 @@ async function startServer(given) {
     agent: (id2) => store.agent(id2),
     audit,
     clock,
+    agentTainted: (agentId) => router.agentTainted(agentId),
+    // D66: the router is made below; asked only at a turn's git call
     containerProviders: /* @__PURE__ */ new Set([...CODE_HOST_CONTAINER_PROVIDERS, ...defaultFake ? [defaultFake.id] : []]),
     sudo: (a) => a.sudo === true,
     gitlabCheck: (e, secret) => gitlabChecks.ensure(e.id, e.host ?? "", secret, e.allowApi === true),
