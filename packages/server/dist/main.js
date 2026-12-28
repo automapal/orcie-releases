@@ -117,6 +117,24 @@ function assertNever(value) {
   throw new Error(`unhandled stream event: ${JSON.stringify(value)}`);
 }
 
+// packages/contract/src/permissions.ts
+var PERMISSION_KEYS = [
+  "rooms.read",
+  "rooms.post",
+  "agents.view",
+  "agents.manage",
+  "people.view",
+  "people.manage",
+  "vault.use",
+  "settings.signin",
+  "settings.plugins",
+  "settings.billing",
+  "audit.view"
+];
+function isPermissionKey(v) {
+  return typeof v === "string" && PERMISSION_KEYS.includes(v);
+}
+
 // packages/contract/src/vault.ts
 var CODE_HOST_DEFAULT_ACCOUNT = "x-access-token";
 var CODE_HOST_GITLAB_ACCOUNT = "oauth2";
@@ -270,24 +288,24 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/cloud/device/disconnect", access: "local" },
   /** `orcie lan on`: whether two-step is set up (read-only, service token), so the CLI can say what the home network will ask. */
   { method: "POST", pattern: "/api/2fa/local-status", access: "local" },
-  { method: "GET", pattern: "/api/events", access: "viewer" },
-  { method: "GET", pattern: "/api/conversations", access: "viewer" },
+  { method: "GET", pattern: "/api/events", access: "viewer", perm: "rooms.read" },
+  { method: "GET", pattern: "/api/conversations", access: "viewer", perm: "rooms.read" },
   /** D125: the caller's managed agents (org-managers.ts OrgBody); any approved person, filtered: a non-manager gets an empty list. */
-  { method: "GET", pattern: "/api/org", access: "viewer" },
+  { method: "GET", pattern: "/api/org", access: "viewer", perm: "agents.view" },
   /** D125: a manager edits a managed agent's profile (org-managers.ts ManagerProfilePatch); 404 for any other agent. */
-  { method: "PATCH", pattern: "/api/org/agents/:id", access: "member" },
+  { method: "PATCH", pattern: "/api/org/agents/:id", access: "member", perm: "agents.manage" },
   /** D125: a manager hires into their own chain (org-managers.ts ManagerHireBody); counts against the owner's hire limits. */
-  { method: "POST", pattern: "/api/org/agents", access: "member" },
-  { method: "GET", pattern: "/api/conversations/:id", access: "viewer" },
-  { method: "GET", pattern: "/api/conversations/:id/messages", access: "viewer" },
-  { method: "POST", pattern: "/api/conversations/:id/messages", access: "member" },
+  { method: "POST", pattern: "/api/org/agents", access: "member", perm: "agents.manage" },
+  { method: "GET", pattern: "/api/conversations/:id", access: "viewer", perm: "rooms.read" },
+  { method: "GET", pattern: "/api/conversations/:id/messages", access: "viewer", perm: "rooms.read" },
+  { method: "POST", pattern: "/api/conversations/:id/messages", access: "member", perm: "rooms.post" },
   /** D128: the owner deletes their own failed post in a shared room (this Orcie's copy only). */
   { method: "DELETE", pattern: "/api/conversations/:id/messages/:seq", access: "owner" },
   /** Parent and its replies. No grant on the conversation means 404, same as the conversation. */
-  { method: "GET", pattern: "/api/conversations/:id/threads/:seq", access: "viewer" },
+  { method: "GET", pattern: "/api/conversations/:id/threads/:seq", access: "viewer", perm: "rooms.read" },
   /** The latest plan HR proposed in its DM (agents.ts HirePlanView), 404 when none. */
   { method: "GET", pattern: "/api/conversations/:id/hire-plan", access: "owner" },
-  { method: "GET", pattern: "/api/search", access: "viewer" },
+  { method: "GET", pattern: "/api/search", access: "viewer", perm: "rooms.read" },
   { method: "GET", pattern: "/api/providers", access: "owner" },
   /** P1: save or delete a provider's API key (providers.ts). Never returns the key. */
   { method: "PUT", pattern: "/api/providers/:id", access: "owner" },
@@ -312,12 +330,12 @@ var M1_ROUTES = [
   { method: "GET", pattern: "/api/agents", access: "owner" },
   { method: "POST", pattern: "/api/agents", access: "owner" },
   /** Stop: cancels the running turn of the agent and clears its queue; nothing from the cancelled turn is posted (spec 01.9). */
-  { method: "POST", pattern: "/api/agents/:id/stop", access: "owner" },
+  { method: "POST", pattern: "/api/agents/:id/stop", access: "owner", perm: "agents.manage" },
   { method: "PATCH", pattern: "/api/agents/:id", access: "owner" },
   { method: "POST", pattern: "/api/rooms", access: "owner" },
   { method: "POST", pattern: "/api/rooms/:id/members", access: "owner" },
   /** D125: a manager adds a managed agent to a room they are granted with "can send" (org-managers.ts ManagerAddAgentBody). */
-  { method: "POST", pattern: "/api/rooms/:id/agents", access: "member" },
+  { method: "POST", pattern: "/api/rooms/:id/agents", access: "member", perm: "agents.manage" },
   { method: "DELETE", pattern: "/api/rooms/:id/members/:agentId", access: "owner" },
   { method: "PATCH", pattern: "/api/rooms/:id", access: "owner" },
   { method: "DELETE", pattern: "/api/rooms/:id", access: "owner" },
@@ -331,25 +349,25 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/agents/:id/host-unlink", access: "owner" },
   { method: "POST", pattern: "/api/agents/:id/layoff", access: "owner" },
   /** Reminders and promises (U7, spec 03.3-03.4): read by the owner; the owner may cancel a pending reminder. */
-  { method: "GET", pattern: "/api/reminders", access: "owner" },
+  { method: "GET", pattern: "/api/reminders", access: "owner", perm: "agents.view" },
   { method: "DELETE", pattern: "/api/reminders/:id", access: "owner" },
-  { method: "GET", pattern: "/api/promises", access: "owner" },
+  { method: "GET", pattern: "/api/promises", access: "owner", perm: "agents.view" },
   /** Autonomy and Pause all (U8, spec 06). */
-  { method: "PUT", pattern: "/api/agents/:id/autonomy", access: "owner" },
+  { method: "PUT", pattern: "/api/agents/:id/autonomy", access: "owner", perm: "agents.manage" },
   /** Autonomous mode (#576, self-edit.ts): history, revert, runbooks and held proposals; owner only, 2FA session. */
-  { method: "GET", pattern: "/api/agents/:id/profile/history", access: "owner" },
+  { method: "GET", pattern: "/api/agents/:id/profile/history", access: "owner", perm: "agents.view" },
   { method: "POST", pattern: "/api/agents/:id/profile/revert", access: "owner" },
-  { method: "GET", pattern: "/api/agents/:id/runbooks", access: "owner" },
-  { method: "GET", pattern: "/api/agents/:id/runbooks/:name", access: "owner" },
+  { method: "GET", pattern: "/api/agents/:id/runbooks", access: "owner", perm: "agents.view" },
+  { method: "GET", pattern: "/api/agents/:id/runbooks/:name", access: "owner", perm: "agents.view" },
   { method: "PUT", pattern: "/api/agents/:id/runbooks/:name", access: "owner" },
   { method: "DELETE", pattern: "/api/agents/:id/runbooks/:name", access: "owner" },
-  { method: "GET", pattern: "/api/agents/:id/proposals", access: "owner" },
+  { method: "GET", pattern: "/api/agents/:id/proposals", access: "owner", perm: "agents.view" },
   { method: "POST", pattern: "/api/agents/:id/proposals/:pid/approve", access: "owner" },
-  { method: "POST", pattern: "/api/agents/:id/proposals/:pid/reject", access: "owner" },
+  { method: "POST", pattern: "/api/agents/:id/proposals/:pid/reject", access: "owner", perm: "agents.manage" },
   /** The task queue (spec 06.3, tasks.ts): owner only, 2FA session; a member gets the same 404 as an unknown route. */
-  { method: "GET", pattern: "/api/tasks", access: "owner" },
+  { method: "GET", pattern: "/api/tasks", access: "owner", perm: "agents.view" },
   { method: "POST", pattern: "/api/tasks", access: "owner" },
-  { method: "POST", pattern: "/api/tasks/:id/cancel", access: "owner" },
+  { method: "POST", pattern: "/api/tasks/:id/cancel", access: "owner", perm: "agents.manage" },
   { method: "POST", pattern: "/api/tasks/:id/approve", access: "owner" },
   { method: "POST", pattern: "/api/tasks/:id/retry", access: "owner" },
   /** Per-agent CPU and memory after hire (D33). */
@@ -396,16 +414,16 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/peers/rooms/apply", access: "owner" },
   { method: "GET", pattern: "/api/peers/rooms/pending", access: "owner" },
   { method: "POST", pattern: "/api/peers/rooms/pending/:id/answer", access: "owner" },
-  { method: "GET", pattern: "/api/agents/:id/browser", access: "owner" },
-  { method: "POST", pattern: "/api/agents/:id/browser/take", access: "owner" },
-  { method: "POST", pattern: "/api/agents/:id/browser/release", access: "owner" },
-  { method: "POST", pattern: "/api/agents/:id/browser/decline", access: "owner" },
-  { method: "POST", pattern: "/api/agents/:id/browser/type", access: "owner" },
-  { method: "POST", pattern: "/api/agents/:id/browser/restart", access: "owner" },
-  { method: "GET", pattern: "/api/agents/:id/browser/screenshot", access: "owner" },
-  { method: "GET", pattern: "/api/agents/:id/browser/live", access: "owner" },
-  { method: "GET", pattern: "/api/agents/:id/browser/downloads", access: "owner" },
-  { method: "POST", pattern: "/api/agents/:id/browser/downloads/clear", access: "owner" },
+  { method: "GET", pattern: "/api/agents/:id/browser", access: "owner", perm: "agents.view" },
+  { method: "POST", pattern: "/api/agents/:id/browser/take", access: "owner", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/agents/:id/browser/release", access: "owner", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/agents/:id/browser/decline", access: "owner", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/agents/:id/browser/type", access: "owner", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/agents/:id/browser/restart", access: "owner", perm: "agents.manage" },
+  { method: "GET", pattern: "/api/agents/:id/browser/screenshot", access: "owner", perm: "agents.view" },
+  { method: "GET", pattern: "/api/agents/:id/browser/live", access: "owner", perm: "agents.view" },
+  { method: "GET", pattern: "/api/agents/:id/browser/downloads", access: "owner", perm: "agents.view" },
+  { method: "POST", pattern: "/api/agents/:id/browser/downloads/clear", access: "owner", perm: "agents.manage" },
   { method: "GET", pattern: "/api/browser/download-cap", access: "owner" },
   { method: "PUT", pattern: "/api/browser/download-cap", access: "owner" },
   /** External agents (spec 07.5, milestone X). */
@@ -422,12 +440,12 @@ var M1_ROUTES = [
   { method: "PUT", pattern: "/api/agents/:id/deny", access: "owner" },
   { method: "GET", pattern: "/api/external", access: "owner" },
   /** Per-agent pause and daily limits (spec 06.2). */
-  { method: "GET", pattern: "/api/agents/:id/limits", access: "owner" },
-  { method: "GET", pattern: "/api/usage", access: "owner" },
+  { method: "GET", pattern: "/api/agents/:id/limits", access: "owner", perm: "agents.view" },
+  { method: "GET", pattern: "/api/usage", access: "owner", perm: "agents.view" },
   // D120
   { method: "GET", pattern: "/api/agents/activity", access: "owner" },
   // #393
-  { method: "PUT", pattern: "/api/agents/:id/limits", access: "owner" },
+  { method: "PUT", pattern: "/api/agents/:id/limits", access: "owner", perm: "agents.manage" },
   { method: "PUT", pattern: "/api/agents/:id/sudo", access: "owner" },
   { method: "GET", pattern: "/api/local/skills", access: "owner" },
   { method: "PUT", pattern: "/api/agents/:id/skills", access: "owner" },
@@ -457,8 +475,8 @@ var M1_ROUTES = [
   // {state}: the owner's session finishes the sign-in
   { method: "DELETE", pattern: "/api/agents/:id/report", access: "owner" },
   // D124: clear the agent's report; 204, audited
-  { method: "POST", pattern: "/api/agents/:id/pause", access: "owner" },
-  { method: "POST", pattern: "/api/agents/:id/resume", access: "owner" },
+  { method: "POST", pattern: "/api/agents/:id/pause", access: "owner", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/agents/:id/resume", access: "owner", perm: "agents.manage" },
   { method: "GET", pattern: "/api/pause", access: "owner" },
   /** D102 relaxed mode: GET the state; PUT {on}. Turning it on needs two-step sign-in enrolled and passed (403 2fa_setup_required). Answers {relaxed: false} or {relaxed: true, since}. */
   { method: "GET", pattern: "/api/safety/relaxed", access: "owner" },
@@ -473,12 +491,12 @@ var M1_ROUTES = [
   /** The owner's audit log (U11), newest first. */
   { method: "GET", pattern: "/api/audit", access: "owner" },
   /** Requests and approvals, Needs you (spec 05, U6): owner only. */
-  { method: "GET", pattern: "/api/requests", access: "owner" },
-  { method: "POST", pattern: "/api/requests/:id/answer", access: "owner" },
-  { method: "POST", pattern: "/api/requests/:id/snooze", access: "owner" },
-  { method: "POST", pattern: "/api/requests/:id/dismiss", access: "owner" },
+  { method: "GET", pattern: "/api/requests", access: "owner", perm: "agents.view" },
+  { method: "POST", pattern: "/api/requests/:id/answer", access: "owner", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/requests/:id/snooze", access: "owner", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/requests/:id/dismiss", access: "owner", perm: "agents.manage" },
   /** The activity feed (U11): agents' tool calls, newest first. */
-  { method: "GET", pattern: "/api/activity", access: "owner" },
+  { method: "GET", pattern: "/api/activity", access: "owner", perm: "agents.view" },
   /** One tool call's redacted input and output, on demand, owner only (D77). */
   { method: "GET", pattern: "/api/activity/:id/detail", access: "owner" },
   { method: "POST", pattern: "/api/files", access: "owner" },
@@ -495,7 +513,7 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/imports/:id/preview", access: "owner" },
   { method: "POST", pattern: "/api/imports/:id/apply", access: "owner" },
   { method: "DELETE", pattern: "/api/imports/:id", access: "owner" },
-  { method: "GET", pattern: "/api/files/:id", access: "viewer" },
+  { method: "GET", pattern: "/api/files/:id", access: "viewer", perm: "rooms.read" },
   // #1440 slice 5: the plugin host's owner actions (docs/design/plugin-host.md §7); a co-owner may; a member gets the unknown-route 404 and a scoped owner 403 full_owner_only, both audited owner.refused (lead #6439).
   // The routes as plugins-settings-ui.md §8 lists them (lead #6501). Every change but disable needs two-step passed (403 needs_2fa).
   { method: "GET", pattern: "/api/plugins", access: "owner" },
@@ -520,7 +538,13 @@ var M1_ROUTES = [
   { method: "PUT", pattern: "/api/plugins/store/auto-update", access: "owner" },
   /** #1538 [automapal-orcie-be-4] (plugin-store.md §5): body {version?} or none; answers an upload's {pendingId, manifest, badge,
    *  update?} plus store {version, seq}. Two-step required; approve as for an upload, which marks the install source "store". */
-  { method: "POST", pattern: "/api/plugins/store/:id/install", access: "owner" }
+  { method: "POST", pattern: "/api/plugins/store/:id/install", access: "owner" },
+  /** #1633 [automapal-orcie-be-4] (d1632-signin-plugins.md §5): the role→key table (permissions.ts RolesBody). Owner only. */
+  { method: "GET", pattern: "/api/roles", access: "owner" },
+  /** Body RolePermsUpdate, the full key set for member or viewer: removes keys or adds back ones in the role's ceiling (400
+   *  outside_ceiling), owner fixed (400 fixed_role), any other role 404. Two-step required (403 2fa_setup_required), audited roles.set. Answers the role's RolePerms
+   *  and sends `perms.changed` (events.ts) to the open streams of the people who hold that role. */
+  { method: "PUT", pattern: "/api/roles/:role", access: "owner" }
 ];
 
 // packages/contract/src/conversations.ts
@@ -2525,8 +2549,8 @@ function openSqliteAudit(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/main.ts
-import { accessSync, constants as fsConstants, existsSync as existsSync23, mkdirSync as mkdirSync58, readFileSync as readFileSync23 } from "node:fs";
-import { dirname as dirname11, join as join68, resolve as resolve8 } from "node:path";
+import { accessSync, constants as fsConstants, existsSync as existsSync23, mkdirSync as mkdirSync59, readFileSync as readFileSync23 } from "node:fs";
+import { dirname as dirname11, join as join69, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/server/src/domain/memory-block.ts
@@ -8824,8 +8848,8 @@ function precompressed(webRoot, file, enc) {
 
 // packages/server/src/adapters/http/server.ts
 import { createHash as createHash37, createPrivateKey as createPrivateKey7, randomBytes as randomBytes39, sign as edSign, timingSafeEqual as timingSafeEqual8, verify as edVerify, createPublicKey as createPublicKey15, randomUUID as randomUUID6 } from "node:crypto";
-import { chmodSync as chmodSync14, createReadStream as createReadStream4, existsSync as existsSync20, mkdirSync as mkdirSync56, readFileSync as readFileSync20, realpathSync as realpathSync6, rmSync as rmSync16, statSync as statSync10, statfsSync as statfsSync2, writeFileSync as writeFileSync17 } from "node:fs";
-import { extname, isAbsolute as isAbsolute8, join as join63, resolve as resolve7, sep as sep6 } from "node:path";
+import { chmodSync as chmodSync14, createReadStream as createReadStream4, existsSync as existsSync20, mkdirSync as mkdirSync57, readFileSync as readFileSync20, realpathSync as realpathSync6, rmSync as rmSync16, statSync as statSync10, statfsSync as statfsSync2, writeFileSync as writeFileSync17 } from "node:fs";
+import { extname, isAbsolute as isAbsolute8, join as join64, resolve as resolve7, sep as sep6 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
 
 // packages/server/src/adapters/bundle-export.ts
@@ -16049,6 +16073,8 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "PUT /api/invites/:id",
   "PUT /api/people/:id/access",
   "PUT /api/people/:id/dm-cap",
+  "PUT /api/roles/:role",
+  // #1633 [automapal-orcie-be-4]: changing what a role may do is other people's access
   "PUT /api/rooms/:id/trust",
   "PUT /api/safety/host-agents",
   "PUT /api/safety/relaxed",
@@ -16183,6 +16209,8 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "POST /api/pause",
   "POST /api/resume",
   "GET /api/audit",
+  "GET /api/roles",
+  // #1633 [automapal-orcie-be-4]: reads the role table; no secret
   "GET /api/requests",
   "POST /api/requests/:id/snooze",
   "POST /api/requests/:id/dismiss",
@@ -16491,6 +16519,7 @@ function canSend(viewer, event) {
   const type = str2(event["type"]);
   if (type === void 0) return false;
   if (type === "notify") return viewer.personId !== void 0 && event["personId"] === viewer.personId;
+  if (type === "perms.changed") return viewer.role === "member" && viewer.roleNow !== void 0 && str2(event["role"]) !== void 0 && viewer.roleNow() === event["role"];
   if (viewer.role === "owner") {
     if (viewer.hides && eventConversations(event).some((c) => viewer.hides(c))) return false;
     if (!viewer.scope) return true;
@@ -29931,15 +29960,138 @@ function openSqliteNotificationPrefs(dataDir2, workspaceId2) {
   };
 }
 
-// packages/server/src/adapters/sqlite-plugins.ts
+// packages/server/src/adapters/sqlite-role-perms.ts
 import { createRequire as createRequire29 } from "node:module";
 import { mkdirSync as mkdirSync50 } from "node:fs";
 import { join as join57 } from "node:path";
-import { randomBytes as randomBytes36 } from "node:crypto";
 var { DatabaseSync: DatabaseSync32 } = createRequire29(import.meta.url)("node:sqlite");
-function openSqlitePlugins(dataDir2, workspaceId2) {
+function openSqliteRolePerms(dataDir2, workspaceId2) {
   mkdirSync50(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync32(join57(dataDir2, "orcie.db"));
+  const setupDone = beginSetup(db);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS role_perms_off (workspace_id TEXT NOT NULL, role TEXT NOT NULL, perm TEXT NOT NULL, updated_at TEXT NOT NULL,
+      PRIMARY KEY (workspace_id, role, perm));
+  `);
+  setupDone();
+  const list2 = db.prepare("SELECT perm FROM role_perms_off WHERE workspace_id=? AND role=?");
+  const clear = db.prepare("DELETE FROM role_perms_off WHERE workspace_id=? AND role=?");
+  const add = db.prepare("INSERT INTO role_perms_off (workspace_id, role, perm, updated_at) VALUES (?,?,?,?)");
+  return {
+    off: (role2) => list2.all(workspaceId2, role2).map((r) => r.perm),
+    setOff: (role2, off, at2) => {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        clear.run(workspaceId2, role2);
+        for (const k of off) add.run(workspaceId2, role2, k, at2.toISOString());
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    close: () => db.close()
+  };
+}
+
+// packages/server/src/domain/role-perms.ts
+var ROLE_DEFAULTS = {
+  member: ["rooms.read", "rooms.post", "agents.view", "agents.manage"],
+  viewer: ["rooms.read", "agents.view"]
+};
+var isEditableRole = (r) => r === "member" || r === "viewer";
+function rolePerms(store) {
+  const current = (role2) => {
+    const off = store.off(role2);
+    return ROLE_DEFAULTS[role2].filter((k) => !off.includes(k));
+  };
+  return {
+    current,
+    /** The keys a person of `role` holds now: every key for owner, none for an unknown role. */
+    of: (role2) => role2 === "owner" ? [...PERMISSION_KEYS] : isEditableRole(role2) ? current(role2) : [],
+    /**
+     * Refused only when the owner removed the key from this role: a key outside the role's ceiling is left to the access
+     * checks as before (a viewer's write stays `cannot_send`, an unreachable route 404), so nothing changes on upgrade.
+     */
+    removed: (role2, perm) => isEditableRole(role2) && ROLE_DEFAULTS[role2].includes(perm) && !current(role2).includes(perm),
+    list: () => [
+      { role: "owner", perms: [...PERMISSION_KEYS], ceiling: [...PERMISSION_KEYS], fixed: true },
+      ...["member", "viewer"].map((r) => ({ role: r, perms: current(r), ceiling: [...ROLE_DEFAULTS[r]], fixed: false }))
+    ],
+    /** Validates and stores a full new key set. */
+    update: (role2, perms, at2) => {
+      if (!isEditableRole(role2)) return { ok: false, code: "fixed_role" };
+      if (!Array.isArray(perms) || perms.length > PERMISSION_KEYS.length * 2 || !perms.every(isPermissionKey)) return { ok: false, code: "bad_request" };
+      const out = perms.find((k) => !ROLE_DEFAULTS[role2].includes(k));
+      if (out) return { ok: false, code: "outside_ceiling", perm: out };
+      const before = current(role2), after = ROLE_DEFAULTS[role2].filter((k) => perms.includes(k));
+      store.setOff(role2, ROLE_DEFAULTS[role2].filter((k) => !after.includes(k)), at2);
+      return { ok: true, before, after };
+    }
+  };
+}
+
+// packages/server/src/domain/member-reach.ts
+var MEMBER_AGENT_ROUTES = /* @__PURE__ */ new Map([
+  ["GET /api/agents/:id/limits", "read"],
+  ["PUT /api/agents/:id/limits", "write"],
+  ["PUT /api/agents/:id/autonomy", "write"],
+  ["GET /api/agents/:id/profile/history", "read"],
+  ["GET /api/agents/:id/runbooks", "read"],
+  ["GET /api/agents/:id/runbooks/:name", "read"],
+  ["GET /api/agents/:id/proposals", "read"],
+  ["POST /api/agents/:id/proposals/:pid/reject", "write"],
+  ["POST /api/agents/:id/stop", "write"],
+  ["POST /api/agents/:id/pause", "write"],
+  ["POST /api/agents/:id/resume", "write"]
+]);
+var MEMBER_READ_LISTS = /* @__PURE__ */ new Set(["/api/reminders", "/api/promises", "/api/tasks", "/api/activity", "/api/usage"]);
+var MEMBER_BROWSER_ROUTES = /* @__PURE__ */ new Set([
+  "GET /api/agents/:id/browser",
+  "GET /api/agents/:id/browser/downloads",
+  "GET /api/agents/:id/browser/live",
+  "GET /api/agents/:id/browser/screenshot",
+  "POST /api/agents/:id/browser/decline",
+  "POST /api/agents/:id/browser/downloads/clear",
+  "POST /api/agents/:id/browser/release",
+  "POST /api/agents/:id/browser/restart",
+  "POST /api/agents/:id/browser/take",
+  "POST /api/agents/:id/browser/type"
+]);
+var MEMBER_OPEN_ROUTES = /* @__PURE__ */ new Set([
+  "GET /api/org",
+  "GET /api/events",
+  "GET /api/conversations",
+  "GET /api/conversations/:id",
+  "GET /api/conversations/:id/messages",
+  "GET /api/conversations/:id/threads/:seq",
+  "GET /api/search",
+  "GET /api/files/:id",
+  "GET /api/requests",
+  ...[...MEMBER_READ_LISTS].map((p) => `GET ${p}`),
+  "POST /api/conversations/:id/messages",
+  "POST /api/rooms/:id/agents",
+  "POST /api/requests/:id/answer",
+  "POST /api/requests/:id/snooze",
+  "POST /api/requests/:id/dismiss",
+  "POST /api/tasks/:id/cancel",
+  "PATCH /api/org/agents/:id",
+  "POST /api/org/agents"
+]);
+var memberOpenRoute = (method, pattern) => MEMBER_OPEN_ROUTES.has(`${method} ${pattern}`);
+var MEMBER_REACHABLE = /* @__PURE__ */ new Set([...MEMBER_OPEN_ROUTES, ...MEMBER_AGENT_ROUTES.keys(), ...MEMBER_BROWSER_ROUTES]);
+
+// packages/server/src/adapters/sqlite-plugins.ts
+import { createRequire as createRequire30 } from "node:module";
+import { mkdirSync as mkdirSync51 } from "node:fs";
+import { join as join58 } from "node:path";
+import { randomBytes as randomBytes36 } from "node:crypto";
+var { DatabaseSync: DatabaseSync33 } = createRequire30(import.meta.url)("node:sqlite");
+function openSqlitePlugins(dataDir2, workspaceId2) {
+  mkdirSync51(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync33(join58(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -30851,6 +31003,11 @@ function checkSigninUrl(url, net) {
   if (!host || !net.includes(host)) return "host_not_granted";
   return void 0;
 }
+var ROLE_CLAIMS = ["role", "roles", "perms", "permissions"];
+var noRoleClaim = (r) => {
+  if (isObj14(r) && ROLE_CLAIMS.some((k) => Object.prototype.hasOwnProperty.call(r, k))) throw new PluginPortError("bad_identity");
+  return r;
+};
 function pluginSigninProvider(p, entry, timeoutMs = PLUGIN_ROUTE_LIMITS.timeoutMs) {
   return {
     id: `${p.id}--${entry.id}`,
@@ -30863,7 +31020,7 @@ function pluginSigninProvider(p, entry, timeoutMs = PLUGIN_ROUTE_LIMITS.timeoutM
       return { url: r["url"] };
     },
     async complete({ query }) {
-      const r = await callWithTimeout(p, "signin.complete", { id: entry.id, query }, timeoutMs);
+      const r = noRoleClaim(await callWithTimeout(p, "signin.complete", { id: entry.id, query }, timeoutMs));
       if (!isObj14(r) || !text5(r["sub"], 255)) throw new PluginPortError("bad_identity");
       const email = r["email"], name2 = r["name"];
       if (email !== void 0 && !(text5(email, 254) && /^[^\s@]+@[^\s@]+$/.test(email))) throw new PluginPortError("bad_identity");
@@ -31278,13 +31435,13 @@ function pluginFetcher(o) {
 }
 
 // packages/server/src/adapters/sqlite-control.ts
-import { createRequire as createRequire30 } from "node:module";
-import { mkdirSync as mkdirSync51 } from "node:fs";
-import { join as join58 } from "node:path";
-var { DatabaseSync: DatabaseSync33 } = createRequire30(import.meta.url)("node:sqlite");
+import { createRequire as createRequire31 } from "node:module";
+import { mkdirSync as mkdirSync52 } from "node:fs";
+import { join as join59 } from "node:path";
+var { DatabaseSync: DatabaseSync34 } = createRequire31(import.meta.url)("node:sqlite");
 function openSqliteControl(dataDir2, workspaceId2) {
-  mkdirSync51(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync33(join58(dataDir2, "orcie.db"));
+  mkdirSync52(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync34(join59(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -31418,13 +31575,13 @@ function openSqliteControl(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/sqlite-activity.ts
-import { createRequire as createRequire31 } from "node:module";
-import { mkdirSync as mkdirSync52 } from "node:fs";
-import { join as join59 } from "node:path";
-var { DatabaseSync: DatabaseSync34 } = createRequire31(import.meta.url)("node:sqlite");
+import { createRequire as createRequire32 } from "node:module";
+import { mkdirSync as mkdirSync53 } from "node:fs";
+import { join as join60 } from "node:path";
+var { DatabaseSync: DatabaseSync35 } = createRequire32(import.meta.url)("node:sqlite");
 function openSqliteActivity(dataDir2, workspaceId2) {
-  mkdirSync52(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync34(join59(dataDir2, "orcie.db"));
+  mkdirSync53(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync35(join60(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -31562,13 +31719,13 @@ function openSqliteActivity(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/sqlite-delivery.ts
-import { createRequire as createRequire32 } from "node:module";
-import { mkdirSync as mkdirSync53 } from "node:fs";
-import { join as join60 } from "node:path";
-var { DatabaseSync: DatabaseSync35 } = createRequire32(import.meta.url)("node:sqlite");
+import { createRequire as createRequire33 } from "node:module";
+import { mkdirSync as mkdirSync54 } from "node:fs";
+import { join as join61 } from "node:path";
+var { DatabaseSync: DatabaseSync36 } = createRequire33(import.meta.url)("node:sqlite");
 function openSqliteDelivery(dataDir2, workspaceId2) {
-  mkdirSync53(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync35(join60(dataDir2, "orcie.db"));
+  mkdirSync54(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync36(join61(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -31755,15 +31912,15 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/sqlite-memory.ts
-import { createRequire as createRequire33 } from "node:module";
-import { mkdirSync as mkdirSync54 } from "node:fs";
-import { join as join61 } from "node:path";
-var { DatabaseSync: DatabaseSync36 } = createRequire33(import.meta.url)("node:sqlite");
+import { createRequire as createRequire34 } from "node:module";
+import { mkdirSync as mkdirSync55 } from "node:fs";
+import { join as join62 } from "node:path";
+var { DatabaseSync: DatabaseSync37 } = createRequire34(import.meta.url)("node:sqlite");
 var MAX_NOTES = 2e4;
 var keywords = (text6, minLength = 4) => [...new Set(text6.toLowerCase().match(new RegExp(`[\\p{L}\\p{N}]{${minLength},}`, "gu")) ?? [])].slice(0, 30);
 function openSqliteMemory(dataDir2, workspaceId2) {
-  mkdirSync54(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync36(join61(dataDir2, "orcie.db"));
+  mkdirSync55(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync37(join62(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -32227,13 +32384,13 @@ function inviteRefusal(e) {
 }
 
 // packages/server/src/adapters/sqlite-mirrors.ts
-import { createRequire as createRequire34 } from "node:module";
-import { mkdirSync as mkdirSync55 } from "node:fs";
-import { join as join62 } from "node:path";
-var { DatabaseSync: DatabaseSync37 } = createRequire34(import.meta.url)("node:sqlite");
+import { createRequire as createRequire35 } from "node:module";
+import { mkdirSync as mkdirSync56 } from "node:fs";
+import { join as join63 } from "node:path";
+var { DatabaseSync: DatabaseSync38 } = createRequire35(import.meta.url)("node:sqlite");
 function openSqliteMirrors(dataDir2, workspaceId2) {
-  mkdirSync55(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync37(join62(dataDir2, "orcie.db"));
+  mkdirSync56(dataDir2, { recursive: true, mode: 448 });
+  const db = new DatabaseSync38(join63(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`CREATE TABLE IF NOT EXISTS net_mirrors (
     workspace_id TEXT NOT NULL, conversation_id TEXT NOT NULL, peer_id TEXT NOT NULL, room_id TEXT NOT NULL, room_name TEXT NOT NULL,
@@ -32817,20 +32974,6 @@ var PUBLIC_ACCESS = /* @__PURE__ */ new Set(["health", "public", "session", "vie
 var PUBLIC_DENY = ["/api/test", "/api/fleet", "/api/local-signin", "/api/2fa/reset", "/api/2fa/setup-code", "/api/2fa/local-enroll", "/api/2fa/local-confirm", "/api/2fa/local-status", "/api/cloud/device", "/api/local/drain", "/api/local/stop", "/api/owner/password/reset"];
 var publicRouteAllowed = (p) => PUBLIC_ACCESS.has(p.access) && !PUBLIC_DENY.some((d) => p.pattern === d || p.pattern.startsWith(`${d}/`));
 var PASSWORD_PUBLIC_POSTS = /* @__PURE__ */ new Set(["/api/join/:token/password", "/api/auth/password", "/api/reset/:token"]);
-var MEMBER_AGENT_ROUTES = /* @__PURE__ */ new Map([
-  ["GET /api/agents/:id/limits", "read"],
-  ["PUT /api/agents/:id/limits", "write"],
-  ["PUT /api/agents/:id/autonomy", "write"],
-  ["GET /api/agents/:id/profile/history", "read"],
-  ["GET /api/agents/:id/runbooks", "read"],
-  ["GET /api/agents/:id/runbooks/:name", "read"],
-  ["GET /api/agents/:id/proposals", "read"],
-  ["POST /api/agents/:id/proposals/:pid/reject", "write"],
-  ["POST /api/agents/:id/stop", "write"],
-  ["POST /api/agents/:id/pause", "write"],
-  ["POST /api/agents/:id/resume", "write"]
-]);
-var MEMBER_READ_LISTS = /* @__PURE__ */ new Set(["/api/reminders", "/api/promises", "/api/tasks", "/api/activity", "/api/usage"]);
 var FIRST_OWNER_ONLY = (_method, pattern) => pattern === "/api/auth/google/link" || pattern.startsWith("/api/auth/google/link/") || pattern === "/api/auth/google/unlink";
 var HOST_TUNNEL_PREFIX = "/host-model";
 var HOST_HOOK_PATH = "/host-hook/decide";
@@ -32954,9 +33097,9 @@ async function startServer(given) {
   const tsCookieAttrs = `Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.floor(sessionMaxMs / 1e3)}`;
   const cookieAttrsOf = (req) => isTs(req) ? tsCookieAttrs : isLanTls(req) ? lanTlsCookieAttrs : isLan(req) ? lanCookieAttrs : isPub(req) ? publicCookieAttrs : localCookieAttrs;
   const workspaceId2 = opts.workspaceId ?? "default";
-  const exportsDir = join63(opts.dataDir, "exports");
+  const exportsDir = join64(opts.dataDir, "exports");
   rmSync16(exportsDir, { recursive: true, force: true });
-  mkdirSync56(exportsDir, { recursive: true, mode: 448 });
+  mkdirSync57(exportsDir, { recursive: true, mode: 448 });
   const exportsById = /* @__PURE__ */ new Map();
   const exportNeeds2fa = (res) => {
     audit.record({ kind: "export.refused", detail: "two-step sign-in not set up or not passed" }, clock.now());
@@ -33957,6 +34100,8 @@ async function startServer(given) {
   const holdsVaultSecret = (text6) => (vault?.redactionSecrets("") ?? []).some((v) => text6.includes(v.secret));
   const people = openSqlitePeople(opts.dataDir, workspaceId2, clock.now());
   const notifyPrefs = openSqliteNotificationPrefs(opts.dataDir, workspaceId2);
+  const rolePermsDb = openSqliteRolePerms(opts.dataDir, workspaceId2);
+  const roles = rolePerms(rolePermsDb);
   const notifier = createNotifier({ prefs: notifyPrefs, audit, now: () => clock.now() });
   notifier.register({
     id: "inbox",
@@ -34296,7 +34441,7 @@ async function startServer(given) {
     hits.set(key3, list2);
     return count2 ? list2.length > max : list2.length >= max;
   };
-  const twoStepSkipFile = join63(opts.dataDir, "twofa-skipped");
+  const twoStepSkipFile = join64(opts.dataDir, "twofa-skipped");
   const twofa = createTwoFactor({
     store: twofaStore,
     clock,
@@ -34676,7 +34821,7 @@ async function startServer(given) {
       }
       let logBytes2;
       try {
-        logBytes2 = (await stat(join63(opts.dataDir, "server.log"))).size;
+        logBytes2 = (await stat(join64(opts.dataDir, "server.log"))).size;
       } catch {
       }
       diskCache = { at: now, diskFreeBytes: diskFreeBytes2, logBytes: logBytes2 };
@@ -35395,7 +35540,7 @@ async function startServer(given) {
     onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error"),
     imagesBuilding: () => {
       try {
-        return Date.now() - Date.parse(readFileSync20(join63(opts.dataDir, "images-building"), "utf8").trim()) < 30 * 6e4;
+        return Date.now() - Date.parse(readFileSync20(join64(opts.dataDir, "images-building"), "utf8").trim()) < 30 * 6e4;
       } catch {
         return false;
       }
@@ -35424,7 +35569,7 @@ async function startServer(given) {
   }, 5e3);
   reminderTimer.unref();
   fireDue();
-  const cleanupFile = join63(opts.dataDir, "disk-cleanup.json");
+  const cleanupFile = join64(opts.dataDir, "disk-cleanup.json");
   const diskCleanup = createDiskCleanup({
     enabled: opts.diskCleanup !== false,
     agents: () => store.agents().filter(hasContainer),
@@ -35488,12 +35633,12 @@ async function startServer(given) {
   sessions.purge(clock.now().getTime(), sessionIdleMs, sessionMaxMs);
   const touchEvery = Math.min(6e4, Math.floor(sessionIdleMs / 100));
   const hash2 = (t) => createHash37("sha256").update(t).digest("hex");
-  mkdirSync56(opts.dataDir, { recursive: true, mode: 448 });
+  mkdirSync57(opts.dataDir, { recursive: true, mode: 448 });
   const serviceToken = randomBytes39(32).toString("base64url");
   let drainSkip = false;
   let drainTimer;
-  writeFileSync17(join63(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
-  chmodSync14(join63(opts.dataDir, "service-token"), 384);
+  writeFileSync17(join64(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
+  chmodSync14(join64(opts.dataDir, "service-token"), 384);
   const signInTokens = /* @__PURE__ */ new Map();
   const streams = /* @__PURE__ */ new Set();
   const streamsByKey = /* @__PURE__ */ new Map();
@@ -35897,14 +36042,14 @@ async function startServer(given) {
     if (!webRoot || req.method !== "GET" && req.method !== "HEAD") return notFound(res);
     let file;
     if (isSafeStaticPath(path)) {
-      const candidate = resolve7(join63(webRoot, decodeURIComponent(path)));
+      const candidate = resolve7(join64(webRoot, decodeURIComponent(path)));
       if (candidate.startsWith(webRoot + sep6) && existsSync20(candidate) && statSync10(candidate).isFile()) {
         const real2 = realpathSync6.native(candidate);
         if (real2.startsWith(webRoot + sep6)) file = real2;
       }
     }
     const hashed = file !== void 0 && isHashedAsset(path);
-    file ??= join63(webRoot, "index.html");
+    file ??= join64(webRoot, "index.html");
     if (!existsSync20(file)) return notFound(res);
     const enc = hashed ? pickEncoding(req.headers["accept-encoding"]) : void 0;
     const packed = enc ? precompressed(webRoot, file, enc) : void 0;
@@ -36033,7 +36178,7 @@ async function startServer(given) {
     "POST /api/agents/:id/browser/take",
     "POST /api/agents/:id/browser/type"
   ]);
-  const BROWSER_AGENT_ROUTES = new Set([...SCOPED_AGENT_ROUTES].filter((k) => k.includes("/api/agents/:id/browser")));
+  const BROWSER_AGENT_ROUTES = MEMBER_BROWSER_ROUTES;
   const browserAllowed = (p, agentId) => {
     if (p.role === "owner") {
       const sc = scopeOf(p);
@@ -36281,6 +36426,10 @@ async function startServer(given) {
       personId: p.id,
       canSeeConversation: (cid) => canSee(p, cid),
       named: ownerNamed,
+      roleNow: () => {
+        const now = people.get(p.id);
+        return now?.state === "approved" ? now.role : void 0;
+      },
       sharesAgent: (aid) => people.grants(p.id).rooms.some((r) => {
         const c = store.conversation(r);
         return c?.kind === "room" && c.memberIds.includes(aid);
@@ -36652,7 +36801,7 @@ data: ${json3}
             return send(res, 403, { error: code, code });
           }
           const memberRoute = !!pat && !pat.startsWith("/api/2fa");
-          const memberOk = !!hit && (method === "GET" && (pat === "/api/org" || pat === "/api/events" || pat === "/api/conversations" || pat === "/api/conversations/:id" || pat === "/api/conversations/:id/messages" || pat === "/api/conversations/:id/threads/:seq" || pat === "/api/search" || pat === "/api/files/:id" || pat === "/api/requests" || MEMBER_READ_LISTS.has(pat ?? "")) || method === "POST" && (pat === "/api/conversations/:id/messages" || pat === "/api/rooms/:id/agents") || method === "POST" && (pat === "/api/requests/:id/answer" || pat === "/api/requests/:id/snooze" || pat === "/api/requests/:id/dismiss") || method === "POST" && pat === "/api/tasks/:id/cancel" || method === "PATCH" && pat === "/api/org/agents/:id" || method === "POST" && pat === "/api/org/agents");
+          const memberOk = !!hit && memberOpenRoute(method, pat ?? "");
           const browserRoute = !!hit && BROWSER_AGENT_ROUTES.has(`${method} ${pat}`);
           const browserOk = browserRoute && browserAllowed(session.person, hit.params["id"] ?? "");
           if (browserRoute && !browserOk) audit.record({ kind: "owner.refused", agentId: hit.params["id"] ?? "", detail: `${method} ${pat} (out of scope)` }, clock.now());
@@ -36677,6 +36826,12 @@ data: ${json3}
           } else if (!(memberRoute && (memberOk || browserOk))) {
             req.resume();
             return send(res, 404, { error: "not_found" });
+          }
+          const perm = hit?.policy.perm;
+          if (perm && roles.removed(session.person.role, perm)) {
+            req.resume();
+            audit.record({ kind: "owner.refused", detail: `${method} ${pat} (no ${perm})` }, clock.now());
+            return send(res, 403, { error: "forbidden_perm", code: "forbidden_perm", perm });
           }
         }
       }
@@ -37836,6 +37991,27 @@ data: ${json3}
           audit.record({ kind: "member_dm.cap_set", detail: `${person.id}: ${b["perDay"] ?? "default"}` }, clock.now());
           return send(res, 200, { perDay: people.dmCap(person.id) });
         }
+        // #1633 [automapal-orcie-be-4] (d1632 §5): Settings → People → Roles. Owner routes, so two-step and scoped owners are the gate's.
+        case "GET /api/roles":
+          return send(res, 200, { roles: roles.list() });
+        case "PUT /api/roles/:role": {
+          if (!secondStepPassed(session)) {
+            req.resume();
+            audit.record({ kind: "owner.refused", detail: "PUT /api/roles/:role needs_2fa" }, clock.now());
+            return send(res, 403, { error: "2fa_setup_required", code: "2fa_setup_required" });
+          }
+          const body = await readJson(req);
+          const b = body.ok ? body.value : void 0;
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "perms") return send(res, 400, { error: "bad_request", detail: "exactly {perms: string[]}" });
+          if (!isEditableRole(hit.params["role"] ?? "") && hit.params["role"] !== "owner") return notFound(res);
+          const r = roles.update(hit.params["role"] ?? "", b["perms"], clock.now());
+          if (!r.ok) return send(res, 400, { error: r.code, code: r.code, ...r.perm ? { perm: r.perm } : {} });
+          const role2 = hit.params["role"];
+          const diff = [...r.before.filter((k) => !r.after.includes(k)).map((k) => `-${k}`), ...r.after.filter((k) => !r.before.includes(k)).map((k) => `+${k}`)];
+          audit.record({ kind: "roles.set", detail: `${role2} ${diff.join(" ") || "(no change)"}` }, clock.now());
+          if (diff.length > 0) store.publishEvent({ type: "perms.changed", role: role2, perms: r.after });
+          return send(res, 200, roles.list().find((x) => x.role === role2));
+        }
         case "PUT /api/people/:id/access": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
@@ -38288,6 +38464,8 @@ data: ${json3}
             ...scoped ? { scopedOwner: true } : {},
             ...status ? { status } : {},
             ...!isOwner && status === "approved" ? { canSend: me.role === "member" && me.canSend } : {},
+            // #1633: the keys this person's role holds; the shell hides what is missing, the API check is the rule.
+            perms: status === void 0 || status === "approved" ? roles.of(me.role) : [],
             ...deniedUntil ? { retryAfter: Math.max(1, Math.ceil((deniedUntil - clock.now().getTime()) / 1e3)) } : {},
             // Route groups served here. The page calls one only when its flag is on (no 501s at start-up).
             // #492 [automapal-orcie-fe-4]: twoFactor: /api/2fa serves this person (an owner, or a password member under passwordSecondFactor).
@@ -41119,10 +41297,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             }
             let archive;
             if (b["archive"] === true && !noBox(a) && a.providerId !== HOST_PROVIDER) {
-              const dir = opts.containers?.storageDir(a.id) ?? join63(opts.dataDir, "agents", a.id);
-              const outDir = join63(opts.dataDir, "archives");
-              mkdirSync56(outDir, { recursive: true, mode: 448 });
-              mkdirSync56(dir, { recursive: true, mode: 448 });
+              const dir = opts.containers?.storageDir(a.id) ?? join64(opts.dataDir, "agents", a.id);
+              const outDir = join64(opts.dataDir, "archives");
+              mkdirSync57(outDir, { recursive: true, mode: 448 });
+              mkdirSync57(dir, { recursive: true, mode: 448 });
               const name2 = `${a.id}-${clock.now().toISOString().replace(/[:.]/g, "-")}.tar.gz`;
               if (opts.containers && !noBox(a)) {
                 try {
@@ -41134,12 +41312,12 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
               let ok4;
               try {
                 const packed = await opts.containers?.archive?.(a.id, outDir, name2) ?? false;
-                ok4 = packed ? await listsBack(join63(outDir, name2)) : await packArchive(dir, join63(outDir, name2));
+                ok4 = packed ? await listsBack(join64(outDir, name2)) : await packArchive(dir, join64(outDir, name2));
               } catch {
                 ok4 = false;
               }
               if (!ok4) {
-                rmSync16(join63(outDir, name2), { force: true });
+                rmSync16(join64(outDir, name2), { force: true });
                 if (opts.containers && !noBox(a)) {
                   try {
                     await opts.containers.ensure(a.id);
@@ -41609,7 +41787,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const id3 = randomBytes39(16).toString("base64url");
           const createdAt = clock.now().toISOString();
           const view = { id: id3, state: "running", scope: "agents", agents: ids.length, createdAt, progress: { done: 0, total: 0 } };
-          const file = join63(exportsDir, `${id3}.orcie-bundle`);
+          const file = join64(exportsDir, `${id3}.orcie-bundle`);
           exportsById.set(id3, { view, file });
           const passphrase = parsed.value.passphrase;
           void exportAgents({
@@ -42007,7 +42185,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
   let lanPort;
   let lanTlsTimer;
   let lanTlsWhy;
-  const lanTlsDir = tlsCfg?.dir ?? join63(opts.dataDir, "lan-tls");
+  const lanTlsDir = tlsCfg?.dir ?? join64(opts.dataDir, "lan-tls");
   const lanDomain = tlsCfg?.domain ?? "lan.orcie.automapal.com";
   const lanTlsName = () => {
     const t = tlsCfg;
@@ -42025,7 +42203,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     const t = tlsCfg;
     const name2 = lanTlsName();
     if (!t || !name2) return void 0;
-    const r = loadLanTls({ keyFile: t.keyFile ?? join63(lanTlsDir, "key.pem"), certFile: t.certFile ?? join63(lanTlsDir, "chain.pem"), name: name2, now: clock.now().getTime() });
+    const r = loadLanTls({ keyFile: t.keyFile ?? join64(lanTlsDir, "key.pem"), certFile: t.certFile ?? join64(lanTlsDir, "chain.pem"), name: name2, now: clock.now().getTime() });
     const why = r.ok ? void 0 : r.why;
     if (why !== lanTlsWhy) {
       lanTlsWhy = why;
@@ -42157,7 +42335,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     return publicPortBound;
   };
   const c1Cert = instanceCertSource(opts.instanceTlsDir);
-  const c1Limits = new InstanceLimits({ file: join63(opts.dataDir, "unauth-budget.json") });
+  const c1Limits = new InstanceLimits({ file: join64(opts.dataDir, "unauth-budget.json") });
   const certsOn = opts.instanceCerts ?? process.env["ORCIE_INSTANCE_CERTS"] === "1";
   const certDir = opts.instanceTlsDir ?? defaultTlsDir();
   const c1Orderer = certsOn && cloud ? createCertOrderer({ dir: certDir, cloud, nameDomain, name: () => cloud?.instanceId() ? cloudStore.nameState().active : void 0 }) : void 0;
@@ -42179,7 +42357,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     lanTlsEnsure();
     if (!c1Orderer || c1Stopped) return;
     try {
-      ensureInstanceTlsKey({ dataDir: opts.dataDir, ...opts.repoDir ? { repoDir: opts.repoDir } : {}, path: join63(certDir, TLS_KEY_FILE) });
+      ensureInstanceTlsKey({ dataDir: opts.dataDir, ...opts.repoDir ? { repoDir: opts.repoDir } : {}, path: join64(certDir, TLS_KEY_FILE) });
     } catch {
       return;
     }
@@ -42983,6 +43161,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
         mcpStore.close();
         requests.close();
         notifyPrefs.close();
+        rolePermsDb.close();
         pluginRuntimeStore.close();
         control.close();
         activity.close();
@@ -43029,12 +43208,12 @@ function pluginStoreConfig(o, env2 = process.env, loopback = false) {
 import { execFile as execFile6 } from "node:child_process";
 import { existsSync as existsSync21 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import { join as join64 } from "node:path";
+import { join as join65 } from "node:path";
 var COLIMA_PROFILE2 = "orcie";
 var COLIMA_CONTEXT = `colima-${COLIMA_PROFILE2}`;
 var BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
 var GiB = 1024 ** 3;
-var COLIMA_LIMA_HOME = join64(".colima", "_lima");
+var COLIMA_LIMA_HOME = join65(".colima", "_lima");
 var OWN_INSTANCE = `colima-${COLIMA_PROFILE2}`;
 var SAFE_NAME2 = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function stopCommand(instance) {
@@ -43073,9 +43252,9 @@ function openColimaVm(o = {}) {
   const exec = o.exec ?? realExec;
   const exists = o.exists ?? existsSync21;
   const restartMs = o.restartMs ?? 10 * 6e4;
-  const colima = BIN_DIRS.map((d) => join64(d, "colima")).find((p) => exists(p));
-  const docker2 = BIN_DIRS.map((d) => join64(d, "docker")).find((p) => exists(p)) ?? "docker";
-  const limactl = BIN_DIRS.map((d) => join64(d, "limactl")).find((p) => exists(p));
+  const colima = BIN_DIRS.map((d) => join65(d, "colima")).find((p) => exists(p));
+  const docker2 = BIN_DIRS.map((d) => join65(d, "docker")).find((p) => exists(p)) ?? "docker";
+  const limactl = BIN_DIRS.map((d) => join65(d, "limactl")).find((p) => exists(p));
   const home = o.home ?? homedir6();
   const profile = async () => {
     if (!colima) return void 0;
@@ -43129,7 +43308,7 @@ function openColimaVm(o = {}) {
     },
     async others() {
       if (platform2 !== "darwin" || !limactl) return [];
-      const lists = await Promise.all([exec(limactl, ["list", "--json"], 15e3), exec(limactl, ["list", "--json"], 15e3, { LIMA_HOME: join64(home, COLIMA_LIMA_HOME) })]);
+      const lists = await Promise.all([exec(limactl, ["list", "--json"], 15e3), exec(limactl, ["list", "--json"], 15e3, { LIMA_HOME: join65(home, COLIMA_LIMA_HOME) })]);
       const seen = /* @__PURE__ */ new Map();
       for (const r of lists) if (r.code === 0) {
         for (const v of parseLimaList(r.stdout)) if (!seen.has(v.name)) seen.set(v.name, v);
@@ -43145,7 +43324,7 @@ function pick(k, v) {
 // packages/server/src/adapters/data-dir-lock.ts
 import { closeSync as closeSync5, linkSync, openSync as openSync5, readFileSync as readFileSync21, rmSync as rmSync17, statSync as statSync11, writeSync as writeSync2 } from "node:fs";
 import { uptime } from "node:os";
-import { join as join65 } from "node:path";
+import { join as join66 } from "node:path";
 var DataDirLockedError = class extends Error {
   constructor(pid, dataDir2) {
     super(`another Orcie server (pid ${pid}) is already using ${dataDir2}. Stop it first (orcie down), or point this one at its own data directory.`);
@@ -43155,7 +43334,7 @@ var DataDirLockedError = class extends Error {
   pid;
   dataDir;
 };
-var lockPath = (dataDir2) => join65(dataDir2, "server.lock");
+var lockPath = (dataDir2) => join66(dataDir2, "server.lock");
 var pidAlive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -43342,7 +43521,7 @@ function parseCloudProfile(env2) {
 }
 
 // packages/server/src/cli/update.ts
-import { basename as basename4, dirname as dirname8, join as join66 } from "node:path";
+import { basename as basename4, dirname as dirname8, join as join67 } from "node:path";
 var NPM_NAME = "@automapal/orcie";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
@@ -43353,20 +43532,20 @@ function newer2(a, b) {
 }
 function installKind(p) {
   if (p.exists(p.serverEnv)) return "server";
-  if (!p.exists(join66(p.root, "RELEASE"))) return "clone";
+  if (!p.exists(join67(p.root, "RELEASE"))) return "clone";
   try {
-    if (JSON.parse(p.read(join66(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
+    if (JSON.parse(p.read(join67(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
   } catch {
   }
   if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
   return "release";
 }
 function currentVersion(read, root) {
-  const v = (read(join66(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
+  const v = (read(join67(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
   return validVersion(v) ? v : void 0;
 }
 var CHECK_EVERY_MS2 = 24 * 36e5;
-var cacheFile = (dataDir2) => join66(dataDir2, "update-check.json");
+var cacheFile = (dataDir2) => join67(dataDir2, "update-check.json");
 function parseCache(text6) {
   try {
     const j = JSON.parse(text6 ?? "");
@@ -43395,16 +43574,16 @@ function startUpdateChecks(d) {
 
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile7, spawn as spawn2 } from "node:child_process";
-import { existsSync as existsSync22, mkdirSync as mkdirSync57, readFileSync as readFileSync22, writeFileSync as writeFileSync18 } from "node:fs";
-import { dirname as dirname10, join as join67 } from "node:path";
+import { existsSync as existsSync22, mkdirSync as mkdirSync58, readFileSync as readFileSync22, writeFileSync as writeFileSync18 } from "node:fs";
+import { dirname as dirname10, join as join68 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // packages/server/src/cli/self-spawn.ts
-import { createRequire as createRequire35 } from "node:module";
+import { createRequire as createRequire36 } from "node:module";
 import { basename as basename5, dirname as dirname9 } from "node:path";
 function runningAsBinary() {
   try {
-    return createRequire35(import.meta.url)("node:sea").isSea();
+    return createRequire36(import.meta.url)("node:sea").isSea();
   } catch {
     return false;
   }
@@ -43425,7 +43604,7 @@ function readCacheText(dataDir2) {
     return void 0;
   }
 }
-function refreshInBackground(dataDir2, script2 = join67(dirname10(fileURLToPath(import.meta.url)), "update-check.js")) {
+function refreshInBackground(dataDir2, script2 = join68(dirname10(fileURLToPath(import.meta.url)), "update-check.js")) {
   try {
     const p = spawn2(process.execPath, selfArgs(script2, [dataDir2]), { detached: true, stdio: "ignore", windowsHide: true });
     p.on("error", () => {
@@ -43551,13 +43730,13 @@ function dockerPluginProcesses(o) {
 var env = process.env;
 var releaseRoot = resolve8(dirname11(fileURLToPath2(import.meta.url)), "../../..");
 var testSwitches = Object.keys(env).filter((k) => k.startsWith("ORCIE_TEST_")).sort();
-if (testSwitches.length > 0 && existsSync23(join68(releaseRoot, "RELEASE"))) {
+if (testSwitches.length > 0 && existsSync23(join69(releaseRoot, "RELEASE"))) {
   console.error(`orcie: not starting: ${testSwitches.join(", ")} ${testSwitches.length === 1 ? "is a test-only setting" : "are test-only settings"}, and this is a release build. Unset ${testSwitches.length === 1 ? "it" : "them"} and start again.`);
   process.exit(1);
 }
 var dataDir = resolve8(env["ORCIE_DATA_DIR"] ?? ".data/local");
 var workspaceId = env["ORCIE_WORKSPACE"] ?? "default";
-mkdirSync58(dataDir, { recursive: true });
+mkdirSync59(dataDir, { recursive: true });
 var dataLock;
 try {
   dataLock = acquireDataDirLock(dataDir);
@@ -43794,7 +43973,7 @@ var stopUpdateChecks = startUpdateChecks({
   disabled: updateOff,
   cache: () => parseCache(readCacheText(dataDir)),
   now: Date.now,
-  refresh: () => refreshInBackground(dataDir, join68(releaseRoot, "packages/server/dist/cli/update-check.js")),
+  refresh: () => refreshInBackground(dataDir, join69(releaseRoot, "packages/server/dist/cli/update-check.js")),
   every: (fn, ms) => {
     const t = setInterval(fn, ms);
     t.unref();
@@ -43849,7 +44028,7 @@ var server = await startServer({
   // D136: home-network access, only with the port `orcie lan on` saved.
   ...env["ORCIE_LAN_PORT"] && Number.isInteger(Number(env["ORCIE_LAN_PORT"])) ? { lan: { on: true, port: Number(env["ORCIE_LAN_PORT"]) } } : {},
   // D144: TLS on the home network's port once the cloud has issued the certificate for `<cloud name>.lan.…`; the server's own key and the chain live in <data>/lan-tls.
-  lanTls: { dir: join68(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
+  lanTls: { dir: join69(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
   // D107: the Tailscale listener, only with the port and tailnet name `orcie public tailscale on` saved (the server refuses a bad name).
   ...env["ORCIE_TAILSCALE_PORT"] && Number.isInteger(Number(env["ORCIE_TAILSCALE_PORT"])) && env["ORCIE_TAILSCALE_NAME"] ? { tailscale: { on: true, port: Number(env["ORCIE_TAILSCALE_PORT"]), name: env["ORCIE_TAILSCALE_NAME"] } } : {},
   // L2.3: member posting is off unless this is 1; each person also needs the owner's can-send grant.
