@@ -781,7 +781,9 @@ var EXTERNAL_LIMITS = {
   requestsPerMinute: 120,
   failedAuthPerAddress: 10,
   lockoutMs: 6e4,
-  linkCodeTtlMs: 6e5
+  linkCodeTtlMs: 6e5,
+  /** byo-agents §9.2: how long a claim holds its batch before it is offered again; `working {on:true, claimId}` renews it. */
+  claimTtlMs: 6e5
 };
 
 // packages/contract/src/names.ts
@@ -15228,9 +15230,166 @@ function createTwoFactor(d) {
 
 // packages/server/src/adapters/sqlite-people.ts
 import { createRequire as createRequire7 } from "node:module";
+
+// packages/server/src/adapters/google-idp.ts
+import { createHash as createHash15, createPublicKey as createPublicKey3, randomBytes as randomBytes15, sign as sign3, verify as verify4 } from "node:crypto";
+
+// packages/server/src/adapters/test-rsa.ts
+import { generateKeyPairSync } from "node:crypto";
+var made = /* @__PURE__ */ new Map();
+function testRsaKey(role2) {
+  let k = made.get(role2);
+  if (!k) {
+    k = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    made.set(role2, k);
+  }
+  return k;
+}
+
+// packages/server/src/adapters/google-idp.ts
+var b64u2 = (b) => b.toString("base64url");
+var pkceChallenge = (verifier) => b64u2(createHash15("sha256").update(verifier).digest());
+async function verifyIdToken(idp, token, p) {
+  const parts = token.split(".");
+  if (parts.length !== 3) return void 0;
+  let header, payload;
+  try {
+    header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
+    payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+  } catch {
+    return void 0;
+  }
+  if (header?.alg !== "RS256" || typeof header.kid !== "string") return void 0;
+  const key3 = (await idp.keys()).get(header.kid);
+  if (!key3) return void 0;
+  if (!verify4("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key3, Buffer.from(parts[2], "base64url"))) return void 0;
+  const nowS = Math.floor(p.now.getTime() / 1e3);
+  const aud = payload.aud;
+  if (!idp.issuers.includes(payload.iss)) return void 0;
+  if (!(aud === p.clientId || Array.isArray(aud) && aud.includes(p.clientId) && payload.azp === p.clientId)) return void 0;
+  if (typeof payload.exp !== "number" || payload.exp <= nowS) return void 0;
+  if (typeof payload.iat === "number" && payload.iat > nowS + 300) return void 0;
+  if (typeof payload.nonce !== "string" || payload.nonce !== p.nonce) return void 0;
+  if (typeof payload.sub !== "string" || !/^[A-Za-z0-9_-]{1,255}$/.test(payload.sub)) return void 0;
+  if (typeof payload.email !== "string" || payload.email.length > 320 || !payload.email.includes("@")) return void 0;
+  const emailVerified = payload.email_verified === true || payload.email_verified === "true";
+  const name2 = typeof payload.name === "string" ? payload.name.slice(0, 80) : payload.email.split("@")[0];
+  return { sub: payload.sub, email: payload.email.toLowerCase(), emailVerified, name: name2 };
+}
+function createGoogleIdp(doFetch = fetch) {
+  let cache;
+  return {
+    name: "google",
+    issuers: ["https://accounts.google.com", "accounts.google.com"],
+    authorizeUrl(p) {
+      const q = new URLSearchParams({
+        response_type: "code",
+        client_id: p.clientId,
+        redirect_uri: p.redirectUri,
+        scope: "openid email profile",
+        state: p.state,
+        nonce: p.nonce,
+        code_challenge: p.codeChallenge,
+        code_challenge_method: "S256",
+        prompt: "select_account"
+      });
+      return `https://accounts.google.com/o/oauth2/v2/auth?${q}`;
+    },
+    async exchange(p) {
+      const r = await doFetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ grant_type: "authorization_code", code: p.code, code_verifier: p.codeVerifier, client_id: p.clientId, client_secret: p.clientSecret, redirect_uri: p.redirectUri })
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || typeof j.id_token !== "string") throw new Error("token exchange failed");
+      return j.id_token;
+    },
+    async keys() {
+      if (cache && Date.now() - cache.at < 36e5) return cache.keys;
+      const r = await doFetch("https://www.googleapis.com/oauth2/v3/certs");
+      const j = await r.json();
+      const keys = /* @__PURE__ */ new Map();
+      for (const k of j.keys ?? []) if (typeof k["kid"] === "string" && k["kty"] === "RSA") keys.set(k["kid"], createPublicKey3({ key: k, format: "jwk" }));
+      cache = { at: Date.now(), keys };
+      return keys;
+    }
+  };
+}
+function createFakeIdp(clock) {
+  const { privateKey, publicKey } = testRsaKey("fake-idp");
+  const kid = b64u2(randomBytes15(8));
+  const codes = /* @__PURE__ */ new Map();
+  const issuer = "https://issuer.test.invalid";
+  const idp = {
+    name: "fake",
+    issuers: [issuer],
+    authorizeUrl(p) {
+      return `/api/test/google/authorize?${new URLSearchParams({ state: p.state })}`;
+    },
+    issue(p) {
+      const code = b64u2(randomBytes15(24));
+      codes.set(code, { clientId: p.clientId, redirectUri: p.redirectUri, challenge: p.challenge, nonce: p.nonce, claims: { sub: p.sub, email: p.email, verified: p.verified, name: p.name ?? p.email.split("@")[0] }, exp: clock.now().getTime() + 12e4 });
+      return code;
+    },
+    async exchange(p) {
+      const c = codes.get(p.code);
+      codes.delete(p.code);
+      if (!c || c.exp < clock.now().getTime() || c.clientId !== p.clientId || c.redirectUri !== p.redirectUri || pkceChallenge(p.codeVerifier) !== c.challenge) throw new Error("bad code");
+      const nowS = Math.floor(clock.now().getTime() / 1e3);
+      const head = b64u2(Buffer.from(JSON.stringify({ alg: "RS256", kid, typ: "JWT" })));
+      const body = b64u2(Buffer.from(JSON.stringify({ iss: issuer, aud: p.clientId, sub: c.claims.sub, email: c.claims.email, email_verified: c.claims.verified, name: c.claims.name, nonce: c.nonce, iat: nowS, exp: nowS + 300 })));
+      return `${head}.${body}.${b64u2(sign3("RSA-SHA256", Buffer.from(`${head}.${body}`), privateKey))}`;
+    },
+    async keys() {
+      return /* @__PURE__ */ new Map([[kid, publicKey]]);
+    }
+  };
+  return idp;
+}
+
+// packages/server/src/adapters/signin-source.ts
+var GOOGLE_TENANT = "accounts.google.com";
+var LEGACY_SOURCES = ["google", "cloud", "idp"];
+function linkKeyOf(legacySub) {
+  if (legacySub.startsWith("cloud:")) return { source: "cloud", tenant: "", sub: legacySub.slice("cloud:".length) };
+  if (legacySub.startsWith("idp:")) return { source: "idp", tenant: "", sub: legacySub.slice("idp:".length) };
+  return { source: "google", tenant: GOOGLE_TENANT, sub: legacySub };
+}
+function legacySubOf(k) {
+  if (k.source === "google" && k.tenant === GOOGLE_TENANT) return k.sub;
+  if ((k.source === "cloud" || k.source === "idp") && k.tenant === "") return `${k.source}:${k.sub}`;
+  return void 0;
+}
+function googleSigninSource(idp, client) {
+  return {
+    id: "google",
+    kind: "builtin",
+    label: "Google",
+    begin({ state, nonce, verifier, redirectUri }) {
+      const c = client();
+      if (!c) throw new Error("sign-in is not configured");
+      return idp.authorizeUrl({ clientId: c.clientId, redirectUri, state, nonce, codeChallenge: pkceChallenge(verifier) });
+    },
+    async complete({ code, verifier, nonce, redirectUri, now }) {
+      const c = client();
+      if (!c) return void 0;
+      try {
+        const token = await idp.exchange({ code, codeVerifier: verifier, clientId: c.clientId, clientSecret: c.clientSecret, redirectUri });
+        const claims = await verifyIdToken(idp, token, { clientId: c.clientId, nonce, now });
+        if (!claims) return void 0;
+        return { link: { source: "google", tenant: GOOGLE_TENANT, sub: claims.sub }, email: claims.email, emailVerified: claims.emailVerified, name: claims.name };
+      } catch {
+        return void 0;
+      }
+    }
+  };
+}
+
+// packages/server/src/adapters/sqlite-people.ts
 import { mkdirSync as mkdirSync21 } from "node:fs";
 import { join as join25 } from "node:path";
-import { randomBytes as randomBytes15 } from "node:crypto";
+import { randomBytes as randomBytes16 } from "node:crypto";
 var { DatabaseSync: DatabaseSync10 } = createRequire7(import.meta.url)("node:sqlite");
 var LOCALES = ["en", "zh-CN"];
 var OWNER_ID = "owner";
@@ -15264,6 +15423,10 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
     CREATE INDEX IF NOT EXISTS signups_by_client ON signups (workspace_id, client, at_ms);
     CREATE TABLE IF NOT EXISTS people_pins (workspace_id TEXT NOT NULL, person_id TEXT NOT NULL, room_id TEXT NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY (workspace_id, person_id, room_id));
     CREATE INDEX IF NOT EXISTS member_posts_by_person ON member_posts (workspace_id, person_id, at_ms);
+    CREATE TABLE IF NOT EXISTS identity_links (
+      workspace_id TEXT NOT NULL, source_id TEXT NOT NULL, tenant TEXT NOT NULL, sub TEXT NOT NULL, person_id TEXT NOT NULL,
+      created_at TEXT NOT NULL, last_used_at TEXT, PRIMARY KEY (workspace_id, source_id, tenant, sub));
+    CREATE INDEX IF NOT EXISTS identity_links_by_person ON identity_links (workspace_id, person_id);
   `);
   try {
     db.exec("ALTER TABLE people ADD COLUMN dm_cap INTEGER");
@@ -15293,15 +15456,42 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
   const q = (sql) => db.prepare(sql);
   q("INSERT OR IGNORE INTO people (workspace_id, id, display_name, email, state, role, created_at) VALUES (?, ?, 'Owner', '', 'approved', 'owner', ?)").run(workspaceId2, OWNER_ID, now.toISOString());
   const row = (r) => ({ id: r.id, displayName: r.display_name, email: r.email, state: r.state, role: r.role, googleSub: r.google_sub ?? null, createdAt: r.created_at, lastSeenAt: r.last_seen_at ?? null, canSend: r.can_send === 1, approvedAt: r.approved_at ?? null, ...r.locale === "en" || r.locale === "zh-CN" ? { locale: r.locale } : {}, ...r.role === "owner" && r.id !== OWNER_ID && typeof r.owner_scope === "string" ? { ownerScope: parseScope(r.owner_scope) } : {} });
+  migrateLinks(db, workspaceId2, now);
   setupDone();
+  const legacyIn = `(${LEGACY_SOURCES.map((x) => `'${x}'`).join(",")})`;
+  const relink = (id2, sub2, at2) => {
+    q(`DELETE FROM identity_links WHERE workspace_id=? AND person_id=? AND source_id IN ${legacyIn}`).run(workspaceId2, id2);
+    if (sub2 !== null) {
+      const k = linkKeyOf(sub2);
+      q("INSERT INTO identity_links (workspace_id, source_id, tenant, sub, person_id, created_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, k.source, k.tenant, k.sub, id2, at2.toISOString());
+    }
+  };
+  const dropLinks = (id2) => q("DELETE FROM identity_links WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
+  const tx = (f) => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const v = f();
+      db.exec("COMMIT");
+      return v;
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  };
   return {
     get(id2) {
       const r = q("SELECT * FROM people WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
       return r ? row(r) : void 0;
     },
     bySub(sub2) {
-      const r = q("SELECT * FROM people WHERE workspace_id=? AND google_sub=?").get(workspaceId2, sub2);
+      return this.byLink(linkKeyOf(sub2));
+    },
+    byLink(k) {
+      const r = q("SELECT p.* FROM identity_links l JOIN people p ON p.workspace_id=l.workspace_id AND p.id=l.person_id WHERE l.workspace_id=? AND l.source_id=? AND l.tenant=? AND l.sub=?").get(workspaceId2, k.source, k.tenant, k.sub);
       return r ? row(r) : void 0;
+    },
+    links(id2) {
+      return q("SELECT source_id, tenant, sub, created_at, last_used_at FROM identity_links WHERE workspace_id=? AND person_id=? ORDER BY created_at, source_id, tenant, sub").all(workspaceId2, id2).map((r) => ({ source: r.source_id, tenant: r.tenant, sub: r.sub, createdAt: r.created_at, lastUsedAt: r.last_used_at ?? null }));
     },
     byEmail(email) {
       const e = email.trim().toLowerCase();
@@ -15313,8 +15503,11 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
       return q("SELECT * FROM people WHERE workspace_id=? ORDER BY role='owner' DESC, created_at, id").all(workspaceId2).map(row);
     },
     create(p, at2) {
-      const id2 = `p_${randomBytes15(9).toString("base64url")}`;
-      q("INSERT INTO people (workspace_id, id, display_name, email, state, role, google_sub, created_at) VALUES (?,?,?,?, 'pending', 'member', ?, ?)").run(workspaceId2, id2, p.displayName, p.email, p.googleSub, at2.toISOString());
+      const id2 = `p_${randomBytes16(9).toString("base64url")}`;
+      tx(() => {
+        q("INSERT INTO people (workspace_id, id, display_name, email, state, role, google_sub, created_at) VALUES (?,?,?,?, 'pending', 'member', ?, ?)").run(workspaceId2, id2, p.displayName, p.email, p.googleSub, at2.toISOString());
+        if (p.googleSub !== null) relink(id2, p.googleSub, at2);
+      });
       return this.get(id2);
     },
     setState(id2, state, at2) {
@@ -15322,7 +15515,9 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
       else q("UPDATE people SET state=? WHERE workspace_id=? AND id=? AND id<>?").run(state, workspaceId2, id2, OWNER_ID);
     },
     setSub(id2, sub2, email, name2) {
-      q("UPDATE people SET google_sub=? WHERE workspace_id=? AND id=?").run(sub2, workspaceId2, id2);
+      tx(() => {
+        if (Number(q("UPDATE people SET google_sub=? WHERE workspace_id=? AND id=?").run(sub2, workspaceId2, id2).changes) === 1) relink(id2, sub2, /* @__PURE__ */ new Date());
+      });
       if (name2 !== void 0 && name2.trim()) q("UPDATE people SET display_name=? WHERE workspace_id=? AND id=? AND lower(display_name)='owner'").run(name2.trim().slice(0, 60), workspaceId2, id2);
       if (email !== void 0) q("UPDATE people SET email=? WHERE workspace_id=? AND id=?").run(email, workspaceId2, id2);
     },
@@ -15450,7 +15645,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
     bindOwner(sub2, email) {
       db.exec("BEGIN IMMEDIATE");
       try {
-        const holder = q("SELECT id, state, role FROM people WHERE workspace_id=? AND google_sub=?").get(workspaceId2, sub2);
+        const holder = this.bySub(sub2);
         let tookOver;
         if (holder && holder.id !== OWNER_ID) {
           if (holder.state !== "pending" || holder.role === "owner") {
@@ -15459,9 +15654,11 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
           }
           q("DELETE FROM people WHERE workspace_id=? AND id=? AND state='pending' AND role<>'owner'").run(workspaceId2, holder.id);
           for (const t of ["people_grants", "people_denials", "member_posts", "people_pins"]) q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId2, holder.id);
+          dropLinks(holder.id);
           tookOver = holder.id;
         }
         q("UPDATE people SET google_sub=?, email=? WHERE workspace_id=? AND id=?").run(sub2, email, workspaceId2, OWNER_ID);
+        relink(OWNER_ID, sub2, /* @__PURE__ */ new Date());
         db.exec("COMMIT");
         return tookOver ? { ok: true, tookOver } : { ok: true };
       } catch (e) {
@@ -15472,9 +15669,11 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
     removePending(sub2) {
       db.exec("BEGIN IMMEDIATE");
       try {
-        const p = q("SELECT id FROM people WHERE workspace_id=? AND google_sub=? AND state='pending' AND role<>'owner' AND id<>?").get(workspaceId2, sub2, OWNER_ID);
+        const h = this.bySub(sub2);
+        const p = h && h.state === "pending" && h.role !== "owner" && h.id !== OWNER_ID ? { id: h.id } : void 0;
         if (p) {
           for (const t of ["people_grants", "people_denials", "member_posts", "people_pins"]) q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId2, p.id);
+          dropLinks(p.id);
           q("DELETE FROM people WHERE workspace_id=? AND id=? AND state='pending' AND role<>'owner'").run(workspaceId2, p.id);
         }
         db.exec("COMMIT");
@@ -15501,7 +15700,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
           q("DELETE FROM people_grants WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
           q("DELETE FROM people_denials WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
           q("DELETE FROM people_pins WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
-          q("DELETE FROM people WHERE workspace_id=? AND id=? AND state='pending' AND role<>'owner'").run(workspaceId2, id2);
+          if (Number(q("DELETE FROM people WHERE workspace_id=? AND id=? AND state='pending' AND role<>'owner'").run(workspaceId2, id2).changes) === 1) dropLinks(id2);
         }
         db.exec("COMMIT");
       } catch (e) {
@@ -15533,15 +15732,43 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
     }
   };
 }
+function migrateLinks(db, workspaceId2, now) {
+  const q = (sql) => db.prepare(sql);
+  let added = 0, removed = 0;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const subs = /* @__PURE__ */ new Map();
+    for (const r of q("SELECT id, google_sub FROM people WHERE workspace_id=? AND google_sub IS NOT NULL").all(workspaceId2)) subs.set(r.id, r.google_sub);
+    const legacy = new Set(LEGACY_SOURCES);
+    const del = q("DELETE FROM identity_links WHERE workspace_id=? AND source_id=? AND tenant=? AND sub=?");
+    for (const l of q("SELECT source_id, tenant, sub, person_id FROM identity_links WHERE workspace_id=?").all(workspaceId2)) {
+      if (!legacy.has(l.source_id)) continue;
+      if (subs.get(l.person_id) !== legacySubOf({ source: l.source_id, tenant: l.tenant, sub: l.sub })) {
+        del.run(workspaceId2, l.source_id, l.tenant, l.sub);
+        removed++;
+      }
+    }
+    const ins = q("INSERT INTO identity_links (workspace_id, source_id, tenant, sub, person_id, created_at) VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING");
+    for (const [id2, sub2] of subs) {
+      const k = linkKeyOf(sub2);
+      added += Number(ins.run(workspaceId2, k.source, k.tenant, k.sub, id2, now.toISOString()).changes);
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+  return { added, removed };
+}
 
 // packages/server/src/adapters/sqlite-invites.ts
 import { createRequire as createRequire8 } from "node:module";
 import { mkdirSync as mkdirSync22 } from "node:fs";
 import { join as join26 } from "node:path";
-import { createHash as createHash15, randomBytes as randomBytes16, randomUUID } from "node:crypto";
+import { createHash as createHash16, randomBytes as randomBytes17, randomUUID } from "node:crypto";
 var { DatabaseSync: DatabaseSync11 } = createRequire8(import.meta.url)("node:sqlite");
 var INVITE_TTL_MS = 14 * 24 * 60 * 6e4;
-var hashInviteToken = (t) => createHash15("sha256").update(t).digest("hex");
+var hashInviteToken = (t) => createHash16("sha256").update(t).digest("hex");
 var normalizeEmail = (e) => e.trim().toLowerCase();
 function openSqliteInvites(dataDir2, workspaceId2) {
   mkdirSync22(dataDir2, { recursive: true, mode: 448 });
@@ -15569,7 +15796,7 @@ function openSqliteInvites(dataDir2, workspaceId2) {
       if (open2) return void 0;
       const id2 = randomUUID();
       const createdAt = now.toISOString(), expiresAt = new Date(now.getTime() + INVITE_TTL_MS).toISOString();
-      const token = randomBytes16(32).toString("base64url");
+      const token = randomBytes17(32).toString("base64url");
       q("INSERT INTO invites (workspace_id, id, email, grants, created_at, expires_at, token_hash) VALUES (?,?,?,?,?,?,?)").run(workspaceId2, id2, e, JSON.stringify(grants), createdAt, expiresAt, hashInviteToken(token));
       return { id: id2, email: e, status: "open", createdAt, expiresAt, grants, token };
     },
@@ -15598,7 +15825,7 @@ function openSqliteInvites(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/adapters/password-hash.ts
-import { randomBytes as randomBytes17, scrypt as scrypt2, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
+import { randomBytes as randomBytes18, scrypt as scrypt2, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
 var SCRYPT = { logN: 17, r: 8, p: 1, saltBytes: 16, keyBytes: 32 };
 var PASSWORD_MIN = 12;
 var PASSWORD_MAX = 256;
@@ -15648,7 +15875,7 @@ function passwordRefusal(p) {
 }
 var derive2 = (password, salt, logN, r, p, keyBytes) => new Promise((ok4, bad2) => scrypt2(password.normalize("NFKC"), salt, keyBytes, { N: 2 ** logN, r, p, maxmem: 256 * 1024 * 1024 }, (e, k) => e ? bad2(e) : ok4(k)));
 async function hashPassword(password, logN = SCRYPT.logN) {
-  const salt = randomBytes17(SCRYPT.saltBytes);
+  const salt = randomBytes18(SCRYPT.saltBytes);
   const key3 = await derive2(password, salt, logN, SCRYPT.r, SCRYPT.p, SCRYPT.keyBytes);
   return ["scrypt", logN, SCRYPT.r, SCRYPT.p, salt.toString("base64"), key3.toString("base64")].join("$");
 }
@@ -15665,7 +15892,7 @@ async function verifyPassword(password, stored) {
 var dummies = /* @__PURE__ */ new Map();
 var dummyHash = (logN = SCRYPT.logN) => {
   let d = dummies.get(logN);
-  if (!d) dummies.set(logN, d = hashPassword(randomBytes17(24).toString("base64"), logN));
+  if (!d) dummies.set(logN, d = hashPassword(randomBytes18(24).toString("base64"), logN));
   return d;
 };
 
@@ -15673,7 +15900,7 @@ var dummyHash = (logN = SCRYPT.logN) => {
 import { createRequire as createRequire9 } from "node:module";
 import { mkdirSync as mkdirSync23 } from "node:fs";
 import { join as join27 } from "node:path";
-import { createHash as createHash16, randomBytes as randomBytes18, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash17, randomBytes as randomBytes19, randomUUID as randomUUID2 } from "node:crypto";
 var { DatabaseSync: DatabaseSync12 } = createRequire9(import.meta.url)("node:sqlite");
 var RESET_TTL_MS = 24 * 36e5;
 var EMAIL_FAILS = { max: 5, windowMs: 15 * 6e4 };
@@ -15682,7 +15909,7 @@ var BACKOFF_BASE_MS = 15 * 6e4;
 var BACKOFF_CAP_MS = 24 * 36e5;
 var BACKOFF_RESET_MS = 24 * 36e5;
 var normalizeLogin = (e) => e.trim().toLowerCase();
-var hashToken = (t) => createHash16("sha256").update(t).digest("hex");
+var hashToken = (t) => createHash17("sha256").update(t).digest("hex");
 var RESET_TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 function openSqlitePasswords(dataDir2, workspaceId2) {
   mkdirSync23(dataDir2, { recursive: true, mode: 448 });
@@ -15711,7 +15938,7 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
     },
     has: (id2) => !!q("SELECT 1 AS x FROM member_passwords WHERE workspace_id=? AND person_id=?").get(workspaceId2, id2),
     createReset(personId, at2) {
-      const token = randomBytes18(32).toString("base64url");
+      const token = randomBytes19(32).toString("base64url");
       q("UPDATE password_resets SET used_at=? WHERE workspace_id=? AND person_id=? AND used_at IS NULL").run(at2.toISOString(), workspaceId2, personId);
       q("INSERT INTO password_resets (workspace_id, id, person_id, token_hash, created_at, expires_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, randomUUID2(), personId, hashToken(token), at2.toISOString(), new Date(at2.getTime() + RESET_TTL_MS).toISOString());
       return token;
@@ -15768,13 +15995,13 @@ function openSqlitePasswords(dataDir2, workspaceId2) {
 import { createRequire as createRequire10 } from "node:module";
 import { mkdirSync as mkdirSync24 } from "node:fs";
 import { join as join28 } from "node:path";
-import { createHash as createHash17, randomBytes as randomBytes19, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash18, randomBytes as randomBytes20, randomUUID as randomUUID3 } from "node:crypto";
 var { DatabaseSync: DatabaseSync13 } = createRequire10(import.meta.url)("node:sqlite");
 var LINK_USES_MAX = 25;
 var LINK_DAYS_MAX = 30;
 var LINK_DAYS_DEFAULT = 7;
 var LINK_KEEP_MS = 30 * 864e5;
-var hashToken2 = (token) => createHash17("sha256").update(token).digest("hex");
+var hashToken2 = (token) => createHash18("sha256").update(token).digest("hex");
 var TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 function openSqliteInviteLinks(dataDir2, workspaceId2) {
   mkdirSync24(dataDir2, { recursive: true, mode: 448 });
@@ -15795,7 +16022,7 @@ function openSqliteInviteLinks(dataDir2, workspaceId2) {
   setupDone();
   return {
     create(o, now) {
-      const id2 = randomUUID3(), token = randomBytes19(32).toString("base64url");
+      const id2 = randomUUID3(), token = randomBytes20(32).toString("base64url");
       const createdAt = now.toISOString(), expiresAt = new Date(now.getTime() + o.days * 864e5).toISOString();
       q("INSERT INTO invite_links (workspace_id, id, token_hash, uses, let_in, grants, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)").run(workspaceId2, id2, hashToken2(token), o.uses, o.letInWithoutAsking ? 1 : 0, JSON.stringify(o.grants), createdAt, expiresAt);
       return { row: { id: id2, uses: o.uses, used: 0, createdAt, expiresAt, letInWithoutAsking: o.letInWithoutAsking, state: "active", grants: o.grants }, token };
@@ -15819,123 +16046,6 @@ function openSqliteInviteLinks(dataDir2, workspaceId2) {
     revoke: (id2, now) => Number(q("UPDATE invite_links SET revoked_at=? WHERE workspace_id=? AND id=? AND revoked_at IS NULL").run(now.toISOString(), workspaceId2, id2).changes) > 0,
     close: () => db.close()
   };
-}
-
-// packages/server/src/adapters/google-idp.ts
-import { createHash as createHash18, createPublicKey as createPublicKey3, randomBytes as randomBytes20, sign as sign3, verify as verify4 } from "node:crypto";
-
-// packages/server/src/adapters/test-rsa.ts
-import { generateKeyPairSync } from "node:crypto";
-var made = /* @__PURE__ */ new Map();
-function testRsaKey(role2) {
-  let k = made.get(role2);
-  if (!k) {
-    k = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    made.set(role2, k);
-  }
-  return k;
-}
-
-// packages/server/src/adapters/google-idp.ts
-var b64u2 = (b) => b.toString("base64url");
-var pkceChallenge = (verifier) => b64u2(createHash18("sha256").update(verifier).digest());
-async function verifyIdToken(idp, token, p) {
-  const parts = token.split(".");
-  if (parts.length !== 3) return void 0;
-  let header, payload;
-  try {
-    header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
-    payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-  } catch {
-    return void 0;
-  }
-  if (header?.alg !== "RS256" || typeof header.kid !== "string") return void 0;
-  const key3 = (await idp.keys()).get(header.kid);
-  if (!key3) return void 0;
-  if (!verify4("RSA-SHA256", Buffer.from(`${parts[0]}.${parts[1]}`), key3, Buffer.from(parts[2], "base64url"))) return void 0;
-  const nowS = Math.floor(p.now.getTime() / 1e3);
-  const aud = payload.aud;
-  if (!idp.issuers.includes(payload.iss)) return void 0;
-  if (!(aud === p.clientId || Array.isArray(aud) && aud.includes(p.clientId) && payload.azp === p.clientId)) return void 0;
-  if (typeof payload.exp !== "number" || payload.exp <= nowS) return void 0;
-  if (typeof payload.iat === "number" && payload.iat > nowS + 300) return void 0;
-  if (typeof payload.nonce !== "string" || payload.nonce !== p.nonce) return void 0;
-  if (typeof payload.sub !== "string" || !/^[A-Za-z0-9_-]{1,255}$/.test(payload.sub)) return void 0;
-  if (typeof payload.email !== "string" || payload.email.length > 320 || !payload.email.includes("@")) return void 0;
-  const emailVerified = payload.email_verified === true || payload.email_verified === "true";
-  const name2 = typeof payload.name === "string" ? payload.name.slice(0, 80) : payload.email.split("@")[0];
-  return { sub: payload.sub, email: payload.email.toLowerCase(), emailVerified, name: name2 };
-}
-function createGoogleIdp(doFetch = fetch) {
-  let cache;
-  return {
-    name: "google",
-    issuers: ["https://accounts.google.com", "accounts.google.com"],
-    authorizeUrl(p) {
-      const q = new URLSearchParams({
-        response_type: "code",
-        client_id: p.clientId,
-        redirect_uri: p.redirectUri,
-        scope: "openid email profile",
-        state: p.state,
-        nonce: p.nonce,
-        code_challenge: p.codeChallenge,
-        code_challenge_method: "S256",
-        prompt: "select_account"
-      });
-      return `https://accounts.google.com/o/oauth2/v2/auth?${q}`;
-    },
-    async exchange(p) {
-      const r = await doFetch("https://oauth2.googleapis.com/token", {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ grant_type: "authorization_code", code: p.code, code_verifier: p.codeVerifier, client_id: p.clientId, client_secret: p.clientSecret, redirect_uri: p.redirectUri })
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || typeof j.id_token !== "string") throw new Error("token exchange failed");
-      return j.id_token;
-    },
-    async keys() {
-      if (cache && Date.now() - cache.at < 36e5) return cache.keys;
-      const r = await doFetch("https://www.googleapis.com/oauth2/v3/certs");
-      const j = await r.json();
-      const keys = /* @__PURE__ */ new Map();
-      for (const k of j.keys ?? []) if (typeof k["kid"] === "string" && k["kty"] === "RSA") keys.set(k["kid"], createPublicKey3({ key: k, format: "jwk" }));
-      cache = { at: Date.now(), keys };
-      return keys;
-    }
-  };
-}
-function createFakeIdp(clock) {
-  const { privateKey, publicKey } = testRsaKey("fake-idp");
-  const kid = b64u2(randomBytes20(8));
-  const codes = /* @__PURE__ */ new Map();
-  const issuer = "https://issuer.test.invalid";
-  const idp = {
-    name: "fake",
-    issuers: [issuer],
-    authorizeUrl(p) {
-      return `/api/test/google/authorize?${new URLSearchParams({ state: p.state })}`;
-    },
-    issue(p) {
-      const code = b64u2(randomBytes20(24));
-      codes.set(code, { clientId: p.clientId, redirectUri: p.redirectUri, challenge: p.challenge, nonce: p.nonce, claims: { sub: p.sub, email: p.email, verified: p.verified, name: p.name ?? p.email.split("@")[0] }, exp: clock.now().getTime() + 12e4 });
-      return code;
-    },
-    async exchange(p) {
-      const c = codes.get(p.code);
-      codes.delete(p.code);
-      if (!c || c.exp < clock.now().getTime() || c.clientId !== p.clientId || c.redirectUri !== p.redirectUri || pkceChallenge(p.codeVerifier) !== c.challenge) throw new Error("bad code");
-      const nowS = Math.floor(clock.now().getTime() / 1e3);
-      const head = b64u2(Buffer.from(JSON.stringify({ alg: "RS256", kid, typ: "JWT" })));
-      const body = b64u2(Buffer.from(JSON.stringify({ iss: issuer, aud: p.clientId, sub: c.claims.sub, email: c.claims.email, email_verified: c.claims.verified, name: c.claims.name, nonce: c.nonce, iat: nowS, exp: nowS + 300 })));
-      return `${head}.${body}.${b64u2(sign3("RSA-SHA256", Buffer.from(`${head}.${body}`), privateKey))}`;
-    },
-    async keys() {
-      return /* @__PURE__ */ new Map([[kid, publicKey]]);
-    }
-  };
-  return idp;
 }
 
 // packages/server/src/domain/lan-routes.ts
@@ -18799,6 +18909,7 @@ import { createHash as createHash20, randomBytes as randomBytes25 } from "node:c
 import { mkdirSync as mkdirSync29 } from "node:fs";
 import { join as join34 } from "node:path";
 var { DatabaseSync: DatabaseSync15 } = createRequire12(import.meta.url)("node:sqlite");
+var claimOf = (r) => r && { claimId: r.claim_id, agentId: r.agent_id, conversationId: r.conversation_id, upto: Number(r.upto), expiresAt: r.expires_at, state: r.state, posted: r.posted };
 var CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 var normCode = (c) => c.toUpperCase().replace(/[\s-]/g, "");
 var hash = (t) => createHash20("sha256").update(t, "utf8").digest("hex");
@@ -18813,6 +18924,8 @@ function openSqliteExternal(dataDir2, workspaceId2) {
     CREATE TABLE IF NOT EXISTS external_link_codes (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id));
     CREATE UNIQUE INDEX IF NOT EXISTS external_link_code_hash ON external_link_codes (code_hash);
     CREATE UNIQUE INDEX IF NOT EXISTS external_token ON external_agents (token_hash) WHERE token_hash IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS external_claims (workspace_id TEXT NOT NULL, claim_id TEXT NOT NULL PRIMARY KEY, agent_id TEXT NOT NULL, conversation_id TEXT NOT NULL, upto INTEGER NOT NULL, expires_at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', posted TEXT, done_at TEXT);
+    CREATE UNIQUE INDEX IF NOT EXISTS external_claim_open ON external_claims (workspace_id, agent_id, conversation_id) WHERE state = 'open';
   `);
   try {
     db.exec("ALTER TABLE external_agents ADD COLUMN linked_at TEXT");
@@ -18888,6 +19001,27 @@ function openSqliteExternal(dataDir2, workspaceId2) {
     },
     linkedAt(a) {
       return q("SELECT linked_at FROM external_agents WHERE workspace_id=? AND agent_id=?").get(workspaceId2, a)?.linked_at ?? void 0;
+    },
+    openClaim(a, c) {
+      return claimOf(q("SELECT * FROM external_claims WHERE workspace_id=? AND agent_id=? AND conversation_id=? AND state='open'").get(workspaceId2, a, c));
+    },
+    getClaim(id2) {
+      return typeof id2 === "string" ? claimOf(q("SELECT * FROM external_claims WHERE workspace_id=? AND claim_id=?").get(workspaceId2, id2)) : void 0;
+    },
+    createClaim(a, c, upto, expiresAt) {
+      q("DELETE FROM external_claims WHERE workspace_id=? AND state='done' AND done_at < ?").run(workspaceId2, new Date(Date.parse(expiresAt) - 864e5).toISOString());
+      const id2 = randomBytes25(16).toString("hex");
+      q("INSERT INTO external_claims (workspace_id, claim_id, agent_id, conversation_id, upto, expires_at, state) VALUES (?,?,?,?,?,?,'open')").run(workspaceId2, id2, a, c, upto, expiresAt);
+      return claimOf(q("SELECT * FROM external_claims WHERE claim_id=?").get(id2));
+    },
+    renewClaim(id2, expiresAt) {
+      q("UPDATE external_claims SET expires_at=? WHERE workspace_id=? AND claim_id=? AND state='open'").run(expiresAt, workspaceId2, id2);
+    },
+    releaseClaim(id2) {
+      q("DELETE FROM external_claims WHERE workspace_id=? AND claim_id=? AND state='open'").run(workspaceId2, id2);
+    },
+    finishClaim(id2, posted, now) {
+      q("UPDATE external_claims SET state='done', posted=?, done_at=? WHERE workspace_id=? AND claim_id=? AND state='open'").run(posted, now.toISOString(), workspaceId2, id2);
     },
     close: () => db.close()
   };
@@ -21333,6 +21467,7 @@ function allowedExternalHost(h) {
   }
   return false;
 }
+var CLAIM_ID = /^[0-9a-f]{32}$/;
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function startExternalApi(d) {
   if (!allowedExternalHost(d.host)) throw new Error(`external agents' listener: refusing to bind ${d.host}; use loopback or a private-network address (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7)`);
@@ -21352,7 +21487,9 @@ async function startExternalApi(d) {
   const mine = (agentId) => d.store.conversations().filter((c) => visible(agentId, c.id));
   const blocked = (agentId) => d.control.paused() ? "pause_all" : d.router.blocked(agentId);
   const anyTainted = (agentId) => mine(agentId).some((c) => d.delivery.unhandledMember(agentId, c.id));
+  const live = (cl) => cl && Date.parse(cl.expiresAt) > now().getTime() ? cl : void 0;
   const inbox = (agentId) => mine(agentId).flatMap((c) => {
+    if (live(d.external.openClaim(agentId, c.id))) return [];
     const ms = d.delivery.unseen(agentId, c.id, EXTERNAL_LIMITS.inboxBatch);
     return ms.length ? [{ conversationId: c.id, kind: d.delivery.kind(c.id), title: d.delivery.title(c.id) ?? c.id, messages: ms.map(msgView) }] : [];
   });
@@ -21473,20 +21610,65 @@ async function startExternalApi(d) {
         await sleep(400);
       }
     }
-    if (req.method === "POST" && route === "/working") {
-      if (!closed2(["conversationId", "on"], ["conversationId", "on"]) || typeof body["on"] !== "boolean" || typeof body["conversationId"] !== "string") return out(400, { error: "send {conversationId, on}", code: "bad_body" });
+    if (req.method === "POST" && route === "/claim") {
+      if (!closed2(["conversationId"], ["conversationId"]) || typeof body["conversationId"] !== "string") return out(400, { error: "send {conversationId}", code: "bad_body" });
       const c = body["conversationId"];
       if (!visible(agentId, c)) return out(404, { error: "not found", code: "not_found" });
+      const stop2 = blocked(agentId);
+      if (stop2) {
+        refuse3(agentId, `claim while ${stop2}`);
+        return out(423, { error: `this agent is stopped (${stop2}); nothing was claimed`, code: "blocked", blocked: stop2 });
+      }
+      const ttlMs = EXTERNAL_LIMITS.claimTtlMs, t2 = now().getTime(), expiresAt = new Date(t2 + ttlMs).toISOString();
+      const open2 = d.external.openClaim(agentId, c);
+      if (live(open2)) return out(409, { error: "this conversation's batch is claimed; answer it or wait for the claim to lapse", code: "claimed", retryAfterMs: Math.max(1, Date.parse(open2.expiresAt) - t2) });
+      if (open2) {
+        const ms2 = d.delivery.unseen(agentId, c, EXTERNAL_LIMITS.inboxBatch).filter((x) => x.seq <= open2.upto);
+        if (ms2.length) {
+          d.external.renewClaim(open2.claimId, expiresAt);
+          return out(200, { claimId: open2.claimId, upto: open2.upto, ttlMs, messages: ms2.map(msgView) });
+        }
+        d.external.finishClaim(open2.claimId, null, now());
+      }
+      const ms = d.delivery.unseen(agentId, c, EXTERNAL_LIMITS.inboxBatch);
+      if (!ms.length) return out(200, { claimId: null, upto: d.delivery.position(agentId, c), ttlMs, messages: [] });
+      const upto = ms[ms.length - 1].seq;
+      const cl = d.external.createClaim(agentId, c, upto, expiresAt);
+      d.audit.record({ kind: "external.claim", agentId, conversationId: c, detail: `upto ${upto}, ${ms.length} messages` }, now());
+      return out(200, { claimId: cl.claimId, upto, ttlMs, messages: ms.map(msgView) });
+    }
+    if (req.method === "POST" && route === "/working") {
+      if (!closed2(["conversationId", "on", "claimId"], ["conversationId", "on"]) || typeof body["on"] !== "boolean" || typeof body["conversationId"] !== "string" || "claimId" in body && (typeof body["claimId"] !== "string" || !CLAIM_ID.test(body["claimId"]))) return out(400, { error: "send {conversationId, on, claimId?}", code: "bad_body" });
+      const c = body["conversationId"];
+      if (!visible(agentId, c)) return out(404, { error: "not found", code: "not_found" });
+      if ("claimId" in body) {
+        const cl = d.external.getClaim(body["claimId"]);
+        if (!cl || cl.agentId !== agentId || cl.conversationId !== c || cl.state !== "open") return out(404, { error: "no open claim with that id here", code: "not_found" });
+        if (body["on"]) d.external.renewClaim(cl.claimId, new Date(now().getTime() + EXTERNAL_LIMITS.claimTtlMs).toISOString());
+        else d.external.releaseClaim(cl.claimId);
+      }
       d.router.externalWorking(agentId, c, body["on"] && !blocked(agentId));
       return out(200, { ok: true });
     }
     if (req.method === "POST" && (route === "/reply" || route === "/ack")) {
       const isReply = route === "/reply";
-      if (!closed2(isReply ? ["conversationId", "text", "upto"] : ["conversationId", "upto"], isReply ? ["conversationId", "text", "upto"] : ["conversationId", "upto"]) || typeof body["conversationId"] !== "string" || typeof body["upto"] !== "number" || !Number.isSafeInteger(body["upto"]) || body["upto"] < 0) {
-        return out(400, { error: isReply ? "send {conversationId, text, upto}" : "send {conversationId, upto}", code: "bad_body" });
+      const byClaim = "claimId" in body, key3 = byClaim ? "claimId" : "upto";
+      const keys = isReply ? ["conversationId", "text", key3] : ["conversationId", key3];
+      if (!closed2(keys, keys) || typeof body["conversationId"] !== "string" || (byClaim ? typeof body["claimId"] !== "string" || !CLAIM_ID.test(body["claimId"]) : typeof body["upto"] !== "number" || !Number.isSafeInteger(body["upto"]) || body["upto"] < 0)) {
+        return out(400, { error: isReply ? "send {conversationId, text, claimId}" : "send {conversationId, claimId}", code: "bad_body" });
       }
-      const c = body["conversationId"], upto = body["upto"];
+      const c = body["conversationId"];
       if (!visible(agentId, c)) return out(404, { error: "not found", code: "not_found" });
+      let claim;
+      if (byClaim) {
+        claim = d.external.getClaim(body["claimId"]);
+        if (!claim || claim.agentId !== agentId || claim.conversationId !== c) return out(404, { error: "no claim with that id here", code: "not_found" });
+        if (claim.state === "done") {
+          d.router.externalWorking(agentId, c, false);
+          return out(200, isReply ? { posted: claim.posted === null ? null : JSON.parse(claim.posted) } : { ok: true });
+        }
+      }
+      const upto = claim ? claim.upto : body["upto"];
       const tx = isReply ? text6(body["text"]) : void 0;
       if (isReply && tx === void 0) return out(400, { error: "text is required (send NO_REPLY to only mark read)", code: "bad_body" });
       if (tx === "long") return out(413, { error: `text is at most ${EXTERNAL_LIMITS.textMax} characters`, code: "too_long" });
@@ -21504,7 +21686,10 @@ async function startExternalApi(d) {
       const before = d.delivery.position(agentId, c);
       if (handled.length) d.delivery.advance(agentId, c, handled[handled.length - 1].seq);
       d.router.externalWorking(agentId, c, false);
-      if (!isReply || tx === "NO_REPLY") return out(200, isReply ? { posted: null } : { ok: true });
+      if (!isReply || tx === "NO_REPLY") {
+        if (claim) d.external.finishClaim(claim.claimId, null, now());
+        return out(200, isReply ? { posted: null } : { ok: true });
+      }
       const ok4 = d.router.post(agentId, c, tx, true);
       const estimatedTokens = estimateTokens(tx.length + handled.reduce((n2, x) => n2 + x.text.length, 0));
       d.control.addUsage(agentId, day, estimatedTokens, 1);
@@ -21520,7 +21705,9 @@ async function startExternalApi(d) {
         return out(423, { error: "the reply could not be posted (paused, laid off or removed)", code: "blocked" });
       }
       d.audit.record({ kind: "external.reply", agentId, conversationId: c, detail: `${tx.length} characters` }, now());
-      return out(200, { posted: lastOwn(agentId, c, before) });
+      const posted = lastOwn(agentId, c, before);
+      if (claim) d.external.finishClaim(claim.claimId, JSON.stringify(posted), now());
+      return out(200, { posted });
     }
     if (m = route.match(/^\/conversations\/([^/]+)\/messages$/)) {
       let c;
@@ -31049,10 +31236,11 @@ function pluginSigninProvider(p, entry, timeoutMs = PLUGIN_ROUTE_LIMITS.timeoutM
     async complete({ query }) {
       const r = noRoleClaim(await callWithTimeout(p, "signin.complete", { id: entry.id, query }, timeoutMs));
       if (!isObj14(r) || !text5(r["sub"], 255)) throw new PluginPortError("bad_identity");
-      const email = r["email"], name2 = r["name"];
+      const email = r["email"], name2 = r["name"], tenant = r["tenant"];
+      if (tenant !== void 0 && !(typeof tenant === "string" && /^[\x21-\x7e]{1,255}$/.test(tenant))) throw new PluginPortError("bad_identity");
       if (email !== void 0 && !(text5(email, 254) && /^[^\s@]+@[^\s@]+$/.test(email))) throw new PluginPortError("bad_identity");
       if (name2 !== void 0 && !text5(name2, 200)) throw new PluginPortError("bad_identity");
-      return { sub: r["sub"], ...email !== void 0 ? { email } : {}, ...name2 !== void 0 ? { name: name2 } : {} };
+      return { sub: r["sub"], ...tenant !== void 0 ? { tenant } : {}, ...email !== void 0 ? { email } : {}, ...name2 !== void 0 ? { name: name2 } : {} };
     },
     linked({ sub: sub2, personRef }) {
       const params = { id: entry.id, sub: sub2, personRef };
@@ -34285,6 +34473,7 @@ async function startServer(given) {
     if (clientId && clientSecret) return { clientId, clientSecret };
     return fakeIdp ? { clientId: "test-client", clientSecret: "test-secret" } : void 0;
   };
+  const googleSource = googleSigninSource(idp, googleClient);
   const cloudStore = openSqliteCloud(opts.dataDir);
   const selfOrgLabel = () => roomLabel(opts.instanceName ?? cloudStore.nameState().active ?? "Orcie", "Orcie");
   const pairingName = () => (opts.instanceName ?? "Orcie").slice(0, PEER_LIMITS.nameMax);
@@ -37582,7 +37771,7 @@ data: ${json3}
             const { state: state2, flow: flow2 } = newFlow({ kind: "link", sessionKey: session.key, redirectUri, ...cloudFlow ? { via: "cloud" } : {} });
             audit.record({ kind: "google.link_started", detail: cloudFlow ? "through the cloud" : "" }, clock.now());
             if (cloudFlow) return redirect(cloud.authorizeUrl({ purpose: "link", state: state2, nonce: flow2.nonce, redirectUri }));
-            return redirect(idp.authorizeUrl({ clientId: client.clientId, redirectUri, state: state2, nonce: flow2.nonce, codeChallenge: pkceChallenge(flow2.verifier) }));
+            return redirect(googleSource.begin({ state: state2, nonce: flow2.nonce, verifier: flow2.verifier, redirectUri }));
           }
           const pre = randomBytes39(24).toString("base64url");
           const joinToken = url.searchParams.get("join");
@@ -37597,7 +37786,7 @@ data: ${json3}
           const { state, flow } = newFlow({ kind: "signin", preHash: hash2(pre), redirectUri, returnTo: safeReturn(url.searchParams.get("return")), ...joinHash ? { joinHash } : {}, ...cloudFlow ? { via: "cloud" } : {} });
           res.setHeader("Set-Cookie", preSigninCookie({ publicMode: isPub(req), value: pre, maxAgeSec: FLOW_MS / 1e3 }));
           if (cloudFlow) return redirect(cloud.authorizeUrl({ purpose: "signin", state, nonce: flow.nonce, redirectUri }));
-          return redirect(idp.authorizeUrl({ clientId: client.clientId, redirectUri, state, nonce: flow.nonce, codeChallenge: pkceChallenge(flow.verifier) }));
+          return redirect(googleSource.begin({ state, nonce: flow.nonce, verifier: flow.verifier, redirectUri }));
         }
         case "GET /api/auth/cloud/callback":
         case "GET /api/auth/google/callback": {
@@ -37655,14 +37844,9 @@ data: ${json3}
               } else if (!t.ok) audit.record({ kind: "google.token_refused", detail: t.reason }, clock.now());
             }
           } else {
-            const client = googleClient();
-            if (!client) return fail3("sign-in is not configured");
-            try {
-              const token = await idp.exchange({ code, codeVerifier: flow.verifier, clientId: client.clientId, clientSecret: client.clientSecret, redirectUri: flow.redirectUri });
-              claims = await verifyIdToken(idp, token, { clientId: client.clientId, nonce: flow.nonce, now: clock.now() });
-            } catch {
-              claims = void 0;
-            }
+            if (!googleClient()) return fail3("sign-in is not configured");
+            const r = await googleSource.complete({ code, verifier: flow.verifier, nonce: flow.nonce, redirectUri: flow.redirectUri, now: clock.now() });
+            claims = r ? { sub: r.link.sub, email: r.email, emailVerified: r.emailVerified, name: r.name } : void 0;
           }
           if (!claims) return fail3("the code or the ID token did not check out");
           if (!claims.emailVerified) return fail3("the email is not verified", claims.email);
