@@ -620,6 +620,39 @@ var PLUGIN_LIMITS = {
   messageBytes: 1024 * 1024,
   kvBytes: 1024 * 1024
 };
+var PLUGIN_AGENT_LIMITS = {
+  /** §2 `ports.messages[]`. */
+  messagesEntries: 4,
+  messageLabelChars: 40,
+  /** §3.2 `messages.post`: the member's `MEMBER_TEXT_MAX`. */
+  postTextChars: 8e3,
+  /** §3.5. */
+  postsPerMinute: 30,
+  postsPerThreadMinute: 10,
+  postsPerDay: 2e3,
+  /** §3.2 `key`: idempotent for 24 h, at most 10 000 kept per install. */
+  postKeyChars: 128,
+  postKeyTtlMs: 24 * 60 * 60 * 1e3,
+  postKeys: 1e4,
+  /** §2 `tools[]`. */
+  tools: 16,
+  toolDescriptionChars: 1024,
+  toolSchemaBytes: 16 * 1024,
+  /** §4.3 `tool.call`. */
+  toolTimeoutMs: 3e4,
+  toolInputBytes: 64 * 1024,
+  toolOutputBytes: 64 * 1024,
+  /** §4.5 reply guards: per thread in the window, and per plugin a day. */
+  repliesPerThread: 5,
+  replyWindowMs: 10 * 60 * 1e3,
+  repliesPerDay: 200
+};
+var PLUGIN_MESSAGE_AS = ["self", "member"];
+var PLUGIN_TOOL_LABELS = ["read", "write"];
+var PLUGIN_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+var PLUGIN_TOOL_NAME_MAX = 64;
+var pluginToolName = (pluginId, name2) => `mcp__${pluginId}__${name2}`;
+var PLUGIN_RESERVED_IDS = ["orcie", "browser"];
 var PLUGIN_SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 var PLUGIN_HOOK_PATH = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 var pluginAuthorMessage = (id, version2, sha256Hex2) => `orcie-plugin-author/v1
@@ -895,15 +928,25 @@ function contentRefusal(v, depth = 0, toolNames = /* @__PURE__ */ new Set(), inT
 }
 var WEB_SEARCH_TOOL = /^web_search_\d{8}$/;
 var DROPPED_BETAS = [/^fallback-credit-\d{4}-\d{2}-\d{2}$/i, /^redact-thinking-\d{4}-\d{2}-\d{2}$/i];
-var dropped = (b) => DROPPED_BETAS.some((r) => r.test(b));
-function droppedBetas(headers) {
+var knownDrop = (b) => DROPPED_BETAS.some((r) => r.test(b));
+var dropped = (b) => !CLIENT_BETAS.includes(b);
+var betaList = (headers) => {
   const h = typeof headers === "object" && headers !== null ? headers["anthropic-beta"] : void 0;
-  return typeof h === "string" ? h.split(",").map((x) => x.trim()).filter((x) => x && dropped(x)).map((x) => x.slice(0, 60)) : [];
+  return typeof h === "string" ? h.split(",").map((x) => x.trim()).filter(Boolean) : [];
+};
+var BETA_SHAPE = /^[a-z][a-z0-9-]{0,48}-\d{4}-\d{2}-\d{2}$/;
+function betaName(b) {
+  return BETA_SHAPE.test(b) ? b : "(a malformed name)";
+}
+function droppedBetas(headers) {
+  return betaList(headers).filter(dropped).map((b) => betaName(b.toLowerCase()));
+}
+function unknownBetas(headers) {
+  return betaList(headers).filter((b) => dropped(b) && !knownDrop(b)).map((b) => betaName(b.toLowerCase()));
 }
 function betaRefusal(header) {
   if (header === void 0) return void 0;
   if (typeof header !== "string") return "bad anthropic-beta";
-  for (const b of header.split(",").map((x) => x.trim()).filter(Boolean)) if (!CLIENT_BETAS.includes(b) && !dropped(b)) return `beta ${b.slice(0, 60)} is not allowed through the platform`;
   return void 0;
 }
 function bodyRefusal(hired, raw, web = false, modelOk = allowedClaudeModel) {
@@ -1118,6 +1161,7 @@ async function proxyModelCall(d, l, signal) {
   if (typeof l.length === "number" && l.length > MODEL_BODY_MAX) return refuse2(413, "request too large");
   const hdr = d.rules.headerRefusal(typeof l.headers === "object" && l.headers !== null ? l.headers : void 0);
   if (hdr) return refuse2(403, hdr);
+  if (d.rules.provider === "anthropic") for (const n2 of unknownBetas(l.headers)) d.betaDropped?.(d.agentId, n2);
   const credential = await d.credential();
   if (!credential) return refuse2(503, "the provider is not signed in");
   const target = d.rules.upstream(l.path, l.headers, credential);
@@ -1668,7 +1712,8 @@ function createClaudeProvider(opts) {
       credential: () => accountCredentials(opts.credentials, opts.accountOf?.(input.agentId)).get("provider", CLAUDE_PROVIDER_ID),
       rules: anthropicRules(opts.modelUpstream),
       ...opts.modelAudit ? { modelAudit: opts.modelAudit } : {},
-      ...opts.modelLog ? { modelLog: opts.modelLog } : {}
+      ...opts.modelLog ? { modelLog: opts.modelLog } : {},
+      ...opts.betaDropped ? { betaDropped: opts.betaDropped } : {}
     }, input)
   };
 }
@@ -1752,6 +1797,7 @@ function runContainerTurn(t, input) {
           credential: t.credential,
           rules: t.rules,
           ...t.modelAudit ? { audit: t.modelAudit } : {},
+          ...t.betaDropped ? { betaDropped: t.betaDropped } : {},
           ...t.modelLog ? { log: t.modelLog } : {},
           ...input.restricted === true ? { maxTokens: RESTRICTED_MAX_TOKENS } : {},
           onUpstreamStatus: (status2, at) => {
@@ -4565,7 +4611,7 @@ async function status(d) {
   const pid = readPid(d);
   const health = await d.get(`${url(s.port)}/api/health`);
   const running = health?.status === 200 && pid !== void 0 && d.alive(pid);
-  let version2, build2;
+  let version2, build2, betasDropped = [], betasDroppedMore = false;
   if (running) {
     const token = (() => {
       try {
@@ -4578,8 +4624,21 @@ async function status(d) {
     const b = st?.status === 200 ? st.body : void 0;
     version2 = b?.version;
     build2 = b?.build;
+    if (Array.isArray(b?.betasDropped)) betasDropped = b.betasDropped.filter((x) => typeof x === "string" && /^[a-z0-9()-][a-z0-9 ()-]{0,59}$/.test(x)).slice(0, 16);
+    betasDroppedMore = b?.betasDroppedMore === true;
   }
-  return { setUp: true, running, ...running && pid !== void 0 ? { pid } : {}, port: s.port, ...running ? { url: url(s.port) } : {}, mode: s.mode, ...version2 ? { version: version2 } : {}, ...build2 ? { build: build2 } : {}, providers };
+  return {
+    setUp: true,
+    running,
+    ...running && pid !== void 0 ? { pid } : {},
+    port: s.port,
+    ...running ? { url: url(s.port) } : {},
+    mode: s.mode,
+    ...version2 ? { version: version2 } : {},
+    ...build2 ? { build: build2 } : {},
+    providers,
+    ...betasDropped.length ? { betasDropped, betasDroppedMore } : {}
+  };
 }
 var RELAY_TRUST_LINE = "Your public address goes through the Automapal cloud, which could read or change this traffic. 127.0.0.1 does not.";
 async function printStatus(d) {
@@ -4594,6 +4653,7 @@ async function printStatus(d) {
   d.log(`Mode:      ${st.mode === "fake" ? "fake provider (no Docker, no AI account)" : "real agents in containers"}`);
   if (st.version) d.log(`Release:   ${st.version}${st.build ? ` (${st.build})` : ""}`);
   d.log(`Providers: ${st.providers.length ? st.providers.join(", ") : "none signed in"}`);
+  if (st.betasDropped?.length) d.log(`Left out:  Claude features not on Orcie's list, since start: ${st.betasDropped.join(", ")}${st.betasDroppedMore ? ", and more" : ""}. Turns went on without them; update Orcie if replies look wrong.`);
   let cloud;
   try {
     cloud = d.cloudName?.();
@@ -7985,7 +8045,7 @@ function isNetHost(h) {
   const labels = h.split(".");
   return labels.length >= 2 && labels.every((l) => LABEL.test(l)) && !/^[0-9]+$/.test(labels[labels.length - 1]);
 }
-var TOP = ["id", "name", "version", "author", "orcieApi", "entry", "runtime", "ports", "net", "secrets", "people"];
+var TOP = ["id", "name", "version", "author", "orcieApi", "entry", "runtime", "ports", "net", "secrets", "people", "tools"];
 function validateManifest(raw, o = {}) {
   const problems = [];
   const bad = (path, code, message) => {
@@ -8026,6 +8086,7 @@ function validateManifest(raw, o = {}) {
   const id = raw["id"];
   const idOk = typeof id === "string" && id.length >= PLUGIN_ID_MIN && id.length <= PLUGIN_ID_MAX && PLUGIN_ID.test(id);
   if (!idOk) bad("id", "id_invalid", `id must be ${PLUGIN_ID_MIN} to ${PLUGIN_ID_MAX} characters of a-z, 0-9 and single inner "-", starting with a letter`);
+  else if (PLUGIN_RESERVED_IDS.includes(id)) bad("id", "id_reserved", `id "${id}" is Orcie's own (${PLUGIN_RESERVED_IDS.join(", ")})`);
   text("name", raw["name"], PLUGIN_LIMITS.nameChars);
   text("author", raw["author"], PLUGIN_LIMITS.authorChars);
   if (!isSemver(raw["version"])) bad("version", "version_invalid", "version must be a strict semver version, like 1.0.0");
@@ -8042,10 +8103,11 @@ function validateManifest(raw, o = {}) {
     else net.push(h);
   });
   let portCount = 0;
+  const memberAs = [];
   const ports = raw["ports"];
   if (!isObj5(ports)) bad("ports", "required", "ports must be an object");
   else {
-    fields("ports", ports, ["signin", "notify", "hooks"]);
+    fields("ports", ports, ["signin", "notify", "hooks", "messages"]);
     for (const kind2 of ["signin", "notify"]) {
       const seen = /* @__PURE__ */ new Set();
       list(`ports.${kind2}`, ports[kind2], PLUGIN_LIMITS.portsPerKind, false).forEach((e, i) => {
@@ -8086,7 +8148,50 @@ function validateManifest(raw, o = {}) {
       const mb = e["maxBody"];
       if (mb !== void 0 && !(Number.isSafeInteger(mb) && mb >= 1 && mb <= PLUGIN_LIMITS.hookBodyMax)) bad(`${p}.maxBody`, "max_body_invalid", `${p}.maxBody must be a whole number of bytes from 1 to ${PLUGIN_LIMITS.hookBodyMax}`);
     });
-    if (portCount === 0 && problems.every((x) => !x.path.startsWith("ports"))) bad("ports", "no_ports", "the plugin must implement at least one port (signin, notify or hooks)");
+    const msgIds = /* @__PURE__ */ new Set();
+    list("ports.messages", ports["messages"], PLUGIN_AGENT_LIMITS.messagesEntries, false).forEach((e, i) => {
+      const p = `ports.messages[${i}]`;
+      portCount++;
+      if (!isObj5(e)) {
+        bad(p, "not_object", `${p} must be an object`);
+        return;
+      }
+      fields(p, e, ["id", "label", "as"]);
+      const pid = e["id"];
+      if (typeof pid !== "string" || pid.length > PLUGIN_ID_MAX || !PLUGIN_PORT_ID.test(pid)) bad(`${p}.id`, "port_id_invalid", `${p}.id must be a-z, 0-9 and single inner "-", starting with a letter`);
+      else if (msgIds.has(pid)) bad(`${p}.id`, "duplicate", `${p}.id "${pid}" is listed twice`);
+      else msgIds.add(pid);
+      text(`${p}.label`, e["label"], PLUGIN_AGENT_LIMITS.messageLabelChars);
+      const as = e["as"];
+      if (!Array.isArray(as) || as.length === 0 || new Set(as).size !== as.length || !as.every((a) => PLUGIN_MESSAGE_AS.includes(a))) {
+        bad(`${p}.as`, "as_invalid", `${p}.as must list one or both of: ${PLUGIN_MESSAGE_AS.join(", ")}`);
+      } else if (as.includes("member")) memberAs.push(`${p}.as`);
+    });
+  }
+  const toolNames = /* @__PURE__ */ new Set();
+  const tools = list("tools", raw["tools"], PLUGIN_AGENT_LIMITS.tools, false);
+  tools.forEach((t, i) => {
+    const p = `tools[${i}]`;
+    if (!isObj5(t)) {
+      bad(p, "not_object", `${p} must be an object`);
+      return;
+    }
+    fields(p, t, ["name", "label", "description", "inputSchema"]);
+    const n2 = t["name"];
+    if (typeof n2 !== "string" || !PLUGIN_TOOL_NAME.test(n2)) bad(`${p}.name`, "tool_name_invalid", `${p}.name must be 1 to 64 characters of A-Z, a-z, 0-9, _ and -`);
+    else if (toolNames.has(n2)) bad(`${p}.name`, "duplicate", `${p}.name "${n2}" is listed twice`);
+    else {
+      toolNames.add(n2);
+      if (idOk && pluginToolName(id, n2).length > PLUGIN_TOOL_NAME_MAX) bad(`${p}.name`, "tool_name_too_long", `the tool name "${pluginToolName(id, n2)}" must be ${PLUGIN_TOOL_NAME_MAX} characters at most`);
+    }
+    if (!PLUGIN_TOOL_LABELS.includes(t["label"])) bad(`${p}.label`, "label_invalid", `${p}.label must be one of: ${PLUGIN_TOOL_LABELS.join(", ")}`);
+    text(`${p}.description`, t["description"], PLUGIN_AGENT_LIMITS.toolDescriptionChars);
+    const sc = t["inputSchema"];
+    if (!isObj5(sc) || sc["type"] !== "object") bad(`${p}.inputSchema`, "schema_invalid", `${p}.inputSchema must be a JSON Schema object with "type": "object"`);
+    else if (Buffer.byteLength(JSON.stringify(sc), "utf8") > PLUGIN_AGENT_LIMITS.toolSchemaBytes) bad(`${p}.inputSchema`, "schema_too_large", `${p}.inputSchema is larger than ${PLUGIN_AGENT_LIMITS.toolSchemaBytes} bytes`);
+  });
+  if (isObj5(ports) && portCount === 0 && tools.length === 0 && problems.every((x) => !x.path.startsWith("ports") && !x.path.startsWith("tools"))) {
+    bad("ports", "no_ports", "the plugin must implement at least one port (signin, notify, hooks or messages) or offer a tool");
   }
   const names = /* @__PURE__ */ new Set();
   let urlSlots = 0;
@@ -8124,6 +8229,7 @@ function validateManifest(raw, o = {}) {
     else if (people.has(g)) bad(`people[${i}]`, "duplicate", `people[${i}] is listed twice`);
     people.add(g);
   });
+  if (!people.has("link")) for (const p of memberAs) bad(p, "member_needs_link", `${p} lists "member", which needs people: ["link"]`);
   if (problems.length > 0) return { ok: false, problems };
   return { ok: true, manifest: raw };
 }

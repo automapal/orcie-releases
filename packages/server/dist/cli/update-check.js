@@ -237,6 +237,33 @@ var PLUGIN_LIMITS = {
   messageBytes: 1024 * 1024,
   kvBytes: 1024 * 1024
 };
+var PLUGIN_AGENT_LIMITS = {
+  /** §2 `ports.messages[]`. */
+  messagesEntries: 4,
+  messageLabelChars: 40,
+  /** §3.2 `messages.post`: the member's `MEMBER_TEXT_MAX`. */
+  postTextChars: 8e3,
+  /** §3.5. */
+  postsPerMinute: 30,
+  postsPerThreadMinute: 10,
+  postsPerDay: 2e3,
+  /** §3.2 `key`: idempotent for 24 h, at most 10 000 kept per install. */
+  postKeyChars: 128,
+  postKeyTtlMs: 24 * 60 * 60 * 1e3,
+  postKeys: 1e4,
+  /** §2 `tools[]`. */
+  tools: 16,
+  toolDescriptionChars: 1024,
+  toolSchemaBytes: 16 * 1024,
+  /** §4.3 `tool.call`. */
+  toolTimeoutMs: 3e4,
+  toolInputBytes: 64 * 1024,
+  toolOutputBytes: 64 * 1024,
+  /** §4.5 reply guards: per thread in the window, and per plugin a day. */
+  repliesPerThread: 5,
+  replyWindowMs: 10 * 60 * 1e3,
+  repliesPerDay: 200
+};
 
 // packages/relay/src/rename.ts
 import { renameSync } from "node:fs";
