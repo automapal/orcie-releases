@@ -198,6 +198,9 @@ var M1_ROUTES = [
   { method: "PUT", pattern: "/api/me/notifications/:id", access: "session" },
   { method: "POST", pattern: "/api/me/notifications/:id/link", access: "session" },
   { method: "DELETE", pattern: "/api/me/notifications/:id/link", access: "session" },
+  /** #1639 [automapal-orcie-be-4]: the person's own pinned conversations, in their order (MePins). Per person; PUT replaces the whole list. */
+  { method: "GET", pattern: "/api/me/pins", access: "session" },
+  { method: "PUT", pattern: "/api/me/pins", access: "session" },
   { method: "PUT", pattern: "/api/me/password", access: "session" },
   { method: "PUT", pattern: "/api/owner/password", access: "owner" },
   { method: "POST", pattern: "/api/owner/password/reset", access: "local" },
@@ -567,6 +570,7 @@ var FORBIDDEN_POST_FIELDS = [
   "seq",
   "createdAt"
 ];
+var MAX_PINS = 200;
 
 // packages/contract/src/agents.ts
 var DISK_SIZES_GB = [10, 20, 40];
@@ -15258,6 +15262,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
     CREATE TABLE IF NOT EXISTS people_denials (workspace_id TEXT NOT NULL, person_id TEXT NOT NULL, until_ms INTEGER NOT NULL, PRIMARY KEY (workspace_id, person_id));
     CREATE TABLE IF NOT EXISTS signups (workspace_id TEXT NOT NULL, client TEXT NOT NULL, at_ms INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS signups_by_client ON signups (workspace_id, client, at_ms);
+    CREATE TABLE IF NOT EXISTS people_pins (workspace_id TEXT NOT NULL, person_id TEXT NOT NULL, room_id TEXT NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY (workspace_id, person_id, room_id));
     CREATE INDEX IF NOT EXISTS member_posts_by_person ON member_posts (workspace_id, person_id, at_ms);
   `);
   try {
@@ -15387,6 +15392,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
           return false;
         }
         q("DELETE FROM people_grants WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
+        q("DELETE FROM people_pins WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
         db.exec("COMMIT");
         return true;
       } catch (e) {
@@ -15402,12 +15408,30 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
           db.exec("ROLLBACK");
           return false;
         }
+        const before = q("SELECT target_id FROM people_grants WHERE workspace_id=? AND person_id=? AND kind='room'").all(workspaceId2, id2).map((r) => r.target_id);
         q("DELETE FROM people_grants WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
         const ins = q("INSERT OR IGNORE INTO people_grants (workspace_id, person_id, kind, target_id) VALUES (?,?,?,?)");
         for (const r of a.rooms) ins.run(workspaceId2, id2, "room", r);
         for (const g of a.agents) ins.run(workspaceId2, id2, "agent", g);
+        const keep = new Set(a.rooms), drop = q("DELETE FROM people_pins WHERE workspace_id=? AND person_id=? AND room_id=?");
+        for (const r of before) if (!keep.has(r)) drop.run(workspaceId2, id2, r);
         db.exec("COMMIT");
         return true;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    pins(id2) {
+      return q("SELECT room_id FROM people_pins WHERE workspace_id=? AND person_id=? ORDER BY pos").all(workspaceId2, id2).map((r) => r.room_id);
+    },
+    setPins(id2, ids) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        q("DELETE FROM people_pins WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
+        const ins = q("INSERT INTO people_pins (workspace_id, person_id, room_id, pos) VALUES (?,?,?,?)");
+        ids.forEach((r, i) => ins.run(workspaceId2, id2, r, i));
+        db.exec("COMMIT");
       } catch (e) {
         db.exec("ROLLBACK");
         throw e;
@@ -15434,7 +15458,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
             return { ok: false, code: holder.state === "disabled" ? "google_account_disabled" : "google_account_is_member" };
           }
           q("DELETE FROM people WHERE workspace_id=? AND id=? AND state='pending' AND role<>'owner'").run(workspaceId2, holder.id);
-          for (const t of ["people_grants", "people_denials", "member_posts"]) q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId2, holder.id);
+          for (const t of ["people_grants", "people_denials", "member_posts", "people_pins"]) q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId2, holder.id);
           tookOver = holder.id;
         }
         q("UPDATE people SET google_sub=?, email=? WHERE workspace_id=? AND id=?").run(sub2, email, workspaceId2, OWNER_ID);
@@ -15450,7 +15474,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
       try {
         const p = q("SELECT id FROM people WHERE workspace_id=? AND google_sub=? AND state='pending' AND role<>'owner' AND id<>?").get(workspaceId2, sub2, OWNER_ID);
         if (p) {
-          for (const t of ["people_grants", "people_denials", "member_posts"]) q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId2, p.id);
+          for (const t of ["people_grants", "people_denials", "member_posts", "people_pins"]) q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId2, p.id);
           q("DELETE FROM people WHERE workspace_id=? AND id=? AND state='pending' AND role<>'owner'").run(workspaceId2, p.id);
         }
         db.exec("COMMIT");
@@ -15476,6 +15500,7 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
         for (const id2 of ids) {
           q("DELETE FROM people_grants WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
           q("DELETE FROM people_denials WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
+          q("DELETE FROM people_pins WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
           q("DELETE FROM people WHERE workspace_id=? AND id=? AND state='pending' AND role<>'owner'").run(workspaceId2, id2);
         }
         db.exec("COMMIT");
@@ -16110,6 +16135,8 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "PUT /api/me/notifications/:id",
   "POST /api/me/notifications/:id/link",
   "DELETE /api/me/notifications/:id/link",
+  "GET /api/me/pins",
+  "PUT /api/me/pins",
   "POST /api/session/logout",
   "GET /api/2fa",
   "POST /api/2fa/verify",
@@ -36207,6 +36234,8 @@ async function startServer(given) {
     "PUT /api/me/notifications/:id",
     "POST /api/me/notifications/:id/link",
     "DELETE /api/me/notifications/:id/link",
+    "GET /api/me/pins",
+    "PUT /api/me/pins",
     "GET /api/events",
     "GET /api/agents",
     "GET /api/conversations",
@@ -36380,6 +36409,11 @@ async function startServer(given) {
   const dmHiddenFrom = (p, cid) => {
     const o = store.dmOwnerOf(cid);
     return o !== void 0 && o !== p.id;
+  };
+  const pinVisible = (p, cid) => {
+    if (p.role !== "owner") return canSee(p, cid);
+    const c = store.conversation(cid);
+    return c !== void 0 && c.kind !== "peerdm" && !dmHiddenFrom(p, cid) && (!scopeOf(p) || canSee(p, cid));
   };
   const ensureCoOwnerDms = (p) => {
     if (isCoOwner(p)) for (const a of store.agents()) store.ensureCoOwnerDm(a.id, p.id);
@@ -37399,6 +37433,21 @@ data: ${json3}
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "locale" || typeof b["locale"] !== "string" || !LOCALES.includes(b["locale"])) return send(res, 400, { error: "bad_request", code: "bad_request" });
           people.setLocale(session.person.id, b["locale"]);
           return send(res, 200, { locale: b["locale"] });
+        }
+        case "GET /api/me/pins": {
+          req.resume();
+          const me = session.person, stored = people.pins(me.id), pins = stored.filter((cid) => pinVisible(me, cid));
+          if (pins.length !== stored.length) people.setPins(me.id, pins);
+          return send(res, 200, { pins });
+        }
+        case "PUT /api/me/pins": {
+          const body = await readJson(req);
+          const b = body.ok ? body.value : void 0;
+          const ids = b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).join() === "pins" ? b["pins"] : void 0;
+          if (!Array.isArray(ids) || ids.length > MAX_PINS || !ids.every((x) => typeof x === "string")) return send(res, 400, { error: "bad_request", code: "bad_request" });
+          const me = session.person, pins = [...new Set(ids)].filter((cid) => cid !== "" && pinVisible(me, cid));
+          people.setPins(me.id, pins);
+          return send(res, 200, { pins });
         }
         case "GET /api/me/notifications": {
           req.resume();
