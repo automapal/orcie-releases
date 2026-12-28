@@ -8821,7 +8821,7 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash36, createPrivateKey as createPrivateKey7, randomBytes as randomBytes39, sign as edSign, timingSafeEqual as timingSafeEqual7, verify as edVerify, createPublicKey as createPublicKey15, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash37, createPrivateKey as createPrivateKey7, randomBytes as randomBytes39, sign as edSign, timingSafeEqual as timingSafeEqual7, verify as edVerify, createPublicKey as createPublicKey15, randomUUID as randomUUID6 } from "node:crypto";
 import { chmodSync as chmodSync14, createReadStream as createReadStream4, existsSync as existsSync20, mkdirSync as mkdirSync56, readFileSync as readFileSync20, realpathSync as realpathSync6, rmSync as rmSync16, statSync as statSync10, statfsSync as statfsSync2, writeFileSync as writeFileSync17 } from "node:fs";
 import { extname, isAbsolute as isAbsolute8, join as join63, resolve as resolve7, sep as sep6 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
@@ -20320,6 +20320,11 @@ ${l.note}`;
           audit(`refused (${no5})`);
           throw new Error(`this connector tool is ${no5}`);
         }
+        const wait = d.connectors.approve?.(agentId, server2, tool, a, { tainted: ctx.tainted === true, senders: triggers });
+        if (wait !== void 0) {
+          audit("refused (approval)");
+          throw new Error(wait);
+        }
         taintNow();
         try {
           const out2 = await d.connectors.call(agentId, server2, tool, a);
@@ -20387,12 +20392,12 @@ ${l.note}`;
       let completed = false;
       let streamItem;
       const openItems = /* @__PURE__ */ new Set();
-      const startItem = (name2, args, summary, argsHash, hasDetail = false) => {
+      const startItem = (name2, args, summary, argsHash2, hasDetail = false) => {
         const id2 = attempt === 1 ? `${turnKey}-${++itemN}` : `${turnKey}-r${attempt}-${++itemN}`;
         openItems.add(id2);
         const item = { id: id2, tool: toolLabel(name2), summary: summary ?? activitySummary(name2, args), startedAt: d.clock.now().toISOString(), hasDetail: hasDetail && !!d.activity?.detail, tainted: ctx.tainted };
         d.store.publishEvent({ type: "activity", conversationId, agentId, item });
-        d.activity?.start({ callId: id2, turnId: turnKey, agentId, conversationId, tool: item.tool, summary: item.summary, ...argsHash ? { argsHash } : {}, tainted: ctx.tainted }, d.clock.now());
+        d.activity?.start({ callId: id2, turnId: turnKey, agentId, conversationId, tool: item.tool, summary: item.summary, ...argsHash2 ? { argsHash: argsHash2 } : {}, tainted: ctx.tainted }, d.clock.now());
         return id2;
       };
       let lateTaint = false, lateCounted = false;
@@ -20502,14 +20507,14 @@ ${l.note}`;
               usedTools = true;
               const dec = decide2(n2, a);
               if (!dec.allow) throw new Error(dec.reason ?? "refused by the platform");
-              const argsHash = argsKey(a);
-              const k = `${toolLabel(n2)}\0${argsHash}`;
+              const argsHash2 = argsKey(a);
+              const k = `${toolLabel(n2)}\0${argsHash2}`;
               if (REPEATABLE_ONCE.has(n2) && (done.get(k) ?? 0) > 0) {
                 done.set(k, done.get(k) - 1);
                 return "already done in an earlier attempt of this turn, before the server restarted; not done again";
               }
               if (!takeAction()) throw new Error("the daily action limit was reached; this turn is cancelled");
-              const id2 = startItem(n2, a, void 0, argsHash, true);
+              const id2 = startItem(n2, a, void 0, argsHash2, true);
               const withheld = WITHHELD.has(toolLabel(n2));
               keepDetail(() => {
                 d.activity?.detail?.(id2, { input: cleanDetail(JSON.stringify(a) ?? "") });
@@ -27037,6 +27042,9 @@ import { createRequire as createRequire24 } from "node:module";
 import { mkdirSync as mkdirSync44 } from "node:fs";
 import { join as join51 } from "node:path";
 
+// packages/server/src/domain/mcp-permissions.ts
+import { createHash as createHash30 } from "node:crypto";
+
 // packages/server/src/domain/mcp-openapi.ts
 import { createHash as createHash29 } from "node:crypto";
 
@@ -28067,6 +28075,17 @@ function whoAllows(who, t) {
   return t.id !== void 0 && who.people.includes(t.id);
 }
 var notAllowed = (t) => `not allowed for ${t.owner ? "owner" : "member"}`;
+var needsApproval = (label3, approval, tainted) => label3 === "write" && (tainted || (approval ?? "always") === "always");
+function argsJson(v) {
+  if (Array.isArray(v)) return `[${v.map((x) => argsJson(x === void 0 ? null : x)).join(",")}]`;
+  if (v !== null && typeof v === "object") {
+    const o = v;
+    return `{${Object.keys(o).filter((k) => o[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${argsJson(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+}
+var argsHash = (args) => createHash30("sha256").update(argsJson(args ?? {})).digest("hex");
+var mcpAction = (server2, tool, hash2) => `mcp ${server2}.${tool} ${hash2}`;
 
 // packages/server/src/adapters/sqlite-mcp-connectors.ts
 var { DatabaseSync: DatabaseSync27 } = createRequire24(import.meta.url)("node:sqlite");
@@ -28184,6 +28203,7 @@ function openSqliteMcpConnectors(dataDir2) {
       const t = json2(r.tools, []);
       const names2 = /* @__PURE__ */ new Set();
       const who = {};
+      const approval = {};
       for (const x of Array.isArray(t) ? t : []) {
         if (typeof x === "string") {
           names2.add(x);
@@ -28192,9 +28212,11 @@ function openSqliteMcpConnectors(dataDir2) {
         const n2 = typeof x === "object" && x !== null ? x["name"] : void 0;
         if (typeof n2 !== "string") continue;
         names2.add(n2);
-        who[n2] = parseWho(x["who"]) ?? "owners";
+        const o = x;
+        if (!("approval" in o) || "who" in o) who[n2] = parseWho(o["who"]) ?? "owners";
+        if ("approval" in o) approval[n2] = o["approval"] === "never" ? "never" : "always";
       }
-      return { server: r.server, tools: [...names2].sort(), ...Object.keys(who).length > 0 ? { who } : {} };
+      return { server: r.server, tools: [...names2].sort(), ...Object.keys(who).length > 0 ? { who } : {}, ...Object.keys(approval).length > 0 ? { approval } : {} };
     }).filter((c) => c.tools.length > 0),
     setAgent: (a, pick2) => {
       db.exec("BEGIN");
@@ -28203,7 +28225,7 @@ function openSqliteMcpConnectors(dataDir2) {
         const ins = db.prepare("INSERT INTO agent_mcp (agent_id, server, tools) VALUES (?,?,?)");
         for (const c of pick2) {
           if (c.tools.length === 0) continue;
-          const ticks = [...new Set(c.tools)].sort().map((n2) => c.who?.[n2] !== void 0 ? { name: n2, who: c.who[n2] } : n2);
+          const ticks = [...new Set(c.tools)].sort().map((n2) => c.who?.[n2] !== void 0 || c.approval?.[n2] !== void 0 ? { name: n2, ...c.who?.[n2] !== void 0 ? { who: c.who[n2] } : {}, ...c.approval?.[n2] !== void 0 ? { approval: c.approval[n2] } : {} } : n2);
           ins.run(a, c.server, JSON.stringify(ticks));
         }
         db.exec("COMMIT");
@@ -28271,7 +28293,7 @@ function openSqliteMcpConnectors(dataDir2) {
 }
 
 // packages/server/src/domain/mcp-oauth.ts
-import { createHash as createHash30, randomBytes as randomBytes32 } from "node:crypto";
+import { createHash as createHash31, randomBytes as randomBytes32 } from "node:crypto";
 var OAUTH_LIMITS = { flowTtlMs: 10 * 6e4, answerBytes: 64 * 1024, flows: 100, expirySkewMs: 3e4, clientIdChars: 256, scopes: 32 };
 var McpOAuthError = class extends Error {
   constructor(code, message) {
@@ -28283,7 +28305,7 @@ var McpOAuthError = class extends Error {
 };
 var oauthEntryName = (connector, which) => `mcp-oauth.${connector}.${which}`;
 var b64url3 = (b) => b.toString("base64url");
-var challengeOf = (verifier) => b64url3(createHash30("sha256").update(verifier).digest());
+var challengeOf = (verifier) => b64url3(createHash31("sha256").update(verifier).digest());
 var TOKEN3 = /^[A-Za-z0-9\-._~+/]+=*$/;
 var SCOPE2 = /^[\x21\x23-\x5b\x5d-\x7e]{1,128}$/;
 var CLIENT_ID2 = /^[\x21-\x7e]+$/;
@@ -28555,10 +28577,10 @@ function createMcpOAuth(o) {
 }
 
 // packages/server/src/domain/connector-sidecars.ts
-import { createHash as createHash31 } from "node:crypto";
+import { createHash as createHash32 } from "node:crypto";
 var CONNECTORS_IDLE_MS_DEFAULT = 10 * 6e4;
 var CONNECTORS_FAILED_NOTE = "Your local connectors are not available in this turn: their sidecar could not start. Their tools are left out; tell the owner if you need them.";
-var hashOf = (fp) => createHash31("sha256").update(JSON.stringify(Object.keys(fp).sort().map((k) => [k, fp[k]]))).digest("hex");
+var hashOf = (fp) => createHash32("sha256").update(JSON.stringify(Object.keys(fp).sort().map((k) => [k, fp[k]]))).digest("hex");
 function createConnectorSidecars(d) {
   const idleMs = d.idleMs ?? CONNECTORS_IDLE_MS_DEFAULT;
   const all = /* @__PURE__ */ new Map();
@@ -28663,7 +28685,7 @@ function createConnectorSidecars(d) {
 }
 
 // packages/server/src/domain/skills.ts
-import { createHash as createHash32, randomBytes as randomBytes33 } from "node:crypto";
+import { createHash as createHash33, randomBytes as randomBytes33 } from "node:crypto";
 import { chmodSync as chmodSync13, closeSync as closeSync4, constants as fsc, existsSync as existsSync19, fstatSync as fstatSync2, lstatSync as lstatSync11, mkdirSync as mkdirSync45, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync19, readSync, renameSync as renameSync7, rmSync as rmSync15, writeFileSync as writeFileSync16 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { isAbsolute as isAbsolute7, join as join52, relative as relative6, resolve as resolve6, sep as sep5 } from "node:path";
@@ -28854,7 +28876,7 @@ function buildSnapshot(dataDir2, agentId, picked) {
   }
   if (refused.length) throw new SkillsRefused(refused);
   walks.sort((a, b) => a.name < b.name ? -1 : 1);
-  const h = createHash32("sha256");
+  const h = createHash33("sha256");
   h.update(`.claude-plugin/plugin.json\0${PLUGIN_JSON.length}\0`).update(PLUGIN_JSON);
   const contents = [];
   for (const w of walks) {
@@ -28903,7 +28925,7 @@ function snapshotFiles(dir) {
       if (st.isDirectory()) stack.push(abs);
       else if (st.isFile()) {
         const data = readRegular(abs, Infinity);
-        if (data) out.set(relative6(skillsDir, abs).split(sep5).join("/"), createHash32("sha256").update(data).digest("hex"));
+        if (data) out.set(relative6(skillsDir, abs).split(sep5).join("/"), createHash33("sha256").update(data).digest("hex"));
       }
     }
   }
@@ -28917,7 +28939,7 @@ function pickFiles(picked) {
     if (w.over) continue;
     for (const f of w.files) {
       const data = readRegular(f.abs);
-      if (data) out.set(`${p.name}/${f.rel}`, createHash32("sha256").update(data).digest("hex"));
+      if (data) out.set(`${p.name}/${f.rel}`, createHash33("sha256").update(data).digest("hex"));
     }
   }
   return out;
@@ -29406,7 +29428,7 @@ import { mkdirSync as mkdirSync48 } from "node:fs";
 import { join as join55 } from "node:path";
 
 // packages/server/src/domain/requests.ts
-import { createHash as createHash33 } from "node:crypto";
+import { createHash as createHash34 } from "node:crypto";
 var APPROVAL_OPTIONS = ["approve", "deny"];
 var APPROVAL_TTL_MS = REQUEST_LIMITS.approvalHours * 36e5;
 var FYI_LIMITS = { perMinute: 1, kept: 20 };
@@ -29499,7 +29521,7 @@ function parseSnooze(v) {
   if (keys.length !== 1 || keys[0] !== "minutes" || typeof m !== "number" || !Number.isInteger(m)) return void 0;
   return m >= REQUEST_LIMITS.snoozeMinMinutes && m <= REQUEST_LIMITS.snoozeMaxMinutes ? m : void 0;
 }
-var actionHash = (action) => createHash33("sha256").update(action, "utf8").digest("hex");
+var actionHash = (action) => createHash34("sha256").update(action, "utf8").digest("hex");
 var urgencyRank = (u) => u === "high" ? 0 : u === "normal" ? 1 : 2;
 var openOrder = (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency) || a.id - b.id;
 function agentRequestView(r) {
@@ -29540,6 +29562,7 @@ function openSqliteRequests(dataDir2, workspaceId2) {
   if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "site")) db.exec("ALTER TABLE requests ADD COLUMN site TEXT");
   if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "detail")) db.exec("ALTER TABLE requests ADD COLUMN detail TEXT");
   if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "download")) db.exec("ALTER TABLE requests ADD COLUMN download TEXT");
+  if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "mcp")) db.exec("ALTER TABLE requests ADD COLUMN mcp TEXT");
   if (!db.prepare("PRAGMA table_info(requests)").all().some((c) => c.name === "answered_by")) db.exec("ALTER TABLE requests ADD COLUMN answered_by TEXT");
   const q = (sql) => db.prepare(sql);
   const view = (r) => {
@@ -29558,6 +29581,7 @@ function openSqliteRequests(dataDir2, workspaceId2) {
       ...r.kind === "password" && r.site ? { site: r.site } : {},
       ...r.agent_id === PLATFORM && r.detail ? { detail: JSON.parse(r.detail) } : {},
       ...r.kind === "approval" && r.download ? { download: JSON.parse(r.download) } : {},
+      ...r.kind === "approval" && r.mcp ? { mcp: JSON.parse(r.mcp) } : {},
       ...r.tainted ? { tainted: true } : {},
       createdAt: r.created_at,
       ...r.expires_at !== null ? { expiresAt: r.expires_at } : {},
@@ -29607,8 +29631,8 @@ function openSqliteRequests(dataDir2, workspaceId2) {
           if (hour >= REQUEST_LIMITS.asksPerHour) return { refused: "rate", error: `at most ${REQUEST_LIMITS.asksPerHour} requests an hour` };
         }
         const id2 = q("SELECT COALESCE(MAX(id),0)+1 AS n FROM requests WHERE workspace_id=?").get(workspaceId2).n;
-        q(`INSERT INTO requests (workspace_id, id, agent_id, conversation_id, kind, state, urgency, title, body, options, action, action_hash, tainted, created_at, expires_at, site, detail, download)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        q(`INSERT INTO requests (workspace_id, id, agent_id, conversation_id, kind, state, urgency, title, body, options, action, action_hash, tainted, created_at, expires_at, site, detail, download, mcp)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
           workspaceId2,
           id2,
           agentId,
@@ -29626,7 +29650,8 @@ function openSqliteRequests(dataDir2, workspaceId2) {
           a.kind === "approval" ? iso(new Date(now.getTime() + APPROVAL_TTL_MS)) : null,
           a.kind === "password" ? a.site ?? null : null,
           agentId === PLATFORM && a.detail ? JSON.stringify(a.detail) : null,
-          a.kind === "approval" && a.download ? JSON.stringify(a.download) : null
+          a.kind === "approval" && a.download ? JSON.stringify(a.download) : null,
+          a.kind === "approval" && a.mcp ? JSON.stringify(a.mcp) : null
         );
         if (a.kind === "fyi") {
           q(`DELETE FROM requests WHERE workspace_id=? AND agent_id=? AND kind='fyi' AND id NOT IN
@@ -29708,6 +29733,10 @@ function openSqliteRequests(dataDir2, workspaceId2) {
       if (r.grant_used_at !== null) return "already_used";
       if (r.grant_expires_at <= t) return "grant_expired";
       return "action_differs";
+    },
+    latestApproval(agentId, action) {
+      const r = q("SELECT * FROM requests WHERE workspace_id=? AND agent_id=? AND kind='approval' AND action_hash=? ORDER BY id DESC LIMIT 1").get(workspaceId2, agentId, actionHash(action));
+      return r && r.action === action ? view(r) : void 0;
     },
     sweep(now) {
       return tx(() => {
@@ -29863,7 +29892,7 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/domain/plugin-host.ts
-import { createHash as createHash34, createHmac as createHmac6, randomBytes as randomBytes37 } from "node:crypto";
+import { createHash as createHash35, createHmac as createHmac6, randomBytes as randomBytes37 } from "node:crypto";
 
 // packages/server/src/domain/plugin-rpc.ts
 var PluginRpcError = class extends Error {
@@ -29990,7 +30019,7 @@ var UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u
 function escapeLogText(text6) {
   return text6.replace(UNSAFE, (c) => c === "\\" ? "\\\\" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
-var sha256 = (s) => createHash34("sha256").update(s).digest("hex");
+var sha256 = (s) => createHash35("sha256").update(s).digest("hex");
 var CORE_LINK_CODES = /* @__PURE__ */ new Set(["state_expired", "state_used", "other_session", "plugin_unavailable"]);
 var errCode = (e) => e instanceof PluginRpcError ? e.code : "error";
 function createPluginHost2(deps) {
@@ -30428,7 +30457,7 @@ ${personId}`).digest("base64url");
 }
 
 // packages/server/src/adapters/plugin-routes.ts
-import { createHash as createHash35, randomBytes as randomBytes38, timingSafeEqual as timingSafeEqual6 } from "node:crypto";
+import { createHash as createHash36, randomBytes as randomBytes38, timingSafeEqual as timingSafeEqual6 } from "node:crypto";
 var PLUGIN_ROUTES = [
   { method: "POST", pattern: "/plugins/:id/hook/:path", access: "public" },
   { method: "GET", pattern: "/plugins/:id/signin/start", access: "public" },
@@ -30519,7 +30548,7 @@ function pluginSigninProvider(p, entry, timeoutMs = PLUGIN_ROUTE_LIMITS.timeoutM
 var OURS = new Set(PLUGIN_ROUTES.map((r) => `${r.method} ${r.pattern}`));
 var STRIPPED = /* @__PURE__ */ new Set(["cookie", "authorization", "proxy-authorization", "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer", "proxy-connection", "host"]);
 var COOKIE = "orcie_plugin_signin";
-var sha = (v) => createHash35("sha256").update(v).digest();
+var sha = (v) => createHash36("sha256").update(v).digest();
 function createPluginRoutes(o) {
   for (const p of PLUGIN_ROUTES) o.registry.register(p);
   const now = o.now ?? Date.now;
@@ -32772,6 +32801,52 @@ async function startServer(given) {
     }
     return void 0;
   };
+  const mcpApprove = (agentId, server3, tool, args, o) => {
+    const label3 = mcpLabelOf(server3, tool).label;
+    const pick2 = mcpStore.agent(agentId).find((p) => p.server === server3);
+    if (!needsApproval(label3, pick2?.approval?.[tool], o.tainted)) return void 0;
+    const agent = store.agent(agentId);
+    if (!agent) return "unknown agent";
+    const hash3 = argsHash(args), action = mcpAction(server3, tool, hash3), now = clock.now();
+    const last = requests.latestApproval(agentId, action);
+    if (last?.state === "answered") {
+      if (last.grant && !last.grant.used && Date.parse(last.grant.expiresAt) > now.getTime()) {
+        if (requests.redeem(agentId, last.id, action, now) === "used") {
+          audit.record({ kind: "connector.approval_used", agentId, detail: `${server3}.${tool}: #${last.id} ${hash3}` }, now);
+          const r2 = requests.get(last.id);
+          if (r2) publishRequest(r2);
+          return void 0;
+        }
+      } else if (!last.grant && last.answeredAt !== void 0 && now.getTime() - Date.parse(last.answeredAt) < APPROVAL_TTL_MS) return `owner denied #${last.id}`;
+    }
+    const json3 = JSON.stringify(args ?? {});
+    const cut4 = json3.length > 4096;
+    const title = `Run ${server3}.${tool} [${hash3.slice(0, 8)}]?`.slice(0, REQUEST_LIMITS.titleMax);
+    const body = `${agent.name} wants to call the write tool ${tool} on the connector ${server3}. Approve to let this one call with exactly the arguments shown run once; other arguments need a new approval.${o.tainted ? " The turn read untrusted content (web pages, files or tool results) before asking." : ""}`;
+    const r = requests.ask(agentId, agent.dmId, {
+      kind: "approval",
+      title,
+      body,
+      urgency: "normal",
+      action,
+      mcp: {
+        server: server3,
+        tool,
+        label: "write",
+        args: cut4 ? json3.slice(0, 4096) : json3,
+        ...cut4 ? { argsTruncated: true } : {},
+        argsHash: hash3,
+        ...o.tainted ? { tainted: true } : {},
+        triggeredBy: o.senders.map((s) => s === "owner" ? OWNER_ID : s)
+      }
+    }, o.tainted, now);
+    if (!("request" in r) || !r.request) return "error" in r && typeof r.error === "string" ? r.error : "could not ask the owner";
+    if (!r.existing) {
+      newRequest(r.request);
+      audit.record({ kind: "connector.approval_asked", agentId, detail: `${server3}.${tool}: #${r.request.id} ${hash3}` }, now);
+    } else if (r.marked) publishRequest(r.request);
+    return `waiting for owner approval #${r.request.id}; call again with the same arguments after approval`;
+  };
   const mcpHeaders = (headers) => {
     if (!vault) throw new McpError("the vault is not open", "vault_closed");
     const out = {}, secrets = [];
@@ -32879,7 +32954,7 @@ async function startServer(given) {
     }
     return { env: out, secrets };
   };
-  const stdioPrint = (def, env2) => createHash36("sha256").update(JSON.stringify([def.pin, Object.keys(env2).sort().map((k) => [k, env2[k]])])).digest("hex");
+  const stdioPrint = (def, env2) => createHash37("sha256").update(JSON.stringify([def.pin, Object.keys(env2).sort().map((k) => [k, env2[k]])])).digest("hex");
   const stdioRun = async (agentId, def, e, fn) => {
     let session;
     try {
@@ -33378,7 +33453,7 @@ async function startServer(given) {
     }
   });
   const lastRetry = /* @__PURE__ */ new Map();
-  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash36("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
+  const mirrorPostId = (conversationId, clientMessageId) => `p${createHash37("sha256").update(`${conversationId}\0${clientMessageId}`).digest("base64url").slice(0, 32)}`;
   const roomFiles = createRoomFiles({
     peer: c4Peer,
     audit: c4Audit,
@@ -34870,7 +34945,7 @@ async function startServer(given) {
     },
     codeHost: (ctx, host2, path) => codeHost.credential(ctx, host2, path),
     skills: (a) => skillStore.get(a)?.names,
-    connectors: { offered: mcpOffered, ticked: (a, sv, t) => mcpStore.agent(a).some((p) => p.server === sv && p.tools.includes(t)) && (mcpStore.get(sv)?.tools.some((x) => x.name === t) ?? false), call: mcpCall, allowed: mcpAllowed, local: connectorsLocal },
+    connectors: { offered: mcpOffered, ticked: (a, sv, t) => mcpStore.agent(a).some((p) => p.server === sv && p.tools.includes(t)) && (mcpStore.get(sv)?.tools.some((x) => x.name === t) ?? false), call: mcpCall, allowed: mcpAllowed, approve: mcpApprove, local: connectorsLocal },
     roster: (cid) => rosterOf(cid),
     runbookNames: (a) => selfEdit.names(a),
     memberName: (pid) => {
@@ -35009,7 +35084,7 @@ async function startServer(given) {
   const sessions = openSqliteWebSessions(opts.dataDir, workspaceId2);
   sessions.purge(clock.now().getTime(), sessionIdleMs, sessionMaxMs);
   const touchEvery = Math.min(6e4, Math.floor(sessionIdleMs / 100));
-  const hash2 = (t) => createHash36("sha256").update(t).digest("hex");
+  const hash2 = (t) => createHash37("sha256").update(t).digest("hex");
   mkdirSync56(opts.dataDir, { recursive: true, mode: 448 });
   const serviceToken = randomBytes39(32).toString("base64url");
   let drainSkip = false;
@@ -35303,7 +35378,7 @@ async function startServer(given) {
   const SETUP_CODE_MS = 10 * 6e4, SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   let setupCode;
   let enrollingSession;
-  const setupHash = (c) => createHash36("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
+  const setupHash = (c) => createHash37("sha256").update(c.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
   const tsLocked = (res, until) => send(res, 429, {
     error: `Sign-in over Tailscale is locked until ${new Date(until).toISOString().slice(11, 16)} UTC after too many failed attempts. This computer and your cloud address still work.`,
     code: "tailscale_locked",
@@ -39530,12 +39605,12 @@ data: ${json3}
           if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
           const b = body.value;
           const list2 = b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).every((k) => k === "connectors") ? b["connectors"] : void 0;
-          const tickOk = (t) => typeof t === "string" ? CONNECTOR_TOOL.test(t) : !!t && typeof t === "object" && !Array.isArray(t) && Object.keys(t).every((k) => k === "name" || k === "who") && typeof t["name"] === "string" && CONNECTOR_TOOL.test(t["name"]) && (t["who"] === void 0 || parseWho(t["who"]) !== void 0);
+          const tickOk = (t) => typeof t === "string" ? CONNECTOR_TOOL.test(t) : !!t && typeof t === "object" && !Array.isArray(t) && Object.keys(t).every((k) => k === "name" || k === "who" || k === "approval") && typeof t["name"] === "string" && CONNECTOR_TOOL.test(t["name"]) && (t["who"] === void 0 || parseWho(t["who"]) !== void 0) && (t["approval"] === void 0 || t["approval"] === "never" || t["approval"] === "always");
           const pickOk = (c) => {
             const o = c;
             return !!o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).every((k) => k === "server" || k === "tools") && typeof o["server"] === "string" && Array.isArray(o["tools"]) && o["tools"].length <= MCP_LIMITS.tools && o["tools"].every(tickOk);
           };
-          if (!Array.isArray(list2) || list2.length > 100 || !list2.every(pickOk)) return send(res, 400, { error: "send {connectors: [{server, tools: (string | {name, who?})[]}]}", code: "bad_body" });
+          if (!Array.isArray(list2) || list2.length > 100 || !list2.every(pickOk)) return send(res, 400, { error: "send {connectors: [{server, tools: (string | {name, who?, approval?})[]}]}", code: "bad_body" });
           const a = store.agent(id2 ?? "");
           if (!a) return send(res, 404, { error: "not_found", code: "not_found" });
           const sent = list2;
@@ -39552,9 +39627,11 @@ data: ${json3}
             for (const t of c.tools) if (typeof t !== "string" && t.who !== void 0) who[t.name] = parseWho(t.who);
             const unknown = Object.values(who).flatMap((w) => typeof w === "object" ? w.people.filter((pid) => !people.get(pid)) : []);
             if (unknown.length) return send(res, 409, { error: "a person in who is not in this workspace", code: "person_unknown" });
-            pick2.push({ server: c.server, tools: names2, ...Object.keys(who).length > 0 ? { who } : {} });
+            const approval = {};
+            for (const t of c.tools) if (typeof t !== "string" && t.approval !== void 0) approval[t.name] = t.approval;
+            pick2.push({ server: c.server, tools: names2, ...Object.keys(who).length > 0 ? { who } : {}, ...Object.keys(approval).length > 0 ? { approval } : {} });
           }
-          const tickKey = (c) => c.tools.map((t) => c.who?.[t] !== void 0 ? `${t} ${JSON.stringify(c.who[t])}` : t).join("\n");
+          const tickKey = (c) => c.tools.map((t) => `${t}${c.who?.[t] !== void 0 ? ` ${JSON.stringify(c.who[t])}` : ""}${c.approval?.[t] !== void 0 ? ` approval=${c.approval[t]}` : ""}`).join("\n");
           const before = new Map(mcpStore.agent(a.id).map((c) => [c.server, tickKey(c)]));
           mcpStore.setAgent(a.id, pick2);
           const after = mcpStore.agent(a.id);
