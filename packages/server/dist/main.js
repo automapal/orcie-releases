@@ -514,6 +514,8 @@ var M1_ROUTES = [
   { method: "DELETE", pattern: "/api/plugins/:id", access: "owner" },
   { method: "PUT", pattern: "/api/plugins/:id/secrets/:name", access: "owner" },
   { method: "DELETE", pattern: "/api/plugins/:id/secrets/:name", access: "owner" },
+  /** #1601 §3.1 [automapal-orcie-be-2]: body {target: {conversationId, parentSeq?} | null, asMember?}; answers the PluginRow. Two-step required. */
+  { method: "PUT", pattern: "/api/plugins/:id/messages/:entry/target", access: "owner" },
   /** #1538 [automapal-orcie-be-4] (plugin-store.md §5.2): body exactly {on: boolean}; answers {autoUpdate}. Two-step required. */
   { method: "PUT", pattern: "/api/plugins/store/auto-update", access: "owner" },
   /** #1538 [automapal-orcie-be-4] (plugin-store.md §5): body {version?} or none; answers an upload's {pendingId, manifest, badge,
@@ -8821,7 +8823,7 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash37, createPrivateKey as createPrivateKey7, randomBytes as randomBytes39, sign as edSign, timingSafeEqual as timingSafeEqual7, verify as edVerify, createPublicKey as createPublicKey15, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash37, createPrivateKey as createPrivateKey7, randomBytes as randomBytes39, sign as edSign, timingSafeEqual as timingSafeEqual8, verify as edVerify, createPublicKey as createPublicKey15, randomUUID as randomUUID6 } from "node:crypto";
 import { chmodSync as chmodSync14, createReadStream as createReadStream4, existsSync as existsSync20, mkdirSync as mkdirSync56, readFileSync as readFileSync20, realpathSync as realpathSync6, rmSync as rmSync16, statSync as statSync10, statfsSync as statfsSync2, writeFileSync as writeFileSync17 } from "node:fs";
 import { extname, isAbsolute as isAbsolute8, join as join63, resolve as resolve7, sep as sep6 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
@@ -10753,6 +10755,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "sender_peer")) db.exec("ALTER TABLE messages ADD COLUMN sender_peer TEXT");
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "taint_orgs")) db.exec("ALTER TABLE messages ADD COLUMN taint_orgs TEXT");
   if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "taint_local")) db.exec("ALTER TABLE messages ADD COLUMN taint_local INTEGER NOT NULL DEFAULT 0");
+  for (const col of ["via_plugin", "via_plugin_name"]) if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === col)) db.exec(`ALTER TABLE messages ADD COLUMN ${col} TEXT`);
   ensureVisibleMessages(db);
   const agentCols = db.prepare("PRAGMA table_info(agents)").all().map((c) => c.name);
   db.exec("CREATE TABLE IF NOT EXISTS provider_accounts (workspace_id TEXT NOT NULL, provider_id TEXT NOT NULL, id TEXT NOT NULL, label TEXT NOT NULL, kind TEXT NOT NULL, added_at TEXT NOT NULL, PRIMARY KEY (workspace_id, provider_id, id))");
@@ -10867,6 +10870,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     ...r.notice_code && r.notice_agent_id && r.sender_role === "system" ? { noticeAgentId: r.notice_agent_id } : {},
     ...r.sender_role === "system" && isNoticeReason(r.notice_reason) ? { noticeReason: r.notice_reason, ...noticeParamsOf(r.notice_params) } : {},
     ...r.sender_org ? { senderOrg: r.sender_org } : {},
+    ...r.via_plugin ? { viaPlugin: r.via_plugin, ...r.via_plugin_name ? { viaPluginName: r.via_plugin_name } : {} } : {},
     ...r.delivery ? { delivery: r.delivery } : {},
     ...r.delivery && r.delivery_failure ? { deliveryFailure: r.delivery_failure } : {},
     ...extra && r.parent_seq === null ? extra : {}
@@ -11385,9 +11389,9 @@ ${line3}`;
         }
         const next = q("SELECT COALESCE(MAX(seq),0)+1 AS n FROM messages WHERE workspace_id=? AND conversation_id=?").get(workspaceId2, m.conversationId).n;
         const createdAt = clock.now().toISOString();
-        const tainted = m.tainted === true || m.senderRole === "member" || m.senderOrg !== void 0 || (m.taintOrgs?.length ?? 0) > 0;
+        const tainted = m.tainted === true || m.senderRole === "member" || m.senderOrg !== void 0 || m.viaPlugin !== void 0 || (m.taintOrgs?.length ?? 0) > 0;
         const orgs2 = tainted && m.senderRole === "agent" && m.taintOrgs && m.taintOrgs.length > 0 ? JSON.stringify([...new Set(m.taintOrgs)].sort()) : null;
-        q("INSERT INTO messages (workspace_id, conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, parent_seq, client_message_id, tainted, notice_code, sender_org, sender_peer, taint_orgs, taint_local, notice_agent_id, delivery, notice_reason, notice_params) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+        q("INSERT INTO messages (workspace_id, conversation_id, seq, sender_id, sender_name, sender_role, text, created_at, parent_seq, client_message_id, tainted, notice_code, sender_org, sender_peer, taint_orgs, taint_local, notice_agent_id, delivery, notice_reason, notice_params, via_plugin, via_plugin_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
           workspaceId2,
           m.conversationId,
           next,
@@ -11407,7 +11411,9 @@ ${line3}`;
           m.senderRole === "system" && m.noticeCode ? m.noticeAgentId ?? null : null,
           m.delivery ?? null,
           m.senderRole === "system" ? m.noticeReason ?? null : null,
-          m.senderRole === "system" && m.noticeReason ? jsonParams(m.noticeParams) : null
+          m.senderRole === "system" && m.noticeReason ? jsonParams(m.noticeParams) : null,
+          m.viaPlugin ?? null,
+          m.viaPlugin !== void 0 ? m.viaPluginName ?? null : null
         );
         for (const fid of ids) q("UPDATE files SET message_seq=? WHERE workspace_id=? AND id=?").run(next, workspaceId2, fid);
         const row = q("SELECT * FROM messages WHERE workspace_id=? AND conversation_id=? AND seq=?").get(workspaceId2, m.conversationId, next);
@@ -13743,19 +13749,22 @@ var sub = (a, b) => a.every((x) => b.includes(x));
 var portKeys = (p) => ({
   signin: (p.signin ?? []).map((e) => e.id),
   notify: (p.notify ?? []).map((e) => `${e.id}${e.link ? "+link" : ""}`),
-  hooks: (p.hooks ?? []).map((e) => e.path)
+  hooks: (p.hooks ?? []).map((e) => e.path),
+  messages: (p.messages ?? []).map(msgKey)
 });
+var msgKey = (e) => `${e.id}:${[...e.as].sort().join("+")}`;
 function grantsWithin(a, b) {
   const pa = portKeys(a.ports), pb = portKeys(b.ports);
-  return sub(a.net, b.net) && sub(a.secrets, b.secrets) && sub(a.people, b.people) && sub(pa.signin, pb.signin) && sub(pa.notify, pb.notify) && sub(pa.hooks, pb.hooks);
+  return sub(a.net, b.net) && sub(a.secrets, b.secrets) && sub(a.people, b.people) && sub(pa.signin, pb.signin) && sub(pa.notify, pb.notify) && sub(pa.hooks, pb.hooks) && sub(pa.messages, pb.messages);
 }
 function grantsBeyond(a, b) {
   const pb = portKeys(b.ports);
   const signin = (a.ports.signin ?? []).filter((e) => !pb.signin.includes(e.id));
   const notify = (a.ports.notify ?? []).filter((e) => !pb.notify.includes(`${e.id}${e.link ? "+link" : ""}`));
   const hooks = (a.ports.hooks ?? []).filter((e) => !pb.hooks.includes(e.path));
+  const messages = (a.ports.messages ?? []).filter((e) => !pb.messages.includes(msgKey(e)));
   return {
-    ports: { ...signin.length ? { signin } : {}, ...notify.length ? { notify } : {}, ...hooks.length ? { hooks } : {} },
+    ports: { ...signin.length ? { signin } : {}, ...notify.length ? { notify } : {}, ...hooks.length ? { hooks } : {}, ...messages.length ? { messages } : {} },
     net: a.net.filter((x) => !b.net.includes(x)),
     secrets: a.secrets.filter((x) => !b.secrets.includes(x)),
     people: a.people.filter((x) => !b.people.includes(x))
@@ -13763,10 +13772,13 @@ function grantsBeyond(a, b) {
 }
 var notifyChannels = (id2, g) => (g?.ports.notify ?? []).map((e) => pluginChannelId2(id2, e.id));
 function grantsLine(id2, version, g, urlHosts = {}) {
-  const ports = ["signin", "notify", "hooks"].filter((k) => (g.ports[k]?.length ?? 0) > 0);
+  const ports = ["signin", "notify", "hooks", "messages"].filter((k) => (g.ports[k]?.length ?? 0) > 0);
   const list2 = (xs) => xs.length ? xs.join(", ") : "none";
   const urls = Object.entries(urlHosts).map(([n2, h]) => urlGrantText(n2, h));
   return `${id2} ${version} net: ${list2(g.net)}; secrets: ${g.secrets.length}; ${urls.length ? `${urls.join(", ")}; ` : ""}ports: ${list2(ports)}${g.people.length ? `; people: ${g.people.join(", ")}` : ""}`;
+}
+function messagesLine(ids, targets) {
+  return ids.length ? `; messages: ${ids.map((e) => `${e}\u2192${targets?.get(e)?.conversationId ?? "none"}`).join(", ")}` : "";
 }
 var BAD_TAR = /* @__PURE__ */ new Set(["gzip_invalid", "duplicate_path", "path_case_conflict", "path_conflict", "path_invalid", "link", "too_many_entries"]);
 var BAD_MANIFEST = /* @__PURE__ */ new Set(["manifest_missing", "manifest_json", "manifest_too_large", "entry_missing", "manifest_invalid"]);
@@ -13784,15 +13796,15 @@ function uploadRefusal(c) {
   if (c.code === "author_key_changed") return { code: "author_changed" };
   return { code: c.code };
 }
-var APPROVE_KEYS = /* @__PURE__ */ new Set(["pendingId", "grants", "secrets", "acceptUnsigned"]);
+var APPROVE_KEYS = /* @__PURE__ */ new Set(["pendingId", "grants", "secrets", "acceptUnsigned", "messages"]);
 var GRANT_KEYS = /* @__PURE__ */ new Set(["net", "secrets", "people", "ports"]);
-var PORT_KEYS = /* @__PURE__ */ new Set(["signin", "notify", "hooks"]);
+var PORT_KEYS = /* @__PURE__ */ new Set(["signin", "notify", "hooks", "messages"]);
 var SECRET_VALUE_MAX = 8192;
 var PENDING_ID = /^[A-Za-z0-9_-]{1,64}$/;
 var isObj9 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var strList = (v) => Array.isArray(v) && v.length <= 64 && v.every((x) => typeof x === "string");
 var portTick = (k, v) => typeof v === "string" ? v : isObj9(v) ? k === "hooks" ? v.path : v.id : void 0;
-function pickGrants(m, raw) {
+function pickGrants(m, raw, msgIds) {
   const want = requestedGrants(m);
   if (raw === void 0) return want;
   if (!isObj9(raw) || Object.keys(raw).some((k) => !GRANT_KEYS.has(k))) return "bad_body";
@@ -13811,6 +13823,7 @@ function pickGrants(m, raw) {
       if (ids.some((x) => typeof x !== "string")) return "bad_body";
       ticks[k] = ids;
     }
+    if (ticks.messages === void 0 && msgIds) ticks.messages = [...msgIds];
     const pick2 = (k, entries) => {
       const ids = ticks[k];
       if (ids === void 0) return [];
@@ -13819,14 +13832,37 @@ function pickGrants(m, raw) {
       return (entries ?? []).filter((e) => ids.includes(key3(e)));
     };
     const signin = pick2("signin", m.ports.signin), notify = pick2("notify", m.ports.notify), hooks = pick2("hooks", m.ports.hooks);
-    for (const x of [signin, notify, hooks]) if (typeof x === "string") return x;
+    const messages = pick2("messages", m.ports.messages);
+    for (const x of [signin, notify, hooks, messages]) if (typeof x === "string") return x;
     ports = {
       ...signin.length ? { signin } : {},
       ...notify.length ? { notify } : {},
-      ...hooks.length ? { hooks } : {}
+      ...hooks.length ? { hooks } : {},
+      ...messages.length ? { messages } : {}
     };
   }
   return { ports, net: [...new Set(net)], secrets: [...new Set(secrets)], people: [...new Set(people)] };
+}
+function parseMsgPicks(v) {
+  if (v === void 0) return [];
+  if (!Array.isArray(v) || v.length > 64) return "bad_body";
+  const out = [];
+  for (const x of v) {
+    if (!isObj9(x) || Object.keys(x).some((k) => !["id", "target", "asMember"].includes(k)) || typeof x.id !== "string") return "bad_body";
+    if (out.some((o) => o.id === x.id)) return "bad_body";
+    const t = parseTarget(x.target, x.asMember);
+    if (typeof t === "string") return t;
+    out.push({ id: x.id, ...t ? { target: t } : {} });
+  }
+  return out;
+}
+function parseTarget(t, asMember) {
+  if (asMember !== void 0 && typeof asMember !== "boolean") return "bad_body";
+  if (t === void 0 || t === null) return void 0;
+  if (!isObj9(t) || Object.keys(t).some((k) => k !== "conversationId" && k !== "parentSeq")) return "bad_body";
+  if (typeof t.conversationId !== "string" || t.conversationId === "" || t.conversationId.length > 200) return "bad_body";
+  if (t.parentSeq !== void 0 && !(Number.isSafeInteger(t.parentSeq) && t.parentSeq > 0)) return "bad_body";
+  return { conversationId: t.conversationId, ...t.parentSeq !== void 0 ? { parentSeq: t.parentSeq } : {}, asMember: asMember === true };
 }
 function createPluginHost(o) {
   const { store, notifier, prefs } = o;
@@ -13909,8 +13945,18 @@ function createPluginHost(o) {
       grants,
       slots,
       ...r.pending && r.current?.grants && isHeld(r) ? { held: { version: r.pending.version, newGrants: grantsBeyond(requestedGrants(r.pending.manifest), r.current.grants) } } : {},
-      ...r.pending ? { pendingId: r.pending.pendingId } : {}
+      ...r.pending ? { pendingId: r.pending.pendingId } : {},
+      ...targetsView(r)
     };
+  };
+  const targetsView = (r) => {
+    const ids = (r.current?.grants?.ports.messages ?? []).map((e) => e.id);
+    if (!ids.length || !hooks.targets) return {};
+    const all = hooks.targets(r.id);
+    return { targets: ids.flatMap((entry) => {
+      const t = all.get(entry);
+      return t ? [{ entry, ...t }] : [];
+    }) };
   };
   const startArgs = (r, v) => ({
     id: r.id,
@@ -14039,8 +14085,26 @@ function createPluginHost(o) {
         if (!p || p.pendingId !== body.pendingId) return fail3(410, "expired");
         if (!docker2()) return refuse3(id2, 409, "needs_docker");
         if (p.badge === "unsigned" && body.acceptUnsigned !== true) return fail3(400, "unsigned_not_accepted");
-        const g = pickGrants(p.manifest, body.grants);
+        const picks = parseMsgPicks(body.messages);
+        if (typeof picks === "string") return fail3(400, picks);
+        const g = pickGrants(p.manifest, body.grants, body.messages === void 0 ? void 0 : picks.map((x) => x.id));
         if (typeof g === "string") return fail3(400, g);
+        const granted = g.ports.messages ?? [];
+        const plan = /* @__PURE__ */ new Map();
+        for (const x of picks) {
+          const e = granted.find((ge) => ge.id === x.id);
+          if (!e) return fail3(400, "grant_not_requested");
+          if (x.target?.asMember && (!e.as.includes("member") || !g.people.includes("link"))) return fail3(400, "grant_not_requested");
+          if (x.target && hooks.targetOk?.(x.target.conversationId, x.target.parentSeq) !== true) return fail3(400, "bad_target");
+          plan.set(x.id, x.target);
+        }
+        const oldTargets = new Map(hooks.targets?.(id2) ?? []);
+        for (const [eid, t] of oldTargets) {
+          if (plan.has(eid)) continue;
+          const e = granted.find((ge) => ge.id === eid);
+          const keep = body.messages === void 0 && e && (!t.asMember || e.as.includes("member") && g.people.includes("link"));
+          plan.set(eid, keep ? t : void 0);
+        }
         const secrets = body.secrets ?? {};
         if (!isObj9(secrets)) return fail3(400, "bad_body");
         for (const [name2, v] of Object.entries(secrets)) {
@@ -14067,14 +14131,19 @@ function createPluginHost(o) {
           grants: g,
           ...Object.keys(urlHosts).length ? { urlHosts } : {}
         };
-        const undo = stageSecrets(id2, secrets, g);
+        const undoSecrets = stageSecrets(id2, secrets, g);
+        for (const [eid, t] of plan) hooks.setTarget?.(id2, eid, t);
+        const undo = () => {
+          undoSecrets();
+          for (const eid of plan.keys()) hooks.setTarget?.(id2, eid, oldTargets.get(eid));
+        };
         if (r.current && r.enabled && !await swap(r, next, undo)) return refuse3(id2, 502, "start_failed");
         for (const name2 of Object.keys(secrets)) audit("plugin.secret.set", `${id2} ${name2}`);
         const first = !r.current;
         const { source: _was, ...rest } = r;
         let done = { ...rest, current: next, pending: void 0, ...p.source ? { source: p.source } : {} };
         store.put(done);
-        audit("plugin.approved", grantsLine(id2, next.version, g, urlHosts));
+        audit("plugin.approved", grantsLine(id2, next.version, g, urlHosts) + messagesLine(granted.map((e) => e.id), hooks.targets?.(id2)));
         if (first) {
           if (!await start(done, next)) return refuse3(id2, 502, "start_failed");
           done = { ...done, enabled: true };
@@ -14124,11 +14193,26 @@ function createPluginHost(o) {
         notifier.unregister(ch);
         prefs.forgetChannel(ch);
       }
+      const targets = hooks.targets?.(id2).size ?? 0;
       await hooks.remove?.({ id: id2, installId: r.installId });
       store.remove(id2);
       const v = r.current ?? r.pending;
-      audit("plugin.removed", `${id2} ${v.version} ${v.badge}`);
+      audit("plugin.removed", `${id2} ${v.version} ${v.badge} targets ${targets}`);
       return { ok: true, status: 204, value: void 0 };
+    }),
+    setTarget: (id2, entryId, body, by) => exclusive(id2, async () => {
+      const r = store.get(id2);
+      const e = r?.current?.grants?.ports.messages?.find((x) => x.id === entryId);
+      if (!r || !e) return fail3(404, "not_found");
+      if (!isObj9(body) || Object.keys(body).some((k) => k !== "target" && k !== "asMember") || !Object.hasOwn(body, "target")) return fail3(400, "bad_body");
+      const t = parseTarget(body.target, body.asMember);
+      if (typeof t === "string") return fail3(400, t);
+      if (t?.asMember && (!e.as.includes("member") || !r.current.grants.people.includes("link"))) return fail3(400, "grant_not_requested");
+      if (t && hooks.targetOk?.(t.conversationId, t.parentSeq) !== true) return fail3(400, "bad_target");
+      if (!hooks.setTarget) return fail3(400, "bad_target");
+      hooks.setTarget(id2, entryId, t);
+      audit("plugin.target", `${id2} ${entryId} ${t?.conversationId ?? "none"} by ${by}`);
+      return { ok: true, status: 200, value: row(r) };
     }),
     setSecret: async (id2, name2, body) => {
       const r = store.get(id2);
@@ -14851,7 +14935,7 @@ function supervisorHooks(d) {
   return {
     async start(p) {
       const packageDir = d.unpack(p.id, p.version, p.digest);
-      host.set({ pluginId: p.id, packageDir, entry: p.manifest.entry, grants: p.grants });
+      host.set({ pluginId: p.id, packageDir, entry: p.manifest.entry, grants: p.grants, name: p.manifest.name });
       host.start(p.id);
       try {
         await host.ready(p.id);
@@ -15828,6 +15912,8 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "POST /api/plugins/:id/enable",
   "DELETE /api/plugins/:id",
   "DELETE /api/plugins/:id/secrets/:name",
+  "PUT /api/plugins/:id/messages/:entry/target",
+  // #1601 [automapal-orcie-be-2]: where a plugin may post is owner power
   "PUT /api/plugins/store/auto-update",
   // #1538 [automapal-orcie-be-4]: the store's automatic-updates switch installs code
   "POST /api/plugins/store/:id/install",
@@ -19551,9 +19637,11 @@ function createReview(d) {
     mentionSeq: (c, a) => mentionSeqs(c, memberOf(a)).get(a) ?? 0,
     tainting(conversationId, agentId, among, pulled) {
       const webOnly = pulled === true && !d.isMirror(conversationId) && d.trusted?.(conversationId) === true;
-      const members = d.src.memberLineAfter(conversationId, d.src.lastOwnerSeq(conversationId), among, webOnly);
+      const last = d.src.lastOwnerSeq(conversationId);
+      const members = d.src.memberLineAfter(conversationId, last, among, webOnly);
       const orgs2 = d.src.peerKeysAfter(conversationId, mentionSeqs(conversationId, memberOf(agentId)).get(agentId) ?? 0, among);
-      return { tainted: members || orgs2.length > 0, orgs: orgs2 };
+      const plugin = members && d.src.pluginLineAfter?.(conversationId, last, among) === true;
+      return { tainted: members || orgs2.length > 0, orgs: orgs2, ...plugin ? { plugin } : {} };
     },
     clearable(conversationId) {
       if (d.isMirror(conversationId)) return false;
@@ -20139,7 +20227,7 @@ function createRouter(d) {
       orgsInFlight.get(agentId).set(token, orgs2);
     }
     try {
-      const localOnly = tainted && batchTainted && (rv?.orgs.length ?? 0) === 0 && !(sessionTainted && !ownerClears) && retry?.tainted !== true;
+      const localOnly = tainted && batchTainted && (rv?.orgs.length ?? 0) === 0 && rv?.plugin !== true && !(sessionTainted && !ownerClears) && retry?.tainted !== true;
       d.turnStarted?.(agentId, conversationId);
       try {
         await turnBody(agent, agentId, conversationId, kind, asked, unseen, tainted, ownerClears, retry, startPos, orgs2, localOnly, omitted, leftOwnerOnly, rtAtStart);
@@ -29813,6 +29901,12 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
       PRIMARY KEY (workspace_id, plugin_id, entry_id, person_ref));
     CREATE TABLE IF NOT EXISTS plugin_kv (workspace_id TEXT NOT NULL, plugin_id TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL,
       bytes INTEGER NOT NULL, PRIMARY KEY (workspace_id, plugin_id, k));
+    CREATE TABLE IF NOT EXISTS plugin_target (workspace_id TEXT NOT NULL, plugin_id TEXT NOT NULL, entry_id TEXT NOT NULL,
+      conversation_id TEXT NOT NULL, parent_seq INTEGER, as_member INTEGER NOT NULL, PRIMARY KEY (workspace_id, plugin_id, entry_id));
+    CREATE TABLE IF NOT EXISTS plugin_thread (workspace_id TEXT NOT NULL, plugin_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+      seq INTEGER NOT NULL, PRIMARY KEY (workspace_id, plugin_id, conversation_id, seq));
+    CREATE TABLE IF NOT EXISTS plugin_post_key (workspace_id TEXT NOT NULL, plugin_id TEXT NOT NULL, k TEXT NOT NULL, answer TEXT NOT NULL,
+      at INTEGER NOT NULL, PRIMARY KEY (workspace_id, plugin_id, k));
   `);
   setupDone();
   const getInstall = db.prepare("SELECT install_id FROM plugin_install WHERE workspace_id=? AND plugin_id=?");
@@ -29832,6 +29926,22 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
   const kvPut = db.prepare("INSERT INTO plugin_kv (workspace_id, plugin_id, k, v, bytes) VALUES (?,?,?,?,?) ON CONFLICT (workspace_id, plugin_id, k) DO UPDATE SET v=excluded.v, bytes=excluded.bytes");
   const kvDelete = db.prepare("DELETE FROM plugin_kv WHERE workspace_id=? AND plugin_id=? AND k=?");
   const dropKv = db.prepare("DELETE FROM plugin_kv WHERE workspace_id=? AND plugin_id=?");
+  const setTarget = db.prepare("INSERT INTO plugin_target (workspace_id, plugin_id, entry_id, conversation_id, parent_seq, as_member) VALUES (?,?,?,?,?,?) ON CONFLICT (workspace_id, plugin_id, entry_id) DO UPDATE SET conversation_id=excluded.conversation_id, parent_seq=excluded.parent_seq, as_member=excluded.as_member");
+  const clearTarget = db.prepare("DELETE FROM plugin_target WHERE workspace_id=? AND plugin_id=? AND entry_id=?");
+  const getTarget = db.prepare("SELECT entry_id, conversation_id, parent_seq, as_member FROM plugin_target WHERE workspace_id=? AND plugin_id=? AND entry_id=?");
+  const allTargets = db.prepare("SELECT entry_id, conversation_id, parent_seq, as_member FROM plugin_target WHERE workspace_id=? AND plugin_id=? ORDER BY entry_id");
+  const dropTargets = db.prepare("DELETE FROM plugin_target WHERE workspace_id=? AND plugin_id=?");
+  const dropTargetsIn = db.prepare("DELETE FROM plugin_target WHERE workspace_id=? AND conversation_id=?");
+  const addThread = db.prepare("INSERT OR IGNORE INTO plugin_thread (workspace_id, plugin_id, conversation_id, seq) VALUES (?,?,?,?)");
+  const hasThread = db.prepare("SELECT 1 AS x FROM plugin_thread WHERE workspace_id=? AND plugin_id=? AND conversation_id=? AND seq=?");
+  const dropThreads = db.prepare("DELETE FROM plugin_thread WHERE workspace_id=? AND plugin_id=?");
+  const keyGet = db.prepare("SELECT answer FROM plugin_post_key WHERE workspace_id=? AND plugin_id=? AND k=? AND at>?");
+  const keyPut = db.prepare("INSERT INTO plugin_post_key (workspace_id, plugin_id, k, answer, at) VALUES (?,?,?,?,?) ON CONFLICT (workspace_id, plugin_id, k) DO UPDATE SET answer=excluded.answer, at=excluded.at");
+  const keyPrune = db.prepare("DELETE FROM plugin_post_key WHERE workspace_id=? AND plugin_id=? AND at<=?");
+  const keyCap = db.prepare("DELETE FROM plugin_post_key WHERE workspace_id=? AND plugin_id=? AND k NOT IN (SELECT k FROM plugin_post_key WHERE workspace_id=? AND plugin_id=? ORDER BY at DESC, rowid DESC LIMIT ?)");
+  const dropKeys = db.prepare("DELETE FROM plugin_post_key WHERE workspace_id=? AND plugin_id=?");
+  const hasAnyLink = db.prepare("SELECT 1 AS x FROM plugin_link WHERE workspace_id=? AND plugin_id=? AND person_ref=? LIMIT 1");
+  const target = (r) => ({ conversationId: r.conversation_id, ...r.parent_seq !== null ? { parentSeq: Number(r.parent_seq) } : {}, asMember: Number(r.as_member) === 1 });
   return {
     installId: (pluginId) => {
       addInstall.run(workspaceId2, pluginId, randomBytes36(16).toString("base64url"));
@@ -29887,20 +29997,53 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
     dropKv: (pluginId) => {
       dropKv.run(workspaceId2, pluginId);
     },
+    setTarget: (pluginId, entryId, t) => {
+      if (!t) clearTarget.run(workspaceId2, pluginId, entryId);
+      else setTarget.run(workspaceId2, pluginId, entryId, t.conversationId, t.parentSeq ?? null, t.asMember ? 1 : 0);
+    },
+    getTarget: (pluginId, entryId) => {
+      const r = getTarget.get(workspaceId2, pluginId, entryId);
+      return r ? target(r) : void 0;
+    },
+    targets: (pluginId) => new Map(allTargets.all(workspaceId2, pluginId).map((r) => [r.entry_id, target(r)])),
+    dropTargets: (pluginId) => Number(dropTargets.run(workspaceId2, pluginId).changes),
+    dropTargetsIn: (conversationId) => {
+      dropTargetsIn.run(workspaceId2, conversationId);
+    },
+    addThread: (pluginId, conversationId, seq2) => {
+      addThread.run(workspaceId2, pluginId, conversationId, seq2);
+    },
+    hasThread: (pluginId, conversationId, seq2) => hasThread.get(workspaceId2, pluginId, conversationId, seq2) !== void 0,
+    dropThreads: (pluginId) => {
+      dropThreads.run(workspaceId2, pluginId);
+    },
+    keyGet: (pluginId, key3, now, ttlMs) => keyGet.get(workspaceId2, pluginId, key3, now - ttlMs)?.answer,
+    keyPut: (pluginId, key3, answer, now, ttlMs, cap) => {
+      keyPrune.run(workspaceId2, pluginId, now - ttlMs);
+      keyPut.run(workspaceId2, pluginId, key3, answer, now);
+      keyCap.run(workspaceId2, pluginId, workspaceId2, pluginId, cap);
+    },
+    dropKeys: (pluginId) => {
+      dropKeys.run(workspaceId2, pluginId);
+    },
+    hasAnyLink: (pluginId, ref) => hasAnyLink.get(workspaceId2, pluginId, ref) !== void 0,
     close: () => db.close()
   };
 }
 
 // packages/server/src/domain/plugin-host.ts
-import { createHash as createHash35, createHmac as createHmac6, randomBytes as randomBytes37 } from "node:crypto";
+import { createHash as createHash35, createHmac as createHmac6, randomBytes as randomBytes37, timingSafeEqual as timingSafeEqual6 } from "node:crypto";
 
 // packages/server/src/domain/plugin-rpc.ts
 var PluginRpcError = class extends Error {
-  constructor(code) {
+  /** `data` (#1601 §3.5, e.g. `retryAfterMs`) goes in the answer's `error.data` next to `code`; numbers only, so no text leaks. */
+  constructor(code, data) {
     super(`plugin call failed: ${code}`);
     this.code = code;
+    this.data = data;
   }
   code;
+  data;
 };
 var RPC_CODE = /^[a-z][a-z0-9_]{0,39}$/;
 var codeOf2 = (e) => {
@@ -29929,7 +30072,7 @@ function createPluginRpc(deps) {
       const result = await deps.onCall(method, params);
       if (id2 !== void 0) send({ jsonrpc: "2.0", id: id2, result: result ?? {} });
     } catch (e) {
-      if (id2 !== void 0) send({ jsonrpc: "2.0", id: id2, error: { code: -32e3, message: codeOf2(e), data: { code: codeOf2(e) } } });
+      if (id2 !== void 0) send({ jsonrpc: "2.0", id: id2, error: { code: -32e3, message: codeOf2(e), data: { ...e instanceof PluginRpcError ? e.data : {}, code: codeOf2(e) } } });
     }
   };
   const handle = (line3) => {
@@ -30014,6 +30157,12 @@ var PLUGIN_STDERR = { bytesPerMinute: 64 * 1024, keepBytes: 256 * 1024 };
 var PLUGIN_KV = { keyBytes: 256 };
 var LINK_STATE = { ttlMs: 10 * 6e4, max: 1e3 };
 var PERSON_REF_PURPOSE = "orcie-plugin-person-ref/v1";
+var THREAD_REF_PURPOSE = "orcie-plugin-thread-ref/v1";
+var PLUGIN_NAME_CHARS = 40;
+var pluginSenderName = (name2) => {
+  const cps = [...name2.replace(/\s+/g, " ").trim()];
+  return cps.length > PLUGIN_NAME_CHARS ? `${cps.slice(0, PLUGIN_NAME_CHARS - 1).join("")}\u2026` : cps.join("");
+};
 var STDERR_LINE_MAX = 4096;
 var UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\\]/g;
 function escapeLogText(text6) {
@@ -30022,6 +30171,7 @@ function escapeLogText(text6) {
 var sha256 = (s) => createHash35("sha256").update(s).digest("hex");
 var CORE_LINK_CODES = /* @__PURE__ */ new Set(["state_expired", "state_used", "other_session", "plugin_unavailable"]);
 var errCode = (e) => e instanceof PluginRpcError ? e.code : "error";
+var emptyPosts = () => ({ minute: [], day: [], threads: /* @__PURE__ */ new Map() });
 function createPluginHost2(deps) {
   const slots = /* @__PURE__ */ new Map();
   const states = /* @__PURE__ */ new Map();
@@ -30123,6 +30273,127 @@ ${personId}`).digest("base64url");
       audit("plugin.forget", code === "timeout" || code === "closed" ? `${id2} queued` : `${id2} failed ${code}`);
     }
   };
+  const threadRef = (pluginId, conversationId, seq2) => {
+    const key3 = deps.serverKey.load(true);
+    if (!key3) throw new Error("no server key");
+    const sub2 = createHmac6("sha256", key3).update(THREAD_REF_PURPOSE).digest();
+    return createHmac6("sha256", sub2).update(`${pluginId}
+${deps.store.installId(pluginId)}
+${conversationId}
+${seq2}`).digest("base64url");
+  };
+  const safeEq = (a, b) => {
+    const x = Buffer.from(a), y = Buffer.from(b);
+    return x.length === y.length && timingSafeEqual6(x, y);
+  };
+  const overLimit2 = (s, thread, t) => {
+    const w = s.posts;
+    w.minute = w.minute.filter((x) => t - x < 6e4);
+    w.day = w.day.filter((x) => t - x < 864e5);
+    for (const [k, v] of w.threads) {
+      const kept = v.filter((x) => t - x < 6e4);
+      if (kept.length) w.threads.set(k, kept);
+      else w.threads.delete(k);
+    }
+    const th = w.threads.get(thread) ?? [];
+    const waits = [];
+    if (w.minute.length >= PLUGIN_AGENT_LIMITS.postsPerMinute) waits.push(w.minute[w.minute.length - PLUGIN_AGENT_LIMITS.postsPerMinute] + 6e4 - t);
+    if (th.length >= PLUGIN_AGENT_LIMITS.postsPerThreadMinute) waits.push(th[th.length - PLUGIN_AGENT_LIMITS.postsPerThreadMinute] + 6e4 - t);
+    if (w.day.length >= PLUGIN_AGENT_LIMITS.postsPerDay) waits.push(w.day[w.day.length - PLUGIN_AGENT_LIMITS.postsPerDay] + 864e5 - t);
+    return waits.length ? Math.max(1, ...waits) : void 0;
+  };
+  const flushLimited = (s, t) => {
+    const l = s.posts.limited;
+    if (!l || t - l.start < 6e4) return;
+    if (l.count > 1) audit("plugin.message.limited", `${s.plugin.pluginId} ${l.entry} ${l.count}`);
+    s.posts.limited = void 0;
+  };
+  const auditLimited = (s, entry, t) => {
+    flushLimited(s, t);
+    const l = s.posts.limited;
+    if (l) {
+      l.count++;
+      return;
+    }
+    s.posts.limited = { start: t, count: 1, entry };
+    audit("plugin.message.limited", `${s.plugin.pluginId} ${entry} 1`);
+  };
+  const postMessage = (s, r, p) => {
+    const id2 = s.plugin.pluginId;
+    const m = deps.messages;
+    if (!m) throw new PluginRpcError("not_implemented");
+    const entry = s.plugin.grants.ports.messages?.find((e) => e.id === p.entry);
+    const refuse3 = (code, data) => {
+      if (code !== "rate_limited") audit("plugin.message", `${id2} ${entry?.id ?? "?"} refused ${code}`);
+      throw new PluginRpcError(code, data);
+    };
+    const t = now();
+    flushLimited(s, t);
+    if (typeof p.text !== "string" || p.text.trim() === "") throw new PluginRpcError("bad_params");
+    if (p.as !== void 0 && typeof p.as !== "string") throw new PluginRpcError("bad_params");
+    if (p.thread !== void 0 && typeof p.thread !== "string") throw new PluginRpcError("bad_params");
+    if (p.key !== void 0 && (typeof p.key !== "string" || p.key === "" || [...p.key].length > PLUGIN_AGENT_LIMITS.postKeyChars)) throw new PluginRpcError("bad_key");
+    if (!entry || !r.messages.has(entry.id) || s.status !== "running") return refuse3("not_granted");
+    const target = deps.store.getTarget(id2, entry.id);
+    if (!target || !m.canPost(target.conversationId)) return refuse3("no_target");
+    const text6 = p.text;
+    const bad2 = text6.length > PLUGIN_AGENT_LIMITS.postTextChars ? "too_long" : m.checkText(text6);
+    if (bad2) return refuse3(bad2);
+    const key3 = p.key;
+    if (key3 !== void 0) {
+      const first = deps.store.keyGet(id2, key3, t, PLUGIN_AGENT_LIMITS.postKeyTtlMs);
+      if (first !== void 0) {
+        audit("plugin.message", `${id2} ${entry.id} duplicate`);
+        return JSON.parse(first);
+      }
+    }
+    let personId;
+    const as = p.as ?? "self";
+    if (as !== "self") {
+      if (!entry.as.includes("member") || !target.asMember || !s.plugin.grants.people.includes("link")) return refuse3("not_granted");
+      if (!deps.store.hasAnyLink(id2, as)) return refuse3("not_linked");
+      personId = m.personIds().find((pid) => safeEq(personRef(id2, pid), as));
+      if (!personId) return refuse3("not_linked");
+      if (!m.canPost(target.conversationId, personId)) return refuse3("not_member");
+    }
+    let parentSeq = target.parentSeq;
+    if (p.thread !== void 0) {
+      const ref = p.thread;
+      const seq3 = Number(ref.slice(0, Math.max(ref.indexOf("."), 0)));
+      const ok4 = Number.isSafeInteger(seq3) && seq3 > 0 && safeEq(ref, `${seq3}.${threadRef(id2, target.conversationId, seq3)}`) && (target.parentSeq !== void 0 ? seq3 === target.parentSeq : deps.store.hasThread(id2, target.conversationId, seq3));
+      if (!ok4) return refuse3("bad_thread");
+      parentSeq = seq3;
+    }
+    const wait = overLimit2(s, `${target.conversationId}
+${parentSeq ?? "new"}`, t);
+    if (wait !== void 0) {
+      auditLimited(s, entry.id, t);
+      return refuse3("rate_limited", { retryAfterMs: wait });
+    }
+    const name2 = pluginSenderName(s.plugin.name ?? id2) || id2;
+    const selfId = `plugin:${id2}:${deps.store.installId(id2).slice(0, 8)}`;
+    const seq2 = m.post({
+      conversationId: target.conversationId,
+      ...parentSeq !== void 0 ? { parentSeq } : {},
+      text: text6,
+      senderId: personId ?? selfId,
+      senderName: name2,
+      viaPlugin: id2,
+      viaPluginName: name2,
+      ...personId ? { personId } : {}
+    });
+    s.posts.minute.push(t);
+    s.posts.day.push(t);
+    const top = parentSeq ?? seq2;
+    const tk = `${target.conversationId}
+${top}`;
+    s.posts.threads.set(tk, [...s.posts.threads.get(tk) ?? [], t]);
+    if (parentSeq === void 0) deps.store.addThread(id2, target.conversationId, seq2);
+    const answer = { thread: `${top}.${threadRef(id2, target.conversationId, top)}`, seq: seq2 };
+    audit("plugin.message", `${id2} ${entry.id} ${target.conversationId} ok as ${personId ?? "self"}`);
+    if (key3 !== void 0) deps.store.keyPut(id2, key3, JSON.stringify(answer), t, PLUGIN_AGENT_LIMITS.postKeyTtlMs, PLUGIN_AGENT_LIMITS.postKeys);
+    return answer;
+  };
   const onCall = (s, r) => async (method, params) => {
     const p = typeof params === "object" && params !== null && !Array.isArray(params) ? params : {};
     switch (method) {
@@ -30138,6 +30409,12 @@ ${personId}`).digest("base64url");
           const e = typeof p.path === "string" ? s.plugin.grants.ports.hooks?.find((x) => x.path === p.path) : void 0;
           if (!e) throw new PluginRpcError("not_granted");
           r.hooks.set(e.path, e.maxBody === void 0 ? { path: e.path } : { path: e.path, maxBody: e.maxBody });
+          return { ok: true };
+        }
+        if (p.port === "messages") {
+          const e = typeof p.id === "string" ? s.plugin.grants.ports.messages?.find((x) => x.id === p.id) : void 0;
+          if (!e) throw new PluginRpcError("not_granted");
+          r.messages.add(e.id);
           return { ok: true };
         }
         if (p.port !== "notify") throw new PluginRpcError("bad_port");
@@ -30196,6 +30473,10 @@ ${personId}`).digest("base64url");
         if (!deps.store.kvPut(id2, key3, p.value, PLUGIN_LIMITS.kvBytes)) throw new PluginRpcError("kv_full");
         return { ok: true };
       }
+      case "messages.post": {
+        if (s.run !== r || r.rpc.closed) throw new PluginRpcError("closed");
+        return postMessage(s, r, p);
+      }
       default:
         throw new PluginRpcError("unknown_method");
     }
@@ -30233,7 +30514,7 @@ ${personId}`).digest("base64url");
         proc.kill();
       }
     });
-    r = { proc, rpc, channels: /* @__PURE__ */ new Set(), signin: /* @__PURE__ */ new Map(), hooks: /* @__PURE__ */ new Map(), ready: false, waiters: [], stderrTail: "" };
+    r = { proc, rpc, channels: /* @__PURE__ */ new Set(), signin: /* @__PURE__ */ new Map(), hooks: /* @__PURE__ */ new Map(), ready: false, waiters: [], stderrTail: "", messages: /* @__PURE__ */ new Set() };
     s.run = r;
     proc.onStdout((c) => rpc.feed(c));
     proc.onStderr((c) => appendStderr(s, r, c));
@@ -30307,7 +30588,7 @@ ${personId}`).digest("base64url");
   const add = (p, enabled = true) => {
     if (slots.has(p.pluginId)) throw new Error(`plugin ${p.pluginId} is already added`);
     pluginChannelId2(p.pluginId, "x");
-    slots.set(p.pluginId, { plugin: p, status: enabled ? "stopped" : "disabled", crashes: [], log: "", window: { start: now(), bytes: 0, capped: false } });
+    slots.set(p.pluginId, { plugin: p, status: enabled ? "stopped" : "disabled", crashes: [], log: "", window: { start: now(), bytes: 0, capped: false }, posts: emptyPosts() });
     if (enabled) start(p.pluginId);
   };
   return {
@@ -30350,6 +30631,9 @@ ${personId}`).digest("base64url");
       for (const [k, v] of states) if (v.pluginId === pluginId) states.delete(k);
       deps.store.dropLinks(pluginId);
       deps.store.dropKv(pluginId);
+      deps.store.dropTargets(pluginId);
+      deps.store.dropThreads(pluginId);
+      deps.store.dropKeys(pluginId);
       deps.store.dropQueue(pluginId);
       deps.store.dropInstall(pluginId);
       slots.delete(pluginId);
@@ -30457,7 +30741,7 @@ ${personId}`).digest("base64url");
 }
 
 // packages/server/src/adapters/plugin-routes.ts
-import { createHash as createHash36, randomBytes as randomBytes38, timingSafeEqual as timingSafeEqual6 } from "node:crypto";
+import { createHash as createHash36, randomBytes as randomBytes38, timingSafeEqual as timingSafeEqual7 } from "node:crypto";
 var PLUGIN_ROUTES = [
   { method: "POST", pattern: "/plugins/:id/hook/:path", access: "public" },
   { method: "GET", pattern: "/plugins/:id/signin/start", access: "public" },
@@ -30701,7 +30985,7 @@ function createPluginRoutes(o) {
     const flow = flows.get(state);
     if (flow) flows.delete(state);
     const pre = readCookie2(req);
-    if (!flow || flow.pluginId !== p.id || now() - flow.created > PLUGIN_ROUTE_LIMITS.stateTtlMs || !pre || !timingSafeEqual6(sha(pre), flow.preHash)) return refuse3("bad_state");
+    if (!flow || flow.pluginId !== p.id || now() - flow.created > PLUGIN_ROUTE_LIMITS.stateTtlMs || !pre || !timingSafeEqual7(sha(pre), flow.preHash)) return refuse3("bad_state");
     const entry = p.ports.signin?.find((e) => e.id === flow.signinId);
     if (!entry) return refuse3("bad_state");
     if (!linkGranted(p)) return refuse3("people_not_granted");
@@ -31263,10 +31547,18 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
     ownerPostsDesc: (c, limit) => q(`SELECT COALESCE(sent_seq, seq) AS seq, text FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND ${LOCAL_OWNER} ORDER BY COALESCE(sent_seq, seq) DESC LIMIT ?`).all(workspaceId2, c, Math.max(1, limit)),
     memberLineAfter(c, seq2, among, webOnly) {
       if (among && among.length === 0) return false;
-      const agentsOnly = webOnly ? ` AND sender_role='agent'${cols().has("taint_local") ? " AND taint_local=0" : ""}` : "";
+      const has = cols();
+      const agentLine = `sender_role='agent'${has.has("taint_local") ? " AND taint_local=0" : ""}`;
+      const agentsOnly = webOnly ? has.has("via_plugin") ? ` AND ((${agentLine}) OR (via_plugin IS NOT NULL AND via_plugin<>''))` : ` AND ${agentLine}` : "";
       const only2 = among ? ` AND seq IN (${among.map(() => "?").join(",")})` : "";
-      const orgs2 = cols().has("taint_orgs") ? " AND (taint_orgs IS NULL OR taint_orgs='' OR taint_orgs='[]')" : "";
+      const orgs2 = has.has("taint_orgs") ? " AND (taint_orgs IS NULL OR taint_orgs='' OR taint_orgs='[]')" : "";
       return q(`SELECT 1 FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND seq>? AND tainted=1 AND sender_role<>'owner' AND (sender_org IS NULL OR sender_org='')${orgs2}${agentsOnly} ${only2} LIMIT 1`).get(workspaceId2, c, seq2, ...among ?? []) !== void 0;
+    },
+    pluginLineAfter(c, seq2, among) {
+      if (among && among.length === 0) return false;
+      if (!cols().has("via_plugin")) return false;
+      const only2 = among ? ` AND seq IN (${among.map(() => "?").join(",")})` : "";
+      return q(`SELECT 1 FROM messages_visible WHERE workspace_id=? AND conversation_id=? AND seq>? AND via_plugin IS NOT NULL AND via_plugin<>''${only2} LIMIT 1`).get(workspaceId2, c, seq2, ...among ?? []) !== void 0;
     },
     peerKeysAfter(c, seq2, among) {
       if (among && among.length === 0) return [];
@@ -33628,6 +33920,15 @@ async function startServer(given) {
   const pluginStoreSettings = openStoreSettings(opts.dataDir, workspaceId2);
   const pluginResolve = opts.plugins?.resolve ?? (async (h) => (await dnsLookup(h, { all: true })).map((a) => a.address));
   const pluginRuntimeStore = openSqlitePlugins(opts.dataDir, workspaceId2);
+  const pluginTargetOk = (cid) => {
+    const c = store.conversation(cid);
+    return c !== void 0 && c.kind === "room" && c.archived !== true && !mirrors.byConversation(cid) && store.memberDmOf(cid) === void 0;
+  };
+  const pluginIsThread = (cid, seq2) => {
+    if (!isValidSeq(seq2)) return false;
+    const m = store.messageBySeq?.(cid, seq2);
+    return m !== void 0 && m.parentSeq === void 0 && deliveryVisible(m.delivery, "other");
+  };
   const pluginHost = createPluginHost2({
     notifier,
     prefs: notifyPrefs,
@@ -33644,7 +33945,43 @@ async function startServer(given) {
       audit,
       secretValue: () => void 0,
       resolve: pluginResolve
-    })
+    }),
+    // #1601 §3 [automapal-orcie-be-2]: `messages.post` posts like a member: the room checks, the member POST's text and person checks,
+    // then the append and the wake. Closures, since the store, router and canSee are made further down.
+    messages: {
+      canPost: (cid, pid) => {
+        if (!pluginTargetOk(cid)) return false;
+        if (pid === void 0) return true;
+        const p = people.get(pid);
+        return p !== void 0 && canSee(p, cid) && (p.role === "owner" || canPost(p));
+      },
+      isThread: (cid, seq2) => pluginIsThread(cid, seq2),
+      checkText: (t) => findCredential(t) || holdsVaultSecret(t) ? "holds_secret" : t.length > MEMBER_TEXT_MAX ? "too_long" : void 0,
+      personIds: () => people.list().map((p) => p.id),
+      post: (m) => {
+        const p = m.personId !== void 0 ? people.get(m.personId) : void 0;
+        const r = store.append({
+          conversationId: m.conversationId,
+          senderId: m.senderId,
+          senderName: p ? p.role === "owner" ? ownerName(p) : memberLabel(p) : m.senderName,
+          senderRole: "member",
+          text: m.text,
+          ...m.parentSeq !== void 0 ? { parentSeq: m.parentSeq } : {},
+          viaPlugin: m.viaPlugin,
+          viaPluginName: m.viaPluginName
+        });
+        if (r.status !== "created") throw new Error(`plugin post: ${r.status}`);
+        const room = [...store.conversation(m.conversationId)?.memberIds ?? []];
+        router.onMessage(m.conversationId, {
+          senderId: r.message.senderId,
+          senderRole: "member",
+          text: m.text,
+          ...r.thread ? { parentSeq: r.thread.parentSeq } : {},
+          addressable: p && p.role !== "owner" ? addressableFor(p, m.conversationId) : room
+        });
+        return r.message.seq;
+      }
+    }
   });
   for (const p of opts.plugins?.installed ?? []) pluginHost.add(p);
   const pluginHooks = opts.pluginHooks ?? (opts.plugins ? supervisorHooks({ host: pluginHost, unpack: pluginStore.unpack }) : void 0);
@@ -33653,7 +33990,7 @@ async function startServer(given) {
       if (!r.current?.grants) continue;
       try {
         const packageDir = pluginStore.unpack(r.id, r.current.version, r.current.digest);
-        pluginHost.add({ pluginId: r.id, packageDir, entry: r.current.manifest.entry, grants: r.current.grants }, r.enabled);
+        pluginHost.add({ pluginId: r.id, packageDir, entry: r.current.manifest.entry, grants: r.current.grants, name: r.current.manifest.name }, r.enabled);
       } catch {
         audit.record({ kind: "plugin.failing", detail: `${r.id} unpack_failed` }, clock.now());
       }
@@ -33670,7 +34007,13 @@ async function startServer(given) {
     now: () => clock.now(),
     urlSlot: { resolve: pluginResolve },
     ...orcieKeys.length ? { orcieKeys } : {},
-    ...pluginHooks ? { hooks: pluginHooks } : {}
+    // #1601 §3.1 [automapal-orcie-be-2]: the target hooks are core's own, so they are there with or without a runtime.
+    hooks: {
+      ...pluginHooks,
+      targetOk: (cid, ps) => pluginTargetOk(cid) && (ps === void 0 || pluginIsThread(cid, ps)),
+      setTarget: (pid, e, t) => pluginRuntimeStore.setTarget(pid, e, t),
+      targets: (pid) => pluginRuntimeStore.targets(pid)
+    }
   });
   const storeConf = pluginStoreConfig(opts.pluginStoreIndex, process.env, loopback);
   const storeIndex = createPluginStoreIndex({
@@ -35433,7 +35776,7 @@ async function startServer(given) {
       }
     });
   });
-  const sameToken = (a, b) => a.length === b.length && timingSafeEqual7(Buffer.from(a), Buffer.from(b));
+  const sameToken = (a, b) => a.length === b.length && timingSafeEqual8(Buffer.from(a), Buffer.from(b));
   const readJson = (req, limit = BODY_LIMIT) => new Promise((done) => {
     if (!/^application\/json(\s*;|$)/i.test(req.headers["content-type"] ?? "")) {
       req.resume();
@@ -40915,6 +41258,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           if (!r) return notFound(res);
           if (r === "not-archived") return send(res, 409, { error: "archive the room first", code: "not_archived" });
           for (const fid of r.fileIds) if (store.fileRowExists?.(fid) !== true) fileDisk.remove(fid);
+          pluginRuntimeStore.dropTargetsIn(id2);
           audit.record({ kind: "room.deleted", detail: `${id2}: ${r.messages} messages, ${r.fileIds.length} files` }, clock.now());
           store.publishEvent({ type: "resync" });
           res.writeHead(204).end();
@@ -41337,6 +41681,16 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const body = await readJson(req, 16 * 1024);
           if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
           return pluginSend(res, await plugins.setSecret(id2, hit.params["name"] ?? "", body.value));
+        }
+        // #1601 §3.1 [automapal-orcie-be-2]: where a `messages` entry posts. An owner action with the second step, like approve.
+        case "PUT /api/plugins/:id/messages/:entry/target": {
+          if (!secondStepPassed(session)) {
+            req.resume();
+            return pluginNeeds2fa(res, id2);
+          }
+          const body = await readJson(req, 16 * 1024);
+          if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
+          return pluginSend(res, await plugins.setTarget(id2, hit.params["entry"] ?? "", body.value, pluginBy(session)));
         }
         case "DELETE /api/plugins/:id/secrets/:name": {
           req.resume();
