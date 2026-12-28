@@ -13946,8 +13946,20 @@ function createPluginHost(o) {
       slots,
       ...r.pending && r.current?.grants && isHeld(r) ? { held: { version: r.pending.version, newGrants: grantsBeyond(requestedGrants(r.pending.manifest), r.current.grants) } } : {},
       ...r.pending ? { pendingId: r.pending.pendingId } : {},
-      ...targetsView(r)
+      ...targetsView(r),
+      ...removesView(r)
     };
+  };
+  const removesView = (r) => {
+    if (!r.current) return {};
+    const tools = r.current.manifest.tools?.length ?? 0;
+    const entries = r.current.grants?.ports.messages ?? [];
+    if (tools === 0 && entries.length === 0) return {};
+    const rooms = [...new Set([...hooks.targets?.(r.id).values() ?? []].map((t) => t.conversationId))].flatMap((c) => {
+      const t = hooks.roomTitle?.(c);
+      return t ? [t] : [];
+    });
+    return { removes: { tools, agents: hooks.tickedAgents?.(r.id).length ?? 0, room: rooms.join(", ") } };
   };
   const targetsView = (r) => {
     const ids = (r.current?.grants?.ports.messages ?? []).map((e) => e.id);
@@ -14194,10 +14206,11 @@ function createPluginHost(o) {
         prefs.forgetChannel(ch);
       }
       const targets = hooks.targets?.(id2).size ?? 0;
+      const ticks = hooks.dropTicks?.(id2).length ?? 0;
       await hooks.remove?.({ id: id2, installId: r.installId });
       store.remove(id2);
       const v = r.current ?? r.pending;
-      audit("plugin.removed", `${id2} ${v.version} ${v.badge} targets ${targets}`);
+      audit("plugin.removed", `${id2} ${v.version} ${v.badge} ticks ${ticks} targets ${targets}`);
       return { ok: true, status: 204, value: void 0 };
     }),
     setTarget: (id2, entryId, body, by) => exclusive(id2, async () => {
@@ -28265,6 +28278,10 @@ function openSqliteMcpConnectors(dataDir2) {
   const getQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors WHERE name=?`);
   const listQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors ORDER BY name`);
   const agentQ = db.prepare("SELECT server, tools FROM agent_mcp WHERE agent_id=? ORDER BY server");
+  const ticked = (n2) => db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n2).filter((r) => {
+    const t = json2(r.tools, []);
+    return Array.isArray(t) && t.length > 0;
+  }).map((r) => r.agent_id);
   return {
     get: (n2) => {
       const r = getQ.get(n2);
@@ -28332,10 +28349,7 @@ function openSqliteMcpConnectors(dataDir2) {
           db.exec("ROLLBACK");
           return void 0;
         }
-        const had = db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n2).filter((r) => {
-          const t = json2(r.tools, []);
-          return Array.isArray(t) && t.length > 0;
-        }).map((r) => r.agent_id);
+        const had = ticked(n2);
         db.prepare("DELETE FROM agent_mcp WHERE server=?").run(n2);
         db.prepare("DELETE FROM mcp_tool_labels WHERE server=?").run(n2);
         db.prepare("DELETE FROM mcp_connectors WHERE name=?").run(n2);
@@ -28362,6 +28376,20 @@ function openSqliteMcpConnectors(dataDir2) {
         }
         db.exec("COMMIT");
         return changed;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    tickedAgents: (n2) => ticked(n2),
+    dropServer: (n2) => {
+      db.exec("BEGIN");
+      try {
+        const had = ticked(n2);
+        db.prepare("DELETE FROM agent_mcp WHERE server=?").run(n2);
+        db.prepare("DELETE FROM mcp_tool_labels WHERE server=?").run(n2);
+        db.exec("COMMIT");
+        return had;
       } catch (e) {
         db.exec("ROLLBACK");
         throw e;
@@ -34012,7 +34040,16 @@ async function startServer(given) {
       ...pluginHooks,
       targetOk: (cid, ps) => pluginTargetOk(cid) && (ps === void 0 || pluginIsThread(cid, ps)),
       setTarget: (pid, e, t) => pluginRuntimeStore.setTarget(pid, e, t),
-      targets: (pid) => pluginRuntimeStore.targets(pid)
+      targets: (pid) => pluginRuntimeStore.targets(pid),
+      // #1601 §5 [automapal-orcie-be-4]: a plugin's tools are ticked under its id as the server; Remove drops them for every agent,
+      // with a line in each agent's audit as a forgotten connector gets.
+      tickedAgents: (pid) => mcpStore.tickedAgents(pid),
+      dropTicks: (pid) => {
+        const had = mcpStore.dropServer(pid);
+        for (const agentId of had) audit.record({ kind: "connector.removed", agentId, detail: `${pid}: plugin removed` }, clock.now());
+        return had;
+      },
+      roomTitle: (cid) => store.conversation(cid)?.title
     }
   });
   const storeConf = pluginStoreConfig(opts.pluginStoreIndex, process.env, loopback);
