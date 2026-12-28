@@ -13054,6 +13054,8 @@ function openSqliteVault(opts) {
 }
 
 // packages/server/src/adapters/plugin-store.ts
+var PLUGIN_EXPIRED_KEEP_MS = 7 * 24 * 36e5;
+var PLUGIN_EXPIRED_MAX = 100;
 var VAULT_NS = (id2) => `plugin:${id2}`;
 function writeAtomic(path, data) {
   const t = `${path}.${process.pid}.tmp`;
@@ -13068,12 +13070,26 @@ function readJsonFile(path, empty) {
 function openPluginStore(dataDir2, workspaceId2, key3) {
   const root = join21(dataDir2, "plugins", workspaceId2);
   mkdirSync18(root, { recursive: true, mode: 448 });
-  const statePath = join21(root, "state.json"), secretsPath = join21(root, "secrets.json");
+  const statePath = join21(root, "state.json"), secretsPath = join21(root, "secrets.json"), expiredPath = join21(root, "expired.json");
   const recs = new Map(readJsonFile(statePath, []).map((r) => [r.id, r]));
   const sealed = readJsonFile(secretsPath, {});
   const saveState = () => writeAtomic(statePath, JSON.stringify([...recs.values()]));
   const saveSecrets = () => writeAtomic(secretsPath, JSON.stringify(sealed));
   const dirOf = (id2) => join21(root, id2);
+  const tombs = new Map(Object.entries(readJsonFile(expiredPath, {})));
+  const saveTombs = () => writeAtomic(expiredPath, JSON.stringify(Object.fromEntries(tombs)));
+  const pruneTombs = (now) => {
+    const before = tombs.size;
+    for (const [k, v] of tombs) {
+      const at2 = Date.parse(v?.at);
+      if (typeof v?.id !== "string" || !Number.isFinite(at2) || now.getTime() - at2 >= PLUGIN_EXPIRED_KEEP_MS) tombs.delete(k);
+    }
+    if (tombs.size > PLUGIN_EXPIRED_MAX) {
+      const oldest = [...tombs].sort((a, b) => Date.parse(a[1].at) - Date.parse(b[1].at)).slice(0, tombs.size - PLUGIN_EXPIRED_MAX);
+      for (const [k] of oldest) tombs.delete(k);
+    }
+    return tombs.size !== before;
+  };
   return {
     list: () => [...recs.values()].sort((a, b) => a.id.localeCompare(b.id)),
     get: (id2) => recs.get(id2),
@@ -13154,6 +13170,16 @@ function openPluginStore(dataDir2, workspaceId2, key3) {
       recs.delete(id2);
       saveState();
       rmSync8(dirOf(id2), { recursive: true, force: true });
+    },
+    markExpired(pendingId, id2, at2) {
+      tombs.set(pendingId, { id: id2, at: at2.toISOString() });
+      pruneTombs(at2);
+      saveTombs();
+    },
+    expiredId(pendingId, now) {
+      if (tombs.size === 0) return void 0;
+      if (pruneTombs(now)) saveTombs();
+      return tombs.get(pendingId)?.id;
     }
   };
 }
@@ -13888,15 +13914,12 @@ function createPluginHost(o) {
     if (r.pending.version !== r.current.version) store.dropPackage(r.id, r.pending.version);
     store.put({ ...r, pending: void 0 });
   };
-  const expiredFirst = /* @__PURE__ */ new Map();
-  const EXPIRED_FIRST_MAX = 100;
   const expire = () => {
     const t = o.now().getTime();
     for (const r of store.list()) {
       if (!r.pending || isHeld(r) || busy.has(r.id) || t - Date.parse(r.pending.uploadedAt) < PLUGIN_PENDING_MS) continue;
       if (!r.current) {
-        expiredFirst.set(r.pending.pendingId, r.id);
-        if (expiredFirst.size > EXPIRED_FIRST_MAX) expiredFirst.delete(expiredFirst.keys().next().value);
+        store.markExpired(r.pending.pendingId, r.id, o.now());
       }
       dropPending(r);
       audit("plugin.expired", `${r.id} ${r.pending.version}`);
@@ -14090,7 +14113,7 @@ function createPluginHost(o) {
       expire();
       return exclusive(id2, async () => {
         const r = store.get(id2);
-        if (!r) return isObj9(body) && typeof body.pendingId === "string" && expiredFirst.get(body.pendingId) === id2 ? fail3(410, "expired") : fail3(404, "not_found");
+        if (!r) return isObj9(body) && typeof body.pendingId === "string" && store.expiredId(body.pendingId, o.now()) === id2 ? fail3(410, "expired") : fail3(404, "not_found");
         if (!isObj9(body) || Object.keys(body).some((k) => !APPROVE_KEYS.has(k)) || typeof body.pendingId !== "string") return fail3(400, "bad_body");
         if (body.acceptUnsigned !== void 0 && typeof body.acceptUnsigned !== "boolean") return fail3(400, "bad_body");
         const p = r.pending;
