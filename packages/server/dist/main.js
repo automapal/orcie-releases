@@ -5227,8 +5227,14 @@ function findArgv() {
     AGENT_DATA,
     "-xdev",
     "(",
-    ...or([...PROTECTED_DIRS.map((d) => ["-path", d]), ...PROTECTED_NAMES.map((n2) => ["-name", n2])]),
+    ...or(PROTECTED_DIRS.map((d) => ["-path", d])),
     ")",
+    "-prune",
+    "-o",
+    "(",
+    ...or(PROTECTED_NAMES.map((n2) => ["-name", n2])),
+    ")",
+    "-print0",
     "-prune",
     "-o",
     "-name",
@@ -5246,15 +5252,16 @@ function findArgv() {
   ];
 }
 function parseFind(stdout) {
-  const repos = [], outputs = [];
+  const repos = [], outputs = [], held = [];
   for (const p of stdout.split("\0")) {
     if (!cleanPath(p)) continue;
     if (base(p) === ".git") {
       const r = parent(p);
       if (cleanPath(r)) repos.push(r);
-    } else outputs.push(p);
+    } else if (PROTECTED_NAMES.includes(base(p))) held.push(p);
+    else outputs.push(p);
   }
-  return { repos, outputs };
+  return { repos, outputs, held };
 }
 function repoOf(p, repos) {
   let best;
@@ -5272,6 +5279,7 @@ function pickDeletes(found, facts) {
     if (!f.ignored.has(p)) continue;
     if (f.tracked?.some((t) => under(t, p))) continue;
     if (found.repos.some((r) => under(r, p))) continue;
+    if (found.held?.some((h) => under(h, p))) continue;
     if (out.some((q) => under(p, q))) continue;
     out.push(p);
   }
@@ -5279,12 +5287,12 @@ function pickDeletes(found, facts) {
 }
 async function cleanAgentDisk(exec) {
   const f = await exec(["timeout", "300", ...findArgv()]);
-  const found = f.code === 0 || f.code === 1 ? parseFind(f.stdout) : { repos: [], outputs: [] };
+  const found = f.code === 0 || f.code === 1 ? parseFind(f.stdout) : { repos: [], outputs: [], held: [] };
   const facts = /* @__PURE__ */ new Map();
   for (const repo of found.repos.slice(0, MAX_REPOS)) {
     const mine = found.outputs.filter((p) => repoOf(p, found.repos) === repo && !isProtected(p));
     if (mine.length === 0) continue;
-    const st = await exec(["timeout", "60", "git", "-C", repo, "status", "--porcelain"]).catch(() => void 0);
+    const st = await exec(["timeout", "60", "git", "-C", repo, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]).catch(() => void 0);
     const dirty = !st || st.code !== 0 || st.stdout.trim() !== "";
     let ignored = /* @__PURE__ */ new Set();
     if (!dirty) {
@@ -34824,6 +34832,10 @@ async function startServer(given) {
     void diskCleanup.tick();
   }, CHECK_EVERY_MS);
   diskCleanupTimer.unref();
+  const diskCleanupFirst = setTimeout(() => {
+    void diskCleanup.tick();
+  }, opts.diskCheckFirstMs ?? 6e4);
+  diskCleanupFirst.unref();
   router.recover();
   const registry = createRouteRegistry();
   for (const p of M1_ROUTES) registry.register(p);
@@ -42260,6 +42272,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       ;
       clearInterval(reminderTimer);
       clearInterval(diskCleanupTimer);
+      clearTimeout(diskCleanupFirst);
       clearInterval(fileSweep);
       clearInterval(appliedSweep);
       await peers?.stop();
