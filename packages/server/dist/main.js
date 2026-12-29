@@ -136,9 +136,34 @@ var PERMISSION_KEYS = [
   "settings.billing",
   "audit.view"
 ];
+var OWNER_ONLY_PERMISSIONS = [
+  "people.view",
+  "people.manage",
+  "people.signout",
+  "vault.use",
+  "settings.signin",
+  "settings.plugins",
+  "settings.billing",
+  "audit.view"
+];
 function isPermissionKey(v) {
   return typeof v === "string" && PERMISSION_KEYS.includes(v);
 }
+var LEGACY_KEY = {
+  "rooms.read": ["room.read"],
+  "rooms.post": ["room.post"],
+  "agents.view": ["agent.view"],
+  "agents.manage": ["agent.configure", "agent.run", "room.manage", "agent.share"],
+  "people.view": ["people.view"],
+  "people.manage": ["people.manage"],
+  "people.signout": ["people.signout"],
+  "vault.use": ["vault.use"],
+  "settings.signin": ["settings.signin"],
+  "settings.plugins": ["settings.plugins"],
+  "settings.billing": ["settings.billing"],
+  "audit.view": ["audit.view"]
+};
+var OWNER_ONLY_VERBS = OWNER_ONLY_PERMISSIONS.flatMap((k) => LEGACY_KEY[k]);
 
 // packages/contract/src/session-policy.ts
 var MIN = 6e4;
@@ -481,30 +506,31 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/cloud/device/disconnect", access: "local" },
   /** `orcie lan on`: whether two-step is set up (read-only, service token), so the CLI can say what the home network will ask. */
   { method: "POST", pattern: "/api/2fa/local-status", access: "local" },
+  // #1672 slice 1 [automapal-orcie-be-3]: `verb` and `resource` are the d1672 policy-check columns; the server still checks `perm` only (slice 2 reads them).
   { method: "GET", pattern: "/api/events", access: "viewer", perm: "rooms.read" },
   { method: "GET", pattern: "/api/conversations", access: "viewer", perm: "rooms.read" },
   /** D125: the caller's managed agents (org-managers.ts OrgBody); any approved person, filtered: a non-manager gets an empty list. */
   { method: "GET", pattern: "/api/org", access: "viewer", perm: "agents.view" },
   /** D125: a manager edits a managed agent's profile (org-managers.ts ManagerProfilePatch); 404 for any other agent. */
-  { method: "PATCH", pattern: "/api/org/agents/:id", access: "member", perm: "agents.manage" },
+  { method: "PATCH", pattern: "/api/org/agents/:id", access: "member", perm: "agents.manage", verb: "agent.configure", resource: "agent:id" },
   /** D125: a manager hires into their own chain (org-managers.ts ManagerHireBody); counts against the owner's hire limits. */
-  { method: "POST", pattern: "/api/org/agents", access: "member", perm: "agents.manage" },
-  { method: "GET", pattern: "/api/conversations/:id", access: "viewer", perm: "rooms.read" },
-  { method: "GET", pattern: "/api/conversations/:id/messages", access: "viewer", perm: "rooms.read" },
-  { method: "POST", pattern: "/api/conversations/:id/messages", access: "member", perm: "rooms.post" },
+  { method: "POST", pattern: "/api/org/agents", access: "member", perm: "agents.manage", verb: "agent.configure" },
+  { method: "GET", pattern: "/api/conversations/:id", access: "viewer", perm: "rooms.read", resource: "conv:id" },
+  { method: "GET", pattern: "/api/conversations/:id/messages", access: "viewer", perm: "rooms.read", resource: "conv:id" },
+  { method: "POST", pattern: "/api/conversations/:id/messages", access: "member", perm: "rooms.post", resource: "conv:id" },
   /** D128: the owner deletes their own failed post in a shared room (this Orcie's copy only). */
   { method: "DELETE", pattern: "/api/conversations/:id/messages/:seq", access: "owner" },
   /** Parent and its replies. No grant on the conversation means 404, same as the conversation. */
-  { method: "GET", pattern: "/api/conversations/:id/threads/:seq", access: "viewer", perm: "rooms.read" },
+  { method: "GET", pattern: "/api/conversations/:id/threads/:seq", access: "viewer", perm: "rooms.read", resource: "conv:id" },
   /** The latest plan HR proposed in its DM (agents.ts HirePlanView), 404 when none. */
   { method: "GET", pattern: "/api/conversations/:id/hire-plan", access: "owner" },
   { method: "GET", pattern: "/api/search", access: "viewer", perm: "rooms.read" },
   /** #1669 [automapal-orcie-be] (d1669-personal-todos.md §2): the caller's open to-dos (todos.ts TodoListBody). */
   { method: "GET", pattern: "/api/todos", access: "viewer", perm: "rooms.read" },
   /** #1669: the recipient acts on an open to-do (body todos.ts TodoActionBody, answers TodoBody); 409 todo_closed when not open. */
-  { method: "POST", pattern: "/api/todos/:id/complete", access: "viewer", perm: "rooms.read" },
-  { method: "POST", pattern: "/api/todos/:id/rework", access: "viewer", perm: "rooms.read" },
-  { method: "POST", pattern: "/api/todos/:id/reject", access: "viewer", perm: "rooms.read" },
+  { method: "POST", pattern: "/api/todos/:id/complete", access: "viewer", perm: "rooms.read", resource: "todo:id" },
+  { method: "POST", pattern: "/api/todos/:id/rework", access: "viewer", perm: "rooms.read", resource: "todo:id" },
+  { method: "POST", pattern: "/api/todos/:id/reject", access: "viewer", perm: "rooms.read", resource: "todo:id" },
   { method: "GET", pattern: "/api/providers", access: "owner" },
   /** P1: save or delete a provider's API key (providers.ts). Never returns the key. */
   { method: "PUT", pattern: "/api/providers/:id", access: "owner" },
@@ -529,12 +555,12 @@ var M1_ROUTES = [
   { method: "GET", pattern: "/api/agents", access: "owner" },
   { method: "POST", pattern: "/api/agents", access: "owner" },
   /** Stop: cancels the running turn of the agent and clears its queue; nothing from the cancelled turn is posted (spec 01.9). */
-  { method: "POST", pattern: "/api/agents/:id/stop", access: "owner", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/agents/:id/stop", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "agent:id" },
   { method: "PATCH", pattern: "/api/agents/:id", access: "owner" },
   { method: "POST", pattern: "/api/rooms", access: "owner" },
   { method: "POST", pattern: "/api/rooms/:id/members", access: "owner" },
   /** D125: a manager adds a managed agent to a room they are granted with "can send" (org-managers.ts ManagerAddAgentBody). */
-  { method: "POST", pattern: "/api/rooms/:id/agents", access: "member", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/rooms/:id/agents", access: "member", perm: "agents.manage", verb: "room.manage", resource: "room:id" },
   { method: "DELETE", pattern: "/api/rooms/:id/members/:agentId", access: "owner" },
   { method: "PATCH", pattern: "/api/rooms/:id", access: "owner" },
   { method: "DELETE", pattern: "/api/rooms/:id", access: "owner" },
@@ -552,21 +578,21 @@ var M1_ROUTES = [
   { method: "DELETE", pattern: "/api/reminders/:id", access: "owner" },
   { method: "GET", pattern: "/api/promises", access: "owner", perm: "agents.view" },
   /** Autonomy and Pause all (U8, spec 06). */
-  { method: "PUT", pattern: "/api/agents/:id/autonomy", access: "owner", perm: "agents.manage" },
+  { method: "PUT", pattern: "/api/agents/:id/autonomy", access: "owner", perm: "agents.manage", verb: "agent.configure", resource: "agent:id" },
   /** Autonomous mode (#576, self-edit.ts): history, revert, runbooks and held proposals; owner only, 2FA session. */
-  { method: "GET", pattern: "/api/agents/:id/profile/history", access: "owner", perm: "agents.view" },
+  { method: "GET", pattern: "/api/agents/:id/profile/history", access: "owner", perm: "agents.view", resource: "agent:id" },
   { method: "POST", pattern: "/api/agents/:id/profile/revert", access: "owner" },
-  { method: "GET", pattern: "/api/agents/:id/runbooks", access: "owner", perm: "agents.view" },
-  { method: "GET", pattern: "/api/agents/:id/runbooks/:name", access: "owner", perm: "agents.view" },
+  { method: "GET", pattern: "/api/agents/:id/runbooks", access: "owner", perm: "agents.view", resource: "agent:id" },
+  { method: "GET", pattern: "/api/agents/:id/runbooks/:name", access: "owner", perm: "agents.view", resource: "agent:id" },
   { method: "PUT", pattern: "/api/agents/:id/runbooks/:name", access: "owner" },
   { method: "DELETE", pattern: "/api/agents/:id/runbooks/:name", access: "owner" },
-  { method: "GET", pattern: "/api/agents/:id/proposals", access: "owner", perm: "agents.view" },
+  { method: "GET", pattern: "/api/agents/:id/proposals", access: "owner", perm: "agents.view", resource: "agent:id" },
   { method: "POST", pattern: "/api/agents/:id/proposals/:pid/approve", access: "owner" },
-  { method: "POST", pattern: "/api/agents/:id/proposals/:pid/reject", access: "owner", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/agents/:id/proposals/:pid/reject", access: "owner", perm: "agents.manage", verb: "agent.configure", resource: "agent:id" },
   /** The task queue (spec 06.3, tasks.ts): owner only, 2FA session; a member gets the same 404 as an unknown route. */
   { method: "GET", pattern: "/api/tasks", access: "owner", perm: "agents.view" },
   { method: "POST", pattern: "/api/tasks", access: "owner" },
-  { method: "POST", pattern: "/api/tasks/:id/cancel", access: "owner", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/tasks/:id/cancel", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "task:id" },
   { method: "POST", pattern: "/api/tasks/:id/approve", access: "owner" },
   { method: "POST", pattern: "/api/tasks/:id/retry", access: "owner" },
   /** Per-agent CPU and memory after hire (D33). */
@@ -614,21 +640,32 @@ var M1_ROUTES = [
   /** byo-agents §9.6: the agent owner's grant for one of its bring-your-own agents in one room: "discuss" (default) or "execute". Never sent to the other Orcie. */
   { method: "GET", pattern: "/api/agents/:id/rooms/:roomId/grant", access: "owner" },
   { method: "PUT", pattern: "/api/agents/:id/rooms/:roomId/grant", access: "owner" },
+  /**
+   * #1659 slice 1 [automapal-orcie-be-4] (docs/design/d1659-agent-sharing.md §10): agent sharing and room admins. Entries
+   * only: the handlers come in slice 2, so until then a member gets 404 (not member-reachable) and the owner 501.
+   * Bodies are in sharing.ts. shared-with-me is `viewer` because a viewer can be shared see-only.
+   */
+  { method: "GET", pattern: "/api/agents/:id/sharing", access: "viewer", perm: "agents.view", resource: "agent:id" },
+  { method: "PUT", pattern: "/api/agents/:id/sharing", access: "member", perm: "agents.manage", verb: "agent.share", resource: "agent:id" },
+  { method: "GET", pattern: "/api/agents/shared-with-me", access: "viewer", perm: "agents.view" },
+  { method: "GET", pattern: "/api/rooms/:id/admins", access: "viewer", perm: "rooms.read", resource: "room:id" },
+  { method: "PUT", pattern: "/api/rooms/:id/admins/:personId", access: "member", perm: "agents.manage", verb: "room.manage", resource: "room:id" },
+  { method: "DELETE", pattern: "/api/rooms/:id/admins/:personId", access: "member", perm: "agents.manage", verb: "room.manage", resource: "room:id" },
   { method: "GET", pattern: "/api/peers", access: "owner" },
   { method: "GET", pattern: "/api/peers/listener", access: "owner" },
   { method: "POST", pattern: "/api/peers/rooms/apply", access: "owner" },
   { method: "GET", pattern: "/api/peers/rooms/pending", access: "owner" },
   { method: "POST", pattern: "/api/peers/rooms/pending/:id/answer", access: "owner" },
-  { method: "GET", pattern: "/api/agents/:id/browser", access: "owner", perm: "agents.view" },
-  { method: "POST", pattern: "/api/agents/:id/browser/take", access: "owner", perm: "agents.manage" },
-  { method: "POST", pattern: "/api/agents/:id/browser/release", access: "owner", perm: "agents.manage" },
-  { method: "POST", pattern: "/api/agents/:id/browser/decline", access: "owner", perm: "agents.manage" },
-  { method: "POST", pattern: "/api/agents/:id/browser/type", access: "owner", perm: "agents.manage" },
-  { method: "POST", pattern: "/api/agents/:id/browser/restart", access: "owner", perm: "agents.manage" },
-  { method: "GET", pattern: "/api/agents/:id/browser/screenshot", access: "owner", perm: "agents.view" },
-  { method: "GET", pattern: "/api/agents/:id/browser/live", access: "owner", perm: "agents.view" },
-  { method: "GET", pattern: "/api/agents/:id/browser/downloads", access: "owner", perm: "agents.view" },
-  { method: "POST", pattern: "/api/agents/:id/browser/downloads/clear", access: "owner", perm: "agents.manage" },
+  { method: "GET", pattern: "/api/agents/:id/browser", access: "owner", perm: "agents.view", resource: "agent:id" },
+  { method: "POST", pattern: "/api/agents/:id/browser/take", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "agent:id" },
+  { method: "POST", pattern: "/api/agents/:id/browser/release", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "agent:id" },
+  { method: "POST", pattern: "/api/agents/:id/browser/decline", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "agent:id" },
+  { method: "POST", pattern: "/api/agents/:id/browser/type", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "agent:id" },
+  { method: "POST", pattern: "/api/agents/:id/browser/restart", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "agent:id" },
+  { method: "GET", pattern: "/api/agents/:id/browser/screenshot", access: "owner", perm: "agents.view", resource: "agent:id" },
+  { method: "GET", pattern: "/api/agents/:id/browser/live", access: "owner", perm: "agents.view", resource: "agent:id" },
+  { method: "GET", pattern: "/api/agents/:id/browser/downloads", access: "owner", perm: "agents.view", resource: "agent:id" },
+  { method: "POST", pattern: "/api/agents/:id/browser/downloads/clear", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "agent:id" },
   { method: "GET", pattern: "/api/browser/download-cap", access: "owner" },
   { method: "PUT", pattern: "/api/browser/download-cap", access: "owner" },
   /** External agents (spec 07.5, milestone X). */
@@ -646,12 +683,12 @@ var M1_ROUTES = [
   { method: "GET", pattern: "/api/external", access: "owner" },
   { method: "GET", pattern: "/api/external/devices", access: "owner" },
   /** Per-agent pause and daily limits (spec 06.2). */
-  { method: "GET", pattern: "/api/agents/:id/limits", access: "owner", perm: "agents.view" },
+  { method: "GET", pattern: "/api/agents/:id/limits", access: "owner", perm: "agents.view", resource: "agent:id" },
   { method: "GET", pattern: "/api/usage", access: "owner", perm: "agents.view" },
   // D120
   { method: "GET", pattern: "/api/agents/activity", access: "owner" },
   // #393
-  { method: "PUT", pattern: "/api/agents/:id/limits", access: "owner", perm: "agents.manage" },
+  { method: "PUT", pattern: "/api/agents/:id/limits", access: "owner", perm: "agents.manage", verb: "agent.configure", resource: "agent:id" },
   { method: "PUT", pattern: "/api/agents/:id/sudo", access: "owner" },
   { method: "GET", pattern: "/api/local/skills", access: "owner" },
   { method: "PUT", pattern: "/api/agents/:id/skills", access: "owner" },
@@ -681,8 +718,8 @@ var M1_ROUTES = [
   // {state}: the owner's session finishes the sign-in
   { method: "DELETE", pattern: "/api/agents/:id/report", access: "owner" },
   // D124: clear the agent's report; 204, audited
-  { method: "POST", pattern: "/api/agents/:id/pause", access: "owner", perm: "agents.manage" },
-  { method: "POST", pattern: "/api/agents/:id/resume", access: "owner", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/agents/:id/pause", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "agent:id" },
+  { method: "POST", pattern: "/api/agents/:id/resume", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "agent:id" },
   { method: "GET", pattern: "/api/pause", access: "owner" },
   /** D102 relaxed mode: GET the state; PUT {on}. Turning it on needs two-step sign-in enrolled and passed (403 2fa_setup_required). Answers {relaxed: false} or {relaxed: true, since}. */
   { method: "GET", pattern: "/api/safety/relaxed", access: "owner" },
@@ -698,9 +735,9 @@ var M1_ROUTES = [
   { method: "GET", pattern: "/api/audit", access: "owner" },
   /** Requests and approvals, Needs you (spec 05, U6): owner only. */
   { method: "GET", pattern: "/api/requests", access: "owner", perm: "agents.view" },
-  { method: "POST", pattern: "/api/requests/:id/answer", access: "owner", perm: "agents.manage" },
-  { method: "POST", pattern: "/api/requests/:id/snooze", access: "owner", perm: "agents.manage" },
-  { method: "POST", pattern: "/api/requests/:id/dismiss", access: "owner", perm: "agents.manage" },
+  { method: "POST", pattern: "/api/requests/:id/answer", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "request:id" },
+  { method: "POST", pattern: "/api/requests/:id/snooze", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "request:id" },
+  { method: "POST", pattern: "/api/requests/:id/dismiss", access: "owner", perm: "agents.manage", verb: "agent.run", resource: "request:id" },
   /** The activity feed (U11): agents' tool calls, newest first. */
   { method: "GET", pattern: "/api/activity", access: "owner", perm: "agents.view" },
   /** One tool call's redacted input and output, on demand, owner only (D77). */
@@ -719,7 +756,7 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/imports/:id/preview", access: "owner" },
   { method: "POST", pattern: "/api/imports/:id/apply", access: "owner" },
   { method: "DELETE", pattern: "/api/imports/:id", access: "owner" },
-  { method: "GET", pattern: "/api/files/:id", access: "viewer", perm: "rooms.read" },
+  { method: "GET", pattern: "/api/files/:id", access: "viewer", perm: "rooms.read", resource: "file:id" },
   // #1440 slice 5: the plugin host's owner actions (docs/design/plugin-host.md §7); a co-owner may; a member gets the unknown-route 404 and a scoped owner 403 full_owner_only, both audited owner.refused (lead #6439).
   // The routes as plugins-settings-ui.md §8 lists them (lead #6501). Every change but disable needs two-step passed (403 needs_2fa).
   { method: "GET", pattern: "/api/plugins", access: "owner" },
@@ -8672,7 +8709,7 @@ function guessedId(memory, ctx, raw) {
   const rooms = memory.rooms(ctx.agentId, ctx.conversationId).filter((r) => r.title.trim().toLowerCase() === want);
   return rooms.length === 1 ? rooms[0].id : raw;
 }
-function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests, vault, pair, files, stillWorking, taskTools, report, audit, selfEdit, roomNotes) {
+function createToolHandlers(memory, clock, send, hiring, reminders, browserHelp, requests, vault, pair, files, stillWorking, taskTools, report, audit, selfEdit, roomNotes, todos) {
   return (ctx) => async (name2, args, io) => {
     if (guarded(ctx) && GATED.has(name2) && !(ctx.memberDm === true && MEMBER_DM_TOOLS.has(name2))) throw new Error("not available while handling untrusted input");
     const refuseTainted = (why, message = "not available while handling untrusted input") => {
@@ -8859,6 +8896,13 @@ ${msgs.map((m) => `#${m.seq} ${line(m)}`).join("\n")}` : "no messages";
       case "share_file":
         if (!files) throw new Error("unknown tool");
         return files.call(ctx, name2, args, io);
+      case "list_todo_recipients":
+      case "assign_todo":
+      case "check_todo":
+      case "withdraw_todo":
+        if (!todos) throw new Error("unknown tool");
+        if (ctx.memberDm === true) throw new Error("not available in this conversation");
+        return todos.call(ctx, name2, args);
       default:
         throw new Error("unknown tool");
     }
@@ -13365,6 +13409,8 @@ function createRouter(d) {
       let refusedGuestTool = false;
       const ownerOnly = kind === "owner-dm" && !tainted && leftOwnerOnly && unseen.length > 0 && unseen.every((m) => m.senderRole === "owner" && !m.tainted);
       const taintOrgs = () => [.../* @__PURE__ */ new Set([...orgs2, ...agentOrgs(agentId)])];
+      const human = unseen.filter((m) => m.senderRole === "member" || m.senderRole === "owner").at(-1);
+      const onBehalfOf = human?.senderId;
       const ctx = {
         agentId,
         conversationId,
@@ -13373,6 +13419,7 @@ function createRouter(d) {
         turnKey,
         taintOrgs,
         ...memberTurn ? { memberDm: true } : {},
+        ...onBehalfOf !== void 0 ? { onBehalfOf } : {},
         // D102: read at each check, so turning the switch off guards at once. A restricted turn stays guarded. A turn a linked
         // Orcie stands behind (this turn's or another in-flight turn's peer orgs, D101) is relaxed only by the owner's #103 answer.
         get relaxed() {
@@ -14366,8 +14413,8 @@ function createTodoService(d) {
         const r = d.todos.byKey(agentId, p.key);
         if (r) return { status: 200, body: { todoId: r.id, state: r.state } };
       }
-      const a = mayAssign(aId, src);
-      if (!a) return refuse3(agentId, "forbidden_perm", 403);
+      const a = aId === void 0 ? void 0 : mayAssign(aId, src);
+      if (aId !== void 0 && !a) return refuse3(agentId, "forbidden_perm", 403);
       if (!eligible(p.recipientId, src)) return refuse3(agentId, "recipient_not_eligible", 403);
       if (p.key === void 0) {
         const r = d.todos.openByTitle(agentId, p.recipientId, p.title);
@@ -14385,7 +14432,7 @@ function createTodoService(d) {
         id: `td_${randomBytes9(12).toString("base64url")}`,
         conversation_id: src,
         agent_id: agentId,
-        on_behalf_of: a.id,
+        on_behalf_of: a?.id ?? null,
         recipient_id: p.recipientId,
         state: "open",
         title: p.title,
@@ -19098,6 +19145,10 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   // byo-agents §9.6: lets a bring-your-own agent of another Orcie in
   "PUT /api/agents/:id/rooms/:roomId/grant",
   // byo-agents §9.6: lets a bring-your-own agent run tools in a network room
+  // #1659 slice 1 [automapal-orcie-be-4]: sharing an agent and appointing room admins give other people access.
+  "PUT /api/agents/:id/sharing",
+  "PUT /api/rooms/:id/admins/:personId",
+  "DELETE /api/rooms/:id/admins/:personId",
   "POST /api/conversations/:id/mirror/leave",
   "POST /api/conversations/:id/orcies",
   "POST /api/conversations/:id/peers",
@@ -19165,6 +19216,10 @@ var LAN_POWER = /* @__PURE__ */ new Set([
 var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/rooms/:id/external-agents",
   "GET /api/agents/:id/rooms/:roomId/grant",
+  "GET /api/agents/:id/sharing",
+  // #1659 slice 1 [automapal-orcie-be-4]
+  "GET /api/agents/shared-with-me",
+  "GET /api/rooms/:id/admins",
   "GET /api/plugins",
   // #1440: no secret values in these three
   "GET /api/plugins/packages/:pendingId",
@@ -20751,7 +20806,12 @@ var HOST_TOOLS = [
   "mcp__orcie__ask_owner",
   "mcp__orcie__check_request",
   "mcp__orcie__use_approval",
-  "mcp__orcie__report_status"
+  "mcp__orcie__report_status",
+  // #1669: personal to-dos for a person in the room (never an approval, grants nothing).
+  "mcp__orcie__list_todo_recipients",
+  "mcp__orcie__assign_todo",
+  "mcp__orcie__check_todo",
+  "mcp__orcie__withdraw_todo"
 ];
 var HOST_SKILL_TOOL = "Skill";
 var HOST_SKILLS_PLUGIN = "orcie-skills";
@@ -21502,6 +21562,131 @@ var HOST_MCP_TOOLS = [
       },
       "required": [
         "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_todo_recipients",
+    "description": "Use assign_todo to ask a person in this room to do something you cannot do yourself. It is not an approval and gives nobody access. Call list_todo_recipients first; pass a key so a retry does not create a second to-do. You are woken with the result; do not poll. list_todo_recipients: the people in this room who may receive a to-do now, as {id, name, role}. Agents are never listed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "The room; defaults to this conversation.",
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "assign_todo",
+    "description": "Use assign_todo to ask a person in this room to do something you cannot do yourself. It is not an approval and gives nobody access. Call list_todo_recipients first; pass a key so a retry does not create a second to-do. You are woken with the result; do not poll. assign_todo: give one person (a recipientId from list_todo_recipients) a to-do in this room. Answers {todoId, state}; the same key again returns the first to-do.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "recipientId": {
+          "type": "string",
+          "description": "The person's id, from list_todo_recipients.",
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "description": "What to do, one line, at most 120 characters.",
+          "maxLength": 120
+        },
+        "body": {
+          "type": "string",
+          "description": "Details, at most 4000 characters.",
+          "maxLength": 4e3
+        },
+        "action": {
+          "type": "string",
+          "description": "One suggested step, like: Review and merge the MR. At most 200 characters.",
+          "maxLength": 200
+        },
+        "links": {
+          "type": "array",
+          "maxItems": 5,
+          "description": "Up to 5 https links.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "description": "What the link is.",
+                "maxLength": 120
+              },
+              "url": {
+                "type": "string",
+                "description": "An https URL.",
+                "maxLength": 2e3
+              }
+            },
+            "required": [
+              "label",
+              "url"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "due": {
+          "type": "string",
+          "description": "Optional due day, YYYY-MM-DD, from today to 30 days ahead.",
+          "maxLength": 10
+        },
+        "key": {
+          "type": "string",
+          "description": "Your own id for this to-do (at most 64 characters), so a retry does not create a second one.",
+          "maxLength": 64
+        },
+        "conversationId": {
+          "type": "string",
+          "description": "Only this conversation; another room is refused.",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "recipientId",
+        "title"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "check_todo",
+    "description": "Use assign_todo to ask a person in this room to do something you cannot do yourself. It is not an approval and gives nobody access. Call list_todo_recipients first; pass a key so a retry does not create a second to-do. You are woken with the result; do not poll. check_todo: read one of your own to-dos: its state, who handled it and when, and their note.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "todoId": {
+          "type": "string",
+          "description": "The to-do id, like td_ followed by 16 characters.",
+          "maxLength": 70
+        }
+      },
+      "required": [
+        "todoId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "withdraw_todo",
+    "description": "Use assign_todo to ask a person in this room to do something you cannot do yourself. It is not an approval and gives nobody access. Call list_todo_recipients first; pass a key so a retry does not create a second to-do. You are woken with the result; do not poll. withdraw_todo: take back one of your own open to-dos; it leaves the person's queue.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "todoId": {
+          "type": "string",
+          "description": "The to-do id, like td_ followed by 16 characters.",
+          "maxLength": 70
+        }
+      },
+      "required": [
+        "todoId"
       ],
       "additionalProperties": false
     }
@@ -37257,6 +37442,38 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       return JSON.stringify({ used: true });
     }
   };
+  const todoTools = {
+    call(ctx, name2, args) {
+      const svc = todoService;
+      if (!svc) throw new Error("to-dos are not available on this Orcie");
+      const src = ctx.conversationId;
+      const fail3 = (r) => {
+        const b = r.body;
+        throw new Error(`${b.code ?? "refused"}: ${b.error ?? "refused"}`);
+      };
+      const done = (r) => r.status === 200 ? JSON.stringify(r.body) : fail3(r);
+      if (name2 === "list_todo_recipients") {
+        const c = toolArgs(args, ["conversationId"])["conversationId"];
+        if (c !== void 0 && c !== src) fail3({ body: { error: "list recipients for the room you are working in", code: "cross_room" } });
+        return JSON.stringify({ recipients: svc.recipients(src) });
+      }
+      if (name2 === "assign_todo") {
+        const p = svc.parse(toolArgs(args, ["recipientId", "title", "body", "action", "links", "due", "key", "conversationId"]), void 0);
+        if ("status" in p) return fail3(p);
+        const agent = store.agent(ctx.agentId);
+        if (!agent) throw new Error("unknown agent");
+        const inRoom = delivery.members(src).some((m) => m.id === ctx.agentId);
+        return done(svc.assign({ agentId: ctx.agentId, src, inRoom, aId: ctx.onBehalfOf, parsed: p }));
+      }
+      const id2 = toolArgs(args, ["todoId"])["todoId"];
+      if (typeof id2 !== "string" || !/^td_[A-Za-z0-9_-]{1,64}$/.test(id2)) throw new Error("bad_body: todoId is a to-do id (td_...)");
+      if (name2 === "check_todo") {
+        const t = svc.get(ctx.agentId, id2);
+        return t ? JSON.stringify({ todo: t }) : fail3({ body: { error: "not found", code: "not_found" } });
+      }
+      return done(svc.withdraw(ctx.agentId, id2));
+    }
+  };
   const fileTools = createFileTools({
     clock,
     audit,
@@ -37322,7 +37539,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
         roomChanged(roomId);
       }
       return r;
-    }
+    },
+    todoTools
   );
   const browserStatusOf = (a) => {
     if (noBox(a)) return void 0;

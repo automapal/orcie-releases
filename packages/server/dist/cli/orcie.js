@@ -341,6 +341,33 @@ function isValidId(value) {
   return typeof value === "string" && ID_PATTERN.test(value);
 }
 
+// packages/contract/src/permissions.ts
+var OWNER_ONLY_PERMISSIONS = [
+  "people.view",
+  "people.manage",
+  "people.signout",
+  "vault.use",
+  "settings.signin",
+  "settings.plugins",
+  "settings.billing",
+  "audit.view"
+];
+var LEGACY_KEY = {
+  "rooms.read": ["room.read"],
+  "rooms.post": ["room.post"],
+  "agents.view": ["agent.view"],
+  "agents.manage": ["agent.configure", "agent.run", "room.manage", "agent.share"],
+  "people.view": ["people.view"],
+  "people.manage": ["people.manage"],
+  "people.signout": ["people.signout"],
+  "vault.use": ["vault.use"],
+  "settings.signin": ["settings.signin"],
+  "settings.plugins": ["settings.plugins"],
+  "settings.billing": ["settings.billing"],
+  "audit.view": ["audit.view"]
+};
+var OWNER_ONLY_VERBS = OWNER_ONLY_PERMISSIONS.flatMap((k) => LEGACY_KEY[k]);
+
 // packages/contract/src/session-policy.ts
 var MIN = 6e4;
 var HOUR = 60 * MIN;
