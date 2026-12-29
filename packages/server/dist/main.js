@@ -240,6 +240,73 @@ function effectiveSessionPolicy(workspace, override, defaults = SESSION_POLICY_D
   };
 }
 
+// packages/contract/src/session-devices.ts
+function ipv6Groups(raw) {
+  let s = raw.toLowerCase();
+  const zone = s.indexOf("%");
+  if (zone >= 0) s = s.slice(0, zone);
+  if (!s.includes(":")) return void 0;
+  let tail = [];
+  const v42 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
+  if (v42) {
+    const o = ipv4Octets(v42[1]);
+    if (!o) return void 0;
+    tail = [o[0] << 8 | o[1], o[2] << 8 | o[3]];
+    s = s.slice(0, -v42[1].length);
+    if (s.endsWith(":") && !s.endsWith("::")) s = s.slice(0, -1);
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return void 0;
+  const part3 = (p) => p === "" ? [] : p.split(":");
+  const head = part3(halves[0]), rest = halves.length === 2 ? part3(halves[1]) : [];
+  const want = 8 - tail.length;
+  const fill = halves.length === 2 ? want - head.length - rest.length : 0;
+  if (fill < 0 || halves.length === 1 && head.length !== want || halves.length === 2 && fill < 1) return void 0;
+  const groups2 = [];
+  for (const g of [...head, ...Array(fill).fill("0"), ...rest]) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return void 0;
+    groups2.push(parseInt(g, 16));
+  }
+  return [...groups2, ...tail];
+}
+function ipv4Octets(s) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m) return void 0;
+  const o = m.slice(1).map(Number);
+  return o.every((n2) => n2 <= 255) ? o : void 0;
+}
+function asIpv4(raw) {
+  const plain3 = ipv4Octets(raw);
+  if (plain3) return plain3;
+  const g = ipv6Groups(raw);
+  if (g && g.slice(0, 5).every((n2) => n2 === 0) && g[5] === 65535) return [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255];
+  return void 0;
+}
+function sessionIpDisplay(raw) {
+  if (!raw) return null;
+  const v42 = asIpv4(raw);
+  if (v42) return v42.join(".");
+  const g = ipv6Groups(raw);
+  if (!g) return null;
+  return `${g.slice(0, 4).map((n2) => n2.toString(16)).join(":")}::/64`;
+}
+function sessionNetwork(raw, geo) {
+  if (geo !== "local" || !raw) return null;
+  const v42 = asIpv4(raw);
+  if (v42) {
+    const [a, b] = v42;
+    if (a === 127) return "local";
+    if (a === 10 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a === 169 && b === 254) return "lan";
+    if (a === 100 && b >= 64 && b <= 127) return "vpn";
+    return null;
+  }
+  const g = ipv6Groups(raw);
+  if (!g) return null;
+  if (g.slice(0, 7).every((n2) => n2 === 0) && g[7] === 1) return "local";
+  if ((g[0] & 65024) === 64512 || (g[0] & 65472) === 65152) return "lan";
+  return null;
+}
+
 // packages/contract/src/vault.ts
 var CODE_HOST_DEFAULT_ACCOUNT = "x-access-token";
 var CODE_HOST_GITLAB_ACCOUNT = "oauth2";
@@ -306,6 +373,9 @@ var M1_ROUTES = [
   /** #1639 [automapal-orcie-be-4]: the person's own pinned conversations, in their order (MePins). Per person; PUT replaces the whole list. */
   { method: "GET", pattern: "/api/me/pins", access: "session" },
   { method: "PUT", pattern: "/api/me/pins", access: "session" },
+  /** #1660 slice 3 [automapal-orcie-be-4]: the person's own signed-in devices (MySessions); DELETE signs out that one device by its public id. */
+  { method: "GET", pattern: "/api/me/sessions", access: "session" },
+  { method: "DELETE", pattern: "/api/me/sessions/:id", access: "session" },
   { method: "PUT", pattern: "/api/me/password", access: "session" },
   { method: "PUT", pattern: "/api/owner/password", access: "owner" },
   { method: "POST", pattern: "/api/owner/password/reset", access: "local" },
@@ -16841,6 +16911,9 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "DELETE /api/me/notifications/:id/link",
   "GET /api/me/pins",
   "PUT /api/me/pins",
+  // #1660 slice 3 [automapal-orcie-be-4]: a person's own devices; the address shown is their own, and signing one out is no owner power.
+  "GET /api/me/sessions",
+  "DELETE /api/me/sessions/:id",
   "POST /api/session/logout",
   "GET /api/2fa",
   "POST /api/2fa/verify",
@@ -32095,10 +32168,30 @@ function pluginSigninProvider(p, entry, timeoutMs = PLUGIN_ROUTE_LIMITS.timeoutM
   };
 }
 var OURS = new Set(PLUGIN_ROUTES.map((r) => `${r.method} ${r.pattern}`));
-var STRIPPED = /* @__PURE__ */ new Set(["cookie", "authorization", "proxy-authorization", "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer", "proxy-connection", "host"]);
+var STRIPPED = /* @__PURE__ */ new Set([
+  "cookie",
+  "authorization",
+  "proxy-authorization",
+  "connection",
+  "keep-alive",
+  "transfer-encoding",
+  "upgrade",
+  "te",
+  "trailer",
+  "proxy-connection",
+  "host",
+  // #1660 slice 3 [automapal-orcie-be-4]: the client's address, as a relay, tunnel or proxy hands it on.
+  "orcie-client-ip",
+  "cf-connecting-ip",
+  "x-real-ip",
+  "true-client-ip",
+  "x-client-ip",
+  "x-cluster-client-ip"
+]);
 var COOKIE = "orcie_plugin_signin";
 var sha = (v) => createHash36("sha256").update(v).digest();
 function createPluginRoutes(o) {
+  const ipHeaders = new Set((o.ipHeaders ?? []).map((h) => h.toLowerCase()));
   for (const p of PLUGIN_ROUTES) o.registry.register(p);
   const now = o.now ?? Date.now;
   const timeoutMs = o.timeoutMs ?? PLUGIN_ROUTE_LIMITS.timeoutMs;
@@ -32200,7 +32293,7 @@ function createPluginRoutes(o) {
     const headers = {};
     for (const [k, v] of Object.entries(req.headers)) {
       const name2 = k.toLowerCase();
-      if (v === void 0 || STRIPPED.has(name2) || name2.startsWith("proxy-") || name2.startsWith("x-forwarded-") || name2 === "forwarded") continue;
+      if (v === void 0 || STRIPPED.has(name2) || ipHeaders.has(name2) || name2.startsWith("proxy-") || name2.startsWith("x-forwarded-") || name2 === "forwarded") continue;
       headers[name2] = Array.isArray(v) ? v.join(", ") : v;
     }
     let reply;
@@ -37192,6 +37285,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     registry,
     audit,
     clientKey: clientAddress,
+    ipHeaders: [opts.clientAddressHeader ?? "CF-Connecting-IP", "orcie-client-ip"],
+    // #1660 slice 3: never to a hook
     plugins: () => pluginHost.mounted(),
     origin: (req) => isPub(req) ? `https://${publicHost}` : isTs(req) ? `https://${tsName}` : `${isLanTls(req) ? "https" : "http"}://${req.headers.host ?? ""}`,
     secureCookies: (req) => isPub(req) || isTs(req) || isLanTls(req),
@@ -38378,7 +38473,7 @@ data: ${json3}
           tsSignInTokens.delete(k);
           const sid = randomBytes39(32).toString("base64url");
           const dev = addSession(req, sid, randomBytes39(24).toString("base64url"), false, OWNER_ID, void 0, { source: "automapal" });
-          audit.record({ kind: "tailscale.signin", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
+          audit.record({ kind: "tailscale.signin", detail: sessions.get(hash2(sid))?.publicId ?? "" }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
         }
@@ -38397,7 +38492,7 @@ data: ${json3}
           lanSignInTokens.delete(k);
           const sid = randomBytes39(32).toString("base64url");
           addSession(req, sid, randomBytes39(24).toString("base64url"), false, OWNER_ID, void 0, { source: "lan" });
-          audit.record({ kind: "lan.signin", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
+          audit.record({ kind: "lan.signin", detail: sessions.get(hash2(sid))?.publicId ?? "" }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`], "Content-Length": 0 });
           return res.end();
         }
@@ -38410,7 +38505,7 @@ data: ${json3}
           publicSignInTokens.delete(key4);
           const sid = randomBytes39(32).toString("base64url");
           const dev = addSession(req, sid, randomBytes39(24).toString("base64url"), false, OWNER_ID, void 0, { source: "automapal" });
-          audit.record({ kind: "signin.public", detail: `from ${clientAddress(req).slice(0, 45)}` }, clock.now());
+          audit.record({ kind: "signin.public", detail: sessions.get(hash2(sid))?.publicId ?? "" }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
         }
@@ -38748,6 +38843,36 @@ data: ${json3}
           const me = session.person, pins = [...new Set(ids)].filter((cid) => cid !== "" && pinVisible(me, cid));
           people.setPins(me.id, pins);
           return send(res, 200, { pins });
+        }
+        case "GET /api/me/sessions": {
+          req.resume();
+          const me = session.person, hideIp = isPub(req) && !staticPublic && !c1CertServing;
+          const labels = new Map(signinSources.list().map((r) => [r.id, r.label]));
+          const list2 = sessions.list().filter((r) => r.personId === me.id).map((r) => {
+            const raw = r.lastIp || r.firstIp, source = r.source ?? SESSION_LEGACY_SOURCE;
+            return {
+              id: r.publicId,
+              device: r.device ?? "",
+              source,
+              sourceLabel: source.includes("--") ? labels.get(source) ?? null : null,
+              createdAt: new Date(r.created).toISOString(),
+              lastUsedAt: new Date(r.last).toISOString(),
+              ip: hideIp ? null : sessionIpDisplay(raw),
+              network: sessionNetwork(raw, policyOf(source).geo),
+              current: r.keyHash === session.key
+            };
+          });
+          return send(res, 200, { sessions: list2 });
+        }
+        case "DELETE /api/me/sessions/:id": {
+          req.resume();
+          const r = /^[A-Za-z0-9_-]{16,64}$/.test(id2) ? sessions.byPublicId(id2) : void 0;
+          if (!r || r.personId !== session.person.id) return send(res, 404, { error: "not_found", code: "not_found" });
+          sessions.delete(r.keyHash);
+          cutStreams([r.keyHash]);
+          audit.record({ kind: "session.revoked", detail: `self ${r.publicId}` }, clock.now());
+          if (r.keyHash === session.key) res.setHeader("Set-Cookie", `${sidOf(req)}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureReq(req) ? "; Secure" : ""}`);
+          return send(res, 204);
         }
         case "GET /api/me/notifications": {
           req.resume();
