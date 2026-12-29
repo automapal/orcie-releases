@@ -117,6 +117,9 @@ function assertNever(value) {
   throw new Error(`unhandled stream event: ${JSON.stringify(value)}`);
 }
 
+// packages/contract/src/session.ts
+var SIGNIN_UNAVAILABLE_HEADER = "orcie-signin-unavailable";
+
 // packages/contract/src/permissions.ts
 var PERMISSION_KEYS = [
   "rooms.read",
@@ -641,6 +644,7 @@ var M1_ROUTES = [
   { method: "GET", pattern: "/api/agents/:id/deny", access: "owner" },
   { method: "PUT", pattern: "/api/agents/:id/deny", access: "owner" },
   { method: "GET", pattern: "/api/external", access: "owner" },
+  { method: "GET", pattern: "/api/external/devices", access: "owner" },
   /** Per-agent pause and daily limits (spec 06.2). */
   { method: "GET", pattern: "/api/agents/:id/limits", access: "owner", perm: "agents.view" },
   { method: "GET", pattern: "/api/usage", access: "owner", perm: "agents.view" },
@@ -1014,6 +1018,26 @@ var EXTERNAL_LIMITS = {
   progressPerMinute: 60,
   stepMsMax: 864e5
 };
+var EXTERNAL_CLIENT = { minVersion: "1.0.0", recommendedVersion: "1.0.0" };
+var EXTERNAL_DEVICE_LIMITS = {
+  maxDevices: 20,
+  helloPerMinute: 10,
+  heartbeatMs: 25e3,
+  onlineMs: 75e3,
+  seenWriteMs: 1e4,
+  pruneOfflineMs: 30 * 864e5,
+  sessionsMax: 64,
+  adaptersMax: 16,
+  capabilitiesMax: 16,
+  nameMax: 64
+};
+function compareExternalVersions(a, b) {
+  const p = (v) => typeof v === "string" && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(v) ? v.split(".").map(Number) : void 0;
+  const x = p(a), y = p(b);
+  if (!x || !y) return void 0;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+  return 0;
+}
 
 // packages/contract/src/names.ts
 var NAME_MIN = 3;
@@ -1204,16 +1228,16 @@ function decodePairingCode(raw) {
 }
 var FINGERPRINT_LABEL = "orcie-pair-v1";
 async function pairingFingerprint(keyA, keyB) {
-  const cmp2 = (x, y) => {
+  const cmp3 = (x, y) => {
     for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
     return x.length - y.length;
   };
-  const [a, b] = cmp2(keyA, keyB) <= 0 ? [keyA, keyB] : [keyB, keyA];
-  const label3 = new TextEncoder().encode(FINGERPRINT_LABEL);
-  const buf = new Uint8Array(label3.length + a.length + b.length);
-  buf.set(label3, 0);
-  buf.set(a, label3.length);
-  buf.set(b, label3.length + a.length);
+  const [a, b] = cmp3(keyA, keyB) <= 0 ? [keyA, keyB] : [keyB, keyA];
+  const label4 = new TextEncoder().encode(FINGERPRINT_LABEL);
+  const buf = new Uint8Array(label4.length + a.length + b.length);
+  buf.set(label4, 0);
+  buf.set(a, label4.length);
+  buf.set(b, label4.length + a.length);
   const d = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", buf));
   const hex = [...d.slice(0, 12)].map((x) => x.toString(16).padStart(2, "0")).join("");
   return hex.match(/.{4}/g).join(" ");
@@ -1882,7 +1906,14 @@ var PLUGIN_CHANNEL_ID = /^[a-z][a-z0-9-]{1,31}$/;
 var PLUGIN_CHANNEL_SEPARATOR = "--";
 var pluginChannelId = (pluginId, portId) => `${pluginId}${PLUGIN_CHANNEL_SEPARATOR}${portId}`;
 var PLUGIN_UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
-var PLUGIN_API_VERSION = "1.0.0";
+var PLUGIN_API_VERSION = "1.1.0";
+var PLUGIN_SIGNIN_CHECK_REASONS = ["unknown", "disabled", "revoked"];
+var PLUGIN_SIGNIN_CHECK_TIMEOUT_MS = 3e3;
+function pluginApiHasSigninCheck(api) {
+  if (typeof api !== "string") return false;
+  const m = /^(\d+)\.(\d+)(?:\.\d+)?$/.exec(api);
+  return !!m && Number(m[1]) === 1 && Number(m[2]) >= 1;
+}
 var PLUGIN_RUNTIMES = ["node20"];
 var PLUGIN_PEOPLE_GRANTS = ["link"];
 var PLUGIN_LIMITS = {
@@ -1979,6 +2010,7 @@ var PLUGIN_CHAT_CHANNEL_LIMITS = {
   requestIdTtlMs: 6e4,
   timestampWindowMs: 5 * 60 * 1e3
 };
+var PLUGIN_CHANNEL_PAIR_CODE = /^orcie-[0-9A-HJKMNP-TV-Z]{8}$/;
 var PLUGIN_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 var PLUGIN_TOOL_NAME_MAX = 64;
 var pluginToolName = (pluginId, name2) => `mcp__${pluginId}__${name2}`;
@@ -3236,16 +3268,16 @@ function webSummary(name2, host) {
   return h ? cut(`Reading ${h}`, ACTIVITY_SUMMARY_MAX) : "Reading a web page";
 }
 function activitySummary(name2, args) {
-  const label3 = toolLabel(name2);
-  const field2 = Object.prototype.hasOwnProperty.call(SHOWN_ARG, label3) ? SHOWN_ARG[label3] : void 0;
+  const label4 = toolLabel(name2);
+  const field2 = Object.prototype.hasOwnProperty.call(SHOWN_ARG, label4) ? SHOWN_ARG[label4] : void 0;
   let shown2 = "";
   if (field2 && typeof args === "object" && args !== null && !Array.isArray(args)) {
     const v = args[field2];
     if (typeof v === "string") shown2 = clean(scrubTokens(v.slice(0, 1e3)));
   }
-  if (!shown2) return cut(label3, ACTIVITY_SUMMARY_MAX);
-  const room = ACTIVITY_SUMMARY_MAX - [...label3].length - 3;
-  return room < 2 ? cut(label3, ACTIVITY_SUMMARY_MAX) : `${label3} "${cut(shown2, room)}"`;
+  if (!shown2) return cut(label4, ACTIVITY_SUMMARY_MAX);
+  const room = ACTIVITY_SUMMARY_MAX - [...label4].length - 3;
+  return room < 2 ? cut(label4, ACTIVITY_SUMMARY_MAX) : `${label4} "${cut(shown2, room)}"`;
 }
 var PATH_TOOLS = /* @__PURE__ */ new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit"]);
 var lastParts = (v) => {
@@ -3253,12 +3285,12 @@ var lastParts = (v) => {
   return (parts.length > 3 ? "\u2026/" : "") + parts.slice(-3).join("/");
 };
 function builtinSummary(name2, detail) {
-  const label3 = toolLabel(name2);
+  const label4 = toolLabel(name2);
   const cleaned = clean(scrubTokens(detail.slice(0, 1e3)));
   const shown2 = cleaned && PATH_TOOLS.has(name2) ? lastParts(cleaned) : cleaned;
-  if (!shown2) return cut(label3, ACTIVITY_SUMMARY_MAX);
-  const room = ACTIVITY_SUMMARY_MAX - [...label3].length - 3;
-  return room < 2 ? cut(label3, ACTIVITY_SUMMARY_MAX) : `${label3} "${cut(shown2, room)}"`;
+  if (!shown2) return cut(label4, ACTIVITY_SUMMARY_MAX);
+  const room = ACTIVITY_SUMMARY_MAX - [...label4].length - 3;
+  return room < 2 ? cut(label4, ACTIVITY_SUMMARY_MAX) : `${label4} "${cut(shown2, room)}"`;
 }
 
 // packages/server/src/ports.ts
@@ -6827,8 +6859,8 @@ function createDockerRuntime(opts) {
     if (!isValidId(agentId)) throw new Error("invalid agent id");
     return containerName(opts.workspaceId, agentId);
   };
-  const label3 = `${WORKSPACE_LABEL}=${opts.workspaceId}`;
-  const disks = createDisks({ exec, workspaceId: opts.workspaceId, containerName: nameOf, label: label3, ...opts.onDisk ? { onEvent: opts.onDisk } : {}, ...opts.agentKnown ? { known: opts.agentKnown } : {} });
+  const label4 = `${WORKSPACE_LABEL}=${opts.workspaceId}`;
+  const disks = createDisks({ exec, workspaceId: opts.workspaceId, containerName: nameOf, label: label4, ...opts.onDisk ? { onEvent: opts.onDisk } : {}, ...opts.agentKnown ? { known: opts.agentKnown } : {} });
   const restartFor = (disk, block) => ["--restart", disk || block ? "no" : "unless-stopped"];
   const diskWant = (d) => d ? String(d.gb) : "none";
   const waits = /* @__PURE__ */ new Map();
@@ -6950,11 +6982,11 @@ function createDockerRuntime(opts) {
         await must(["volume", "rm", vol]);
       }
     }
-    await must(["volume", "create", "--label", label3, vol]);
+    await must(["volume", "create", "--label", label4, vol]);
     return vol;
   }
   async function clearHostBlockHelpers(agentId, vol, before = "run") {
-    const r = await exec(["ps", "--all", "--filter", `label=${label3}`, "--format", "{{.ID}}"]);
+    const r = await exec(["ps", "--all", "--filter", `label=${label4}`, "--format", "{{.ID}}"]);
     if (r.code !== 0) return;
     for (const id2 of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
       const i = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}|{{index .Config.Labels "${HOST_BLOCK_HELPER_LABEL}"}}|{{range .Mounts}}{{.Name}}={{.Destination}}	{{end}}|{{.State.Status}}`, id2]);
@@ -6970,7 +7002,7 @@ function createDockerRuntime(opts) {
     }
   }
   async function hostBlockOrphans() {
-    const r = await exec(["ps", "--all", "--filter", `label=${label3}`, "--format", "{{.ID}}"]);
+    const r = await exec(["ps", "--all", "--filter", `label=${label4}`, "--format", "{{.ID}}"]);
     if (r.code !== 0) return [];
     const out = [];
     for (const id2 of r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x))) {
@@ -7012,7 +7044,7 @@ function createDockerRuntime(opts) {
     }
   }
   async function sweepRoVolumes(current) {
-    const ls = await exec(["volume", "ls", "--filter", `label=${label3}`, "--format", "{{.Name}}"]);
+    const ls = await exec(["volume", "ls", "--filter", `label=${label4}`, "--format", "{{.Name}}"]);
     if (ls.code !== 0) return;
     for (const v of ls.stdout.split("\n").map((x) => x.trim())) {
       const m = /^orcie-ro-([a-f0-9]{3,12})-\d+$/.exec(v);
@@ -7038,7 +7070,7 @@ function createDockerRuntime(opts) {
             if (r.stdout.trim() !== opts.workspaceId) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
             continue;
           }
-          await must(["volume", "create", "--label", label3, v]);
+          await must(["volume", "create", "--label", label4, v]);
         }
         const script2 = vols.map(([, d], i) => `if [ -d ${d} ]; then if [ ! -e /ro/${i}/.orcie-ro ]; then cp -a ${d}/. /ro/${i}/ && touch /ro/${i}/.orcie-ro; fi; echo ${i}; fi`).join("; ");
         const run = await runProbe(exec, [
@@ -7096,7 +7128,7 @@ function createDockerRuntime(opts) {
       "--name",
       hostBlockHelperName(opts.workspaceId, agentId),
       "--label",
-      label3,
+      label4,
       "--label",
       `${HOST_BLOCK_HELPER_LABEL}=${agentId}`,
       "--network",
@@ -7171,7 +7203,7 @@ function createDockerRuntime(opts) {
     const vol = `${nameOf(agentId)}-browser-sock`;
     const r = await exec(["volume", "inspect", "--format", `{{index .Labels "${WORKSPACE_LABEL}"}}`, vol]);
     if (r.code === 0 && r.stdout.trim() !== opts.workspaceId) throw new Error("container runtime refused: a volume with this name is not ours (D34)");
-    if (r.code !== 0) await must(["volume", "create", "--label", label3, vol]);
+    if (r.code !== 0) await must(["volume", "create", "--label", label4, vol]);
   }
   function ensureBrowser(spec, user, cpus3) {
     return serial(`b:${spec.agentId}`, async () => {
@@ -7216,7 +7248,7 @@ function createDockerRuntime(opts) {
     const addr = await sidecarAddr(net);
     if (!addr) throw new Error("the browser's network has no fixed address for it");
     await ensureEgress(b.image, user, net);
-    if ((await exec(["volume", "inspect", vol])).code !== 0) await must(["volume", "create", "--label", label3, vol]);
+    if ((await exec(["volume", "inspect", vol])).code !== 0) await must(["volume", "create", "--label", label4, vol]);
     const profileMount = b.disk ? `type=volume,src=${await disks.ensure({ agentId: spec.agentId, kind: "browser", dir: b.disk.dir, gb: b.disk.gb, user, image: b.image, migrateFrom: b.storageDir })},dst=/browser` : `type=bind,src=${b.storageDir},dst=/browser`;
     await must([
       "run",
@@ -7226,7 +7258,7 @@ function createDockerRuntime(opts) {
       "--name",
       sc,
       "--label",
-      label3,
+      label4,
       "--label",
       `${BROWSER_LABEL}=sidecar`,
       "--label",
@@ -7300,7 +7332,7 @@ function createDockerRuntime(opts) {
     let last = "";
     for (let k = 0; k < 64; k++) {
       const { subnet } = sidecarSubnet(start + k);
-      const r = await exec(["network", "create", "--internal", "--subnet", subnet, "--label", label3, net]);
+      const r = await exec(["network", "create", "--internal", "--subnet", subnet, "--label", label4, net]);
       if (r.code === 0) return;
       last = r.stderr;
       if (!/overlap/i.test(r.stderr)) break;
@@ -7339,7 +7371,7 @@ function createDockerRuntime(opts) {
         "--name",
         egressName,
         "--label",
-        label3,
+        label4,
         "--label",
         `${BROWSER_LABEL}=egress`,
         "--user",
@@ -7451,7 +7483,7 @@ function createDockerRuntime(opts) {
     const addr = await sidecarAddr(net);
     if (!addr) throw new Error("the connector sidecar's network has no fixed address for it");
     await ensureEgress(spec.egressImage, user, net);
-    if ((await exec(["volume", "inspect", vol])).code !== 0) await must(["volume", "create", "--label", label3, vol]);
+    if ((await exec(["volume", "inspect", vol])).code !== 0) await must(["volume", "create", "--label", label4, vol]);
     await must([
       "run",
       "--detach",
@@ -7460,7 +7492,7 @@ function createDockerRuntime(opts) {
       "--name",
       sc,
       "--label",
-      label3,
+      label4,
       "--label",
       `${CONNECTORS_LABEL}=sidecar`,
       "--label",
@@ -7690,7 +7722,7 @@ function createDockerRuntime(opts) {
             "--name",
             name2,
             "--label",
-            label3,
+            label4,
             "--label",
             `${ENV_LABEL}=${envHmac}`,
             "--label",
@@ -7761,7 +7793,7 @@ function createDockerRuntime(opts) {
       });
     },
     async stopAll() {
-      const r = await exec(["ps", "--filter", `label=${label3}`, "--format", "{{.ID}}"]);
+      const r = await exec(["ps", "--filter", `label=${label4}`, "--format", "{{.ID}}"]);
       if (r.code !== 0) throw new ContainersLeftRunning(0, void 0);
       const ids = [...new Set(r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^[a-f0-9]{12,64}$/.test(x)))];
       const gone = (x) => /no such container/i.test(x.stderr);
@@ -7780,7 +7812,7 @@ function createDockerRuntime(opts) {
       const out = { containers: 0, networks: 0, volumes: 0 };
       const left = [];
       const ids = async (kind) => {
-        const args = kind === "ps" ? ["ps", "--all", "--filter", `label=${label3}`, "--format", "{{.ID}}"] : [kind, "ls", "--filter", `label=${label3}`, "--format", kind === "volume" ? "{{.Name}}" : "{{.ID}}"];
+        const args = kind === "ps" ? ["ps", "--all", "--filter", `label=${label4}`, "--format", "{{.ID}}"] : [kind, "ls", "--filter", `label=${label4}`, "--format", kind === "volume" ? "{{.Name}}" : "{{.ID}}"];
         const r = await exec(args);
         if (r.code !== 0 && kind === "ps") throw new Error("docker didn't answer");
         if (r.code !== 0) {
@@ -7865,7 +7897,7 @@ function createDockerRuntime(opts) {
       const info = await exec(["info", "--format", "{{.MemTotal}}"]);
       const total = info.code === 0 && /^[0-9]{1,16}$/.test(info.stdout.trim()) ? Number(info.stdout.trim()) : void 0;
       if (!total) return void 0;
-      const ps = await exec(["ps", "--filter", `label=${label3}`, "--format", `{{.ID}} {{.Label "${BROWSER_LABEL}"}}`]);
+      const ps = await exec(["ps", "--filter", `label=${label4}`, "--format", `{{.ID}} {{.Label "${BROWSER_LABEL}"}}`]);
       if (ps.code !== 0) return void 0;
       const agents = ps.stdout.split("\n").map((x) => x.trim().split(" ")).filter(([id2, b]) => /^[a-f0-9]{12,64}$/.test(id2 ?? "") && b !== "sidecar" && b !== "egress").map(([id2]) => id2);
       let used = 0;
@@ -8079,8 +8111,8 @@ function createImageBuilder(o) {
     if (up !== "ok") throw new SetupError("Docker isn't answering. Start Docker, then try again.", up === "killed" ? "interrupted" : "build_failed");
     report(1);
     const tag = imagesFor(o.buildId)[p.key];
-    const label3 = o.buildId ? ["--label", `${IMAGE_BUILD_LABEL}=${o.buildId}`] : [];
-    const built = await docker(["build", "-f", p.file, "-t", tag, ...label3, "."], o.root, 30 * 6e4);
+    const label4 = o.buildId ? ["--label", `${IMAGE_BUILD_LABEL}=${o.buildId}`] : [];
+    const built = await docker(["build", "-f", p.file, "-t", tag, ...label4, "."], o.root, 30 * 6e4);
     if (built !== "ok") throw new SetupError(built === "killed" ? "The image build was stopped before it finished. Try again." : "The image build failed. Check the internet connection and free disk space, then try again.", built === "killed" ? "interrupted" : "build_failed");
     report(2);
     try {
@@ -9695,6 +9727,9 @@ import { createHash as createHash8 } from "node:crypto";
 var VAULT_ENABLED = true;
 var VAULT_FILL_ENABLED = false;
 
+// packages/server/src/domain/capabilities.generated.ts
+var CAPABILITIES_SECTION = "What Orcie can do now (generated from the guide docs at build time). When an owner asks what Orcie or a new agent can do, name these, with the setting or tool that turns each one on:\n- Install Orcie on a Mac, run agents in their own containers, and open it from a phone or another computer. Turn on: brew install --cask automapal/tap/orcie, orcie setup, then Settings \u2192 Automapal cloud. (docs/guide/beta.md)\n- Write a plugin that adds a feature such as a notification channel, with the plugin SDK from the Orcie repository. Turn on: install the package in Settings \u2192 Plugins (owners, needs Docker). (docs/guide/first-plugin.md)\n- Install a plugin from the store or a file, approve what it asks for, set its secrets, update or remove it. Turn on: Settings \u2192 Plugins. (docs/guide/install-plugin.md)\n- Publish a plugin to the store so owners can install and update it from Settings \u2192 Plugins \u2192 Browse. Turn on: orcie plugin publish in an automapal/orcie-plugins checkout. (docs/guide/publish-plugin.md)\n- Give each person a role (owner, member or viewer) and take permission keys away from members and viewers. Turn on: Settings \u2192 People \u2192 Roles. (docs/guide/roles.md)\n- An agent hands a person in its room a to-do (review a merge request, check a figure) that they mark done, send back for rework or reject, with a note to the agent and no access given. Turn on: on for every agent in a room, answered in Needs you \u2192 To-dos. (docs/guide/todos.md)";
+
 // packages/server/src/domain/profile.ts
 var FIELDS = ["role", "description", "instructions", "skills", "startingMemory"];
 function parseProfile(raw) {
@@ -9781,6 +9816,10 @@ var signRules = (agentName) => {
   ].join("\n");
 };
 var platformRules = (agentName) => [ROOM_RULES, signRules(agentName), OWNERS_NOTE, WAKE_RULE, THREAD_RULE, ROOM_WAKE_RULE].join("\n\n");
+var roleFrame = (role2) => role2 === "hr" ? CAPABILITIES_SECTION : "";
+function normalFrame(agentName, role2, p, org, notes) {
+  return [profileFrame(agentName, p, org), platformRules(agentName), roleFrame(role2), ...notes].filter(Boolean).join("\n\n");
+}
 var VAULT_REQUEST_LINE = "If the login you need isn't in vault_list, ask the owner for it with vault_request (the sign-in page's https address and why), before any browser step; never ask anyone to type or paste a password into a message.";
 var VAULT_SIGNIN_LINES = (fill) => fill ? [
   "To sign in with a vault login, open the sign-in page and call vault_fill with the entry's name: the platform fills the form without",
@@ -11398,7 +11437,7 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     org: { team: String(r.org_team ?? ""), manager: String(r.org_manager ?? ""), responsibilities: String(r.org_responsibilities ?? ""), ...r.org_manager_person ? { managerPerson: String(r.org_manager_person) } : {} }
   });
   const accountOf = (r) => ({ id: String(r.id), providerId: String(r.provider_id), label: String(r.label), signedIn: false, kind: r.kind === "key" ? "key" : "oauth", addedAt: String(r.added_at) });
-  const labelTaken = (providerId, label3, except) => q("SELECT id, label FROM provider_accounts WHERE workspace_id=? AND provider_id=?").all(workspaceId2, providerId).some((r) => r.id !== except && String(r.label).toLowerCase() === label3.toLowerCase());
+  const labelTaken = (providerId, label4, except) => q("SELECT id, label FROM provider_accounts WHERE workspace_id=? AND provider_id=?").all(workspaceId2, providerId).some((r) => r.id !== except && String(r.label).toLowerCase() === label4.toLowerCase());
   const slug = (name2) => name2.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "agent";
   const uniqueId = (table, base2, prefix = "") => {
     for (let n2 = 1; ; n2++) {
@@ -11524,19 +11563,19 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       q("INSERT OR IGNORE INTO provider_accounts (workspace_id, provider_id, id, label, kind, added_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, providerId, "default", "Default", kind, clock.now().toISOString());
       return this.providerAccount(providerId, "default");
     },
-    addProviderAccount(providerId, label3, kind) {
-      if (labelTaken(providerId, label3)) return { ok: false, code: "label_taken" };
+    addProviderAccount(providerId, label4, kind) {
+      if (labelTaken(providerId, label4)) return { ok: false, code: "label_taken" };
       let id2 = "";
       do {
         id2 = `a${randomBytes8(5).toString("hex")}`;
       } while (this.providerAccount(providerId, id2));
-      q("INSERT INTO provider_accounts (workspace_id, provider_id, id, label, kind, added_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, providerId, id2, label3, kind, clock.now().toISOString());
+      q("INSERT INTO provider_accounts (workspace_id, provider_id, id, label, kind, added_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, providerId, id2, label4, kind, clock.now().toISOString());
       return { ok: true, account: this.providerAccount(providerId, id2) };
     },
-    renameProviderAccount(providerId, accountId, label3) {
+    renameProviderAccount(providerId, accountId, label4) {
       if (!this.providerAccount(providerId, accountId)) return { ok: false, code: "account_unknown" };
-      if (labelTaken(providerId, label3, accountId)) return { ok: false, code: "label_taken" };
-      q("UPDATE provider_accounts SET label=? WHERE workspace_id=? AND provider_id=? AND id=?").run(label3, workspaceId2, providerId, accountId);
+      if (labelTaken(providerId, label4, accountId)) return { ok: false, code: "label_taken" };
+      q("UPDATE provider_accounts SET label=? WHERE workspace_id=? AND provider_id=? AND id=?").run(label4, workspaceId2, providerId, accountId);
       return { ok: true, account: this.providerAccount(providerId, accountId) };
     },
     localEndpoint(accountId) {
@@ -13284,7 +13323,7 @@ function createRouter(d) {
         browserNow = l.ok;
       }
       const own = ownerProfileOf(agent);
-      const system = rt !== void 0 ? profileFrame(agent.name, { ...own.profile, startingMemory: "" }) || restrictedFrame(agent.name, own.profile) : [profileFrame(agent.name, own.profile, own.org), platformRules(agent.name), browserNote, runbookNote(d.runbookNames?.(agentId) ?? [])].filter(Boolean).join("\n\n");
+      const system = rt !== void 0 ? profileFrame(agent.name, { ...own.profile, startingMemory: "" }) || restrictedFrame(agent.name, own.profile) : normalFrame(agent.name, agent.role, own.profile, own.org, [browserNote, runbookNote(d.runbookNames?.(agentId) ?? [])]);
       const memberProfile = rt !== void 0 && !memberTurn ? "" : memberProfileBlock(agent, (pid) => d.memberName?.(pid) ?? "a member", QUOTED_DATA_HEADER);
       const hash2 = system ? frameHash(system) : "";
       const saved = d.sessions.get(agentId, conversationId, agent.providerId);
@@ -14466,8 +14505,11 @@ function openSqliteWebSessions(dataDir2, workspaceId2) {
   if (!cols.includes("sub")) db.exec("ALTER TABLE web_sessions ADD COLUMN sub TEXT");
   if (!cols.includes("first_ip")) db.exec("ALTER TABLE web_sessions ADD COLUMN first_ip TEXT NOT NULL DEFAULT ''");
   if (!cols.includes("last_ip")) db.exec("ALTER TABLE web_sessions ADD COLUMN last_ip TEXT NOT NULL DEFAULT ''");
+  if (!cols.includes("checked_at")) db.exec("ALTER TABLE web_sessions ADD COLUMN checked_at INTEGER");
+  if (!cols.includes("check_failed_at")) db.exec("ALTER TABLE web_sessions ADD COLUMN check_failed_at INTEGER");
+  if (!cols.includes("check_tried_at")) db.exec("ALTER TABLE web_sessions ADD COLUMN check_tried_at INTEGER");
   db.exec("CREATE TABLE IF NOT EXISTS web_person_devices (workspace_id TEXT NOT NULL, person_id TEXT NOT NULL, id_hash TEXT NOT NULL, first_seen INTEGER NOT NULL, PRIMARY KEY (workspace_id, person_id, id_hash))");
-  const row = (r) => ({ keyHash: r.key_hash, csrf: r.csrf, created: Number(r.created), last: Number(r.last), passed: Number(r.passed) === 1, personId: r.person_id, publicId: r.public_id, host: String(r.host ?? ""), device: String(r.device ?? ""), deviceNew: Number(r.device_new) === 1, source: String(r.source ?? "legacy"), ...r.sub == null ? {} : { sub: String(r.sub) }, firstIp: String(r.first_ip ?? ""), lastIp: String(r.last_ip ?? "") });
+  const row = (r) => ({ keyHash: r.key_hash, csrf: r.csrf, created: Number(r.created), last: Number(r.last), passed: Number(r.passed) === 1, personId: r.person_id, publicId: r.public_id, host: String(r.host ?? ""), device: String(r.device ?? ""), deviceNew: Number(r.device_new) === 1, source: String(r.source ?? "legacy"), ...r.sub == null ? {} : { sub: String(r.sub) }, firstIp: String(r.first_ip ?? ""), lastIp: String(r.last_ip ?? ""), ...r.checked_at == null ? {} : { checkedAt: Number(r.checked_at) }, ...r.check_failed_at == null ? {} : { checkFailedAt: Number(r.check_failed_at) }, ...r.check_tried_at == null ? {} : { checkTriedAt: Number(r.check_tried_at) } });
   const q = (sql) => db.prepare(sql);
   setupDone();
   return {
@@ -14478,7 +14520,7 @@ function openSqliteWebSessions(dataDir2, workspaceId2) {
       return rest;
     },
     add(keyHash, s, max) {
-      q("INSERT OR REPLACE INTO web_sessions (workspace_id, key_hash, csrf, created, last, passed, person_id, public_id, host, device, device_new, source, sub, first_ip, last_ip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, keyHash, s.csrf, s.created, s.last, s.passed ? 1 : 0, s.personId, s.publicId, s.host ?? "", s.device ?? "", s.deviceNew ? 1 : 0, s.source ?? "legacy", s.sub ?? null, s.firstIp ?? "", s.lastIp ?? s.firstIp ?? "");
+      q("INSERT OR REPLACE INTO web_sessions (workspace_id, key_hash, csrf, created, last, passed, person_id, public_id, host, device, device_new, source, sub, first_ip, last_ip, checked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, keyHash, s.csrf, s.created, s.last, s.passed ? 1 : 0, s.personId, s.publicId, s.host ?? "", s.device ?? "", s.deviceNew ? 1 : 0, s.source ?? "legacy", s.sub ?? null, s.firstIp ?? "", s.lastIp ?? s.firstIp ?? "", s.checkedAt ?? null);
       q(`DELETE FROM web_sessions WHERE workspace_id=? AND person_id=? AND key_hash<>? AND key_hash NOT IN
            (SELECT key_hash FROM web_sessions WHERE workspace_id=? AND person_id=? ORDER BY rowid DESC LIMIT ?)`).run(workspaceId2, s.personId, keyHash, workspaceId2, s.personId, Math.max(1, max));
     },
@@ -14490,6 +14532,10 @@ function openSqliteWebSessions(dataDir2, workspaceId2) {
     touch(keyHash, last, ip) {
       if (ip === void 0) q("UPDATE web_sessions SET last=MAX(last, ?) WHERE workspace_id=? AND key_hash=?").run(last, workspaceId2, keyHash);
       else q("UPDATE web_sessions SET last=MAX(last, ?), last_ip=? WHERE workspace_id=? AND key_hash=?").run(last, ip, workspaceId2, keyHash);
+    },
+    checked(keyHash, at2, passed) {
+      if (passed) q("UPDATE web_sessions SET checked_at=?, check_failed_at=NULL, check_tried_at=NULL WHERE workspace_id=? AND key_hash=?").run(at2, workspaceId2, keyHash);
+      else q("UPDATE web_sessions SET check_failed_at=COALESCE(check_failed_at, ?), check_tried_at=? WHERE workspace_id=? AND key_hash=?").run(at2, at2, workspaceId2, keyHash);
     },
     delete(keyHash) {
       q("DELETE FROM web_sessions WHERE workspace_id=? AND key_hash=?").run(workspaceId2, keyHash);
@@ -15274,6 +15320,9 @@ function checkPackage(bytes, o = {}) {
     ...s.reason !== void 0 ? { reason: s.reason } : {}
   };
 }
+
+// packages/plugin-sdk/src/runtime.ts
+var PAIR_CODE_IN_TEXT = new RegExp(`(?<![A-Za-z0-9-])${PLUGIN_CHANNEL_PAIR_CODE.source.replace(/^\^|\$$/g, "")}(?![A-Za-z0-9])`);
 
 // packages/plugin-sdk/src/cli.ts
 import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute3, join as join20, resolve as resolve3 } from "node:path";
@@ -17695,8 +17744,8 @@ function matchStep(secret, code, nowMs, lastUsedStep) {
   return found;
 }
 function otpauthUri(secret, account) {
-  const label3 = encodeURIComponent(`Orcie:${account}`);
-  return `otpauth://totp/${label3}?secret=${secret}&issuer=Orcie&algorithm=SHA1&digits=6&period=30`;
+  const label4 = encodeURIComponent(`Orcie:${account}`);
+  return `otpauth://totp/${label4}?secret=${secret}&issuer=Orcie&algorithm=SHA1&digits=6&period=30`;
 }
 
 // packages/server/src/domain/twofa.ts
@@ -18859,9 +18908,9 @@ var BUILTIN = /* @__PURE__ */ new Set([GOOGLE_SOURCE, PASSWORD_SOURCE]);
 function createSigninSources(d) {
   const enabled = (id2) => d.store.enabled(id2) ?? BUILTIN.has(id2);
   const join73 = (id2) => d.store.join(id2) ?? { policy: id2 === GOOGLE_SOURCE ? "pending" : "invite" };
-  const row = (id2, kind, label3, state, extra = {}) => {
+  const row = (id2, kind, label4, state, extra = {}) => {
     const j = join73(id2);
-    return { id: id2, kind, label: label3, enabled: enabled(id2), state, reachesOwner: d.ownerReaches(id2, kind), ...extra, joinPolicy: j.policy, joinRole: j.policy === "auto" ? j.role : null };
+    return { id: id2, kind, label: label4, enabled: enabled(id2), state, reachesOwner: d.ownerReaches(id2, kind), ...extra, joinPolicy: j.policy, joinRole: j.policy === "auto" ? j.role : null };
   };
   const list2 = () => {
     const out = [];
@@ -19238,6 +19287,7 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/agents/:id/deny",
   "GET /api/agents/:id/link-code",
   "GET /api/external",
+  "GET /api/external/devices",
   "GET /api/agents/:id/limits",
   "GET /api/usage",
   "GET /api/agents/activity",
@@ -20091,6 +20141,57 @@ function openFileDisk(dataDir2) {
   };
 }
 
+// packages/server/src/domain/external-devices.ts
+var EXTERNAL_DEVICES_PAGE = { defaultLimit: 50, maxLimit: 100, cursorMax: 512 };
+var ALL_CONVERSATIONS = { conversationId: "", conversationTitle: "All conversations" };
+var cmp2 = (x, y) => x.s !== y.s ? x.s > y.s ? -1 : 1 : x.d !== y.d ? x.d < y.d ? -1 : 1 : x.a < y.a ? -1 : x.a > y.a ? 1 : 0;
+var keyOf = (r) => ({ s: r.lastSeenAt, d: r.deviceId, a: r.agentId });
+function encodeCursor(k) {
+  return Buffer.from(JSON.stringify(k), "utf8").toString("base64url");
+}
+function decodeCursor(c) {
+  if (c.length < 1 || c.length > EXTERNAL_DEVICES_PAGE.cursorMax || !/^[A-Za-z0-9_-]+$/.test(c)) return void 0;
+  try {
+    const v = JSON.parse(Buffer.from(c, "base64url").toString("utf8"));
+    if (!v || typeof v !== "object" || Array.isArray(v)) return void 0;
+    const o = v;
+    return Object.keys(o).length === 3 && typeof o["s"] === "string" && typeof o["d"] === "string" && typeof o["a"] === "string" ? { s: o["s"], d: o["d"], a: o["a"] } : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function devicesQuery(q) {
+  const l = q.get("limit"), c = q.get("cursor");
+  const limit = l === null ? EXTERNAL_DEVICES_PAGE.defaultLimit : /^\d{1,3}$/.test(l) ? Number(l) : NaN;
+  if (!Number.isInteger(limit) || limit < 1 || limit > EXTERNAL_DEVICES_PAGE.maxLimit) return void 0;
+  if (c === null) return { limit };
+  const after = decodeCursor(c);
+  return after ? { limit, after } : void 0;
+}
+function itemOf(r, names2) {
+  return {
+    deviceId: r.deviceId,
+    name: r.name,
+    agentId: r.agentId,
+    agentName: names2.agentName(r.agentId),
+    clientVersion: r.clientVersion,
+    updateAvailable: r.updateAvailable,
+    state: r.state,
+    ...r.state === "offline" && r.offlineReason ? { offlineReason: r.offlineReason } : {},
+    lastSeenAt: r.lastSeenAt,
+    firstSeenAt: r.firstSeenAt,
+    adapters: r.adapters.map((a) => ({ name: a.name, output: a.output })),
+    sessions: r.sessions.map((s) => s.conversationId === null ? { ...ALL_CONVERSATIONS, adapter: s.adapter, lastClaimAt: s.lastClaimAt } : { conversationId: s.conversationId, conversationTitle: names2.conversationTitle(s.conversationId), adapter: s.adapter, lastClaimAt: s.lastClaimAt })
+  };
+}
+function devicesPage(all, q, names2) {
+  const sorted = [...all].sort((x, y) => cmp2(keyOf(x), keyOf(y)));
+  const rest = q.after ? sorted.filter((r) => cmp2(keyOf(r), q.after) > 0) : sorted;
+  const take = rest.slice(0, q.limit);
+  const last = take.at(-1);
+  return { items: take.map((r) => itemOf(r, names2)), ...last && rest.length > q.limit ? { nextCursor: encodeCursor(keyOf(last)) } : {} };
+}
+
 // packages/server/src/adapters/http/server.ts
 import { cpus, homedir as homedir5, totalmem } from "node:os";
 
@@ -20789,9 +20890,9 @@ function hostHookDecide(d, key3, body) {
   const b = typeof body === "object" && body !== null && !Array.isArray(body) ? body : {};
   const tool = b["tool"];
   if (typeof tool !== "string" || tool.length === 0 || tool.length > 200) return { status: 400, allow: false, reason: "the call could not be read" };
-  const label3 = tool.slice(0, 80);
+  const label4 = tool.slice(0, 80);
   const refuse3 = (reason) => {
-    d.audit(agentId, `refused ${label3}: ${reason}`);
+    d.audit(agentId, `refused ${label4}: ${reason}`);
     return { status: 200, allow: false, reason };
   };
   if (!d.enabled()) return refuse3("host agents are turned off in Settings");
@@ -20801,7 +20902,7 @@ function hostHookDecide(d, key3, body) {
   const isConnector = connectorName(tool) !== void 0 && turn.connectors.has(tool);
   if (tool === HOST_SKILL_TOOL) {
     if (!hostSkillAllowed(b["input"], turn.skills)) return refuse3("that skill is not one of this agent's skills");
-  } else if (!HOST_TOOLS.includes(tool) && !isConnector) return refuse3(`${label3} is not available to agents on this Mac`);
+  } else if (!HOST_TOOLS.includes(tool) && !isConnector) return refuse3(`${label4} is not available to agents on this Mac`);
   const inp = typeof b["input"] === "object" && b["input"] !== null && !Array.isArray(b["input"]) ? b["input"] : {};
   if (HOST_FILE_TOOLS.includes(tool) || HOST_SEARCH_TOOLS.includes(tool)) {
     const where = d.files(agentId);
@@ -21823,6 +21924,18 @@ import { createHash as createHash21, randomBytes as randomBytes26 } from "node:c
 import { mkdirSync as mkdirSync32 } from "node:fs";
 import { join as join37 } from "node:path";
 var { DatabaseSync: DatabaseSync18 } = createRequire15(import.meta.url)("node:sqlite");
+function deviceState(lastSeenMs, offlineReason, now) {
+  if (offlineReason) return { state: "offline", offlineReason };
+  return now.getTime() - lastSeenMs < EXTERNAL_DEVICE_LIMITS.onlineMs ? { state: "online" } : { state: "offline", offlineReason: "timeout" };
+}
+var jsonArray = (s) => {
+  try {
+    const v = JSON.parse(s);
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+};
 var claimOf = (r) => r && { claimId: r.claim_id, agentId: r.agent_id, conversationId: r.conversation_id, upto: Number(r.upto), expiresAt: r.expires_at, state: r.state, posted: r.posted };
 var CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 var normCode = (c) => c.toUpperCase().replace(/[\s-]/g, "");
@@ -21840,6 +21953,9 @@ function openSqliteExternal(dataDir2, workspaceId2) {
     CREATE UNIQUE INDEX IF NOT EXISTS external_token ON external_agents (token_hash) WHERE token_hash IS NOT NULL;
     CREATE TABLE IF NOT EXISTS external_claims (workspace_id TEXT NOT NULL, claim_id TEXT NOT NULL PRIMARY KEY, agent_id TEXT NOT NULL, conversation_id TEXT NOT NULL, upto INTEGER NOT NULL, expires_at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', posted TEXT, done_at TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS external_claim_open ON external_claims (workspace_id, agent_id, conversation_id) WHERE state = 'open';
+    CREATE TABLE IF NOT EXISTS external_devices (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', client_version TEXT NOT NULL, adapters_json TEXT NOT NULL DEFAULT '[]', capabilities_json TEXT NOT NULL DEFAULT '[]', first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, last_hello_at TEXT, offline_reason TEXT, offline_at TEXT, PRIMARY KEY (workspace_id, agent_id, id));
+    CREATE INDEX IF NOT EXISTS external_devices_seen ON external_devices (workspace_id, last_seen_at);
+    CREATE TABLE IF NOT EXISTS external_device_sessions (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, device_id TEXT NOT NULL, conversation_id TEXT NOT NULL, adapter TEXT NOT NULL, last_claim_at TEXT, PRIMARY KEY (workspace_id, agent_id, device_id, conversation_id));
   `);
   try {
     db.exec("ALTER TABLE external_agents ADD COLUMN linked_at TEXT");
@@ -21859,6 +21975,33 @@ function openSqliteExternal(dataDir2, workspaceId2) {
       return [];
     }
   };
+  const seenMem = /* @__PURE__ */ new Map();
+  let writes = 0, prunedOn = "";
+  const ALL2 = "";
+  const markRevoked = (a, now) => q("UPDATE external_devices SET offline_reason='token_revoked', offline_at=? WHERE workspace_id=? AND agent_id=?").run(now.toISOString(), workspaceId2, a);
+  const dropDevice = (a, id2) => {
+    q("DELETE FROM external_device_sessions WHERE workspace_id=? AND agent_id=? AND device_id=?").run(workspaceId2, a, id2);
+    q("DELETE FROM external_devices WHERE workspace_id=? AND agent_id=? AND id=?").run(workspaceId2, a, id2);
+    seenMem.delete(`${a}
+${id2}`);
+  };
+  const lastSeenMs = (r) => Math.max(Date.parse(r.last_seen_at), seenMem.get(`${r.agent_id}
+${r.id}`)?.latest ?? 0);
+  const prune = (now) => {
+    const cutoff = new Date(now.getTime() - EXTERNAL_DEVICE_LIMITS.pruneOfflineMs).toISOString();
+    const old = q("SELECT agent_id, id FROM external_devices WHERE workspace_id=? AND last_seen_at < ?").all(workspaceId2, cutoff);
+    const gone = old.filter((r) => (seenMem.get(`${r.agent_id}
+${r.id}`)?.latest ?? 0) < Date.parse(cutoff));
+    for (const r of gone) dropDevice(r.agent_id, r.id);
+    return gone.length;
+  };
+  const lazyPrune = (now) => {
+    const day = now.toISOString().slice(0, 10);
+    if (prunedOn !== day) {
+      prunedOn = day;
+      prune(now);
+    }
+  };
   const ensure = (a) => q("INSERT OR IGNORE INTO external_agents (workspace_id, agent_id) VALUES (?,?)").run(workspaceId2, a);
   setupDone();
   return {
@@ -21866,10 +22009,13 @@ function openSqliteExternal(dataDir2, workspaceId2) {
       ensure(a);
       const t = `orx_${randomBytes26(32).toString("base64url")}`;
       q("UPDATE external_agents SET token_hash=?, issued_at=? WHERE workspace_id=? AND agent_id=?").run(hash(t), now.toISOString(), workspaceId2, a);
+      markRevoked(a, now);
       return t;
     },
-    revoke(a) {
-      return Number(q("UPDATE external_agents SET token_hash=NULL WHERE workspace_id=? AND agent_id=? AND token_hash IS NOT NULL").run(workspaceId2, a).changes) > 0;
+    revoke(a, now = /* @__PURE__ */ new Date()) {
+      const done = Number(q("UPDATE external_agents SET token_hash=NULL WHERE workspace_id=? AND agent_id=? AND token_hash IS NOT NULL").run(workspaceId2, a).changes) > 0;
+      if (done) markRevoked(a, now);
+      return done;
     },
     hasToken(a) {
       return !!q("SELECT token_hash FROM external_agents WHERE workspace_id=? AND agent_id=?").get(workspaceId2, a)?.token_hash;
@@ -21965,6 +22111,96 @@ function openSqliteExternal(dataDir2, workspaceId2) {
       return "ok";
     },
     steps: readSteps,
+    hello(a, dev, now, refused) {
+      lazyPrune(now);
+      const at2 = now.toISOString(), t = now.getTime();
+      const row = q("SELECT * FROM external_devices WHERE workspace_id=? AND agent_id=? AND id=?").get(workspaceId2, a, dev.id);
+      db.exec("BEGIN");
+      try {
+        if (!row) {
+          const all = q("SELECT * FROM external_devices WHERE workspace_id=? AND agent_id=? ORDER BY last_seen_at, id").all(workspaceId2, a);
+          if (all.length >= EXTERNAL_DEVICE_LIMITS.maxDevices) {
+            const off = all.filter((r) => deviceState(lastSeenMs(r), r.offline_reason, now).state === "offline").sort((x, y) => lastSeenMs(x) - lastSeenMs(y));
+            if (!off.length) {
+              db.exec("ROLLBACK");
+              return "full";
+            }
+            dropDevice(a, off[0].id);
+          }
+          q("INSERT INTO external_devices (workspace_id, agent_id, id, client_version, first_seen_at, last_seen_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, a, dev.id, dev.clientVersion, at2, at2);
+        }
+        q("UPDATE external_devices SET name=?, client_version=?, adapters_json=?, capabilities_json=?, last_seen_at=?, last_hello_at=?, offline_reason=?, offline_at=? WHERE workspace_id=? AND agent_id=? AND id=?").run(dev.name, dev.clientVersion, JSON.stringify(dev.adapters), JSON.stringify(dev.capabilities), at2, at2, refused ? "upgrade_required" : null, refused ? at2 : null, workspaceId2, a, dev.id);
+        const kept = new Map(q("SELECT conversation_id, last_claim_at FROM external_device_sessions WHERE workspace_id=? AND agent_id=? AND device_id=?").all(workspaceId2, a, dev.id).map((r) => [r.conversation_id, r.last_claim_at]));
+        q("DELETE FROM external_device_sessions WHERE workspace_id=? AND agent_id=? AND device_id=?").run(workspaceId2, a, dev.id);
+        const sessions = dev.sessions.length ? dev.sessions : [{ conversationId: ALL2, adapter: dev.adapters[0]?.name ?? "" }];
+        for (const s of sessions) q("INSERT OR REPLACE INTO external_device_sessions (workspace_id, agent_id, device_id, conversation_id, adapter, last_claim_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, a, dev.id, s.conversationId, s.adapter, kept.get(s.conversationId) ?? null);
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+      seenMem.set(`${a}
+${dev.id}`, { written: t, latest: t });
+      return "ok";
+    },
+    bye(a, id2, reason, now) {
+      const at2 = now.toISOString();
+      const done = Number(q("UPDATE external_devices SET offline_reason=?, offline_at=?, last_seen_at=? WHERE workspace_id=? AND agent_id=? AND id=?").run(reason === "exit" ? "client_exit" : "upgrading", at2, at2, workspaceId2, a, id2).changes) > 0;
+      if (done) seenMem.set(`${a}
+${id2}`, { written: now.getTime(), latest: now.getTime() });
+      return done;
+    },
+    seen(a, id2, now) {
+      const k = `${a}
+${id2}`, t = now.getTime();
+      let m = seenMem.get(k);
+      if (!m) {
+        const r = q("SELECT last_seen_at FROM external_devices WHERE workspace_id=? AND agent_id=? AND id=?").get(workspaceId2, a, id2);
+        if (!r) return false;
+        const w = Date.parse(r.last_seen_at);
+        m = { written: w, latest: w };
+        seenMem.set(k, m);
+      }
+      m.latest = Math.max(m.latest, t);
+      if (t - m.written >= EXTERNAL_DEVICE_LIMITS.seenWriteMs) {
+        q("UPDATE external_devices SET last_seen_at=? WHERE workspace_id=? AND agent_id=? AND id=?").run(now.toISOString(), workspaceId2, a, id2);
+        m.written = t;
+        writes++;
+      }
+      return true;
+    },
+    markClaim(a, id2, c, now) {
+      q("UPDATE external_device_sessions SET last_claim_at=? WHERE workspace_id=? AND agent_id=? AND device_id=? AND (conversation_id=? OR conversation_id=?)").run(now.toISOString(), workspaceId2, a, id2, c, ALL2);
+    },
+    registry(a, now, recommended = EXTERNAL_CLIENT.recommendedVersion) {
+      lazyPrune(now);
+      const rows = q("SELECT * FROM external_devices WHERE workspace_id=? AND agent_id=?").all(workspaceId2, a);
+      const sessions = q("SELECT device_id, conversation_id, adapter, last_claim_at FROM external_device_sessions WHERE workspace_id=? AND agent_id=? ORDER BY conversation_id").all(workspaceId2, a);
+      const devices = rows.map((r) => {
+        const seenMs = lastSeenMs(r);
+        return {
+          deviceId: r.id,
+          agentId: r.agent_id,
+          name: r.name,
+          clientVersion: r.client_version,
+          updateAvailable: (compareExternalVersions(r.client_version, recommended) ?? -1) < 0,
+          adapters: jsonArray(r.adapters_json),
+          capabilities: jsonArray(r.capabilities_json),
+          firstSeenAt: r.first_seen_at,
+          lastSeenAt: new Date(seenMs).toISOString(),
+          lastHelloAt: r.last_hello_at,
+          ...deviceState(seenMs, r.offline_reason, now),
+          sessions: sessions.filter((s) => s.device_id === r.id).map((s) => ({ conversationId: s.conversation_id === ALL2 ? null : s.conversation_id, adapter: s.adapter, lastClaimAt: s.last_claim_at }))
+        };
+      }).sort((x, y) => y.lastSeenAt.localeCompare(x.lastSeenAt) || x.deviceId.localeCompare(y.deviceId));
+      const last = q("SELECT last_seen FROM external_agents WHERE workspace_id=? AND agent_id=?").get(workspaceId2, a)?.last_seen ?? void 0;
+      return devices.length || !last ? { devices } : { devices, unregistered: { lastSeenAt: last } };
+    },
+    deleteDevices(a) {
+      for (const r of q("SELECT id FROM external_devices WHERE workspace_id=? AND agent_id=?").all(workspaceId2, a)) dropDevice(a, r.id);
+    },
+    pruneDevices: prune,
+    seenWrites: () => writes,
     close: () => db.close()
   };
 }
@@ -22578,12 +22814,51 @@ function allowedExternalHost(h) {
 var CLAIM_ID = /^[0-9a-f]{32}$/;
 var STEP_STATUS = ["running", "done", "failed", "skipped"];
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+var DEVICE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var ADAPTER_OUTPUT = /^[a-z0-9-]{1,32}$/;
+var SUPPORTED_CAPABILITIES = ["claim", "progress", "session"];
+var label2 = (v) => v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "").trim().slice(0, EXTERNAL_DEVICE_LIMITS.nameMax);
+function parseHello(b) {
+  const keys = ["deviceId", "deviceName", "clientVersion", "adapters", "capabilities", "sessions"];
+  if (!Object.keys(b).every((k) => keys.includes(k))) return void 0;
+  const { deviceId, deviceName, clientVersion, adapters, capabilities, sessions } = b;
+  if (typeof deviceId !== "string" || !DEVICE_ID.test(deviceId)) return void 0;
+  if (deviceName !== void 0 && (typeof deviceName !== "string" || deviceName.length > EXTERNAL_DEVICE_LIMITS.nameMax)) return void 0;
+  if (typeof clientVersion !== "string" || compareExternalVersions(clientVersion, clientVersion) === void 0) return void 0;
+  if (!Array.isArray(adapters) || adapters.length > EXTERNAL_DEVICE_LIMITS.adaptersMax) return void 0;
+  const ads = [];
+  for (const a of adapters) {
+    if (!a || typeof a !== "object" || Array.isArray(a)) return void 0;
+    const o = a;
+    if (!Object.keys(o).every((k) => k === "name" || k === "output")) return void 0;
+    if (typeof o["name"] !== "string" || !o["name"] || o["name"].length > EXTERNAL_DEVICE_LIMITS.nameMax || typeof o["output"] !== "string" || !ADAPTER_OUTPUT.test(o["output"])) return void 0;
+    const name2 = label2(o["name"]);
+    if (!name2 || ads.some((x) => x.name === name2)) return void 0;
+    ads.push({ name: name2, output: o["output"] });
+  }
+  if (!Array.isArray(capabilities) || capabilities.length > EXTERNAL_DEVICE_LIMITS.capabilitiesMax || !capabilities.every((c) => typeof c === "string" && c.length <= 32)) return void 0;
+  const ses = [];
+  if (sessions !== void 0) {
+    if (!Array.isArray(sessions) || sessions.length > EXTERNAL_DEVICE_LIMITS.sessionsMax) return void 0;
+    for (const x of sessions) {
+      if (!x || typeof x !== "object" || Array.isArray(x)) return void 0;
+      const o = x;
+      if (!Object.keys(o).every((k) => k === "conversationId" || k === "adapter")) return void 0;
+      if (typeof o["conversationId"] !== "string" || !isValidId(o["conversationId"]) || typeof o["adapter"] !== "string" || !ads.some((a) => a.name === o["adapter"])) return void 0;
+      if (ses.some((s) => s.conversationId === o["conversationId"])) return void 0;
+      ses.push({ conversationId: o["conversationId"], adapter: o["adapter"] });
+    }
+  }
+  return { id: deviceId.toLowerCase(), name: typeof deviceName === "string" ? label2(deviceName) : "", clientVersion, adapters: ads, capabilities, sessions: ses };
+}
 async function startExternalApi(d) {
   if (!allowedExternalHost(d.host)) throw new Error(`external agents' listener: refusing to bind ${d.host}; use loopback or a private-network address (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7)`);
   if (d.port !== 0 && d.port === d.uiPort) throw new Error("external agents' listener: its port must differ from the UI's");
   const failures = /* @__PURE__ */ new Map();
   const calls = /* @__PURE__ */ new Map();
   const progressCalls = /* @__PURE__ */ new Map();
+  const helloCalls = /* @__PURE__ */ new Map();
+  const client = d.client ?? EXTERNAL_CLIENT;
   const now = () => d.clock.now();
   const refuse3 = (agentId, detail) => d.audit.record({ kind: "external.refused", ...agentId ? { agentId } : {}, detail }, now());
   const msgView = (m) => ({ seq: m.seq, senderId: m.senderId, senderName: m.senderName, senderRole: m.senderRole, text: m.text, createdAt: m.createdAt, ...m.tainted ? { tainted: true } : {}, ...m.meta ? { meta: m.meta } : {} });
@@ -22676,6 +22951,8 @@ async function startExternalApi(d) {
     recent.push(t);
     calls.set(agentId, recent);
     d.external.touch(agentId, now());
+    const devHeader = req.headers["x-orcie-device"];
+    const device = typeof devHeader === "string" && DEVICE_ID.test(devHeader) && d.external.seen(agentId, devHeader.toLowerCase(), now()) ? devHeader.toLowerCase() : void 0;
     const u = new URL(req.url ?? "/", "http://x");
     const path = u.pathname.replace(/\/+$/, "");
     if (!path.startsWith(EXTERNAL_BASE)) {
@@ -22707,6 +22984,42 @@ async function startExternalApi(d) {
     const text6 = (v) => typeof v !== "string" || v.trim() === "" ? void 0 : v.length > EXTERNAL_LIMITS.textMax ? "long" : v.trim();
     const day = utcDay(now());
     let m;
+    if (req.method === "POST" && route === "/hello") {
+      const t2 = now().getTime(), recent2 = (helloCalls.get(agentId) ?? []).filter((x) => x > t2 - 6e4);
+      if (recent2.length >= EXTERNAL_DEVICE_LIMITS.helloPerMinute) {
+        refuse3(agentId, "hello rate limited");
+        return out(429, { error: "too many hello calls; retry later", code: "rate_limited" });
+      }
+      recent2.push(t2);
+      helloCalls.set(agentId, recent2);
+      const h = parseHello(body);
+      if (!h) return out(400, { error: "send {deviceId, deviceName?, clientVersion, adapters[{name, output}], capabilities[], sessions?[{conversationId, adapter}]}", code: "bad_body" });
+      const old = (compareExternalVersions(h.clientVersion, client.minVersion) ?? -1) < 0;
+      if (d.external.hello(agentId, h, now(), old) === "full") {
+        refuse3(agentId, "hello: too many devices online");
+        return out(429, { error: `all ${EXTERNAL_DEVICE_LIMITS.maxDevices} of this agent's devices are online`, code: "too_many_devices" });
+      }
+      if (old) {
+        refuse3(agentId, `hello: client ${h.clientVersion} below ${client.minVersion}`);
+        return out(426, { error: `this server needs orcie-external ${client.minVersion} or later`, code: "upgrade_required", minVersion: client.minVersion, docs: "docs/ops/external-agents-protocol.md" });
+      }
+      const sent = new Set(h.capabilities);
+      const ok4 = {
+        accepted: SUPPORTED_CAPABILITIES.filter((c) => sent.has(c)),
+        minVersion: client.minVersion,
+        recommendedVersion: client.recommendedVersion,
+        heartbeatMs: EXTERNAL_DEVICE_LIMITS.heartbeatMs,
+        ...(compareExternalVersions(h.clientVersion, client.recommendedVersion) ?? -1) < 0 ? { notice: `orcie-external ${client.recommendedVersion} is available; this one is ${h.clientVersion}` } : {}
+      };
+      return out(200, ok4);
+    }
+    if (req.method === "POST" && route === "/bye") {
+      const id2 = body["deviceId"], reason = body["reason"];
+      if (!closed2(["deviceId", "reason"], ["deviceId", "reason"]) || typeof id2 !== "string" || !DEVICE_ID.test(id2) || reason !== "exit" && reason !== "upgrade") return out(400, { error: "send {deviceId, reason: exit | upgrade}", code: "bad_body" });
+      d.external.bye(agentId, id2.toLowerCase(), reason, now());
+      res.writeHead(204, { "cache-control": "no-store" });
+      return void res.end();
+    }
     if (req.method === "GET" && route === "/me") return out(200, { agentId, name: agent.name });
     if (req.method === "GET" && route === "/conversations") {
       return out(200, { conversations: mine(agentId).map((c) => ({ conversationId: c.id, kind: d.delivery.kind(c.id), title: d.delivery.title(c.id) ?? c.id })) });
@@ -22740,6 +23053,7 @@ async function startExternalApi(d) {
         const ms2 = d.delivery.unseen(agentId, c, EXTERNAL_LIMITS.inboxBatch).filter((x) => x.seq <= open2.upto);
         if (ms2.length) {
           d.external.reofferClaim(open2.claimId, expiresAt);
+          if (device) d.external.markClaim(agentId, device, c, now());
           return out(200, { claimId: open2.claimId, upto: open2.upto, ttlMs, messages: ms2.map(msgView) });
         }
         d.external.finishClaim(open2.claimId, null, now());
@@ -22749,6 +23063,7 @@ async function startExternalApi(d) {
       const upto = ms[ms.length - 1].seq;
       const cl = d.external.createClaim(agentId, c, upto, expiresAt);
       d.audit.record({ kind: "external.claim", agentId, conversationId: c, detail: `upto ${upto}, ${ms.length} messages` }, now());
+      if (device) d.external.markClaim(agentId, device, c, now());
       return out(200, { claimId: cl.claimId, upto, ttlMs, messages: ms.map(msgView) });
     }
     if (req.method === "POST" && route === "/working") {
@@ -22976,7 +23291,7 @@ function cleanPeerName(raw) {
   return s;
 }
 var TLS_COMMON = { minVersion: "TLSv1.3", maxVersion: "TLSv1.3" };
-var keyOf = (s) => {
+var keyOf2 = (s) => {
   try {
     const c = s.getPeerX509Certificate();
     if (!c || c.publicKey.asymmetricKeyType !== "ed25519") return void 0;
@@ -23239,7 +23554,7 @@ function createPeerLink(d) {
     }
   }
   function onIncoming(socket) {
-    const key3 = keyOf(socket);
+    const key3 = keyOf2(socket);
     if (!key3) {
       socket.destroy();
       return;
@@ -23454,7 +23769,7 @@ orcie-auth: session\r
     relaySockets.add(t);
     t.once("secure", () => {
       clearTimeout(timer);
-      const k = keyOf(t);
+      const k = keyOf2(t);
       if (passed.instanceId && (!k || instanceIdOf(k) !== passed.instanceId)) {
         audit("peer.refused", "a relay stream whose certificate is not the key that signed its header");
         t.destroy();
@@ -23494,7 +23809,7 @@ orcie-auth: session\r
       let socket;
       const go = (opts) => {
         const s = tls.connect({ ...opts, key: d.identity.keyPem, cert: d.identity.certPem, rejectUnauthorized: false, checkServerIdentity: () => void 0, ...TLS_COMMON }, () => {
-          const k = keyOf(s);
+          const k = keyOf2(s);
           if (!k || !timingSafeEqual5(k, Buffer.from(expectKey))) {
             audit("peer.refused", `the instance at ${address} presented a key other than the pinned one`);
             s.destroy();
@@ -23642,14 +23957,14 @@ orcie-auth: session\r
   }
   const link = {
     listener: () => bound ? { ...bound } : null,
-    async createCode(label3) {
+    async createCode(label4) {
       const relayName = d.listen ? void 0 : d.relay?.name();
       if (!d.listen && !relayName) return fail2(409, "no_listener", "the peer listener is turned off on this instance, and it has no Automapal cloud name");
       if (d.store.codes(now()).length >= PEER_LIMITS.pendingCodesMax) return fail2(429, "too_many", "too many codes are waiting; cancel one first");
       if (d.store.peers().filter((p) => p.state !== "cut").length >= PEER_LIMITS.peersMax) return fail2(429, "too_many", "too many pairings");
       const id2 = `code_${randomUUID4().replace(/-/g, "").slice(0, 16)}`, secret = randomBytes28(32);
       const expiresAt = new Date(now().getTime() + PEER_LIMITS.codeTtlMs).toISOString();
-      d.store.addCode({ id: id2, label: label3, secret, expiresAt });
+      d.store.addCode({ id: id2, label: label4, secret, expiresAt });
       await syncListener();
       let address;
       if (relayName) address = `relay:${relayName}`;
@@ -23661,7 +23976,7 @@ orcie-auth: session\r
         address = `${bound.host.includes(":") ? `[${bound.host}]` : bound.host}:${bound.port}`;
       }
       const code = encodePairingCode({ v: 1, c: id2, i: d.identity.instanceId, n: d.name, k: toBase64Url(d.identity.publicKey), a: address, s: toBase64Url(secret), e: expiresAt });
-      audit("peer.code_created", `pairing code ${id2}${label3 ? ` (${label3})` : ""}`);
+      audit("peer.code_created", `pairing code ${id2}${label4 ? ` (${label4})` : ""}`);
       return { ok: true, value: { id: id2, code, expiresAt } };
     },
     async cancelCode(id2) {
@@ -24630,14 +24945,14 @@ function createCloudSignIn(o) {
     o.store.setKeyList({ version: v.value.version, token });
     parsed = { token, list: v.value };
   };
-  const signedPost = async (path, body, label3 = SIGN_CLAIM) => {
+  const signedPost = async (path, body, label4 = SIGN_CLAIM) => {
     const raw = JSON.stringify(body);
     try {
       const r = await doFetch(`${base2}${path}`, {
         method: "POST",
         redirect: "manual",
         signal: AbortSignal.timeout(15e3),
-        headers: { "content-type": "application/json", "orcie-instance-signature": sign6(null, Buffer.from(label3 + raw), o.instanceKey).toString("base64url") },
+        headers: { "content-type": "application/json", "orcie-instance-signature": sign6(null, Buffer.from(label4 + raw), o.instanceKey).toString("base64url") },
         body: raw
       });
       const text6 = await capped(r);
@@ -25726,7 +26041,7 @@ ${r.challenge}`), key3, Buffer.from(sig, "base64url"))) return new Response("", 
       instances.set(iid, r.pk);
       return Response.json({ instance_id: iid });
     }
-    const signedBody = (label3 = "orcie-c1-claim") => {
+    const signedBody = (label4 = "orcie-c1-claim") => {
       const raw = String(init?.body ?? "");
       let b;
       try {
@@ -25737,7 +26052,7 @@ ${r.challenge}`), key3, Buffer.from(sig, "base64url"))) return new Response("", 
       const pk = typeof b["instance_id"] === "string" ? instances.get(b["instance_id"]) : void 0;
       const sig = new Headers(init?.headers).get("orcie-instance-signature") ?? "";
       if (!pk || typeof b["iat"] !== "number" || Math.abs(b["iat"] - nowS()) > 30 || typeof b["nonce"] !== "string" || nonces.has(b["nonce"])) return void 0;
-      if (!verify9(null, Buffer.from(`${label3}
+      if (!verify9(null, Buffer.from(`${label4}
 ${raw}`), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format: "jwk" }), Buffer.from(sig, "base64url"))) return void 0;
       nonces.add(b["nonce"]);
       return b;
@@ -27291,7 +27606,7 @@ function createRoomActivity(d) {
 function createOwnActivity(d) {
   const states = /* @__PURE__ */ new Map();
   const sk = (conversationId, agentId) => `${conversationId}\0${agentId}`;
-  const label3 = (tool) => {
+  const label4 = (tool) => {
     const t = tool.slice(0, ROOM_LIMITS.activityToolMax);
     return /^[A-Za-z0-9_.-]+$/.test(t) ? t : void 0;
   };
@@ -27308,7 +27623,7 @@ function createOwnActivity(d) {
     if (!s.working) return { state: "idle" };
     const last = [...s.open.values()].at(-1);
     if (!last) return { state: "working" };
-    const tool = label3(last.tool);
+    const tool = label4(last.tool);
     return { state: last.web ? "browsing" : "working", ...tool !== void 0 ? { tool } : {} };
   };
   const publish = (conversationId, agentId, s) => {
@@ -27505,13 +27820,13 @@ function createGitlabChecks(o) {
   const done = /* @__PURE__ */ new Map();
   const running = /* @__PURE__ */ new Map();
   const pathOf = (host) => o.paths?.get(host.toLowerCase()) ?? "";
-  const keyOf3 = (host, secret, allowApi) => createHash27("sha256").update(`${host}\0${pathOf(host)}\0${allowApi ? 1 : 0}\0${secret}`).digest("hex");
+  const keyOf4 = (host, secret, allowApi) => createHash27("sha256").update(`${host}\0${pathOf(host)}\0${allowApi ? 1 : 0}\0${secret}`).digest("hex");
   const status = (id2, host, secret, allowApi) => {
     const d = done.get(id2);
-    return d && d.key === keyOf3(host, secret, allowApi) && o.now() - d.at < ttl ? d.outcome : "pending";
+    return d && d.key === keyOf4(host, secret, allowApi) && o.now() - d.at < ttl ? d.outcome : "pending";
   };
   const check = (id2, host, secret, allowApi) => {
-    const key3 = keyOf3(host, secret, allowApi);
+    const key3 = keyOf4(host, secret, allowApi);
     const r = running.get(id2);
     if (r && r.key === key3) return r.p;
     const p = checkGitlabTokenDetail({ host, path: pathOf(host), token: secret, allowApi, fetch: o.fetch, now: o.now, ...o.timeoutMs !== void 0 ? { timeoutMs: o.timeoutMs } : {} }).catch(() => ({ outcome: "unverified" })).then(({ outcome, path }) => {
@@ -28740,7 +29055,7 @@ var YamlReader = class {
     if (depth > MAX_DEPTH4) throw new YamlError(`nested deeper than ${MAX_DEPTH4} levels`, this.i + 1);
     const line3 = this.peek();
     if (isSeqItem(line3.text)) return this.seq(line3.indent, depth);
-    if (keyOf2(line3) !== void 0) return this.map(line3.indent, depth, line3);
+    if (keyOf3(line3) !== void 0) return this.map(line3.indent, depth, line3);
     this.i = line3.no;
     return this.inlineValue(line3.text, line3, indent - 1, depth);
   }
@@ -28763,7 +29078,7 @@ var YamlReader = class {
         out.push(this.seq(inner.indent, depth + 1, inner));
         continue;
       }
-      if (keyOf2(inner) !== void 0) {
+      if (keyOf3(inner) !== void 0) {
         out.push(this.map(inner.indent, depth + 1, inner));
         continue;
       }
@@ -28777,7 +29092,7 @@ var YamlReader = class {
     const out = {};
     let line3 = first;
     while (line3 && line3.indent === indent && !isSeqItem(line3.text)) {
-      const key3 = keyOf2(line3);
+      const key3 = keyOf3(line3);
       if (key3 === void 0) throw new YamlError("expected `key: value`", line3.no);
       if (key3.key === "<<") throw new YamlError("merge keys (`<<`) aren't supported", line3.no);
       if (Object.prototype.hasOwnProperty.call(out, key3.key)) throw new YamlError(`duplicate key "${key3.key}"`, line3.no);
@@ -28831,7 +29146,7 @@ var YamlReader = class {
     }
     this.i = line3.no;
     let s = text6;
-    for (let next = this.peek(); next && next.indent > parentIndent && keyOf2(next) === void 0 && !isSeqItem(next.text); next = this.peek()) {
+    for (let next = this.peek(); next && next.indent > parentIndent && keyOf3(next) === void 0 && !isSeqItem(next.text); next = this.peek()) {
       s += " " + next.text;
       this.i = next.no;
     }
@@ -28891,7 +29206,7 @@ var YamlReader = class {
 function isSeqItem(text6) {
   return text6 === "-" || text6.startsWith("- ");
 }
-function keyOf2(line3) {
+function keyOf3(line3) {
   const t = line3.text;
   if (t[0] === '"' || t[0] === "'") {
     let parsed;
@@ -29664,7 +29979,7 @@ function toolsGone(before, after, rows) {
   const now = new Set(after.map((t) => t.name));
   return (before ?? []).filter((t) => !now.has(t.name) && !Object.hasOwn(rows, t.name) && isRead(t)).map((t) => t.name);
 }
-var defaultWho = (label3) => label3 === "read" ? "owners_and_members" : "owners";
+var defaultWho = (label4) => label4 === "read" ? "owners_and_members" : "owners";
 function parseWho(v) {
   if (v === "owners" || v === "owners_and_members") return v;
   if (typeof v !== "object" || v === null || Array.isArray(v)) return void 0;
@@ -29681,7 +29996,7 @@ function whoAllows(who, t) {
   return t.id !== void 0 && who.people.includes(t.id);
 }
 var notAllowed = (t) => `not allowed for ${t.owner ? "owner" : "member"}`;
-var needsApproval = (label3, approval, tainted) => label3 === "write" && (tainted || (approval ?? "always") === "always");
+var needsApproval = (label4, approval, tainted) => label4 === "write" && (tainted || (approval ?? "always") === "always");
 function argsJson(v) {
   if (Array.isArray(v)) return `[${v.map((x) => argsJson(x === void 0 ? null : x)).join(",")}]`;
   if (v !== null && typeof v === "object") {
@@ -29777,12 +30092,13 @@ function openSqliteMcpConnectors(dataDir2) {
   for (const [c, def] of [["stdio", "TEXT"], ["source", "TEXT NOT NULL DEFAULT 'config'"], ["auth", "TEXT"], ["added_by", "TEXT"], ["allow_private", "INTEGER NOT NULL DEFAULT 0"], ["from_config", "INTEGER NOT NULL DEFAULT 0"], ["openapi", "TEXT"]]) {
     if (!cols().has(c)) db.exec(`ALTER TABLE mcp_connectors ADD COLUMN ${c} ${def}`);
   }
+  if (!db.prepare("PRAGMA table_info(agent_mcp)").all().some((c) => c.name === "install_id")) db.exec("ALTER TABLE agent_mcp ADD COLUMN install_id TEXT");
   db.exec("CREATE TABLE IF NOT EXISTS mcp_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS mcp_tool_labels (server TEXT NOT NULL, tool TEXT NOT NULL, label TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, PRIMARY KEY (server, tool))");
   const COLS = "name, url, headers, tools, refreshed_at, stdio, source, auth, added_by, allow_private, from_config, openapi";
   const getQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors WHERE name=?`);
   const listQ = db.prepare(`SELECT ${COLS} FROM mcp_connectors ORDER BY name`);
-  const agentQ = db.prepare("SELECT server, tools FROM agent_mcp WHERE agent_id=? ORDER BY server");
+  const agentQ = db.prepare("SELECT server, tools, install_id FROM agent_mcp WHERE agent_id=? ORDER BY server");
   const ticked = (n2) => db.prepare("SELECT agent_id, tools FROM agent_mcp WHERE server=? ORDER BY agent_id").all(n2).filter((r) => {
     const t = json2(r.tools, []);
     return Array.isArray(t) && t.length > 0;
@@ -29833,14 +30149,15 @@ function openSqliteMcpConnectors(dataDir2) {
         tools: [...names2].sort(),
         ...Object.keys(who).length > 0 ? { who } : {},
         ...Object.keys(approval).length > 0 ? { approval } : {},
-        ...Object.keys(own).length > 0 ? { ownReplies: own } : {}
+        ...Object.keys(own).length > 0 ? { ownReplies: own } : {},
+        ...r.install_id !== null ? { installId: r.install_id } : {}
       };
     }).filter((c) => c.tools.length > 0),
     setAgent: (a, pick2) => {
       db.exec("BEGIN");
       try {
         db.prepare("DELETE FROM agent_mcp WHERE agent_id=?").run(a);
-        const ins = db.prepare("INSERT INTO agent_mcp (agent_id, server, tools) VALUES (?,?,?)");
+        const ins = db.prepare("INSERT INTO agent_mcp (agent_id, server, tools, install_id) VALUES (?,?,?,?)");
         for (const c of pick2) {
           if (c.tools.length === 0) continue;
           const own = (n2) => c.ownReplies?.[n2] === true;
@@ -29850,7 +30167,7 @@ function openSqliteMcpConnectors(dataDir2) {
             ...c.approval?.[n2] !== void 0 ? { approval: c.approval[n2] } : {},
             ...own(n2) ? { ownReplies: true } : {}
           } : n2);
-          ins.run(a, c.server, JSON.stringify(ticks));
+          ins.run(a, c.server, JSON.stringify(ticks), c.installId ?? null);
         }
         db.exec("COMMIT");
       } catch (e) {
@@ -29901,6 +30218,9 @@ function openSqliteMcpConnectors(dataDir2) {
       }
     },
     tickedAgents: (n2) => ticked(n2),
+    adoptInstall: (n2, installId) => {
+      db.prepare("UPDATE agent_mcp SET install_id=? WHERE server=? AND install_id IS NULL").run(installId, n2);
+    },
     dropServer: (n2) => {
       db.exec("BEGIN");
       try {
@@ -29919,9 +30239,9 @@ function openSqliteMcpConnectors(dataDir2) {
       db.prepare("INSERT OR REPLACE INTO mcp_settings (key, value) VALUES ('allowPrivate', ?)").run(on ? "1" : "0");
     },
     labels: (server2) => Object.fromEntries(db.prepare("SELECT tool, label, set_by, set_at FROM mcp_tool_labels WHERE server=? ORDER BY tool").all(server2).filter((r) => r.label === "read" || r.label === "write").map((r) => [r.tool, { label: r.label, setBy: r.set_by, setAt: r.set_at }])),
-    setLabel: (server2, tool, label3, by, at2) => {
-      if (label3 === null) db.prepare("DELETE FROM mcp_tool_labels WHERE server=? AND tool=?").run(server2, tool);
-      else db.prepare("INSERT OR REPLACE INTO mcp_tool_labels (server, tool, label, set_by, set_at) VALUES (?,?,?,?,?)").run(server2, tool, label3, by, at2);
+    setLabel: (server2, tool, label4, by, at2) => {
+      if (label4 === null) db.prepare("DELETE FROM mcp_tool_labels WHERE server=? AND tool=?").run(server2, tool);
+      else db.prepare("INSERT OR REPLACE INTO mcp_tool_labels (server, tool, label, set_by, set_at) VALUES (?,?,?,?,?)").run(server2, tool, label4, by, at2);
     },
     close: () => db.close()
   };
@@ -30914,7 +31234,7 @@ var KEYS2 = (a, allowed2) => {
 var refuse2 = (code, why) => {
   throw new Error(`${code}: ${why}`);
 };
-var label2 = (t) => "field" in t ? t.field : `runbook ${t.runbook}`;
+var label3 = (t) => "field" in t ? t.field : `runbook ${t.runbook}`;
 function createSelfEdit(d) {
   const { store } = d;
   const current = (agentId, t) => "field" in t ? d.getField(agentId, t.field) ?? null : store.runbook(agentId, t.runbook)?.text ?? null;
@@ -30934,7 +31254,7 @@ function createSelfEdit(d) {
   const agentEdit = (ctx, t, to) => {
     const now = d.clock.now();
     if (!mayWriteSelf(d.autonomy(ctx.agentId))) {
-      d.audit.record({ kind: "agent.self_edit_refused", agentId: ctx.agentId, detail: `${label2(t)}: autonomy_required` }, now);
+      d.audit.record({ kind: "agent.self_edit_refused", agentId: ctx.agentId, detail: `${label3(t)}: autonomy_required` }, now);
       refuse2("autonomy_required", "your autonomy is not autonomous, so you cannot change your own instructions, skills or runbooks");
     }
     const start = dayStart(now);
@@ -30945,14 +31265,14 @@ function createSelfEdit(d) {
     if (guarded(ctx)) {
       const p = store.addProposal({ agentId: ctx.agentId, at: now, reason: ctx.memberDm ? "member_input" : "tainted", target: t, from, to });
       store.noteEdit(ctx.agentId, now);
-      d.audit.record({ kind: "agent.self_edit_held", agentId: ctx.agentId, detail: `${label2(t)} ${p.id}` }, now);
+      d.audit.record({ kind: "agent.self_edit_held", agentId: ctx.agentId, detail: `${label3(t)} ${p.id}` }, now);
       d.publish(ctx.agentId, p);
       return `held: ${p.id}. This turn handles input from a member or the web, so the change is stored for the owner to approve and is not applied yet`;
     }
     const v = apply(ctx.agentId, t, to, "agent", now);
     store.noteEdit(ctx.agentId, now);
-    d.audit.record({ kind: "agent.self_edit", agentId: ctx.agentId, detail: `${label2(t)} v${v.v}` }, now);
-    return `applied: ${label2(t)} is now version ${v.v}`;
+    d.audit.record({ kind: "agent.self_edit", agentId: ctx.agentId, detail: `${label3(t)} v${v.v}` }, now);
+    return `applied: ${label3(t)} is now version ${v.v}`;
   };
   return {
     call(ctx, name2, args) {
@@ -31008,7 +31328,7 @@ function createSelfEdit(d) {
       if (!ver) return no4(404, "bad_version");
       const t = ver.field ? { field: ver.field } : { runbook: ver.runbook };
       const now = d.clock.now(), r = apply(agentId, t, ver.from, "owner", now, v);
-      d.audit.record({ kind: "agent.profile_revert", agentId, detail: `${label2(t)} to before v${v}, now v${r.v}` }, now);
+      d.audit.record({ kind: "agent.profile_revert", agentId, detail: `${label3(t)} to before v${v}, now v${r.v}` }, now);
       return ok3(r);
     },
     runbooks: (agentId) => store.runbooks(agentId),
@@ -31041,7 +31361,7 @@ function createSelfEdit(d) {
       }
       const now = d.clock.now(), version = apply(agentId, t, p.to, "owner", now);
       const done = store.decide(agentId, id2, "approved", now);
-      d.audit.record({ kind: "agent.proposal_approve", agentId, detail: `${p.id} ${label2(t)} v${version.v}` }, now);
+      d.audit.record({ kind: "agent.proposal_approve", agentId, detail: `${p.id} ${label3(t)} v${version.v}` }, now);
       d.publish(agentId, done);
       return ok3({ proposal: done, version });
     },
@@ -31050,7 +31370,7 @@ function createSelfEdit(d) {
       if (!p) return no4(404, "proposal_missing");
       const now = d.clock.now(), done = store.decide(agentId, id2, "rejected", now);
       if (!done) return no4(409, "proposal_decided");
-      d.audit.record({ kind: "agent.proposal_reject", agentId, detail: `${p.id} ${label2(p.field ? { field: p.field } : { runbook: p.runbook })}${note}` }, now);
+      d.audit.record({ kind: "agent.proposal_reject", agentId, detail: `${p.id} ${label3(p.field ? { field: p.field } : { runbook: p.runbook })}${note}` }, now);
       d.publish(agentId, done);
       return ok3(done);
     }
@@ -31164,8 +31484,8 @@ function agentRequestView(r) {
   const base2 = answeredByMember !== void 0 ? { ...rest, answeredByMember: true } : rest;
   const a = r.answer;
   if (!a || !("option" in a)) return base2;
-  const label3 = r.kind === "approval" ? APPROVAL_OPTIONS[a.option] : r.options?.[a.option];
-  return { ...base2, answer: { option: a.option + 1, ...label3 !== void 0 ? { label: label3 } : {} } };
+  const label4 = r.kind === "approval" ? APPROVAL_OPTIONS[a.option] : r.options?.[a.option];
+  return { ...base2, answer: { option: a.option + 1, ...label4 !== void 0 ? { label: label4 } : {} } };
 }
 function answerMessage(r, a) {
   const head = `[Answer to request #${r.id}`;
@@ -32234,7 +32554,10 @@ ${top}`;
         proc.kill();
       }
     }, PLUGIN_LIMITS.readyTimeoutMs);
-    rpc.call("initialize", { api: PLUGIN_API_VERSION, pluginId, grants: s.plugin.grants }).catch((e) => {
+    rpc.call("initialize", { api: PLUGIN_API_VERSION, pluginId, grants: s.plugin.grants }).then((res) => {
+      const api = res !== null && typeof res === "object" ? res.api : void 0;
+      if (typeof api === "string") r.api = api;
+    }).catch((e) => {
       if (!rpc.closed) {
         r.crashReason = `initialize_${errCode(e)}`;
         proc.kill();
@@ -32461,6 +32784,23 @@ ${seq2}`;
         throw e instanceof PluginRpcError && e.code !== "closed" && s.run === r && !r.rpc.closed ? e : new PluginRpcError("stopped");
       }
     },
+    async signinCheck({ pluginId, signinId, personId, sub: sub2, timeoutMs = PLUGIN_SIGNIN_CHECK_TIMEOUT_MS }) {
+      const s = slots.get(pluginId);
+      const r = s?.run;
+      if (!s || !r || !r.ready || r.rpc.closed || s.status !== "running" || !r.signin.has(signinId)) return { state: "unavailable" };
+      if (!pluginApiHasSigninCheck(r.api)) return { state: "unsupported" };
+      let res;
+      try {
+        res = await r.rpc.call("signin.check", { id: signinId, personRef: personRef(pluginId, personId), sub: sub2 }, timeoutMs);
+      } catch {
+        return { state: "unavailable" };
+      }
+      if (res === null || typeof res !== "object") return { state: "unavailable" };
+      const { valid, reason } = res;
+      if (valid === true) return { state: "valid" };
+      if (valid !== false) return { state: "unavailable" };
+      return PLUGIN_SIGNIN_CHECK_REASONS.includes(reason) ? { state: "invalid", reason } : { state: "invalid" };
+    },
     mounted() {
       const out = [];
       for (const s of slots.values()) {
@@ -32546,19 +32886,32 @@ var noRoleClaim = (r) => {
   if (isObj15(r) && ROLE_CLAIMS.some((k) => Object.prototype.hasOwnProperty.call(r, k))) throw new PluginPortError("bad_identity");
   return r;
 };
-function pluginSigninProvider(p, entry, timeoutMs = PLUGIN_ROUTE_LIMITS.timeoutMs) {
+var COOKIE_FIELD = /^(set-?cookies?|cookies?)$/i;
+function replyCarriesCookie(r) {
+  if (!isObj15(r)) return false;
+  for (const [k, v] of Object.entries(r)) {
+    if (COOKIE_FIELD.test(k)) return true;
+    if (/^headers$/i.test(k) && isObj15(v) && Object.keys(v).some((h) => COOKIE_FIELD.test(h))) return true;
+  }
+  return false;
+}
+function pluginSigninProvider(p, entry, timeoutMs = PLUGIN_ROUTE_LIMITS.timeoutMs, onCookie) {
+  const seen = (r) => {
+    if (onCookie && replyCarriesCookie(r)) onCookie();
+    return r;
+  };
   return {
     id: `${p.id}--${entry.id}`,
     label: entry.label,
     async begin({ state, redirect }) {
-      const r = await callWithTimeout(p, "signin.begin", { id: entry.id, state, redirect }, timeoutMs);
+      const r = seen(await callWithTimeout(p, "signin.begin", { id: entry.id, state, redirect }, timeoutMs));
       if (!isObj15(r)) throw new PluginPortError("bad_reply");
       const bad2 = checkSigninUrl(r["url"], p.net);
       if (bad2) throw new PluginPortError(bad2);
       return { url: r["url"] };
     },
     async complete({ query }) {
-      const r = noRoleClaim(await callWithTimeout(p, "signin.complete", { id: entry.id, query }, timeoutMs));
+      const r = noRoleClaim(seen(await callWithTimeout(p, "signin.complete", { id: entry.id, query }, timeoutMs)));
       if (!isObj15(r) || !text5(r["sub"], 255)) throw new PluginPortError("bad_identity");
       const email = r["email"], name2 = r["name"], tenant = r["tenant"];
       if (tenant !== void 0 && !(typeof tenant === "string" && /^[\x21-\x7e]{1,255}$/.test(tenant))) throw new PluginPortError("bad_identity");
@@ -32610,6 +32963,13 @@ function createPluginRoutes(o) {
   const flows = /* @__PURE__ */ new Map();
   const audit = (kind, detail) => {
     o.audit.record({ kind, detail }, new Date(now()));
+  };
+  const cookieDropped = /* @__PURE__ */ new Set();
+  const dropCookie = (pluginId) => {
+    if (!cookieDropped.has(pluginId)) {
+      cookieDropped.add(pluginId);
+      audit("plugin.cookie_dropped", pluginId);
+    }
   };
   const find = (id2) => validId2(id2) ? o.plugins().find((p) => p.id === id2 && p.enabled) : void 0;
   const linkGranted = (p) => p.people.includes("link");
@@ -32715,6 +33075,7 @@ function createPluginRoutes(o) {
       return answer(e instanceof PluginPortError && e.code === "timeout" ? 504 : 502);
     }
     if (!isObj15(reply)) return answer(502);
+    if (replyCarriesCookie(reply)) dropCookie(p.id);
     const status = reply["status"], b = reply["body"];
     if (typeof status !== "number" || !Number.isInteger(status) || status < 200 || status > 599 || status >= 300 && status < 400) return answer(502);
     if (b === void 0) return answer(status);
@@ -32754,7 +33115,7 @@ function createPluginRoutes(o) {
     }
     sweep();
     const state = randomBytes39(32).toString("base64url"), pre = randomBytes39(24).toString("base64url");
-    const provider = pluginSigninProvider(p, entry, timeoutMs);
+    const provider = pluginSigninProvider(p, entry, timeoutMs, () => dropCookie(p.id));
     let target;
     try {
       target = (await provider.begin({ state, redirect: `${o.origin(req)}/plugins/${p.id}/signin/callback` })).url;
@@ -32786,7 +33147,7 @@ function createPluginRoutes(o) {
     if (!entry) return refuse3("bad_state");
     if (o.sources && !sourceOf(p.id, entry.id)?.enabled) return refuse3("source_off");
     if (!linkGranted(p)) return refuse3("people_not_granted");
-    const provider = pluginSigninProvider(p, entry, timeoutMs);
+    const provider = pluginSigninProvider(p, entry, timeoutMs, () => dropCookie(p.id));
     let identity;
     try {
       identity = await provider.complete({ query: url.search.replace(/^\?/, "") });
@@ -34943,7 +35304,12 @@ async function startServer(given) {
     const r = pluginStore.get(server3);
     return r?.enabled && r.current?.grants ? r.current.manifest.tools ?? [] : void 0;
   };
-  const mcpOffered = (agentId) => mcpStore.agent(agentId).flatMap((p) => {
+  const picksOf = (agentId) => mcpStore.agent(agentId).flatMap(({ installId, ...p }) => {
+    if (mcpStore.get(p.server)) return [p];
+    const r = pluginStore.get(p.server);
+    return !r || installId === void 0 || r.installId === installId ? [p] : [];
+  });
+  const mcpOffered = (agentId) => picksOf(agentId).flatMap((p) => {
     const row = mcpStore.get(p.server);
     const listed = row?.tools ?? pluginToolsOf(p.server) ?? [];
     const tools = listed.filter((t) => p.tools.includes(t.name)).map((t) => ({ name: t.name, inputSchema: t.inputSchema, ...t.description ? { description: t.description } : {} }));
@@ -34961,7 +35327,7 @@ async function startServer(given) {
     return toolLabel2(r?.tools.find((t) => t.name === tool)?.annotations, mcpStore.labels(server3)[tool], opMethodOf(r, tool));
   };
   const mcpAllowed = (agentId, server3, tool, senders) => {
-    const pick2 = mcpStore.agent(agentId).find((p) => p.server === server3);
+    const pick2 = picksOf(agentId).find((p) => p.server === server3);
     const who = pick2?.who?.[tool] ?? defaultWho(mcpLabelOf(server3, tool).label);
     for (const sid of senders) {
       const id2 = sid === "owner" ? OWNER_ID : sid;
@@ -34974,9 +35340,9 @@ async function startServer(given) {
     return void 0;
   };
   const mcpApprove = (agentId, server3, tool, args, o) => {
-    const label3 = mcpLabelOf(server3, tool).label;
-    const pick2 = mcpStore.agent(agentId).find((p) => p.server === server3);
-    if (!needsApproval(label3, pick2?.approval?.[tool], o.tainted)) return void 0;
+    const label4 = mcpLabelOf(server3, tool).label;
+    const pick2 = picksOf(agentId).find((p) => p.server === server3);
+    if (!needsApproval(label4, pick2?.approval?.[tool], o.tainted)) return void 0;
     const agent = store.agent(agentId);
     if (!agent) return "unknown agent";
     const hash3 = argsHash(args), action = mcpAction(server3, tool, hash3), now = clock.now();
@@ -35035,7 +35401,7 @@ async function startServer(given) {
       record(`refused ${reason}`);
       return Promise.reject(new Error(words));
     };
-    const pick2 = mcpStore.agent(agentId).find((p) => p.server === server3);
+    const pick2 = picksOf(agentId).find((p) => p.server === server3);
     if (!t.offered || !pick2?.tools.includes(tool) || !tools.some((d) => d.name === tool)) return refuse3("not_ticked", "this tool is not turned on for this agent");
     const own = `plugin:${server3}:`;
     asReply = pick2.ownReplies?.[tool] === true && !t.relaxed && !t.host && t.lineSenders.length > 0 && t.lineSenders.every((s) => s.startsWith(own));
@@ -35835,7 +36201,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     const want = store.agents().some((a) => a.providerId === EXTERNAL_PROVIDER);
     if (want && !externalApi) {
       try {
-        externalApi = await startExternalApi({ host: opts.external.host, port: opts.external.port, uiPort, store, delivery: routerDelivery, router, control, external, audit, clock, usage, grant: externalGrantOf, todos: () => todoService });
+        externalApi = await startExternalApi({ host: opts.external.host, port: opts.external.port, uiPort, store, delivery: routerDelivery, router, control, external, audit, clock, usage, grant: externalGrantOf, todos: () => todoService, ...opts.external.client ? { client: opts.external.client } : {} });
       } catch (e) {
         if (e.code === "EADDRINUSE") console.error(`external agents' listener: port ${opts.external.port} is in use; external agents cannot connect until it is free`);
         else throw e;
@@ -35878,6 +36244,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   });
   for (const ch of opts.notificationChannels ?? []) notifier.register(ch);
   const pluginStore = openPluginStore(opts.dataDir, workspaceId2, () => derive(serverKey.load(true), "plugin-secrets"));
+  for (const r of pluginStore.list()) mcpStore.adoptInstall(r.id, r.installId);
   const pluginStoreSettings = openStoreSettings(opts.dataDir, workspaceId2);
   const pluginResolve = opts.plugins?.resolve ?? (async (h) => (await dnsLookup(h, { all: true })).map((a) => a.address));
   const pluginRuntimeStore = openSqlitePlugins(opts.dataDir, workspaceId2);
@@ -36246,11 +36613,11 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   });
   const passwordNeedsSecondFactor = (req, person) => person.id !== OWNER_ID && (person.role === "owner" || opts.passwordSecondFactor === true && isPub(req));
   const memberStores = /* @__PURE__ */ new Map();
-  const memberTwofa = (personId, label3) => {
+  const memberTwofa = (personId, label4) => {
     let m = memberStores.get(personId);
     if (!m) {
       const store2 = openSqliteTwoFactor(opts.dataDir, `${workspaceId2}:pw:${personId}`);
-      m = { store: store2, tf: createTwoFactor({ store: store2, clock, audit, alwaysRequired: true, key: serverKey, label: label3 }) };
+      m = { store: store2, tf: createTwoFactor({ store: store2, clock, audit, alwaysRequired: true, key: serverKey, label: label4 }) };
       memberStores.set(personId, m);
     }
     return m.tf;
@@ -36419,10 +36786,10 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     return void 0;
   };
   const newAccount = async (pid, raw, kind) => {
-    const label3 = typeof raw === "string" ? normalizeAccountLabel(raw) : void 0;
-    if (!label3) return { ok: false, status: 400, body: { error: `the label is 1 to ${PROVIDER_ACCOUNT_LABEL_MAX} characters`, code: "bad_label" } };
+    const label4 = typeof raw === "string" ? normalizeAccountLabel(raw) : void 0;
+    if (!label4) return { ok: false, status: 400, body: { error: `the label is 1 to ${PROVIDER_ACCOUNT_LABEL_MAX} characters`, code: "bad_label" } };
     await accountsOf(pid);
-    const r = store.addProviderAccount(pid, label3, kind);
+    const r = store.addProviderAccount(pid, label4, kind);
     if (!r.ok) return { ok: false, status: 409, body: { error: "you already have an account with that label", code: "label_taken" } };
     return { ok: true, account: r.account };
   };
@@ -37290,7 +37657,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     },
     codeHost: (ctx, host2, path) => codeHost.credential(ctx, host2, path),
     skills: (a) => skillStore.get(a)?.names,
-    connectors: { offered: mcpOffered, ticked: (a, sv, t) => mcpStore.agent(a).some((p) => p.server === sv && p.tools.includes(t)) && (mcpStore.get(sv)?.tools.some((x) => x.name === t) ?? false), call: mcpCall, allowed: mcpAllowed, approve: mcpApprove, local: connectorsLocal, plugin: pluginToolCall, isPlugin: (sv) => !mcpStore.get(sv) && pluginStore.get(sv) !== void 0 },
+    connectors: { offered: mcpOffered, ticked: (a, sv, t) => picksOf(a).some((p) => p.server === sv && p.tools.includes(t)) && (mcpStore.get(sv)?.tools.some((x) => x.name === t) ?? false), call: mcpCall, allowed: mcpAllowed, approve: mcpApprove, local: connectorsLocal, plugin: pluginToolCall, isPlugin: (sv) => !mcpStore.get(sv) && pluginStore.get(sv) !== void 0 },
     roster: (cid) => rosterOf(cid),
     runbookNames: (a) => selfEdit.names(a),
     memberName: (pid) => {
@@ -37435,6 +37802,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const sessionPolicy = openSqliteSessionPolicy(opts.dataDir, workspaceId2);
   const policyOf = (source) => sessionPolicy.effective(source ?? SESSION_LEGACY_SOURCE, policyDefaults);
   sessions.purge(clock.now().getTime(), policyOf);
+  const bootAt = clock.now().getTime();
   const hash2 = (t) => createHash37("sha256").update(t).digest("hex");
   mkdirSync60(opts.dataDir, { recursive: true, mode: 448 });
   const serviceToken = randomBytes40(32).toString("base64url");
@@ -37710,6 +38078,44 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       people.seen(person.id, clock.now());
     }
     return { ...s, key: key3, person, touched };
+  };
+  const SIGNIN_RETRY_MS = 6e4;
+  const checksInFlight = /* @__PURE__ */ new Map();
+  const recheckSession = async (res, s) => {
+    const now = clock.now().getTime();
+    const source = s.source ?? SESSION_LEGACY_SOURCE;
+    const failing = s.checkFailedAt !== void 0;
+    if (!failing && s.checkedAt !== void 0 && s.checkedAt >= bootAt && now - s.checkedAt <= policyOf(source).recheckMs) return s;
+    const cut4 = source.indexOf("--");
+    if (cut4 <= 0 || s.sub === void 0) {
+      sessions.checked(s.key, now, true);
+      return s;
+    }
+    if (failing && s.checkTriedAt !== void 0 && now - s.checkTriedAt < SIGNIN_RETRY_MS) {
+      res?.setHeader(SIGNIN_UNAVAILABLE_HEADER, source);
+      return s;
+    }
+    let ask = checksInFlight.get(s.key);
+    if (!ask) {
+      ask = pluginHost.signinCheck({ pluginId: source.slice(0, cut4), signinId: source.slice(cut4 + 2), personId: s.person.id, sub: s.sub }).finally(() => checksInFlight.delete(s.key));
+      checksInFlight.set(s.key, ask);
+    }
+    const r = await ask;
+    if (r.state === "invalid") {
+      if (sessions.get(s.key)) {
+        sessions.delete(s.key);
+        cutStreams([s.key]);
+        audit.record({ kind: "session.ended", detail: `${s.publicId} plugin_check${r.reason ? ` ${r.reason}` : ""}` }, clock.now());
+      }
+      return void 0;
+    }
+    if (r.state === "unavailable") {
+      sessions.checked(s.key, now, false);
+      res?.setHeader(SIGNIN_UNAVAILABLE_HEADER, source);
+      return s;
+    }
+    sessions.checked(s.key, now, true);
+    return s;
   };
   const relayClient = (req) => {
     const h = req.headers[(staticPublic ? opts.clientAddressHeader ?? "CF-Connecting-IP" : "orcie-client-ip").toLowerCase()];
@@ -38128,6 +38534,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     "GET /api/usage",
     "GET /api/agents/activity",
     "GET /api/audit",
+    // #1661 [automapal-orcie-fe-2]: the handler lists only the devices of in-scope agents (external agents are never in a scope today, so the list is empty).
+    "GET /api/external/devices",
     // #1669 [automapal-orcie-be]: a to-do belongs to the person it is assigned to, like their notifications; the handler reads and acts on the caller's own only.
     "GET /api/todos",
     "POST /api/todos/:id/complete",
@@ -38503,7 +38911,9 @@ data: ${json3}
       source: carry?.source ?? who?.source ?? SESSION_LEGACY_SOURCE,
       ...(carry ? carry.sub : who?.sub) !== void 0 ? { sub: carry ? carry.sub : who?.sub } : {},
       firstIp: clientAddress(req),
-      lastIp: clientAddress(req)
+      lastIp: clientAddress(req),
+      // D1660 §3: a sign-in has just checked who this is, so the first re-check is one `recheckMs` (or a restart) away.
+      checkedAt: now
     }, MAX_SESSIONS);
     return devCookie;
   };
@@ -38686,7 +39096,8 @@ data: ${json3}
       if (linkBack) {
         req.resume();
         if (req.method !== "GET") return notFound(res);
-        const sess = sessionOf(req);
+        const seen2 = sessionOf(req);
+        const sess = seen2 && await recheckSession(res, seen2);
         const q2 = target.indexOf("?");
         const who = sess && sess.person.state === "approved" ? { sessionKey: sess.key, personId: sess.person.id } : {};
         const r = await pluginHost.linkComplete({ pluginId: linkBack[1], ...who, query: q2 < 0 ? "" : target.slice(q2 + 1) });
@@ -38699,7 +39110,9 @@ data: ${json3}
       const origin = req.headers.origin;
       if (origin !== void 0 && origin !== (pub ? `https://${publicHost}` : ts ? `https://${tsName}` : `${isLanTls(req) ? "https" : "http"}://${hostHeader}`)) return send(res, 403, { error: "bad_origin" });
       const hit = registry.lookup(method, path);
-      const session = sessionOf(req);
+      const seen = sessionOf(req);
+      const session = seen && await recheckSession(res, seen);
+      if (seen && !session) return send(res, 401, { error: "signed_out", code: "signed_out" });
       if (session?.touched && isLanTls(req)) res.setHeader("Set-Cookie", `${LAN_TLS_COOKIE}=${cookieToken(req)}; ${lanTlsCookieAttrs}`);
       if (session && isCoOwner(session.person)) auditActor.enterWith({ id: session.person.id });
       if (hit && session && (session.person.id === OWNER_ID || session.person.state === "approved") && method !== "GET" && (hit.policy.pattern === "/api/vault" || hit.policy.pattern.startsWith("/api/vault/"))) {
@@ -41081,13 +41494,13 @@ data: ${json3}
               } catch {
                 return send(res, 400, { error: "bad json", code: "bad_request" });
               }
-              const label3 = lb && typeof lb === "object" && !Array.isArray(lb) ? lb.label : void 0;
-              if (label3 === void 0) {
+              const label4 = lb && typeof lb === "object" && !Array.isArray(lb) ? lb.label : void 0;
+              if (label4 === void 0) {
                 audit.record({ kind: "provider.signin_started", detail: `${pid} google` }, clock.now());
                 return send(res, 200, byCode.start(sk2));
               }
               if (mine) dropPending(mine.account.id);
-              const a = await newAccount(pid, label3, "oauth");
+              const a = await newAccount(pid, label4, "oauth");
               if (!a.ok) return send(res, a.status, a.body);
               const code = opts.providerKeys[pid].codeSignIns(accountCredentials(credentials, a.account.id));
               accountFlows.set(a.account.id, { pid, sk: sk2, code, account: a.account, done: false });
@@ -41149,12 +41562,12 @@ data: ${json3}
             } catch {
               return send(res, 400, { error: "bad json", code: "bad_request" });
             }
-            const label3 = lb && typeof lb === "object" && !Array.isArray(lb) ? lb.label : void 0;
+            const label4 = lb && typeof lb === "object" && !Array.isArray(lb) ? lb.label : void 0;
             let scoped = signIns, acct;
-            if (label3 !== void 0) {
+            if (label4 !== void 0) {
               const stale = [...accountFlows.values()].find((x) => x.pid === pid && x.sk === sk && x.device);
               if (stale) dropPending(stale.account.id);
-              const a = await newAccount(pid, label3, "oauth");
+              const a = await newAccount(pid, label4, "oauth");
               if (!a.ok) return send(res, a.status, a.body);
               acct = a.account;
               const fl = { pid, sk, account: a.account, done: false };
@@ -41282,10 +41695,10 @@ data: ${json3}
           const ks = v && typeof v === "object" && !Array.isArray(v) ? Object.keys(v).sort().join() : "";
           if (!body.ok || !v || !["baseUrl,label", "baseUrl,key,label"].includes(ks) || typeof v["baseUrl"] !== "string" || v["key"] !== void 0 && (typeof v["key"] !== "string" || v["key"].length > 500))
             return send(res, 400, { error: 'send {"label", "baseUrl", "key"?}', code: "bad_request" });
-          const label3 = typeof v["label"] === "string" ? normalizeAccountLabel(v["label"]) : void 0;
-          if (!label3) return send(res, 400, { error: `the label is 1 to ${PROVIDER_ACCOUNT_LABEL_MAX} characters`, code: "bad_label" });
+          const label4 = typeof v["label"] === "string" ? normalizeAccountLabel(v["label"]) : void 0;
+          if (!label4) return send(res, 400, { error: `the label is 1 to ${PROVIDER_ACCOUNT_LABEL_MAX} characters`, code: "bad_label" });
           await accountsOf("local");
-          if (store.providerAccounts("local").some((x) => x.label.toLowerCase() === label3.toLowerCase())) return send(res, 409, { error: "you already have an account with that label", code: "label_taken" });
+          if (store.providerAccounts("local").some((x) => x.label.toLowerCase() === label4.toLowerCase())) return send(res, 409, { error: "you already have an account with that label", code: "label_taken" });
           const key4 = typeof v["key"] === "string" && v["key"] !== "" ? v["key"] : void 0;
           const addr2 = await checkLocalAddress(v["baseUrl"], localResolve);
           if (!addr2.ok) {
@@ -41297,7 +41710,7 @@ data: ${json3}
             const r = localRefusal(probe.code);
             return send(res, r.status, r.body);
           }
-          const a = await newAccount("local", label3, "key");
+          const a = await newAccount("local", label4, "key");
           if (!a.ok) return send(res, a.status, a.body);
           credentials.put("provider", accountCredentialName("local", a.account.id), key4 ?? NO_LOCAL_KEY);
           store.setLocalEndpoint(a.account.id, { baseUrl: addr2.url, hasKey: key4 !== void 0, models: probe.models, toolsOk: probe.toolsOk, lastCheck: clock.now().toISOString() });
@@ -41328,11 +41741,11 @@ data: ${json3}
             return send(res, 400, { error: 'send {"label"?, "key"?} (key "" removes it)', code: "bad_request" });
           const acct = store.providerAccount("local", aid), e = acct ? store.localEndpoint(aid) : void 0;
           if (!acct || !e) return send(res, 404, { error: "account_unknown", code: "account_unknown" });
-          let label3;
+          let label4;
           if (typeof v["label"] === "string") {
-            label3 = normalizeAccountLabel(v["label"]);
-            if (!label3) return send(res, 400, { error: `the label is 1 to ${PROVIDER_ACCOUNT_LABEL_MAX} characters`, code: "bad_label" });
-            if (store.providerAccounts("local").some((x) => x.id !== aid && x.label.toLowerCase() === label3.toLowerCase())) return send(res, 409, { error: "you already have an account with that label", code: "label_taken" });
+            label4 = normalizeAccountLabel(v["label"]);
+            if (!label4) return send(res, 400, { error: `the label is 1 to ${PROVIDER_ACCOUNT_LABEL_MAX} characters`, code: "bad_label" });
+            if (store.providerAccounts("local").some((x) => x.id !== aid && x.label.toLowerCase() === label4.toLowerCase())) return send(res, 409, { error: "you already have an account with that label", code: "label_taken" });
           }
           let next = e;
           const keyChange = typeof v["key"] === "string";
@@ -41346,8 +41759,8 @@ data: ${json3}
             next = { ...e, hasKey: key4 !== void 0, models: probe.models, toolsOk: probe.toolsOk, lastCheck: clock.now().toISOString() };
           }
           let out = acct;
-          if (label3 !== void 0 && label3 !== acct.label) {
-            const r = store.renameProviderAccount("local", aid, label3);
+          if (label4 !== void 0 && label4 !== acct.label) {
+            const r = store.renameProviderAccount("local", aid, label4);
             if (!r.ok) return r.code === "account_unknown" ? send(res, 404, { error: "account_unknown", code: "account_unknown" }) : send(res, 409, { error: "you already have an account with that label", code: "label_taken" });
             out = r.account;
           }
@@ -41374,10 +41787,10 @@ data: ${json3}
           const body = await readJson(req);
           const v = body.ok ? body.value : null;
           if (!body.ok || !v || typeof v !== "object" || Array.isArray(v) || Object.keys(v).join() !== "label" || typeof v["label"] !== "string") return send(res, 400, { error: 'send exactly {"label": "..."}', code: "bad_label" });
-          const label3 = normalizeAccountLabel(v["label"]);
-          if (!label3) return send(res, 400, { error: `the label is 1 to ${PROVIDER_ACCOUNT_LABEL_MAX} characters`, code: "bad_label" });
+          const label4 = normalizeAccountLabel(v["label"]);
+          if (!label4) return send(res, 400, { error: `the label is 1 to ${PROVIDER_ACCOUNT_LABEL_MAX} characters`, code: "bad_label" });
           await accountsOf(pid);
-          const r = store.renameProviderAccount(pid, aid, label3);
+          const r = store.renameProviderAccount(pid, aid, label4);
           if (!r.ok) return r.code === "account_unknown" ? send(res, 404, { error: "account_unknown", code: "account_unknown" }) : send(res, 409, { error: "this provider already has an account with that label", code: "label_taken" });
           return send(res, 200, { ...r.account, signedIn: await accountSignedIn(pid, aid) });
         }
@@ -41862,8 +42275,17 @@ data: ${json3}
           if (agentId !== null && !a) return send(res, 404, { error: "not_found", code: "not_found" });
           const found = mcpFound(asked);
           const changed = (r) => !!r.stdio && found.find((f) => f.name === r.name)?.pin !== r.stdio.pin;
-          const view = { servers: found.map(foundView), connectors: mcpStore.list().map((r) => mcpConnectorView(r, changed(r))), ...a ? { picked: mcpStore.agent(a.id) } : {} };
-          return send(res, 200, view);
+          const view = { servers: found.map(foundView), connectors: mcpStore.list().map((r) => mcpConnectorView(r, changed(r))), ...a ? { picked: picksOf(a.id) } : {} };
+          const plugins2 = pluginStore.list().flatMap((r) => {
+            const tools = r.current?.grants && !mcpStore.get(r.id) ? r.current.manifest.tools ?? [] : [];
+            return tools.length ? [{
+              id: r.id,
+              installId: r.installId,
+              name: r.current.manifest.name,
+              tools: tools.map((t) => ({ name: t.name, label: t.label, ...t.description ? { description: t.description } : {} }))
+            }] : [];
+          });
+          return send(res, 200, plugins2.length ? { ...view, plugins: plugins2 } : view);
         }
         // #642 slice 2: connects (or reconnects) a connector: maps each header to a vault entry, lists its tools with that secret,
         // and keeps the list. A server from the owner's config takes its URL from there; `url` is only for one that isn't.
@@ -42311,14 +42733,14 @@ data: ${json3}
           const body = await readJson(req);
           if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
           const b = body.value;
-          const label3 = b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).join() === "label" ? b["label"] : void 0;
-          if (label3 !== null && label3 !== "read" && label3 !== "write") return send(res, 400, { error: 'send {label: "read" | "write" | null}', code: "bad_body" });
+          const label4 = b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).join() === "label" ? b["label"] : void 0;
+          if (label4 !== null && label4 !== "read" && label4 !== "write") return send(res, 400, { error: 'send {label: "read" | "write" | null}', code: "bad_body" });
           const name2 = hit.params["name"] ?? "", tool = hit.params["tool"] ?? "";
           const row = mcpStore.get(name2);
           const t = row?.tools.find((x) => x.name === tool);
           if (!row || !t) return send(res, 404, { error: "not_found", code: "not_found" });
-          mcpStore.setLabel(name2, tool, label3, session.person.id, clock.now().toISOString());
-          audit.record({ kind: "connector.label_changed", detail: `${name2}.${tool}: ${label3 ?? "default"}` }, clock.now());
+          mcpStore.setLabel(name2, tool, label4, session.person.id, clock.now().toISOString());
+          audit.record({ kind: "connector.label_changed", detail: `${name2}.${tool}: ${label4 ?? "default"}` }, clock.now());
           return send(res, 200, mcpConnectorView(mcpStore.get(name2)).tools.find((x) => x.name === tool));
         }
         case "PUT /api/agents/:id/mcp-connectors": {
@@ -42361,14 +42783,15 @@ data: ${json3}
               tools: names2,
               ...Object.keys(who).length > 0 ? { who } : {},
               ...Object.keys(approval).length > 0 ? { approval } : {},
-              ...Object.keys(ownReplies).length > 0 ? { ownReplies } : {}
+              ...Object.keys(ownReplies).length > 0 ? { ownReplies } : {},
+              ...plugin ? { installId: plugin.installId } : {}
             });
           }
           const tickKey = (c) => c.tools.map((t) => `${t}${c.who?.[t] !== void 0 ? ` ${JSON.stringify(c.who[t])}` : ""}${c.approval?.[t] !== void 0 ? ` approval=${c.approval[t]}` : ""}${c.ownReplies?.[t] ? " own" : ""}`).join("\n");
-          const prior = mcpStore.agent(a.id);
+          const prior = picksOf(a.id);
           const before = new Map(prior.map((c) => [c.server, tickKey(c)]));
           mcpStore.setAgent(a.id, pick2);
-          const after = mcpStore.agent(a.id);
+          const after = picksOf(a.id);
           const tickOf = (cs, sv, t) => {
             const c = cs.find((x) => x.server === sv);
             return c?.tools.includes(t) ? tickKey({ ...c, tools: [t] }) : void 0;
@@ -42651,6 +43074,21 @@ data: ${json3}
         // External agents (spec 07.5, milestone X).
         case "GET /api/external":
           return send(res, 200, { listener: externalApi ? { host: externalApi.host, port: externalApi.port } : null });
+        case "GET /api/external/devices": {
+          const q2 = devicesQuery(url.searchParams);
+          if (!q2) return send(res, 400, { error: "bad_query" });
+          const sc = scopeOf(session.person), held = sc ? scopeSet(sc) : void 0, now = clock.now();
+          const ext = store.agents().filter((a) => a.providerId === EXTERNAL_PROVIDER && (!held || held.has(a.id)));
+          const names2 = new Map(ext.map((a) => [a.id, a.name]));
+          const records = ext.flatMap((a) => external.registry(a.id, now, opts.external?.client?.recommendedVersion).devices);
+          return send(res, 200, devicesPage(records, q2, {
+            agentName: (id3) => names2.get(id3) ?? id3,
+            conversationTitle: (cid) => {
+              const c = store.conversation(cid);
+              return c?.title || (c?.kind === "owner-dm" ? `DM with ${names2.get(c.memberIds[0] ?? "") ?? "agent"}` : "Conversation");
+            }
+          }));
+        }
         case "POST /api/agents/external": {
           const body = await readJson(req);
           if (!body.ok) return send(res, body.status, { error: "bad_body" });
@@ -42758,7 +43196,7 @@ data: ${json3}
             audit.record({ kind: "external.token_issued", agentId: a.id, detail: "new token; the old one stopped" }, clock.now());
             return send(res, 200, { token });
           }
-          if (external.revoke(a.id)) audit.record({ kind: "external.token_revoked", agentId: a.id, detail: "token revoked" }, clock.now());
+          if (external.revoke(a.id, clock.now())) audit.record({ kind: "external.token_revoked", agentId: a.id, detail: "token revoked" }, clock.now());
           return send(res, 204);
         }
         case "POST /api/agents/:id/link-code":
@@ -43515,7 +43953,8 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
               connectors.remove(a.id);
             }
             if (a.providerId === EXTERNAL_PROVIDER) {
-              external.revoke(a.id);
+              external.revoke(a.id, clock.now());
+              external.deleteDevices(a.id);
               await syncExternal().catch(() => void 0);
             } else if (opts.containers) {
               try {
@@ -44314,7 +44753,8 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       const m = /^\/api\/agents\/([^/?#]+)\/browser\/live$/.exec(target);
       if (!m || !isValidId(m[1])) return refuseUpgrade(sock, 404);
       if (req.headers.origin !== (pub ? `https://${publicHost}` : ts ? `https://${tsName}` : `${isLanTls(req) ? "https" : "http"}://${hostHeader}`)) return refuseUpgrade(sock, 403);
-      const session = sessionOf(req);
+      const seen = sessionOf(req);
+      const session = seen && await recheckSession(void 0, seen);
       if (!session) return refuseUpgrade(sock, 401);
       const owner = session.person.role === "owner";
       const refused = () => {
@@ -44349,6 +44789,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
         void (async () => {
           const s = sessions.get(session.key), p = s ? people.get(s.personId) : void 0, now = store.agent(a.id);
           if (!s || !p || p.state === "disabled") return ws.close(1008, "signed_out");
+          if (!await recheckSession(void 0, { ...s, key: session.key, person: p, touched: false })) return ws.close(1008, "signed_out");
           if (!now?.browser) return ws.close(1008);
           if (p.role !== session.person.role || !browserAllowed(p, a.id)) return ws.close(1008);
           const fresh = browserStateOf(await opts.containers.browserControl(a.id, { cmd: "state" }, 5e3).catch(() => void 0));
@@ -45084,9 +45525,9 @@ ${r.inReplyTo}`) ?? 0) + 1;
   });
   function orgJoined(peerId2, org, roomId) {
     if (!roomHost.accepted(roomId, peerId2)) return false;
-    const label3 = cleanPeerName(org).slice(0, 60);
+    const label4 = cleanPeerName(org).slice(0, 60);
     audit.record({ kind: "room.org_joined", detail: `pairing ${peerId2}: accepted shared room ${roomId}` }, clock.now());
-    roomLine(roomId, `${label3} joined the room.`, ["room.org_joined", { org: label3 }], true);
+    roomLine(roomId, `${label4} joined the room.`, ["room.org_joined", { org: label4 }], true);
     return true;
   }
   let appendingFromPeer;
@@ -45310,6 +45751,11 @@ ${seq2}`, hop);
       return publicPortBound !== void 0 ? `http://${publicServer === void 0 || staticPublic ? urlHost : "127.0.0.1"}:${publicPortBound}` : void 0;
     },
     ...testCloud ? { testCloudNames: testCloud.names } : {},
+    ...opts.testLogin ? { externalDevicesForTest: {
+      registry: (agentId) => external.registry(agentId, clock.now(), opts.external?.client?.recommendedVersion),
+      seenWrites: () => external.seenWrites(),
+      prune: () => external.pruneDevices(clock.now())
+    } } : {},
     ...opts.testLogin ? { roomsForTest: {
       share: (roomId, peerId2, ttlMs = 365 * 864e5) => netRooms.addInvite({ roomId, peerId: peerId2, agentRef: ORG_REF, delivery: "all", createdAt: clock.now().toISOString(), expiresAt: new Date(clock.now().getTime() + ttlMs).toISOString() }),
       shareExpiry: (roomId, peerId2) => netRooms.invite(roomId, peerId2, ORG_REF, clock.now())?.expiresAt,

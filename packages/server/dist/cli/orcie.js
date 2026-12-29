@@ -455,6 +455,20 @@ var FILE_LIMITS = {
   instanceBytes: 5 * 1024 * 1024 * 1024
 };
 
+// packages/contract/src/external.ts
+var EXTERNAL_DEVICE_LIMITS = {
+  maxDevices: 20,
+  helloPerMinute: 10,
+  heartbeatMs: 25e3,
+  onlineMs: 75e3,
+  seenWriteMs: 1e4,
+  pruneOfflineMs: 30 * 864e5,
+  sessionsMax: 64,
+  adaptersMax: 16,
+  capabilitiesMax: 16,
+  nameMax: 64
+};
+
 // packages/contract/src/peers.ts
 var PEER_LIMITS = {
   codeTtlMs: 10 * 6e4,
@@ -611,7 +625,7 @@ var PLUGIN_CHANNEL_ID = /^[a-z][a-z0-9-]{1,31}$/;
 var PLUGIN_CHANNEL_SEPARATOR = "--";
 var pluginChannelId = (pluginId, portId) => `${pluginId}${PLUGIN_CHANNEL_SEPARATOR}${portId}`;
 var PLUGIN_UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
-var PLUGIN_API_VERSION = "1.0.0";
+var PLUGIN_API_VERSION = "1.1.0";
 var PLUGIN_RUNTIMES = ["node20"];
 var PLUGIN_PEOPLE_GRANTS = ["link"];
 var PLUGIN_LIMITS = {
@@ -708,6 +722,7 @@ var PLUGIN_CHAT_CHANNEL_LIMITS = {
   requestIdTtlMs: 6e4,
   timestampWindowMs: 5 * 60 * 1e3
 };
+var PLUGIN_CHANNEL_PAIR_CODE = /^orcie-[0-9A-HJKMNP-TV-Z]{8}$/;
 var PLUGIN_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 var PLUGIN_TOOL_NAME_MAX = 64;
 var pluginToolName = (pluginId, name2) => `mcp__${pluginId}__${name2}`;
@@ -8693,6 +8708,9 @@ function listFiles(dir, base = dir) {
   }
   return out;
 }
+
+// packages/plugin-sdk/src/runtime.ts
+var PAIR_CODE_IN_TEXT = new RegExp(`(?<![A-Za-z0-9-])${PLUGIN_CHANNEL_PAIR_CODE.source.replace(/^\^|\$$/g, "")}(?![A-Za-z0-9])`);
 
 // packages/plugin-sdk/src/cli.ts
 import { createPrivateKey as createPrivateKey3, generateKeyPairSync as generateKeyPairSync2 } from "node:crypto";

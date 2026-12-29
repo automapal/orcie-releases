@@ -105,6 +105,20 @@ var FILE_LIMITS = {
   instanceBytes: 5 * 1024 * 1024 * 1024
 };
 
+// packages/contract/src/external.ts
+var EXTERNAL_DEVICE_LIMITS = {
+  maxDevices: 20,
+  helloPerMinute: 10,
+  heartbeatMs: 25e3,
+  onlineMs: 75e3,
+  seenWriteMs: 1e4,
+  pruneOfflineMs: 30 * 864e5,
+  sessionsMax: 64,
+  adaptersMax: 16,
+  capabilitiesMax: 16,
+  nameMax: 64
+};
+
 // packages/contract/src/peers.ts
 var PEER_LIMITS = {
   codeTtlMs: 10 * 6e4,
