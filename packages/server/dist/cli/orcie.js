@@ -341,6 +341,26 @@ function isValidId(value) {
   return typeof value === "string" && ID_PATTERN.test(value);
 }
 
+// packages/contract/src/session-policy.ts
+var MIN = 6e4;
+var HOUR = 60 * MIN;
+var DAY = 24 * HOUR;
+var SESSION_POLICY_DEFAULTS = {
+  idleMs: 14 * DAY,
+  maxMs: 30 * DAY,
+  renew: true,
+  recheckMs: 15 * MIN,
+  graceMs: HOUR,
+  geo: "off"
+};
+var SESSION_POLICY_LIMITS = {
+  idleMs: { min: 5 * MIN, max: 90 * DAY },
+  maxMs: { max: 365 * DAY },
+  recheckMs: { min: MIN, max: DAY },
+  graceMs: { min: 0, max: 7 * DAY },
+  overrides: 100
+};
+
 // packages/contract/src/vault.ts
 var CODE_HOST_DEFAULT_ACCOUNT = "x-access-token";
 var CODE_HOST_GITLAB_ACCOUNT = "oauth2";

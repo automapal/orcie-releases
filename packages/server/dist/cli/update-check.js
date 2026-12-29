@@ -11,6 +11,26 @@ import { execFileSync } from "node:child_process";
 var MAX_FRAME = 256 * 1024;
 var DATA_CHUNK = 64 * 1024;
 
+// packages/contract/src/session-policy.ts
+var MIN = 6e4;
+var HOUR = 60 * MIN;
+var DAY = 24 * HOUR;
+var SESSION_POLICY_DEFAULTS = {
+  idleMs: 14 * DAY,
+  maxMs: 30 * DAY,
+  renew: true,
+  recheckMs: 15 * MIN,
+  graceMs: HOUR,
+  geo: "off"
+};
+var SESSION_POLICY_LIMITS = {
+  idleMs: { min: 5 * MIN, max: 90 * DAY },
+  maxMs: { max: 365 * DAY },
+  recheckMs: { min: MIN, max: DAY },
+  graceMs: { min: 0, max: 7 * DAY },
+  overrides: 100
+};
+
 // packages/contract/src/agents.ts
 var ORG_LIMITS = { team: 60, responsibilities: 1e3 };
 var PROFILE_LIMITS = { role: 60, description: 200, instructions: 4e3, skills: 300, startingMemory: 4e3 };
