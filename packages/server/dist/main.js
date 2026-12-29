@@ -535,6 +535,12 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/conversations/:id/mirror/agents", access: "owner" },
   { method: "DELETE", pattern: "/api/conversations/:id/mirror/agents/:agentId", access: "owner" },
   { method: "POST", pattern: "/api/conversations/:id/mirror/leave", access: "owner" },
+  /** byo-agents §9.6: the host owner's consent for a bring-your-own agent another Orcie adds to a room hosted here (pending list; answer {peerId, agentRef, accept}) [automapal-orcie-be-2]. */
+  { method: "GET", pattern: "/api/rooms/:id/external-agents", access: "owner" },
+  { method: "POST", pattern: "/api/rooms/:id/external-agents/answer", access: "owner" },
+  /** byo-agents §9.6: the agent owner's grant for one of its bring-your-own agents in one room: "discuss" (default) or "execute". Never sent to the other Orcie. */
+  { method: "GET", pattern: "/api/agents/:id/rooms/:roomId/grant", access: "owner" },
+  { method: "PUT", pattern: "/api/agents/:id/rooms/:roomId/grant", access: "owner" },
   { method: "GET", pattern: "/api/peers", access: "owner" },
   { method: "GET", pattern: "/api/peers/listener", access: "owner" },
   { method: "POST", pattern: "/api/peers/rooms/apply", access: "owner" },
@@ -907,6 +913,11 @@ var EXTERNAL_LIMITS = {
   linkCodeTtlMs: 6e5,
   /** byo-agents §9.2: how long a claim holds its batch before it is offered again; `working {on:true, claimId}` renews it. */
   claimTtlMs: 6e5,
+  /** byo-agents §9.6 loop guard for a BYO agent in a C4 room: no turn for a message at hop >= c4HopMax; at most c4PairTurns turns per
+   * pair (our agent, their sender) in one room in c4PairWindowMs. A person's post resets both. */
+  c4HopMax: 4,
+  c4PairTurns: 6,
+  c4PairWindowMs: 6e5,
   /** byo-agents §9.3: POST /x/v1/progress. */
   stepMax: 80,
   publicNoteMax: 500,
@@ -1204,7 +1215,7 @@ function parseRoomFrame(raw) {
       if (!exactly(o, [...base2, "roomId"]) || !id(o["roomId"])) return void 0;
       return o;
     case "room.answer":
-      if (!exactly(o, [...base2, "roomId", "accept"]) || !id(o["roomId"]) || typeof o["accept"] !== "boolean") return void 0;
+      if (!exactly(o, [...base2, "roomId", "accept"], ["agentId"]) || !id(o["roomId"]) || typeof o["accept"] !== "boolean" || o["agentId"] !== void 0 && !id(o["agentId"])) return void 0;
       return o;
     case "room.agents": {
       if (!exactly(o, [...base2, "roomId"], ["add", "remove"]) || !id(o["roomId"])) return void 0;
@@ -1214,7 +1225,7 @@ function parseRoomFrame(raw) {
         if (!Array.isArray(add) || add.length < 1 || add.length > ROOM_LIMITS.agentsPerFrame) return void 0;
         const seen = /* @__PURE__ */ new Set();
         for (const a of add) {
-          if (!isObj2(a) || !exactly(a, ["agentId", "displayName"]) || !id(a["agentId"]) || !label(a["displayName"], ROOM_LIMITS.labelMax) || seen.has(a["agentId"])) return void 0;
+          if (!isObj2(a) || !exactly(a, ["agentId", "displayName"], ["external"]) || a["external"] !== void 0 && a["external"] !== true || !id(a["agentId"]) || !label(a["displayName"], ROOM_LIMITS.labelMax) || seen.has(a["agentId"])) return void 0;
           seen.add(a["agentId"]);
         }
       }
@@ -1222,7 +1233,8 @@ function parseRoomFrame(raw) {
       return o;
     }
     case "room.msg": {
-      if (!exactly(o, [...base2, "roomId", "roomSeq", "sender", "text", "wake"], ["parentSeq", "files"]) || !id(o["roomId"]) || !nat(o["roomSeq"]) || !text(o["text"])) return void 0;
+      if (!exactly(o, [...base2, "roomId", "roomSeq", "sender", "text", "wake"], ["parentSeq", "files", "hop"]) || !id(o["roomId"]) || !nat(o["roomSeq"]) || !text(o["text"])) return void 0;
+      if (o["hop"] !== void 0 && !(typeof o["hop"] === "number" && Number.isInteger(o["hop"]) && o["hop"] >= 0 && o["hop"] <= 255)) return void 0;
       const wake = o["wake"];
       if (!Array.isArray(wake) || wake.length > ROOM_LIMITS.remoteAgentsPerRoom || !wake.every(id) || new Set(wake).size !== wake.length) return void 0;
       if (o["parentSeq"] !== void 0 && !nat(o["parentSeq"])) return void 0;
@@ -1723,7 +1735,10 @@ var NOTICE_REASONS = [
   "room.not_delivered",
   "room.org_joined",
   "guest.cannot_answer",
-  "guest.owner_cannot_answer"
+  "guest.owner_cannot_answer",
+  // byo-agents §9.6: a bring-your-own agent asks to join a room hosted here [automapal-orcie-be-2]
+  "room.external_ask",
+  "room.external_refused_by_host"
 ];
 var isNoticeReason = (v) => typeof v === "string" && NOTICE_REASONS.includes(v);
 function cleanNoticeParams(v) {
@@ -10980,6 +10995,11 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
   if (!agentCols.includes("web_on")) db.exec("ALTER TABLE agents ADD COLUMN web_on INTEGER NOT NULL DEFAULT 0");
   if (!agentCols.includes("browser_on")) db.exec("ALTER TABLE agents ADD COLUMN browser_on INTEGER NOT NULL DEFAULT 0");
   if (!agentCols.includes("shared_rooms_off")) db.exec("ALTER TABLE agents ADD COLUMN shared_rooms_off INTEGER NOT NULL DEFAULT 0");
+  if (!agentCols.includes("byo_rooms_default")) {
+    db.exec("ALTER TABLE agents ADD COLUMN byo_rooms_default INTEGER NOT NULL DEFAULT 1");
+    db.prepare("UPDATE agents SET shared_rooms_off=1 WHERE workspace_id=? AND provider_id=?").run(workspaceId2, EXTERNAL);
+  }
+  db.exec("CREATE TABLE IF NOT EXISTS external_grants (workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, conversation_id TEXT NOT NULL, grant_kind TEXT NOT NULL, set_at TEXT NOT NULL, PRIMARY KEY (workspace_id, agent_id, conversation_id))");
   if (!agentCols.includes("sudo_on")) db.exec("ALTER TABLE agents ADD COLUMN sudo_on INTEGER NOT NULL DEFAULT 0");
   if (!agentCols.includes("sudo_default")) {
     db.exec("BEGIN IMMEDIATE");
@@ -11214,7 +11234,9 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
       q("UPDATE agents SET browser_on=?, browser_set_by=? WHERE workspace_id=? AND id=?").run(browser ? 1 : 0, setBy, workspaceId2, id2);
       const sudo = role2 !== "hr" && providerId !== EXTERNAL && providerId !== HOST3;
       if (sudo) q("UPDATE agents SET sudo_on=1 WHERE workspace_id=? AND id=?").run(workspaceId2, id2);
-      return { id: id2, name: name2, providerId, providerAccountId: providerAccountId || "default", model, dmId, role: role2, cpus: cpus3, memoryMb, profile: prof, web, browser, sudo, org: { team: "", manager: "", responsibilities: "" } };
+      const byo = providerId === EXTERNAL;
+      if (byo) q("UPDATE agents SET shared_rooms_off=1 WHERE workspace_id=? AND id=?").run(workspaceId2, id2);
+      return { id: id2, name: name2, providerId, providerAccountId: providerAccountId || "default", model, dmId, role: role2, cpus: cpus3, memoryMb, profile: prof, web, browser, sudo, ...byo ? { noSharedRooms: true } : {}, org: { team: "", manager: "", responsibilities: "" } };
     },
     retire(agentId) {
       const r = q("UPDATE agents SET retired=1 WHERE workspace_id=? AND id=? AND retired=0").run(workspaceId2, agentId);
@@ -11257,6 +11279,18 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     setSharedRooms(agentId, on) {
       const res = q("UPDATE agents SET shared_rooms_off=? WHERE workspace_id=? AND id=? AND retired=0").run(on ? 0 : 1, workspaceId2, agentId);
       return res.changes ? this.agent(agentId) : void 0;
+    },
+    externalGrant(agentId, conversationId) {
+      const r = q("SELECT grant_kind FROM external_grants WHERE workspace_id=? AND agent_id=? AND conversation_id=?").get(workspaceId2, agentId, conversationId);
+      return r?.grant_kind === "execute" ? "execute" : "discuss";
+    },
+    setExternalGrant(agentId, conversationId, grant) {
+      if (grant === "discuss") q("DELETE FROM external_grants WHERE workspace_id=? AND agent_id=? AND conversation_id=?").run(workspaceId2, agentId, conversationId);
+      else q("INSERT INTO external_grants (workspace_id, agent_id, conversation_id, grant_kind, set_at) VALUES (?,?,?,?,?) ON CONFLICT (workspace_id, agent_id, conversation_id) DO UPDATE SET grant_kind=excluded.grant_kind, set_at=excluded.set_at").run(workspaceId2, agentId, conversationId, grant, clock.now().toISOString());
+    },
+    dropExternalGrants(agentId, conversationId) {
+      if (conversationId === void 0) q("DELETE FROM external_grants WHERE workspace_id=? AND agent_id=?").run(workspaceId2, agentId);
+      else q("DELETE FROM external_grants WHERE workspace_id=? AND agent_id=? AND conversation_id=?").run(workspaceId2, agentId, conversationId);
     },
     setProvider(agentId, providerId, model) {
       const res = q("UPDATE agents SET provider_id=?, model=? WHERE workspace_id=? AND id=? AND retired=0").run(providerId, model, workspaceId2, agentId);
@@ -16707,6 +16741,10 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "POST /api/cloud/name",
   "POST /api/cloud/register",
   "POST /api/conversations/:id/mirror/agents",
+  "POST /api/rooms/:id/external-agents/answer",
+  // byo-agents §9.6: lets a bring-your-own agent of another Orcie in
+  "PUT /api/agents/:id/rooms/:roomId/grant",
+  // byo-agents §9.6: lets a bring-your-own agent run tools in a network room
   "POST /api/conversations/:id/mirror/leave",
   "POST /api/conversations/:id/orcies",
   "POST /api/conversations/:id/peers",
@@ -16772,6 +16810,8 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "PUT /api/vault/:id/grants"
 ]);
 var LAN_OK = /* @__PURE__ */ new Set([
+  "GET /api/rooms/:id/external-agents",
+  "GET /api/agents/:id/rooms/:roomId/grant",
   "GET /api/plugins",
   // #1440: no secret values in these three
   "GET /api/plugins/packages/:pendingId",
@@ -22112,8 +22152,12 @@ async function startExternalApi(d) {
   const inbox = (agentId) => mine(agentId).flatMap((c) => {
     if (live(d.external.openClaim(agentId, c.id))) return [];
     const ms = d.delivery.unseen(agentId, c.id, EXTERNAL_LIMITS.inboxBatch);
-    return ms.length ? [{ conversationId: c.id, kind: d.delivery.kind(c.id), title: d.delivery.title(c.id) ?? c.id, messages: ms.map(msgView) }] : [];
+    return ms.length ? [{ conversationId: c.id, kind: d.delivery.kind(c.id), title: d.delivery.title(c.id) ?? c.id, messages: ms.map(msgView), ...grantOf(agentId, c.id) }] : [];
   });
+  const grantOf = (agentId, cid) => {
+    const g = d.grant?.(agentId, cid);
+    return g ? { grant: g } : {};
+  };
   const lastOwn = (agentId, conversationId, after) => {
     const ms = d.delivery.messagesAfter(conversationId, after, 500).filter((m) => m.senderId === agentId);
     return ms.length ? msgView(ms[ms.length - 1]) : null;
@@ -25952,9 +25996,15 @@ ${agentId}`;
 }
 
 // packages/server/src/domain/room-receiver.ts
+var externalLabel = (name2) => `${name2} (external, bring-your-own)`;
+var EXTERNAL_ASKS_MAX = 200;
 function createRoomReceiver(d) {
   const replies = /* @__PURE__ */ new Map();
   const refusedAt = /* @__PURE__ */ new Map();
+  const asks = /* @__PURE__ */ new Map();
+  const askKey = (roomId, peerId, agentRef) => `${roomId}
+${peerId}
+${agentRef}`;
   const refuse3 = (ctx, type, reason) => {
     const key3 = `${ctx.peerId}
 ${type}
@@ -26079,6 +26129,20 @@ ${roomId}`, last = slowAt.get(k);
         if (!d.store.invite(f.roomId, ctx.peerId, ORG_REF, d.now())) return refuse3(ctx, "room.agents", "not_shared");
         if (!changeOk(ctx.peerId, (f.add?.length ?? 0) + (f.remove?.length ?? 0))) return refuse3(ctx, "room.agents", "rate");
         for (const a of f.add ?? []) {
+          if (a.external) {
+            const k = askKey(f.roomId, ctx.peerId, a.agentId);
+            if (d.store.member(f.roomId, ctx.peerId, a.agentId)) {
+              refuse3(ctx, "room.agents", "already_in_room");
+              continue;
+            }
+            if (!asks.has(k) && asks.size >= EXTERNAL_ASKS_MAX) {
+              refuse3(ctx, "room.agents", "too_many_asks");
+              continue;
+            }
+            asks.set(k, { peerId: ctx.peerId, org: got.org, roomId: f.roomId, agentRef: a.agentId, name: a.displayName, at: d.now().toISOString() });
+            d.hooks?.externalAsk?.({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, agentRef: a.agentId, name: a.displayName });
+            continue;
+          }
           const r = d.store.addMember({ roomId: f.roomId, peerId: ctx.peerId, agentRef: a.agentId, name: a.displayName, delivery: "all", joinedAt: d.now().toISOString() }, limits);
           if (!r.ok) {
             refuse3(ctx, "room.agents", r.reason);
@@ -26087,6 +26151,7 @@ ${roomId}`, last = slowAt.get(k);
           d.hooks?.joined?.({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, agentRef: a.agentId, name: a.displayName });
         }
         for (const id2 of f.remove ?? []) {
+          if (asks.delete(askKey(f.roomId, ctx.peerId, id2))) continue;
           const m = d.store.member(f.roomId, ctx.peerId, id2);
           if (!m) {
             refuse3(ctx, "room.agents", "not_in_room");
@@ -26105,11 +26170,13 @@ ${roomId}`, last = slowAt.get(k);
         if (f.agentId === void 0) {
           const mine = d.store.members(f.roomId).filter((m) => m.peerId === ctx.peerId);
           if (mine.length === 0 && !d.store.invite(f.roomId, ctx.peerId, ORG_REF, d.now())) return refuse3(ctx, "room.leave", "not_in_room");
+          for (const k of [...asks.keys()]) if (k.startsWith(askKey(f.roomId, ctx.peerId, ""))) asks.delete(k);
           d.store.leaveOrg(f.roomId, ctx.peerId, d.now());
           d.activity?.forget("host", ctx.peerId, f.roomId);
           for (const m of mine) d.hooks?.left?.({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, agentRef: m.agentRef, name: m.name });
           return;
         }
+        if (asks.delete(askKey(f.roomId, ctx.peerId, f.agentId))) return;
         if (d.store.hasLeft(f.roomId, ctx.peerId, f.agentId)) return refuse3(ctx, "room.leave", "left");
         const one = d.store.member(f.roomId, ctx.peerId, f.agentId);
         if (!one) return refuse3(ctx, "room.leave", "not_in_room");
@@ -26146,7 +26213,34 @@ ${roomId}`, last = slowAt.get(k);
         d.hooks?.acked?.({ peerId: ctx.peerId, roomId: f.roomId, upTo: f.upTo });
       }
     },
+    externalPending: (roomId) => [...asks.values()].filter((a) => a.roomId === roomId),
+    externalAnswer(roomId, peerId, agentRef, accept) {
+      const k = askKey(roomId, peerId, agentRef), a = asks.get(k);
+      if (!a) return { ok: false, reason: "not_found" };
+      asks.delete(k);
+      const tell = (yes) => d.agentAnswer?.(peerId, { roomId, agentId: agentRef, accept: yes });
+      if (!accept) {
+        d.audit("room.external_refused", `pairing ${peerId}: ${agentRef} in ${roomId}`);
+        tell(false);
+        return { ok: true };
+      }
+      const p = d.peer(peerId);
+      if (!p || p.state !== "active") return { ok: false, reason: "pairing_not_active" };
+      if (d.store.hasLeft(roomId, peerId, ORG_REF) || !d.store.invite(roomId, peerId, ORG_REF, d.now())) {
+        tell(false);
+        return { ok: false, reason: "not_shared" };
+      }
+      const r = d.store.addMember({ roomId, peerId, agentRef, name: a.name, delivery: "all", joinedAt: d.now().toISOString() }, limits);
+      if (!r.ok) {
+        tell(false);
+        return { ok: false, reason: r.reason };
+      }
+      tell(true);
+      d.hooks?.joined?.({ peerId, org: p.name, roomId, agentRef, name: externalLabel(a.name) });
+      return { ok: true };
+    },
     peerCut(peerId) {
+      for (const [k, a] of asks) if (a.peerId === peerId) asks.delete(k);
       d.store.removePeer(peerId);
       replies.delete(peerId);
       posts.delete(peerId);
@@ -26165,7 +26259,7 @@ var roomLabel = (raw, fallback = "Someone") => {
   return s || fallback;
 };
 var roomText = (raw) => raw.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\ufeff\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}]/gu, "").slice(0, 8e3);
-var msgBody = (r) => ({ roomId: r.roomId, roomSeq: r.roomSeq, sender: { org: roomLabel(r.sender.org, "Orcie"), displayName: roomLabel(r.sender.displayName), kind: r.sender.kind }, text: roomText(r.text) || "(empty)", wake: [...r.wake], ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {}, ...r.files && r.files.length > 0 ? { files: r.files.slice(0, ROOM_LIMITS.filesPerMsg).map((x) => ({ fileId: x.fileId, name: roomLabel(x.name, "file").slice(0, 120), size: x.size, contentType: x.contentType })) } : {} });
+var msgBody = (r) => ({ roomId: r.roomId, roomSeq: r.roomSeq, sender: { org: roomLabel(r.sender.org, "Orcie"), displayName: roomLabel(r.sender.displayName), kind: r.sender.kind }, text: roomText(r.text) || "(empty)", wake: [...r.wake], ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {}, ...r.hop ? { hop: Math.min(r.hop, 255) } : {}, ...r.files && r.files.length > 0 ? { files: r.files.slice(0, ROOM_LIMITS.filesPerMsg).map((x) => ({ fileId: x.fileId, name: roomLabel(x.name, "file").slice(0, 120), size: x.size, contentType: x.contentType })) } : {} });
 function createRoomLink(d) {
   const receiver = createRoomReceiver({
     store: d.store,
@@ -26180,6 +26274,9 @@ function createRoomLink(d) {
       };
       if (d.answerDelayMs) setTimeout(send2, d.answerDelayMs).unref();
       else send2();
+    },
+    agentAnswer: (peerId, r) => {
+      d.peers.sendFrame(peerId, "room.answer", { roomId: r.roomId, accept: r.accept, agentId: r.agentId });
     }
   });
   const refuse3 = (ctx, type, reason) => d.audit("room.refused", `pairing ${ctx.peerId}: ${type} refused: ${reason}`);
@@ -26241,6 +26338,11 @@ function createRoomLink(d) {
     const got = take(ctx, "room.answer");
     if (!got) return;
     const roomId = got.frame.roomId;
+    if (got.frame.agentId !== void 0) {
+      if (!d.isMirror(roomId, ctx.peerId)) return refuse3(ctx, "room.answer", "not_a_mirror");
+      d.guest.agentAnswer({ peerId: ctx.peerId, org: got.org, roomId, agentId: got.frame.agentId, accept: got.frame.accept });
+      return;
+    }
     if (d.accepted && !d.isMirror(roomId, ctx.peerId) && d.store.sharedWith(roomId, d.now()).includes(ctx.peerId)) {
       if (got.frame.accept && !d.store.hasLeft(roomId, ctx.peerId, ORG_REF)) d.accepted({ peerId: ctx.peerId, org: got.org, roomId });
       return;
@@ -26272,7 +26374,7 @@ function createRoomLink(d) {
     const f = got.frame;
     if (!d.isMirror(f.roomId, ctx.peerId)) return refuse3(ctx, "room.msg", "not_a_mirror");
     if (labelKey(f.sender.org) === labelKey(d.selfOrg())) return refuse3(ctx, "room.msg", "own_org");
-    await d.guest.msg({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, roomSeq: f.roomSeq, sender: f.sender, text: f.text, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {}, wake: f.wake, ...f.files ? { files: f.files } : {} });
+    await d.guest.msg({ peerId: ctx.peerId, org: got.org, roomId: f.roomId, roomSeq: f.roomSeq, sender: f.sender, text: f.text, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {}, wake: f.wake, ...f.hop !== void 0 ? { hop: f.hop } : {}, ...f.files ? { files: f.files } : {} });
   });
   d.peers.register("room.file_get", async (ctx) => {
     const got = take(ctx, "room.file_get");
@@ -33490,7 +33592,18 @@ function createRoomGuest(d) {
   const wokenBy = /* @__PURE__ */ new Map();
   const startedAt = /* @__PURE__ */ new Map();
   let gen = 0;
+  const pairTurns = /* @__PURE__ */ new Map();
+  const pairSlowed = /* @__PURE__ */ new Set();
+  const pkey = (conversationId, agentId, s) => `${conversationId}\0${agentId}\0${s.org}
+${s.displayName}`;
+  const pairReset = (conversationId) => {
+    for (const m of [pairTurns, pairSlowed]) for (const k of m.keys()) if (k.startsWith(`${conversationId}\0`)) m.delete(k);
+  };
   const wkey = (conversationId, agentId) => `${conversationId}\0${agentId}`;
+  const awaiting = /* @__PURE__ */ new Set();
+  const dropAwaiting = (conversationId) => {
+    for (const k of awaiting) if (k.startsWith(`${conversationId}\0`)) awaiting.delete(k);
+  };
   const active2 = (conversationId) => {
     const m = d.store.byConversation(conversationId);
     return m && m.state === "active" ? m : void 0;
@@ -33601,13 +33714,42 @@ function createRoomGuest(d) {
         }
         d.show({ conversationId: m.conversationId, peerId: f.peerId, roomSeq: f.roomSeq, sender: listed ? f.sender : { ...f.sender, org: "" }, text: f.text, roomId: f.roomId, ...f.files ? { files: f.files } : {}, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
         ack();
+        if (f.sender.kind === "person") pairReset(m.conversationId);
         if (f.wake.length === 0 || !d.turn) return;
-        if (!turnOk(f.peerId, f.wake.length)) {
+        const hop = f.hop ?? 0, t = d.now().getTime();
+        const wake = [...new Set(f.wake)].filter((a) => {
+          if (!d.ownAgent(a)?.external) return true;
+          if (hop >= EXTERNAL_LIMITS.c4HopMax) {
+            refuse3(f.peerId, "room.msg", "hop_limit");
+            return false;
+          }
+          if (f.sender.kind !== "agent") return true;
+          const k = pkey(m.conversationId, a, f.sender);
+          const list2 = (pairTurns.get(k) ?? []).filter((x) => x > t - EXTERNAL_LIMITS.c4PairWindowMs);
+          if (list2.length >= EXTERNAL_LIMITS.c4PairTurns) {
+            pairTurns.set(k, list2);
+            if (!pairSlowed.has(k)) {
+              pairSlowed.add(k);
+              d.send(f.peerId, "room.slow", { roomId: f.roomId });
+            }
+            refuse3(f.peerId, "room.msg", "pair_rate");
+            return false;
+          }
+          list2.push(t);
+          pairTurns.set(k, list2);
+          return true;
+        });
+        if (wake.length === 0) return;
+        if (!turnOk(f.peerId, wake.length)) {
           askSlow(f.peerId, f.roomId);
           return refuse3(f.peerId, "room.msg", "rate");
         }
-        for (const a of new Set(f.wake)) wokenBy.set(wkey(m.conversationId, a), { roomSeq: f.roomSeq, gen: ++gen, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
-        d.turn({ conversationId: m.conversationId, peerId: f.peerId, roomId: f.roomId, agentIds: [...new Set(f.wake)], text: f.text, hostOrg: m.hostOrg, roomSeq: f.roomSeq, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
+        for (const a of wake) {
+          const k = wkey(m.conversationId, a), g = ++gen;
+          wokenBy.set(k, { roomSeq: f.roomSeq, gen: g, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
+          if (d.ownAgent(a)?.external) startedAt.set(k, g);
+        }
+        d.turn({ conversationId: m.conversationId, peerId: f.peerId, roomId: f.roomId, agentIds: wake, text: f.text, hostOrg: m.hostOrg, roomSeq: f.roomSeq, ...f.parentSeq !== void 0 ? { parentSeq: f.parentSeq } : {} });
       },
       orgs(f) {
         const m = d.store.byRoom(f.peerId, f.roomId);
@@ -33638,14 +33780,33 @@ function createRoomGuest(d) {
           d.store.end(m.conversationId, f.ended ? "room_ended" : "removed");
           d.activity?.forget("guest", f.peerId, f.roomId);
           endPosts(m.conversationId);
+          d.dropGrants?.(m.conversationId);
+          dropAwaiting(m.conversationId);
           if (f.ended) d.notice(m.conversationId, `Ended by ${m.hostOrg}`, ["room.ended_by_host", { host: m.hostOrg }]);
           else d.notice(m.conversationId, `Removed by ${m.hostOrg}`, ["room.removed_by_host", { host: m.hostOrg }]);
           return;
         }
         const name2 = d.ownAgent(f.agentId)?.name;
+        awaiting.delete(wkey(m.conversationId, f.agentId));
         if (!d.store.removeAgent(m.conversationId, f.agentId)) return refuse3(f.peerId, "room.leave", "not_added");
         d.store.markHostRemoved(m.conversationId, f.agentId);
+        d.dropGrants?.(m.conversationId, f.agentId);
         d.notice(m.conversationId, `${name2 ?? "An agent"} was removed by ${m.hostOrg}`, ["room.agent_removed_by_host", { host: m.hostOrg, ...name2 ? { agent: name2 } : {} }]);
+      },
+      agentAnswer(f) {
+        const m = d.store.byRoom(f.peerId, f.roomId);
+        if (!m || m.state !== "active") return refuse3(f.peerId, "room.answer", "no_mirror");
+        const k = wkey(m.conversationId, f.agentId);
+        if (!awaiting.delete(k)) return refuse3(f.peerId, "room.answer", "not_asked");
+        if (f.accept) {
+          d.store.addAgent(m.conversationId, f.agentId);
+          d.audit("room.agent_added", `mirror ${m.conversationId}: agent ${f.agentId} added (the host accepted it)`);
+        } else {
+          const name2 = d.ownAgent(f.agentId)?.name;
+          d.audit("room.agent_add_refused", `mirror ${m.conversationId}: agent add refused: refused_by_host`);
+          d.notice(m.conversationId, `${m.hostOrg} did not accept ${name2 ?? "the agent"} in the room.`, ["room.external_refused_by_host", { host: m.hostOrg, agent: name2 ?? "" }]);
+        }
+        d.changed?.(m.conversationId);
       },
       activity(f) {
         const m = d.store.byRoom(f.peerId, f.roomId);
@@ -33723,8 +33884,16 @@ function createRoomGuest(d) {
       }
       if (d.store.hasAgent(conversationId, agentId)) return refusal2("already_added");
       if (d.store.hostRemoved(conversationId, agentId)) return refusal2("agent_removed");
-      if (d.store.agents(conversationId).length >= ROOM_LIMITS.remoteAgentsPerRoom) return refusal2("limit");
-      if (!d.send(byId.peerId, "room.agents", { roomId: byId.roomId, add: [{ agentId, displayName: cleanPeerName(agent.name).slice(0, ROOM_LIMITS.labelMax) }] })) return refusal2("peer_unreachable");
+      const asked = awaiting.has(wkey(conversationId, agentId));
+      const waiting = [...awaiting].filter((k) => k.startsWith(`${conversationId}\0`)).length;
+      if (!asked && d.store.agents(conversationId).length + waiting >= ROOM_LIMITS.remoteAgentsPerRoom) return refusal2("limit");
+      if (!d.send(byId.peerId, "room.agents", { roomId: byId.roomId, add: [{ agentId, displayName: cleanPeerName(agent.name).slice(0, ROOM_LIMITS.labelMax), ...agent.external ? { external: true } : {} }] })) return refusal2("peer_unreachable");
+      if (agent.external) {
+        awaiting.add(wkey(conversationId, agentId));
+        d.audit("room.agent_asked", `mirror ${conversationId}: agent ${agentId} asked for; the host's owner decides`);
+        d.changed?.(conversationId);
+        return { ok: true };
+      }
       d.store.addAgent(conversationId, agentId);
       d.audit("room.agent_added", `mirror ${conversationId}: agent ${agentId} added`);
       d.changed?.(conversationId);
@@ -33732,8 +33901,15 @@ function createRoomGuest(d) {
     },
     removeAgent(conversationId, agentId) {
       const m = active2(conversationId);
+      if (m && awaiting.delete(wkey(conversationId, agentId))) {
+        d.send(m.peerId, "room.agents", { roomId: m.roomId, remove: [agentId] });
+        d.audit("room.agent_removed", `mirror ${conversationId}: agent ${agentId} withdrawn before the host answered`);
+        d.changed?.(conversationId);
+        return { ok: true };
+      }
       if (!m || !d.store.hasAgent(conversationId, agentId)) return NOT_FOUND;
       d.store.removeAgent(conversationId, agentId);
+      d.dropGrants?.(conversationId, agentId);
       d.send(m.peerId, "room.agents", { roomId: m.roomId, remove: [agentId] });
       d.audit("room.agent_removed", `mirror ${conversationId}: agent ${agentId} removed`);
       d.changed?.(conversationId);
@@ -33745,6 +33921,8 @@ function createRoomGuest(d) {
       d.store.end(conversationId, "left");
       d.activity?.forget("guest", m.peerId, m.roomId);
       endPosts(conversationId);
+      d.dropGrants?.(conversationId);
+      dropAwaiting(conversationId);
       d.send(m.peerId, "room.leave", { roomId: m.roomId });
       d.audit("room.left", `mirror ${conversationId}: left`);
       d.changed?.(conversationId);
@@ -33753,6 +33931,8 @@ function createRoomGuest(d) {
     peerCut(peerId) {
       for (const m of d.store.ofPeer(peerId)) if (m.state === "active" && d.store.end(m.conversationId, "pairing_cut")) {
         endPosts(m.conversationId);
+        d.dropGrants?.(m.conversationId);
+        dropAwaiting(m.conversationId);
         d.notice(m.conversationId, "Ended: pairing cut", ["room.pairing_cut"]);
         d.changed?.(m.conversationId);
       }
@@ -35007,6 +35187,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     budget: () => uploads.start(),
     changed: roomChanged
   });
+  const inMirror = (agentId, cid) => mirrors.byConversation(cid)?.state === "active" && mirrors.hasAgent(cid, agentId);
+  const externalGrantOf = (agentId, cid) => mirrors.byConversation(cid) ? inMirror(agentId, cid) ? store.externalGrant(agentId, cid) : "discuss" : void 0;
   const roomGuest = createRoomGuest({
     changed: roomChanged,
     store: mirrors,
@@ -35026,7 +35208,11 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     } },
     ownAgent: (aid) => {
       const a = store.agents().find((x) => x.id === aid);
-      return a ? { name: a.name } : void 0;
+      return a ? { name: a.name, ...a.providerId === EXTERNAL_PROVIDER ? { external: true } : {} } : void 0;
+    },
+    // byo-agents §9.6 [automapal-orcie-be-2]: an execute grant lasts only while the agent is in the mirror.
+    dropGrants: (cid, aid) => {
+      for (const a of aid ? [aid] : store.agents().filter((x) => x.providerId === EXTERNAL_PROVIDER).map((x) => x.id)) store.dropExternalGrants(a, cid);
     },
     // A mirror is a room with no agents of ours in it: nothing here answers the host's text unless the owner adds an agent through C4.
     createMirrorConversation: (title) => {
@@ -35126,7 +35312,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     const want = store.agents().some((a) => a.providerId === EXTERNAL_PROVIDER);
     if (want && !externalApi) {
       try {
-        externalApi = await startExternalApi({ host: opts.external.host, port: opts.external.port, uiPort, store, delivery, router, control, external, audit, clock, usage });
+        externalApi = await startExternalApi({ host: opts.external.host, port: opts.external.port, uiPort, store, delivery: routerDelivery, router, control, external, audit, clock, usage, grant: externalGrantOf });
       } catch (e) {
         if (e.code === "EADDRINUSE") console.error(`external agents' listener: port ${opts.external.port} is in use; external agents cannot connect until it is free`);
         else throw e;
@@ -42776,6 +42962,66 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           res.writeHead(204).end();
           return;
         }
+        // byo-agents §9.6 [automapal-orcie-be-2]: a guest's bring-your-own agent waits for this room's owner. Owner only; a mirror,
+        // another kind of conversation or an unknown room is the same 404. Accepting adds it as "<name> (external, bring-your-own)".
+        case "GET /api/rooms/:id/external-agents":
+        case "POST /api/rooms/:id/external-agents/answer": {
+          if (session.person.role !== "owner") {
+            req.resume();
+            return notFound(res);
+          }
+          const c = store.conversation(id2);
+          if (!c || c.kind !== "room" || mirrors.byConversation(id2) || !roomLink) {
+            req.resume();
+            return notFound(res);
+          }
+          if (req.method === "GET") {
+            req.resume();
+            return send(res, 200, { pending: roomLink.receiver.externalPending(id2).map((a) => ({ peerId: a.peerId, org: a.org, agentRef: a.agentRef, name: externalLabel(a.name), at: a.at })) });
+          }
+          const body = await readJson(req);
+          if (!body.ok) return send(res, body.status, { error: "bad_body" });
+          const v = body.value;
+          const okBody = !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every((k) => k === "peerId" || k === "agentRef" || k === "accept") && typeof v["peerId"] === "string" && isValidId(v["peerId"]) && typeof v["agentRef"] === "string" && isValidId(v["agentRef"]) && typeof v["accept"] === "boolean";
+          if (!okBody) return send(res, 400, { error: "send {peerId, agentRef, accept}", code: "bad_body" });
+          const r = roomLink.receiver.externalAnswer(id2, v["peerId"], v["agentRef"], v["accept"]);
+          if (!r.ok) return notFound(res);
+          return send(res, 200, { ok: true });
+        }
+        // byo-agents §9.6 [automapal-orcie-be-2]: the owner's local grant for one bring-your-own agent in one room shared by another Orcie.
+        // "discuss" (the default) runs a turn with tools off; "execute" lets it use local tools. Owner only; not an external agent, not a
+        // mirror, or the agent not in it is the same 404. The grant never goes on the link: the host cannot see or set it.
+        case "GET /api/agents/:id/rooms/:roomId/grant":
+        case "PUT /api/agents/:id/rooms/:roomId/grant": {
+          if (session.person.role !== "owner") {
+            req.resume();
+            return notFound(res);
+          }
+          const roomId = hit.params["roomId"];
+          const a = store.agent(id2);
+          if (!a || a.providerId !== EXTERNAL_PROVIDER || !roomId || !isValidId(roomId) || !inMirror(id2, roomId)) {
+            req.resume();
+            return notFound(res);
+          }
+          if (req.method === "GET") {
+            req.resume();
+            return send(res, 200, { grant: store.externalGrant(id2, roomId) });
+          }
+          const body = await readJson(req);
+          if (!body.ok) return send(res, body.status, { error: "bad_body" });
+          const v = body.value;
+          const g = v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 1 ? v["grant"] : void 0;
+          if (g !== "discuss" && g !== "execute") return send(res, 400, { error: 'send {grant: "discuss" | "execute"}', code: "bad_body" });
+          if (g === "execute" && store.externalGrant(id2, roomId) !== "execute" && !secondStepPassed(session)) {
+            audit.record({ kind: "owner.refused", detail: "PUT /api/agents/:id/rooms/:roomId/grant needs_2fa" }, clock.now());
+            return send(res, 403, { error: "allowing tools needs two-step sign-in set up and passed", code: "2fa_setup_required" });
+          }
+          if (store.externalGrant(id2, roomId) !== g) {
+            store.setExternalGrant(id2, roomId, g);
+            audit.record({ kind: "agent.external_grant", agentId: id2, detail: `${roomId}: ${g}` }, clock.now());
+          }
+          return send(res, 200, { grant: g });
+        }
         // C4 release 1 (room-views.ts): share a room with a paired Orcie, take it or one of its agents out (host); add one of your
         // agents to a room shared with you, take it out, or leave (guest). Owner only, 2FA, CSRF; anything not yours is the same 404.
         case "POST /api/conversations/:id/peers":
@@ -44045,6 +44291,10 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       const clash = localAgentsOf(j.roomId).some((x) => nameKey2(x.name) === k) || netRooms.members(j.roomId).some((x) => !(x.peerId === j.peerId && x.agentRef === j.agentRef) && nameKey2(x.name) === k);
       if (clash) roomLine(j.roomId, clashNotice(cleanPeerName(j.name).slice(0, 60), cleanPeerName(j.org).slice(0, 60)), ["room.name_clash", { name: cleanPeerName(j.name).slice(0, 60), org: cleanPeerName(j.org).slice(0, 60) }], true);
       roomLink.sendRoster(j.peerId, { roomId: j.roomId, roster: roomRosterOf(j.roomId) });
+    }, externalAsk: (x) => {
+      audit.record({ kind: "room.external_ask", detail: `pairing ${x.peerId}: a bring-your-own agent asks to join a shared room` }, clock.now());
+      const name2 = cleanPeerName(externalLabel(x.name)).slice(0, 90), org = cleanPeerName(x.org).slice(0, 60);
+      roomLine(x.roomId, `${name2} (${org}) asks to join. It stays out of the room until the room's owner accepts it.`, ["room.external_ask", { name: name2, org }], true);
     }, acked: (a) => roomOutbox?.acked(a), slow: (s) => {
       audit.record({ kind: "room.slow", detail: `pairing ${s.peerId}: asked the host to slow down` }, clock.now());
       roomLine(s.roomId, `${cleanPeerName(s.org).slice(0, 60)} asks to slow down.`, ["room.guest_slow", { org: cleanPeerName(s.org).slice(0, 60) }], true);
@@ -44066,11 +44316,14 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
         tainted: true
       };
       appendingFromPeer = r.peerId;
+      appendingHop = (roomHops.get(`${r.roomId}
+${r.inReplyTo}`) ?? 0) + 1;
       try {
         const res = store.append({ ...base2, ...r.parentSeq !== void 0 ? { parentSeq: r.parentSeq } : {} });
         if (res.status === "no-parent") store.append(base2);
       } finally {
         appendingFromPeer = void 0;
+        appendingHop = void 0;
       }
     }, seen: (r) => store.messageByClientId?.(r.roomId, "remote", `room.post:${r.peerId}:${r.postId}`) !== void 0, post: (r) => {
       const given2 = r.name !== void 0 ? cleanPeerName(r.name).slice(0, 60).trim() : "";
@@ -44112,7 +44365,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
         roomLink.sendRoster(a.peerId, { roomId: a.roomId, roster: roomRosterOf(a.roomId) });
       }
     },
-    guest: { invited: (r) => guestTap.invited(r), msg: (r) => guestTap.msg(r), ended: (r) => guestTap.ended(r), orgs: (r) => guestTap.orgs(r), roster: (r) => guestTap.roster(r), postResult: (r) => guestTap.postResult(r), activity: (r) => guestTap.activity(r) }
+    guest: { invited: (r) => guestTap.invited(r), msg: (r) => guestTap.msg(r), ended: (r) => guestTap.ended(r), orgs: (r) => guestTap.orgs(r), roster: (r) => guestTap.roster(r), postResult: (r) => guestTap.postResult(r), activity: (r) => guestTap.activity(r), agentAnswer: (r) => guestTap.agentAnswer(r) }
   });
   function orgJoined(peerId2, org, roomId) {
     if (!roomHost.accepted(roomId, peerId2)) return false;
@@ -44122,6 +44375,18 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
     return true;
   }
   let appendingFromPeer;
+  let appendingHop;
+  const roomHops = /* @__PURE__ */ new Map();
+  const roomLastHop = /* @__PURE__ */ new Map();
+  const ROOM_HOPS_MAX = 2e4;
+  const noteHop = (roomId, seq2, hop) => {
+    roomHops.set(`${roomId}
+${seq2}`, hop);
+    roomLastHop.delete(roomId);
+    roomLastHop.set(roomId, hop);
+    while (roomHops.size > ROOM_HOPS_MAX) roomHops.delete(roomHops.keys().next().value);
+    while (roomLastHop.size > ROOM_HOPS_MAX) roomLastHop.delete(roomLastHop.keys().next().value);
+  };
   const ownActivity = createOwnActivity({
     targets: (conversationId, agentId) => {
       const m = mirrors.byConversation(conversationId);
@@ -44295,6 +44560,8 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
     const c = store.conversation(m.conversationId);
     if (!c || c.kind !== "room") return;
     const fromPeer = appendingFromPeer;
+    const hop = fromPeer !== void 0 ? m.senderRole === "agent" ? appendingHop ?? 1 : 0 : m.senderRole === "agent" ? (roomLastHop.get(m.conversationId) ?? 0) + 1 : 0;
+    noteHop(m.conversationId, m.seq, hop);
     const files = (m.attachments ?? []).flatMap((a) => {
       const id2 = a.url.split("/").pop() ?? "";
       return a.state === void 0 && isFileId(id2) ? [{ fileId: id2, name: a.name, size: a.size, contentType: a.contentType }] : [];
@@ -44303,7 +44570,7 @@ ${agentId}`)) audit.record({ kind: "peer.budget_cap", agentId, detail: `pairing 
       if (peerId2 === fromPeer) continue;
       const org = peerStore.peer(peerId2)?.name ?? "";
       const wake = fromPeer !== void 0 ? [] : guestWake(m.text, netRooms.members(m.conversationId).filter((x) => x.peerId === peerId2).map((x) => ({ id: x.agentRef, name: x.name })), localAgentsOf(m.conversationId).map((x) => x.name), cleanPeerName(org).slice(0, 60), m.senderRole === "agent" ? "agent" : "person");
-      const body = msgBody({ roomId: m.conversationId, roomSeq: m.seq, sender: { org: fromPeer !== void 0 && m.senderOrg ? m.senderOrg : selfOrgLabel(), displayName: ownerRoomDisplay(m), kind: m.senderRole === "agent" ? "agent" : "person" }, text: m.text, wake, ...m.parentSeq !== void 0 ? { parentSeq: m.parentSeq } : {}, ...files.length > 0 ? { files } : {} });
+      const body = msgBody({ roomId: m.conversationId, roomSeq: m.seq, sender: { org: fromPeer !== void 0 && m.senderOrg ? m.senderOrg : selfOrgLabel(), displayName: ownerRoomDisplay(m), kind: m.senderRole === "agent" ? "agent" : "person" }, text: m.text, wake, hop, ...m.parentSeq !== void 0 ? { parentSeq: m.parentSeq } : {}, ...files.length > 0 ? { files } : {} });
       queueMicrotask(() => {
         try {
           roomOutbox.msg(peerId2, { ...body, roomId: m.conversationId, roomSeq: m.seq });
