@@ -17976,6 +17976,9 @@ function googleSigninSource(idp, client) {
     }
   };
 }
+function pluginLinkKey(sourceId, identity) {
+  return { source: sourceId, tenant: identity.tenant ?? "", sub: identity.sub };
+}
 
 // packages/server/src/adapters/sqlite-people.ts
 import { mkdirSync as mkdirSync22 } from "node:fs";
@@ -18112,6 +18115,17 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
         if (p.googleSub !== null) relink(id2, p.googleSub, at2);
       });
       return this.get(id2);
+    },
+    createLinked(p, link, at2) {
+      const id2 = `p_${randomBytes17(9).toString("base64url")}`;
+      tx(() => {
+        q("INSERT INTO people (workspace_id, id, display_name, email, state, role, google_sub, created_at) VALUES (?,?,?,?, 'pending', 'member', NULL, ?)").run(workspaceId2, id2, p.displayName, p.email, at2.toISOString());
+        q("INSERT INTO identity_links (workspace_id, source_id, tenant, sub, person_id, created_at) VALUES (?,?,?,?,?,?)").run(workspaceId2, link.source, link.tenant, link.sub, id2, at2.toISOString());
+      });
+      return this.get(id2);
+    },
+    touchLink(link, at2) {
+      q("UPDATE identity_links SET last_used_at=? WHERE workspace_id=? AND source_id=? AND tenant=? AND sub=?").run(at2.toISOString(), workspaceId2, link.source, link.tenant, link.sub);
     },
     setState(id2, state, at2) {
       if (state === "approved") q("UPDATE people SET state='approved', approved_at=?, requested_at=NULL WHERE workspace_id=? AND id=? AND id<>?").run(at2.toISOString(), workspaceId2, id2, OWNER_ID);
@@ -18675,6 +18689,8 @@ function openSqliteSigninSources(dataDir2, workspaceId2) {
       updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, id));
     CREATE TABLE IF NOT EXISTS signin_group_roles (workspace_id TEXT NOT NULL, source_id TEXT NOT NULL, grp TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('member','viewer')), updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, source_id, grp));
+    CREATE TABLE IF NOT EXISTS signin_auto_joins (workspace_id TEXT NOT NULL, source_id TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS signin_auto_joins_at ON signin_auto_joins (workspace_id, source_id, at);
   `);
   const q = (sql) => db.prepare(sql);
   setupDone();
@@ -18698,6 +18714,33 @@ function openSqliteSigninSources(dataDir2, workspaceId2) {
         const ins = q("INSERT OR REPLACE INTO signin_group_roles (workspace_id, source_id, grp, role, updated_at) VALUES (?,?,?,?,?)");
         for (const e of entries) ins.run(workspaceId2, id2, e.group, e.role, now.toISOString());
         db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    // #1632 slice 3 [automapal-orcie-be-4]: an unknown stored policy, or an auto without member/viewer, reads as unset (the default).
+    join(id2) {
+      const r = q("SELECT join_policy, join_role FROM signin_sources WHERE workspace_id=? AND id=?").get(workspaceId2, id2);
+      if (r?.join_policy === "invite" || r?.join_policy === "pending") return { policy: r.join_policy };
+      if (r?.join_policy === "auto" && (r.join_role === "member" || r.join_role === "viewer")) return { policy: "auto", role: r.join_role };
+      return void 0;
+    },
+    setJoin(id2, j, enabledIfNew, now) {
+      const role2 = j.policy === "auto" ? j.role : null;
+      q(`INSERT INTO signin_sources (workspace_id, id, enabled, join_policy, join_role, updated_at) VALUES (?,?,?,?,?,?)
+         ON CONFLICT (workspace_id, id) DO UPDATE SET join_policy=excluded.join_policy, join_role=excluded.join_role, updated_at=excluded.updated_at`).run(workspaceId2, id2, enabledIfNew ? 1 : 0, j.policy, role2, now.toISOString());
+    },
+    takeAutoJoin(id2, at2, max, windowMs) {
+      const t = at2.getTime();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        q("DELETE FROM signin_auto_joins WHERE workspace_id=? AND source_id=? AND at<=?").run(workspaceId2, id2, t - windowMs);
+        const n2 = q("SELECT COUNT(*) AS n FROM signin_auto_joins WHERE workspace_id=? AND source_id=?").get(workspaceId2, id2).n;
+        const ok4 = n2 < max;
+        if (ok4) q("INSERT INTO signin_auto_joins (workspace_id, source_id, at) VALUES (?,?,?)").run(workspaceId2, id2, t);
+        db.exec("COMMIT");
+        return ok4;
       } catch (e) {
         db.exec("ROLLBACK");
         throw e;
@@ -18800,13 +18843,26 @@ function openSqliteSessionPolicy(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/domain/signin-sources.ts
+var AUTO_JOINS_PER_DAY = 20;
+function parseJoinSetting(b) {
+  if (typeof b !== "object" || b === null || Array.isArray(b)) return void 0;
+  const o = b;
+  if (Object.keys(o).some((k) => k !== "joinPolicy" && k !== "joinRole")) return void 0;
+  if (o.joinPolicy === "invite" || o.joinPolicy === "pending") return o.joinRole === void 0 || o.joinRole === null ? { policy: o.joinPolicy } : void 0;
+  if (o.joinPolicy === "auto" && (o.joinRole === "member" || o.joinRole === "viewer")) return { policy: "auto", role: o.joinRole };
+  return void 0;
+}
 var GOOGLE_SOURCE = "google";
 var PASSWORD_SOURCE = "password";
 var pluginSourceId = (pluginId, signinId) => `${pluginId}--${signinId}`;
 var BUILTIN = /* @__PURE__ */ new Set([GOOGLE_SOURCE, PASSWORD_SOURCE]);
 function createSigninSources(d) {
   const enabled = (id2) => d.store.enabled(id2) ?? BUILTIN.has(id2);
-  const row = (id2, kind, label3, state, extra = {}) => ({ id: id2, kind, label: label3, enabled: enabled(id2), state, reachesOwner: d.ownerReaches(id2, kind), ...extra });
+  const join73 = (id2) => d.store.join(id2) ?? { policy: id2 === GOOGLE_SOURCE ? "pending" : "invite" };
+  const row = (id2, kind, label3, state, extra = {}) => {
+    const j = join73(id2);
+    return { id: id2, kind, label: label3, enabled: enabled(id2), state, reachesOwner: d.ownerReaches(id2, kind), ...extra, joinPolicy: j.policy, joinRole: j.policy === "auto" ? j.role : null };
+  };
   const list2 = () => {
     const out = [];
     if (d.googleConfigured()) out.push(row(GOOGLE_SOURCE, "google", "Google", "ok"));
@@ -18832,6 +18888,13 @@ function createSigninSources(d) {
         return { ok: false, code: "last_owner_source" };
       d.store.setEnabled(id2, on, now);
       return { ok: true, row: { ...target, enabled: on } };
+    },
+    join: join73,
+    setJoin(id2, j, now) {
+      const target = list2().find((r) => r.id === id2);
+      if (!target) return { ok: false, code: "not_found" };
+      d.store.setJoin(id2, j, target.enabled, now);
+      return { ok: true, row: { ...target, joinPolicy: j.policy, joinRole: j.policy === "auto" ? j.role : null } };
     }
   };
 }
@@ -32680,6 +32743,15 @@ function createPluginRoutes(o) {
       return redirect(res, "/?signin=failed");
     };
     if (!linkGranted(p)) return refuse3("people_not_granted");
+    const joinToken = url.searchParams.get("join");
+    let joinHash;
+    if (joinToken !== null && o.joinHash) {
+      joinHash = o.joinHash(joinToken);
+      if (joinHash === void 0) {
+        audit("invite.link_refused", "link_unknown");
+        return redirect(res, "/?join=link_unknown");
+      }
+    }
     sweep();
     const state = randomBytes39(32).toString("base64url"), pre = randomBytes39(24).toString("base64url");
     const provider = pluginSigninProvider(p, entry, timeoutMs);
@@ -32693,7 +32765,7 @@ function createPluginRoutes(o) {
     const mine = [...flows].filter(([, f]) => f.client === client);
     for (let i = 0; i <= mine.length - PLUGIN_ROUTE_LIMITS.statePerClient; i++) flows.delete(mine[i][0]);
     while (flows.size >= PLUGIN_ROUTE_LIMITS.stateMax) flows.delete(flows.keys().next().value);
-    flows.set(state, { pluginId: p.id, signinId: entry.id, preHash: sha(pre), created: now(), client });
+    flows.set(state, { pluginId: p.id, signinId: entry.id, preHash: sha(pre), created: now(), client, ...joinHash ? { joinHash } : {} });
     return redirect(res, target, cookieFor(req, p.id, pre, PLUGIN_ROUTE_LIMITS.stateTtlMs / 1e3));
   }
   async function callback(req, res, id2, url) {
@@ -32724,7 +32796,7 @@ function createPluginRoutes(o) {
     appendCookie(res, clear);
     let done;
     try {
-      done = await o.signedIn({ pluginId: p.id, signinId: entry.id, identity, req, res });
+      done = await o.signedIn({ pluginId: p.id, signinId: entry.id, identity, req, res, ...flow.joinHash ? { joinHash: flow.joinHash } : {} });
     } catch {
       done = { ok: false, code: "core_error" };
     }
@@ -37645,6 +37717,89 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     return /^[0-9A-Fa-f:.]{2,45}$/.test(v) ? v : void 0;
   };
   const clientAddress = (req) => (isTs(req) ? clientFromForwarded(req.headers["x-forwarded-for"]) : isPub(req) ? relayClient(req) : void 0) ?? req.socket.remoteAddress ?? "unknown";
+  const signinRowJson = (r) => ({ id: r.id, kind: r.kind, label: r.label, enabled: r.enabled, state: r.state, reachesOwner: r.reachesOwner, joinPolicy: r.joinPolicy, joinRole: r.joinRole });
+  const pluginSignedIn = async ({ pluginId, signinId, identity, req, res, joinHash }) => {
+    const sourceId = pluginSourceId(pluginId, signinId);
+    const link = pluginLinkKey(sourceId, identity);
+    const now = clock.now();
+    const respond = (where, cookies = []) => {
+      const had = res.getHeader("Set-Cookie");
+      res.setHeader("Set-Cookie", [...had === void 0 ? [] : Array.isArray(had) ? had.map(String) : [String(had)], ...cookies]);
+      res.writeHead(302, { Location: where, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Length": 0 });
+      res.end();
+    };
+    const refuse3 = (code, where = `/?signin=${code}`) => {
+      respond(where);
+      return { ok: false, code };
+    };
+    sweepAccessRequests();
+    let person = people.byLink(link);
+    if (joinHash && person && person.state !== "disabled" && person.state !== "pending") {
+      audit.record({ kind: "invite.link_refused", detail: "already_member" }, now);
+      return refuse3("already_member", "/?join=already_member");
+    }
+    const asks = (giveBack) => {
+      if (people.pendingOpen(now).length >= REQUEST_CAP) {
+        giveBack?.();
+        audit.record({ kind: "access.requests_full", detail: "" }, now);
+        return void 0;
+      }
+      const p = people.createLinked({ displayName: identity.name ?? "", email: identity.email ?? "" }, link, now);
+      audit.record({ kind: "access.requested", detail: p.id }, now);
+      people.markRequested(p.id, now);
+      publishAccess();
+      return p;
+    };
+    if (!person && joinHash) {
+      const linkUse = inviteLinks.take(joinHash, now);
+      if (!linkUse) {
+        audit.record({ kind: "invite.link_refused", detail: "link_unknown" }, now);
+        return refuse3("link_unknown", "/?join=link_unknown");
+      }
+      const giveBack = () => inviteLinks.giveBack(linkUse.id);
+      if (linkUse.uses === 1 || linkUse.letInWithoutAsking) {
+        try {
+          person = people.createLinked({ displayName: identity.name ?? "", email: identity.email ?? "" }, link, now);
+          people.setState(person.id, "approved", now);
+          applyGrants(person.id, linkUse.grants);
+        } catch (e) {
+          giveBack();
+          throw e;
+        }
+        audit.record({ kind: "invite.link_used", detail: `${linkUse.id}: ${person.id}` }, now);
+        for (const r of linkUse.grants.rooms) clearTrust(r, "invite_accepted");
+      } else {
+        if (!people.takeSignup(clientAddress(req), now, SIGNUPS_PER_HOUR, 36e5)) {
+          giveBack();
+          return refuse3("rate_limited");
+        }
+        person = asks(giveBack);
+        if (!person) return refuse3("requests_full");
+      }
+    } else if (!person) {
+      const join73 = signinSources.join(sourceId);
+      if (join73.policy === "invite") return refuse3("not_invited");
+      if (!people.takeSignup(clientAddress(req), now, SIGNUPS_PER_HOUR, 36e5)) return refuse3("rate_limited");
+      if (join73.policy === "auto" && signinSourceStore.takeAutoJoin(sourceId, now, AUTO_JOINS_PER_DAY, 864e5)) {
+        person = people.createLinked({ displayName: identity.name ?? "", email: identity.email ?? "" }, link, now);
+        people.setState(person.id, "approved", now);
+        if (join73.role !== "member") people.setRole(person.id, join73.role);
+        people.setRoleMarks(person.id, { admitRole: join73.role });
+        audit.record({ kind: "people.join", detail: `${person.id} auto ${sourceId} ${join73.role}` }, now);
+        person = people.get(person.id);
+      } else {
+        person = asks();
+        if (!person) return refuse3("requests_full");
+      }
+    }
+    if (person.state === "disabled") return refuse3("disabled");
+    const sid = randomBytes40(32).toString("base64url");
+    const dev = addSession(req, sid, randomBytes40(24).toString("base64url"), false, person.id, void 0, { source: sourceId, sub: identity.sub });
+    people.touchLink(link, now);
+    audit.record({ kind: "person.signed_in", detail: `${person.id} with ${sourceId}` }, now);
+    respond("/", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
+    return { ok: true, personId: person.id, personRef: person.id };
+  };
   const pluginRoutes = createPluginRoutes({
     registry,
     audit,
@@ -37654,7 +37809,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     plugins: () => pluginHost.mounted(),
     origin: (req) => isPub(req) ? `https://${publicHost}` : isTs(req) ? `https://${tsName}` : `${isLanTls(req) ? "https" : "http"}://${req.headers.host ?? ""}`,
     secureCookies: (req) => isPub(req) || isTs(req) || isLanTls(req),
-    signedIn: opts.plugins?.signedIn ?? (async () => ({ ok: false, code: "not_available" })),
+    signedIn: opts.plugins?.signedIn ?? pluginSignedIn,
+    joinHash: (t) => TOKEN_SHAPE.test(t) && inviteLinks.usable(hashToken2(t), clock.now()) ? hashToken2(t) : void 0,
     now: () => clock.now().getTime(),
     sources: () => signinSources.list().flatMap((r) => r.kind === "plugin" ? [{ pluginId: r.pluginId, signinId: r.signinId, enabled: r.enabled, state: r.state }] : []),
     // #1632 slice 4 (d1632 §3) [automapal-orcie-be-4]: the source's group map sets an approved person's role (never an owner's, never
@@ -39532,23 +39688,37 @@ data: ${json3}
                 audit.record({ kind: linkUse ? "invite.link_used" : "invite.used", detail: linkUse ? `${linkUse.id}: ${person.id}` : person.id }, clock.now());
                 for (const r of invite.rooms) clearTrust(r, "invite_accepted");
               } else {
+                const join73 = pub && !linkUse ? signinSources.join(GOOGLE_SOURCE) : void 0;
+                if (join73?.policy === "invite") {
+                  audit.record({ kind: "google.signin_refused", detail: "not_invited" }, clock.now());
+                  return land("/?signin=not_invited");
+                }
                 if (pub) {
                   if (!people.takeSignup(clientAddress(req), clock.now(), SIGNUPS_PER_HOUR, 36e5)) {
                     if (linkUse) inviteLinks.giveBack(linkUse.id);
                     audit.record({ kind: "google.signin_refused", detail: "too many new sign-ins from this address" }, clock.now());
                     return land("/?signin=rate_limited");
                   }
-                  if (people.pendingOpen(clock.now()).length >= REQUEST_CAP) {
+                }
+                if (join73?.policy === "auto" && signinSourceStore.takeAutoJoin(GOOGLE_SOURCE, clock.now(), AUTO_JOINS_PER_DAY, 864e5)) {
+                  person = people.create({ displayName: claims.name, email: claims.email, googleSub: claims.sub }, clock.now());
+                  people.setState(person.id, "approved", clock.now());
+                  if (join73.role !== "member") people.setRole(person.id, join73.role);
+                  people.setRoleMarks(person.id, { admitRole: join73.role });
+                  audit.record({ kind: "people.join", detail: `${person.id} auto ${GOOGLE_SOURCE} ${join73.role}` }, clock.now());
+                  person = people.get(person.id);
+                } else {
+                  if (pub && people.pendingOpen(clock.now()).length >= REQUEST_CAP) {
                     if (linkUse) inviteLinks.giveBack(linkUse.id);
                     audit.record({ kind: "access.requests_full", detail: "" }, clock.now());
                     return land("/?signin=requests_full");
                   }
-                }
-                person = people.create({ displayName: claims.name, email: claims.email, googleSub: claims.sub }, clock.now());
-                audit.record({ kind: pub ? "access.requested" : "person.signed_up", detail: person.id }, clock.now());
-                if (pub) {
-                  people.markRequested(person.id, clock.now());
-                  publishAccess();
+                  person = people.create({ displayName: claims.name, email: claims.email, googleSub: claims.sub }, clock.now());
+                  audit.record({ kind: pub ? "access.requested" : "person.signed_up", detail: person.id }, clock.now());
+                  if (pub) {
+                    people.markRequested(person.id, clock.now());
+                    publishAccess();
+                  }
                 }
               }
             }
@@ -39589,17 +39759,21 @@ data: ${json3}
         // no session; the last enabled one that reaches the owner stays on (409 last_owner_source).
         case "GET /api/settings/signin": {
           req.resume();
-          return send(res, 200, { sources: signinSources.list().map((r) => ({ id: r.id, kind: r.kind, label: r.label, enabled: r.enabled, state: r.state, reachesOwner: r.reachesOwner })) });
+          return send(res, 200, { sources: signinSources.list().map(signinRowJson) });
         }
         case "PUT /api/settings/signin/:id": {
           const body = await readJson(req);
           const b = body.ok ? body.value : void 0;
           if (!secondStepPassed(session)) return send(res, 403, { error: "2fa_setup_required", code: "2fa_setup_required" });
-          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "enabled" || typeof b["enabled"] !== "boolean") return send(res, 400, { error: "bad_request", code: "bad_request" });
-          const r = signinSources.set(id2 ?? "", b["enabled"], clock.now());
+          const isEnabled = !!b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).join() === "enabled" && typeof b["enabled"] === "boolean";
+          const join73 = isEnabled ? void 0 : parseJoinSetting(b);
+          if (!isEnabled && !join73) return send(res, 400, { error: "bad_request", code: "bad_request" });
+          if (join73 && join73.policy !== "invite" && id2 === PASSWORD_SOURCE) return send(res, 409, { error: "join_not_supported", code: "join_not_supported" });
+          const r = join73 ? signinSources.setJoin(id2 ?? "", join73, clock.now()) : signinSources.set(id2 ?? "", b["enabled"], clock.now());
           if (!r.ok) return send(res, r.code === "not_found" ? 404 : 409, { error: r.code, code: r.code });
-          audit.record({ kind: "signin.source", detail: `${r.row.id} ${r.row.enabled ? "on" : "off"}` }, clock.now());
-          return send(res, 200, { id: r.row.id, kind: r.row.kind, label: r.row.label, enabled: r.row.enabled, state: r.row.state, reachesOwner: r.row.reachesOwner });
+          if (join73) audit.record({ kind: "signin.join", detail: `${r.row.id} ${join73.policy}${join73.policy === "auto" ? ` ${join73.role}` : ""}` }, clock.now());
+          else audit.record({ kind: "signin.source", detail: `${r.row.id} ${r.row.enabled ? "on" : "off"}` }, clock.now());
+          return send(res, 200, signinRowJson(r.row));
         }
         // #1632 slice 4 (d1632 §3) [automapal-orcie-be-4]: a source's group-to-role map (member or viewer only); PUT replaces it whole.
         case "GET /api/settings/signin/:id/groups": {
