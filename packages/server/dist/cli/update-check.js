@@ -284,6 +284,45 @@ var PLUGIN_AGENT_LIMITS = {
   replyWindowMs: 10 * 60 * 1e3,
   repliesPerDay: 200
 };
+var PLUGIN_CHAT_CHANNEL_LIMITS = {
+  /** §2 `ports.channels[]`. */
+  channelsEntries: 2,
+  channelLabelChars: 40,
+  channelSecrets: 4,
+  /** §3.1/§3.2 field lengths. */
+  tenantChars: 255,
+  groupChars: 255,
+  vendorIdChars: 128,
+  senderNameChars: 40,
+  groupLabelChars: 40,
+  deliverTextChars: 8e3,
+  /** §3.1 pairing: a code lives 10 min; 5 bad codes in 10 min lock pairing for 10 min. */
+  pairCodeTtlMs: 10 * 60 * 1e3,
+  pairBadCodes: 5,
+  pairBadWindowMs: 10 * 60 * 1e3,
+  pairLockMs: 10 * 60 * 1e3,
+  /** §3.2 deliver rates. */
+  deliversPerBindingMinute: 30,
+  deliversPerSenderMinute: 6,
+  deliversPerInstallMinute: 120,
+  deliversPerInstallDay: 3e3,
+  /** §3.2 dedupe: event rows per install, event keys for 24 h, message keys for 30 days. */
+  eventRows: 1e5,
+  eventKeyTtlMs: 24 * 60 * 60 * 1e3,
+  messageKeyTtlMs: 30 * 24 * 60 * 60 * 1e3,
+  /** §4 replies. */
+  replyTextChars: 4e3,
+  repliesPerThread: 10,
+  replyWindowMs: 10 * 60 * 1e3,
+  repliesPerBindingDay: 500,
+  replyRetries: 3,
+  replyRetryWindowMs: 2 * 60 * 1e3,
+  /** §3.4 hooks: the per-binding key, verifies per request, how long a requestId stays valid, timestamp skew. */
+  hookKeyChars: 22,
+  verifiesPerRequest: 4,
+  requestIdTtlMs: 6e4,
+  timestampWindowMs: 5 * 60 * 1e3
+};
 
 // packages/relay/src/rename.ts
 import { renameSync } from "node:fs";

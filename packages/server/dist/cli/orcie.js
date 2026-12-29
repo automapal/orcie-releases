@@ -669,6 +669,45 @@ var PLUGIN_AGENT_LIMITS = {
 };
 var PLUGIN_MESSAGE_AS = ["self", "member"];
 var PLUGIN_TOOL_LABELS = ["read", "write"];
+var PLUGIN_CHAT_CHANNEL_LIMITS = {
+  /** §2 `ports.channels[]`. */
+  channelsEntries: 2,
+  channelLabelChars: 40,
+  channelSecrets: 4,
+  /** §3.1/§3.2 field lengths. */
+  tenantChars: 255,
+  groupChars: 255,
+  vendorIdChars: 128,
+  senderNameChars: 40,
+  groupLabelChars: 40,
+  deliverTextChars: 8e3,
+  /** §3.1 pairing: a code lives 10 min; 5 bad codes in 10 min lock pairing for 10 min. */
+  pairCodeTtlMs: 10 * 60 * 1e3,
+  pairBadCodes: 5,
+  pairBadWindowMs: 10 * 60 * 1e3,
+  pairLockMs: 10 * 60 * 1e3,
+  /** §3.2 deliver rates. */
+  deliversPerBindingMinute: 30,
+  deliversPerSenderMinute: 6,
+  deliversPerInstallMinute: 120,
+  deliversPerInstallDay: 3e3,
+  /** §3.2 dedupe: event rows per install, event keys for 24 h, message keys for 30 days. */
+  eventRows: 1e5,
+  eventKeyTtlMs: 24 * 60 * 60 * 1e3,
+  messageKeyTtlMs: 30 * 24 * 60 * 60 * 1e3,
+  /** §4 replies. */
+  replyTextChars: 4e3,
+  repliesPerThread: 10,
+  replyWindowMs: 10 * 60 * 1e3,
+  repliesPerBindingDay: 500,
+  replyRetries: 3,
+  replyRetryWindowMs: 2 * 60 * 1e3,
+  /** §3.4 hooks: the per-binding key, verifies per request, how long a requestId stays valid, timestamp skew. */
+  hookKeyChars: 22,
+  verifiesPerRequest: 4,
+  requestIdTtlMs: 6e4,
+  timestampWindowMs: 5 * 60 * 1e3
+};
 var PLUGIN_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 var PLUGIN_TOOL_NAME_MAX = 64;
 var pluginToolName = (pluginId, name2) => `mcp__${pluginId}__${name2}`;
@@ -8127,7 +8166,7 @@ function validateManifest(raw, o = {}) {
   const ports = raw["ports"];
   if (!isObj5(ports)) bad("ports", "required", "ports must be an object");
   else {
-    fields("ports", ports, ["signin", "notify", "hooks", "messages"]);
+    fields("ports", ports, ["signin", "notify", "hooks", "messages", "channels"]);
     for (const kind2 of ["signin", "notify"]) {
       const seen = /* @__PURE__ */ new Set();
       list(`ports.${kind2}`, ports[kind2], PLUGIN_LIMITS.portsPerKind, false).forEach((e, i) => {
@@ -8187,6 +8226,55 @@ function validateManifest(raw, o = {}) {
         bad(`${p}.as`, "as_invalid", `${p}.as must list one or both of: ${PLUGIN_MESSAGE_AS.join(", ")}`);
       } else if (as.includes("member")) memberAs.push(`${p}.as`);
     });
+    const chIds = /* @__PURE__ */ new Set();
+    const chHooks = /* @__PURE__ */ new Set();
+    list("ports.channels", ports["channels"], PLUGIN_CHAT_CHANNEL_LIMITS.channelsEntries, false).forEach((e, i) => {
+      const p = `ports.channels[${i}]`;
+      portCount++;
+      if (!isObj5(e)) {
+        bad(p, "not_object", `${p} must be an object`);
+        return;
+      }
+      fields(p, e, ["id", "label", "hook", "secrets"]);
+      const pid = e["id"];
+      if (typeof pid !== "string" || pid.length > PLUGIN_ID_MAX || !PLUGIN_PORT_ID.test(pid)) bad(`${p}.id`, "port_id_invalid", `${p}.id must be a-z, 0-9 and single inner "-", starting with a letter`);
+      else if (chIds.has(pid)) bad(`${p}.id`, "duplicate", `${p}.id "${pid}" is listed twice`);
+      else chIds.add(pid);
+      text(`${p}.label`, e["label"], PLUGIN_CHAT_CHANNEL_LIMITS.channelLabelChars);
+      if ("hook" in e) {
+        const hk = e["hook"];
+        if (typeof hk !== "string" || !paths.has(hk)) bad(`${p}.hook`, "hook_unknown", `${p}.hook must be one of the ports.hooks paths`);
+        else if (chHooks.has(hk)) bad(`${p}.hook`, "duplicate", `${p}.hook "${hk}" is used by another channel`);
+        else chHooks.add(hk);
+      }
+      const slotNames = /* @__PURE__ */ new Set();
+      list(`${p}.secrets`, e["secrets"], PLUGIN_CHAT_CHANNEL_LIMITS.channelSecrets, false).forEach((s, j) => {
+        const sp = `${p}.secrets[${j}]`;
+        if (!isObj5(s)) {
+          bad(sp, "not_object", `${sp} must be an object`);
+          return;
+        }
+        fields(sp, s, ["name", "label", "hosts", "url"]);
+        if ("url" in s) {
+          bad(`${sp}.url`, "url_not_allowed", `${sp} is a binding secret, so it names hosts, not an owner-set URL`);
+          return;
+        }
+        const n2 = s["name"];
+        if (typeof n2 !== "string" || !PLUGIN_SECRET_NAME.test(n2)) bad(`${sp}.name`, "secret_name_invalid", `${sp}.name must be upper case: A-Z, 0-9 and _, starting with a letter`);
+        else if (slotNames.has(n2)) bad(`${sp}.name`, "duplicate", `${sp}.name "${n2}" is listed twice`);
+        else slotNames.add(n2);
+        text(`${sp}.label`, s["label"], PLUGIN_LIMITS.labelChars);
+        const hosts = list(`${sp}.hosts`, s["hosts"], PLUGIN_LIMITS.netHosts, true);
+        if (Array.isArray(s["hosts"]) && hosts.length === 0) bad(`${sp}.hosts`, "required", `${sp}.hosts must name at least one host`);
+        const seen = /* @__PURE__ */ new Set();
+        hosts.forEach((h, k) => {
+          if (seen.has(h)) bad(`${sp}.hosts[${k}]`, "duplicate", `${sp}.hosts[${k}] is listed twice`);
+          seen.add(h);
+          if (!isNetHost(h)) bad(`${sp}.hosts[${k}]`, "host_invalid", `${sp}.hosts[${k}] must be an exact lowercase DNS name`);
+          else if (!net.includes(h)) bad(`${sp}.hosts[${k}]`, "host_not_in_net", `${sp}.hosts[${k}] "${h}" must also be in net`);
+        });
+      });
+    });
   }
   const toolNames = /* @__PURE__ */ new Set();
   const tools = list("tools", raw["tools"], PLUGIN_AGENT_LIMITS.tools, false);
@@ -8211,7 +8299,7 @@ function validateManifest(raw, o = {}) {
     else if (Buffer.byteLength(JSON.stringify(sc), "utf8") > PLUGIN_AGENT_LIMITS.toolSchemaBytes) bad(`${p}.inputSchema`, "schema_too_large", `${p}.inputSchema is larger than ${PLUGIN_AGENT_LIMITS.toolSchemaBytes} bytes`);
   });
   if (isObj5(ports) && portCount === 0 && tools.length === 0 && problems.every((x) => !x.path.startsWith("ports") && !x.path.startsWith("tools"))) {
-    bad("ports", "no_ports", "the plugin must implement at least one port (signin, notify, hooks or messages) or offer a tool");
+    bad("ports", "no_ports", "the plugin must implement at least one port (signin, notify, hooks, messages or channels) or offer a tool");
   }
   const names = /* @__PURE__ */ new Set();
   let urlSlots = 0;

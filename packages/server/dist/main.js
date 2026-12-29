@@ -1827,6 +1827,45 @@ var PLUGIN_AGENT_LIMITS = {
 };
 var PLUGIN_MESSAGE_AS = ["self", "member"];
 var PLUGIN_TOOL_LABELS = ["read", "write"];
+var PLUGIN_CHAT_CHANNEL_LIMITS = {
+  /** §2 `ports.channels[]`. */
+  channelsEntries: 2,
+  channelLabelChars: 40,
+  channelSecrets: 4,
+  /** §3.1/§3.2 field lengths. */
+  tenantChars: 255,
+  groupChars: 255,
+  vendorIdChars: 128,
+  senderNameChars: 40,
+  groupLabelChars: 40,
+  deliverTextChars: 8e3,
+  /** §3.1 pairing: a code lives 10 min; 5 bad codes in 10 min lock pairing for 10 min. */
+  pairCodeTtlMs: 10 * 60 * 1e3,
+  pairBadCodes: 5,
+  pairBadWindowMs: 10 * 60 * 1e3,
+  pairLockMs: 10 * 60 * 1e3,
+  /** §3.2 deliver rates. */
+  deliversPerBindingMinute: 30,
+  deliversPerSenderMinute: 6,
+  deliversPerInstallMinute: 120,
+  deliversPerInstallDay: 3e3,
+  /** §3.2 dedupe: event rows per install, event keys for 24 h, message keys for 30 days. */
+  eventRows: 1e5,
+  eventKeyTtlMs: 24 * 60 * 60 * 1e3,
+  messageKeyTtlMs: 30 * 24 * 60 * 60 * 1e3,
+  /** §4 replies. */
+  replyTextChars: 4e3,
+  repliesPerThread: 10,
+  replyWindowMs: 10 * 60 * 1e3,
+  repliesPerBindingDay: 500,
+  replyRetries: 3,
+  replyRetryWindowMs: 2 * 60 * 1e3,
+  /** §3.4 hooks: the per-binding key, verifies per request, how long a requestId stays valid, timestamp skew. */
+  hookKeyChars: 22,
+  verifiesPerRequest: 4,
+  requestIdTtlMs: 6e4,
+  timestampWindowMs: 5 * 60 * 1e3
+};
 var PLUGIN_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 var PLUGIN_TOOL_NAME_MAX = 64;
 var pluginToolName = (pluginId, name2) => `mcp__${pluginId}__${name2}`;
@@ -12519,7 +12558,7 @@ function validateManifest(raw, o = {}) {
   const ports = raw["ports"];
   if (!isObj8(ports)) bad2("ports", "required", "ports must be an object");
   else {
-    fields("ports", ports, ["signin", "notify", "hooks", "messages"]);
+    fields("ports", ports, ["signin", "notify", "hooks", "messages", "channels"]);
     for (const kind of ["signin", "notify"]) {
       const seen = /* @__PURE__ */ new Set();
       list2(`ports.${kind}`, ports[kind], PLUGIN_LIMITS.portsPerKind, false).forEach((e, i) => {
@@ -12579,6 +12618,55 @@ function validateManifest(raw, o = {}) {
         bad2(`${p}.as`, "as_invalid", `${p}.as must list one or both of: ${PLUGIN_MESSAGE_AS.join(", ")}`);
       } else if (as.includes("member")) memberAs.push(`${p}.as`);
     });
+    const chIds = /* @__PURE__ */ new Set();
+    const chHooks = /* @__PURE__ */ new Set();
+    list2("ports.channels", ports["channels"], PLUGIN_CHAT_CHANNEL_LIMITS.channelsEntries, false).forEach((e, i) => {
+      const p = `ports.channels[${i}]`;
+      portCount++;
+      if (!isObj8(e)) {
+        bad2(p, "not_object", `${p} must be an object`);
+        return;
+      }
+      fields(p, e, ["id", "label", "hook", "secrets"]);
+      const pid = e["id"];
+      if (typeof pid !== "string" || pid.length > PLUGIN_ID_MAX || !PLUGIN_PORT_ID.test(pid)) bad2(`${p}.id`, "port_id_invalid", `${p}.id must be a-z, 0-9 and single inner "-", starting with a letter`);
+      else if (chIds.has(pid)) bad2(`${p}.id`, "duplicate", `${p}.id "${pid}" is listed twice`);
+      else chIds.add(pid);
+      text6(`${p}.label`, e["label"], PLUGIN_CHAT_CHANNEL_LIMITS.channelLabelChars);
+      if ("hook" in e) {
+        const hk = e["hook"];
+        if (typeof hk !== "string" || !paths.has(hk)) bad2(`${p}.hook`, "hook_unknown", `${p}.hook must be one of the ports.hooks paths`);
+        else if (chHooks.has(hk)) bad2(`${p}.hook`, "duplicate", `${p}.hook "${hk}" is used by another channel`);
+        else chHooks.add(hk);
+      }
+      const slotNames = /* @__PURE__ */ new Set();
+      list2(`${p}.secrets`, e["secrets"], PLUGIN_CHAT_CHANNEL_LIMITS.channelSecrets, false).forEach((s, j) => {
+        const sp = `${p}.secrets[${j}]`;
+        if (!isObj8(s)) {
+          bad2(sp, "not_object", `${sp} must be an object`);
+          return;
+        }
+        fields(sp, s, ["name", "label", "hosts", "url"]);
+        if ("url" in s) {
+          bad2(`${sp}.url`, "url_not_allowed", `${sp} is a binding secret, so it names hosts, not an owner-set URL`);
+          return;
+        }
+        const n2 = s["name"];
+        if (typeof n2 !== "string" || !PLUGIN_SECRET_NAME.test(n2)) bad2(`${sp}.name`, "secret_name_invalid", `${sp}.name must be upper case: A-Z, 0-9 and _, starting with a letter`);
+        else if (slotNames.has(n2)) bad2(`${sp}.name`, "duplicate", `${sp}.name "${n2}" is listed twice`);
+        else slotNames.add(n2);
+        text6(`${sp}.label`, s["label"], PLUGIN_LIMITS.labelChars);
+        const hosts = list2(`${sp}.hosts`, s["hosts"], PLUGIN_LIMITS.netHosts, true);
+        if (Array.isArray(s["hosts"]) && hosts.length === 0) bad2(`${sp}.hosts`, "required", `${sp}.hosts must name at least one host`);
+        const seen = /* @__PURE__ */ new Set();
+        hosts.forEach((h, k) => {
+          if (seen.has(h)) bad2(`${sp}.hosts[${k}]`, "duplicate", `${sp}.hosts[${k}] is listed twice`);
+          seen.add(h);
+          if (!isNetHost(h)) bad2(`${sp}.hosts[${k}]`, "host_invalid", `${sp}.hosts[${k}] must be an exact lowercase DNS name`);
+          else if (!net.includes(h)) bad2(`${sp}.hosts[${k}]`, "host_not_in_net", `${sp}.hosts[${k}] "${h}" must also be in net`);
+        });
+      });
+    });
   }
   const toolNames = /* @__PURE__ */ new Set();
   const tools = list2("tools", raw["tools"], PLUGIN_AGENT_LIMITS.tools, false);
@@ -12603,7 +12691,7 @@ function validateManifest(raw, o = {}) {
     else if (Buffer.byteLength(JSON.stringify(sc), "utf8") > PLUGIN_AGENT_LIMITS.toolSchemaBytes) bad2(`${p}.inputSchema`, "schema_too_large", `${p}.inputSchema is larger than ${PLUGIN_AGENT_LIMITS.toolSchemaBytes} bytes`);
   });
   if (isObj8(ports) && portCount === 0 && tools.length === 0 && problems.every((x) => !x.path.startsWith("ports") && !x.path.startsWith("tools"))) {
-    bad2("ports", "no_ports", "the plugin must implement at least one port (signin, notify, hooks or messages) or offer a tool");
+    bad2("ports", "no_ports", "the plugin must implement at least one port (signin, notify, hooks, messages or channels) or offer a tool");
   }
   const names2 = /* @__PURE__ */ new Set();
   let urlSlots = 0;
@@ -14004,12 +14092,17 @@ var portKeys = (p) => ({
   signin: (p.signin ?? []).map((e) => e.id),
   notify: (p.notify ?? []).map((e) => `${e.id}${e.link ? "+link" : ""}`),
   hooks: (p.hooks ?? []).map((e) => e.path),
-  messages: (p.messages ?? []).map(msgKey)
+  messages: (p.messages ?? []).map(msgKey),
+  channels: (p.channels ?? []).map((e) => e.id),
+  channelHooks: (p.channels ?? []).filter((e) => e.hook !== void 0).map(chanHookKey),
+  channelSecrets: (p.channels ?? []).flatMap(chanSecretKeys)
 });
+var chanHookKey = (e) => `${e.id}>${e.hook ?? ""}`;
+var chanSecretKeys = (e) => (e.secrets ?? []).map((s) => `${e.id}/${s.name}=${[...s.hosts].sort().join("+")}`);
 var msgKey = (e) => `${e.id}:${[...e.as].sort().join("+")}`;
 function grantsWithin(a, b) {
   const pa = portKeys(a.ports), pb = portKeys(b.ports);
-  return sub(a.net, b.net) && sub(a.secrets, b.secrets) && sub(a.people, b.people) && sub(pa.signin, pb.signin) && sub(pa.notify, pb.notify) && sub(pa.hooks, pb.hooks) && sub(pa.messages, pb.messages);
+  return sub(a.net, b.net) && sub(a.secrets, b.secrets) && sub(a.people, b.people) && sub(pa.signin, pb.signin) && sub(pa.notify, pb.notify) && sub(pa.hooks, pb.hooks) && sub(pa.messages, pb.messages) && sub(pa.channels, pb.channels) && sub(pa.channelHooks, pb.channelHooks) && sub(pa.channelSecrets, pb.channelSecrets);
 }
 function grantsBeyond(a, b) {
   const pb = portKeys(b.ports);
@@ -14017,8 +14110,20 @@ function grantsBeyond(a, b) {
   const notify = (a.ports.notify ?? []).filter((e) => !pb.notify.includes(`${e.id}${e.link ? "+link" : ""}`));
   const hooks = (a.ports.hooks ?? []).filter((e) => !pb.hooks.includes(e.path));
   const messages = (a.ports.messages ?? []).filter((e) => !pb.messages.includes(msgKey(e)));
+  const channels = (a.ports.channels ?? []).flatMap((e) => {
+    if (!pb.channels.includes(e.id)) return [e];
+    const hook = e.hook !== void 0 && !pb.channelHooks.includes(chanHookKey(e));
+    const secrets = (e.secrets ?? []).filter((x) => !pb.channelSecrets.includes(chanSecretKeys({ ...e, secrets: [x] })[0]));
+    return hook || secrets.length ? [{ id: e.id, label: e.label, ...hook ? { hook: e.hook } : {}, ...secrets.length ? { secrets } : {} }] : [];
+  });
   return {
-    ports: { ...signin.length ? { signin } : {}, ...notify.length ? { notify } : {}, ...hooks.length ? { hooks } : {}, ...messages.length ? { messages } : {} },
+    ports: {
+      ...signin.length ? { signin } : {},
+      ...notify.length ? { notify } : {},
+      ...hooks.length ? { hooks } : {},
+      ...messages.length ? { messages } : {},
+      ...channels.length ? { channels } : {}
+    },
     net: a.net.filter((x) => !b.net.includes(x)),
     secrets: a.secrets.filter((x) => !b.secrets.includes(x)),
     people: a.people.filter((x) => !b.people.includes(x))
@@ -14026,7 +14131,7 @@ function grantsBeyond(a, b) {
 }
 var notifyChannels = (id2, g) => (g?.ports.notify ?? []).map((e) => pluginChannelId2(id2, e.id));
 function grantsLine(id2, version, g, urlHosts = {}) {
-  const ports = ["signin", "notify", "hooks", "messages"].filter((k) => (g.ports[k]?.length ?? 0) > 0);
+  const ports = ["signin", "notify", "hooks", "messages", "channels"].filter((k) => (g.ports[k]?.length ?? 0) > 0);
   const list2 = (xs) => xs.length ? xs.join(", ") : "none";
   const urls = Object.entries(urlHosts).map(([n2, h]) => urlGrantText(n2, h));
   return `${id2} ${version} net: ${list2(g.net)}; secrets: ${g.secrets.length}; ${urls.length ? `${urls.join(", ")}; ` : ""}ports: ${list2(ports)}${g.people.length ? `; people: ${g.people.join(", ")}` : ""}`;
@@ -14052,7 +14157,7 @@ function uploadRefusal(c) {
 }
 var APPROVE_KEYS = /* @__PURE__ */ new Set(["pendingId", "grants", "secrets", "acceptUnsigned", "messages"]);
 var GRANT_KEYS = /* @__PURE__ */ new Set(["net", "secrets", "people", "ports"]);
-var PORT_KEYS = /* @__PURE__ */ new Set(["signin", "notify", "hooks", "messages"]);
+var PORT_KEYS = /* @__PURE__ */ new Set(["signin", "notify", "hooks", "messages", "channels"]);
 var SECRET_VALUE_MAX = 8192;
 var PENDING_ID = /^[A-Za-z0-9_-]{1,64}$/;
 var isObj10 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -14086,13 +14191,14 @@ function pickGrants(m, raw, msgIds) {
       return (entries ?? []).filter((e) => ids.includes(key3(e)));
     };
     const signin = pick2("signin", m.ports.signin), notify = pick2("notify", m.ports.notify), hooks = pick2("hooks", m.ports.hooks);
-    const messages = pick2("messages", m.ports.messages);
-    for (const x of [signin, notify, hooks, messages]) if (typeof x === "string") return x;
+    const messages = pick2("messages", m.ports.messages), channels = pick2("channels", m.ports.channels);
+    for (const x of [signin, notify, hooks, messages, channels]) if (typeof x === "string") return x;
     ports = {
       ...signin.length ? { signin } : {},
       ...notify.length ? { notify } : {},
       ...hooks.length ? { hooks } : {},
-      ...messages.length ? { messages } : {}
+      ...messages.length ? { messages } : {},
+      ...channels.length ? { channels } : {}
     };
   }
   return { ports, net: [...new Set(net)], secrets: [...new Set(secrets)], people: [...new Set(people)] };
@@ -14355,6 +14461,9 @@ function createPluginHost(o) {
         if (typeof picks === "string") return fail3(400, picks);
         const g = pickGrants(p.manifest, body.grants, body.messages === void 0 ? void 0 : picks.map((x) => x.id));
         if (typeof g === "string") return fail3(400, g);
+        const tickedHooks = new Set((g.ports.hooks ?? []).map((h) => h.path));
+        const orphan = (g.ports.channels ?? []).find((c) => c.hook !== void 0 && !tickedHooks.has(c.hook));
+        if (orphan) return fail3(400, "bad_request", { field: orphan.hook });
         const granted = g.ports.messages ?? [];
         const plan = /* @__PURE__ */ new Map();
         for (const x of picks) {
@@ -31411,6 +31520,12 @@ ${top}`;
           r.tools.add(t.name);
           return { ok: true };
         }
+        if (p.port === "channels") {
+          const e = typeof p.id === "string" ? s.plugin.grants.ports.channels?.find((x) => x.id === p.id) : void 0;
+          if (!e) throw new PluginRpcError("not_granted");
+          r.chatChannels.add(e.id);
+          return { ok: true };
+        }
         if (p.port !== "notify") throw new PluginRpcError("bad_port");
         if (typeof p.id !== "string" || !notifyEntry(s, p.id)) throw new PluginRpcError("not_granted");
         const id2 = p.id;
@@ -31508,7 +31623,7 @@ ${top}`;
         proc.kill();
       }
     });
-    r = { proc, rpc, channels: /* @__PURE__ */ new Set(), signin: /* @__PURE__ */ new Map(), hooks: /* @__PURE__ */ new Map(), ready: false, waiters: [], stderrTail: "", messages: /* @__PURE__ */ new Set(), tools: /* @__PURE__ */ new Set() };
+    r = { proc, rpc, channels: /* @__PURE__ */ new Set(), signin: /* @__PURE__ */ new Map(), hooks: /* @__PURE__ */ new Map(), ready: false, waiters: [], stderrTail: "", messages: /* @__PURE__ */ new Set(), tools: /* @__PURE__ */ new Set(), chatChannels: /* @__PURE__ */ new Set() };
     s.run = r;
     proc.onStdout((c) => rpc.feed(c));
     proc.onStderr((c) => appendStderr(s, r, c));
