@@ -149,6 +149,27 @@ var OWNER_ONLY_PERMISSIONS = [
 function isPermissionKey(v) {
   return typeof v === "string" && PERMISSION_KEYS.includes(v);
 }
+var PERMISSION_VERBS = [
+  "room.read",
+  "room.post",
+  "room.manage",
+  "agent.view",
+  "agent.configure",
+  "agent.run",
+  // #1659 slice 1 [automapal-orcie-be-4] (docs/design/d1659-agent-sharing.md §3): see is agent.view; talk and execute each
+  // need the one before (GRANT_NEEDS); agent.share is held implicitly by sharers and no policy grants it in v1.
+  "agent.talk",
+  "agent.execute",
+  "agent.share",
+  "people.view",
+  "people.manage",
+  "people.signout",
+  "vault.use",
+  "settings.signin",
+  "settings.plugins",
+  "settings.billing",
+  "audit.view"
+];
 var PERMISSIONS = {
   "room.read": { label: "Read the room", area: "rooms", resourceKinds: ["room"] },
   "room.post": { label: "Post in the room", area: "rooms", resourceKinds: ["room"] },
@@ -183,6 +204,7 @@ var LEGACY_KEY = {
   "audit.view": ["audit.view"]
 };
 var OWNER_ONLY_VERBS = OWNER_ONLY_PERMISSIONS.flatMap((k) => LEGACY_KEY[k]);
+var IMPLICIT_ONLY_VERBS = ["agent.share"];
 var SHARER_WRITABLE_VERBS = ["agent.view", "agent.talk", "agent.execute"];
 var GRANT_NEEDS = { "agent.talk": "agent.view", "agent.execute": "agent.talk" };
 function isPermission(v) {
@@ -873,7 +895,20 @@ var M1_ROUTES = [
   /** Body RolePermsUpdate, the full key set for member or viewer: removes keys or adds back ones in the role's ceiling (400
    *  outside_ceiling), owner fixed (400 fixed_role), any other role 404. Two-step required (403 2fa_setup_required), audited roles.set. Answers the role's RolePerms
    *  and sends `perms.changed` (events.ts) to the open streams of the people who hold that role. */
-  { method: "PUT", pattern: "/api/roles/:role", access: "owner" }
+  { method: "PUT", pattern: "/api/roles/:role", access: "owner" },
+  /** #1672 slice 3 [automapal-orcie-be-3] (d1672-policies.md §8): PoliciesBody, the built-in rows and the stored ones;
+   *  `?principal=` and `?resource=` filter. Two-step required (403 2fa_setup_required). */
+  { method: "GET", pattern: "/api/policies", access: "owner" },
+  /** Body exactly PolicyInput; answers 201 the Policy. 400 bad_request | outside_ceiling | fixed_role, 409 exists. Two-step
+   *  required, audited policy.set, sends `policy.changed` to the owners and to the person or role it names. */
+  { method: "POST", pattern: "/api/policies", access: "owner" },
+  /** Removes a stored row (204; 404 when unknown or built-in). Two-step required, audited policy.set, sends `policy.changed`. */
+  { method: "DELETE", pattern: "/api/policies/:id", access: "owner" },
+  /** `?resource=agent:<id>|room:<id>`: AccessBody, who may do what there and why. An owner, or a member holding agent.configure
+   *  on the agent (room.manage on the room); anyone else 404. A DM has no access table (404). */
+  { method: "GET", pattern: "/api/access", access: "session" },
+  /** `?resource=`: AccessMeBody, the caller's own verbs on that resource, in PERMISSION_VERBS order. */
+  { method: "GET", pattern: "/api/access/me", access: "session" }
 ];
 
 // packages/contract/src/conversations.ts
@@ -9920,7 +9955,7 @@ var VAULT_ENABLED = true;
 var VAULT_FILL_ENABLED = false;
 
 // packages/server/src/domain/capabilities.generated.ts
-var CAPABILITIES_SECTION = "What Orcie can do now (generated from the guide docs at build time). When an owner asks what Orcie or a new agent can do, name these, with the setting or tool that turns each one on:\n- Install Orcie on a Mac, run agents in their own containers, and open it from a phone or another computer. Turn on: brew install --cask automapal/tap/orcie, orcie setup, then Settings \u2192 Automapal cloud. (docs/guide/beta.md)\n- Connect a group in an outside chat app to one room and one agent, so people without an Orcie account can ask that agent questions as labelled guests and get its answers back in the group. Turn on: install a chat-channel plugin, then Settings \u2192 Plugins \u2192 the plugin \u2192 Channels (owners, two-step). (docs/guide/channels.md)\n- Write a plugin that adds a feature such as a notification channel, with the plugin SDK from the Orcie repository. Turn on: install the package in Settings \u2192 Plugins (owners, needs Docker). (docs/guide/first-plugin.md)\n- Install a plugin from the store or a file, approve what it asks for, set its secrets, update or remove it. Turn on: Settings \u2192 Plugins. (docs/guide/install-plugin.md)\n- Publish a plugin to the store so owners can install and update it from Settings \u2192 Plugins \u2192 Browse. Turn on: orcie plugin publish in an automapal/orcie-plugins checkout. (docs/guide/publish-plugin.md)\n- Give each person a role (owner, member or viewer) and take permission keys away from members and viewers. Turn on: Settings \u2192 People \u2192 Roles. (docs/guide/roles.md)\n- An agent hands a person in its room a to-do (review a merge request, check a figure) that they mark done, send back for rework or reject, with a note to the agent and no access given. Turn on: on for every agent in a room, answered in Needs you \u2192 To-dos. (docs/guide/todos.md)";
+var CAPABILITIES_SECTION = "What Orcie can do now (generated from the guide docs at build time). When an owner asks what Orcie or a new agent can do, name these, with the setting or tool that turns each one on:\n- Install Orcie on a Mac, run agents in their own containers, and open it from a phone or another computer. Turn on: brew install --cask automapal/tap/orcie, orcie setup, then Settings \u2192 Automapal cloud. (docs/guide/beta.md)\n- Connect a group in an outside chat app to one room and one agent, so people without an Orcie account can ask that agent questions as labelled guests and get its answers back in the group. Turn on: install a chat-channel plugin, then Settings \u2192 Plugins \u2192 the plugin \u2192 Channels (owners, two-step). (docs/guide/channels.md)\n- Write a plugin that adds a feature such as a notification channel, with the plugin SDK from the Orcie repository. Turn on: install the package in Settings \u2192 Plugins (owners, needs Docker). (docs/guide/first-plugin.md)\n- Install a plugin from the store or a file, approve what it asks for, set its secrets, update or remove it. Turn on: Settings \u2192 Plugins. (docs/guide/install-plugin.md)\n- Publish a plugin to the store so owners can install and update it from Settings \u2192 Plugins \u2192 Browse. Turn on: orcie plugin publish in an automapal/orcie-plugins checkout. (docs/guide/publish-plugin.md)\n- Give each person a role (owner, member or viewer) and take permission keys away from members and viewers. Turn on: Settings \u2192 People \u2192 Roles. (docs/guide/roles.md)\n- Share an agent with named people, named rooms or the whole workspace, choosing for each whether they can see it, talk to it and (for an agent you run yourself) have it run tools. Turn on: open the agent's profile \u2192 Sharing (owners, Execute needs two-step), and members find agents shared with them under Shared with me. (docs/guide/sharing.md)\n- An agent hands a person in its room a to-do (review a merge request, check a figure) that they mark done, send back for rework or reject, with a note to the agent and no access given. Turn on: on for every agent in a room, answered in Needs you \u2192 To-dos. (docs/guide/todos.md)";
 
 // packages/server/src/domain/profile.ts
 var FIELDS = ["role", "description", "instructions", "skills", "startingMemory"];
@@ -13590,7 +13625,8 @@ function createRouter(d) {
       const missedNew = missed ? missed.messages.filter((m) => m.seq > prior.lastSeq) : [];
       const history = rt === void 0 && prior === void 0 && d.delivery.recentBefore ? buildHistoryBlock(d.delivery.recentBefore(conversationId, unseen[0].seq, HISTORY_MAX_MESSAGES), { agentId }) : missed && missedNew.length > 0 ? buildHistoryBlock({ messages: missedNew, older: missedNew.length < missed.messages.length ? 0 : missed.older }, { agentId }) : "";
       const earlier = retry ? d.activity?.calls(turnKey, agentId, conversationId) ?? [] : [];
-      const threadSeq = [...unseen].reverse().find((m) => m.senderRole !== "system")?.parentSeq;
+      const lastLine = [...unseen].reverse().find((m) => m.senderRole !== "system");
+      const threadSeq = lastLine?.parentSeq ?? (lastLine?.senderRole === "guest" && lastLine.channel !== void 0 ? lastLine.seq : void 0);
       const lastPerson = [...unseen].reverse().find((m) => m.senderRole === "owner" || m.senderRole === "member");
       const language = lastPerson ? d.personLocale?.(lastPerson.senderId) : void 0;
       const relaxedTurn = d.relaxed?.(conversationId, agentId) === true && rt === void 0 && !guestTurn && (RELAXED_LINKED_ORCIES || (/* @__PURE__ */ new Set([...orgs2, ...agentOrgs(agentId)])).size === 0);
@@ -19457,6 +19493,9 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "PUT /api/people/:id/dm-cap",
   "PUT /api/roles/:role",
   // #1633 [automapal-orcie-be-4]: changing what a role may do is other people's access
+  "POST /api/policies",
+  "DELETE /api/policies/:id",
+  // #1672 slice 3 [automapal-orcie-be-3]: a policy is other people's access
   "PUT /api/rooms/:id/trust",
   "PUT /api/safety/host-agents",
   "PUT /api/safety/relaxed",
@@ -19615,6 +19654,10 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/audit",
   "GET /api/roles",
   // #1633 [automapal-orcie-be-4]: reads the role table; no secret
+  "GET /api/policies",
+  "GET /api/access",
+  "GET /api/access/me",
+  // #1672 slice 3 [automapal-orcie-be-3]: read the policy table; no secret
   "GET /api/requests",
   "POST /api/requests/:id/snooze",
   "POST /api/requests/:id/dismiss",
@@ -19929,6 +19972,13 @@ function canSend(viewer, event) {
   if (type === void 0) return false;
   if (type === "notify") return viewer.personId !== void 0 && event["personId"] === viewer.personId;
   if (type === "todos.changed") return viewer.personId !== void 0 && event["personId"] === viewer.personId;
+  if (type === "policy.changed") {
+    if (viewer.role === "owner") return true;
+    const pid = str2(event["personId"]), role2 = str2(event["role"]);
+    if (pid !== void 0) return pid === viewer.personId;
+    if (role2 !== void 0) return viewer.roleNow !== void 0 && viewer.roleNow() === role2;
+    return false;
+  }
   if (type === "perms.changed") return viewer.role === "member" && viewer.roleNow !== void 0 && str2(event["role"]) !== void 0 && viewer.roleNow() === event["role"];
   if (viewer.role === "owner") {
     if (viewer.hides && eventConversations(event).some((c) => viewer.hides(c))) return false;
@@ -32815,6 +32865,7 @@ function evaluateOne(rows2, s, perm, t, ctx) {
 }
 var denied = (rows2, s, perm, t, ctx) => s.role !== "owner" && applicable(rows2, s, perm, ctx).some((r) => r.effect === "deny" && fits4(s, r.resource, t, ctx));
 var explicitlyAllowed = (rows2, s, perm, t, ctx) => s.role !== "owner" && !t.dm && !OWNER_ONLY_VERBS.includes(perm) && applicable(rows2, s, perm, ctx).some((r) => r.effect === "allow" && fits4(s, r.resource, t, ctx));
+var matching = (rows2, s, perm, t, ctx) => applicable(rows2, s, perm, ctx).filter((r) => fits4(s, r.resource, t, ctx));
 
 // packages/server/src/domain/role-perms.ts
 var ROLE_DEFAULTS = {
@@ -40837,6 +40888,12 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const pushRosterAll = () => {
     for (const c of store.conversations()) if (c.kind === "room") pushRoster(c.id);
   };
+  const viewAllowed = (pid, aid) => {
+    const now = people.get(pid);
+    if (!now) return false;
+    const rows2 = policiesStore.rows(), sub2 = agentSubjectOf(now), t = { kind: "agent", id: aid };
+    return explicitlyAllowed(rows2, sub2, "agent.view", t) && !denied(rows2, sub2, "agent.view", t) && now.state === "approved";
+  };
   const viewerFor = (p) => {
     if (!p) return NOBODY;
     if (p.role === "owner") {
@@ -40859,10 +40916,12 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
         const now = people.get(p.id);
         return now?.state === "approved" ? now.role : void 0;
       },
+      // #1672 slice 3 [automapal-orcie-be-3] (d1672 §8): an agent.view allow on the agent (and no deny) also lets its events through,
+      // read fresh per event, so revoking it stops them on the open stream
       sharesAgent: (aid) => people.grants(p.id).rooms.some((r) => {
         const c = store.conversation(r);
         return c?.kind === "room" && c.memberIds.includes(aid);
-      })
+      }) || viewAllowed(p.id, aid)
     };
   };
   const roomReaders = (cid, pass = newPass()) => {
@@ -42691,9 +42750,107 @@ data: ${json3}
           const role2 = hit.params["role"];
           const diff = [...r.before.filter((k) => !r.after.includes(k)).map((k) => `-${k}`), ...r.after.filter((k) => !r.before.includes(k)).map((k) => `+${k}`)];
           audit.record({ kind: "roles.set", detail: `${role2} ${diff.join(" ") || "(no change)"}` }, clock.now());
-          if (diff.length > 0) store.publishEvent({ type: "perms.changed", role: role2, perms: r.after });
+          if (diff.length > 0) {
+            store.publishEvent({ type: "perms.changed", role: role2, perms: r.after });
+            store.publishEvent({ type: "policy.changed", version: policiesStore.version(), role: role2 });
+          }
           recheckTodos();
           return send(res, 200, roles.list().find((x) => x.role === role2));
+        }
+        // #1672 slice 3 [automapal-orcie-be-3] (d1672 §8): the Policy API. Owner routes (scoped owners get full_owner_only from
+        // scopedGate), each behind the owner's second step as PUT /api/roles is; every write is audited as policy.set.
+        case "GET /api/policies":
+        case "POST /api/policies":
+        case "DELETE /api/policies/:id": {
+          const routeKey = `${method} ${hit.policy.pattern}`;
+          if (!secondStepPassed(session)) {
+            req.resume();
+            audit.record({ kind: "owner.refused", detail: `${routeKey} needs_2fa` }, clock.now());
+            return send(res, 403, { error: "2fa_setup_required", code: "2fa_setup_required" });
+          }
+          const principalOf = (r) => `${r.principalKind}:${r.principalId}`;
+          const shown2 = (r) => ({ id: r.id, principal: principalOf(r), effect: r.effect, perm: r.perm, resource: r.resource });
+          const changed = (r, sign9) => {
+            audit.record({ kind: "policy.set", detail: `${sign9}${r.effect} ${r.perm} ${r.resource} ${principalOf(r)}` }, clock.now());
+            store.publishEvent({ type: "policy.changed", version: policiesStore.version(), ...r.principalKind === "person" ? { personId: r.principalId } : { role: r.principalId } });
+            recheckTodos();
+          };
+          if (method === "GET") {
+            const wantP = url.searchParams.get("principal"), wantR = url.searchParams.get("resource");
+            const builtin = ["member", "viewer"].flatMap((role2) => BUILTIN_DEFAULTS[role2].map((d) => ({ principal: `role:${role2}`, effect: "allow", perm: d.perm, resource: d.resource, builtin: true })));
+            const rows2 = [...builtin, ...policiesStore.rows().map(shown2)];
+            return send(res, 200, { policies: rows2.filter((r) => (wantP === null || r.principal === wantP) && (wantR === null || r.resource === wantR)), version: policiesStore.version() });
+          }
+          if (method === "DELETE") {
+            const row = policiesStore.rows().find((r) => r.id === hit.params["id"]);
+            if (!row || !policiesStore.remove(row.id)) return notFound(res);
+            changed(row, "-");
+            res.writeHead(204);
+            return void res.end();
+          }
+          const body = await readJson(req);
+          const b = body.ok ? body.value : void 0;
+          const bad2 = (code, detail) => send(res, 400, { error: code, code, detail });
+          if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).sort().join() !== "effect,perm,principal,resource" || b["effect"] !== "allow" && b["effect"] !== "deny") return bad2("bad_request", "exactly {principal, effect: allow|deny, perm, resource}");
+          const perm = b["perm"], resource = b["resource"], effect = b["effect"];
+          if (!isPermission(perm)) return bad2("bad_request", "unknown perm");
+          const pr = parsePrincipal(b["principal"]);
+          if (!pr || pr.kind !== "person" && pr.kind !== "role") return bad2("bad_request", "principal is person:<id> or role:<member|viewer>");
+          if (typeof resource !== "string" || !resourceFits(perm, resource)) return bad2("bad_request", "resource does not fit the perm");
+          if (OWNER_ONLY_VERBS.includes(perm) || IMPLICIT_ONLY_VERBS.includes(perm)) return bad2("outside_ceiling", `${perm} is not a policy's in v1`);
+          const res0 = parseResource(resource);
+          if (res0 && res0.kind === "room" && "id" in res0 && store.conversation(res0.id)?.kind !== "room") return bad2("outside_ceiling", "a DM is never a policy's");
+          if (pr.kind === "role" && pr.id === "owner") return bad2("fixed_role", "owners are fixed");
+          if (pr.kind === "role" && !isEditableRole(pr.id)) return bad2("bad_request", "no such role");
+          if (pr.kind === "person") {
+            const who = people.get(pr.id);
+            if (!who) return bad2("bad_request", "no such person");
+            if (who.role === "owner") return bad2("fixed_role", "owners are fixed");
+          }
+          const want = { principalKind: pr.kind, principalId: pr.id, effect, perm, resource };
+          if (policiesStore.rows().some((r) => r.principalKind === want.principalKind && r.principalId === want.principalId && r.effect === effect && r.perm === perm && r.resource === resource)) return send(res, 409, { error: "exists", code: "exists" });
+          const id3 = policiesStore.add({ ...want, createdBy: session.person.id }, clock.now());
+          changed({ ...want, id: id3 }, "+");
+          return send(res, 201, { id: id3, principal: `${pr.kind}:${pr.id}`, effect, perm, resource });
+        }
+        // #1672 slice 3 [automapal-orcie-be-3] (d1672 §8): who may do what on one agent or room, and why. The owner, a scoped owner
+        // for an agent in scope, or a member who may configure that agent (manage that room); anyone else is not told it exists.
+        case "GET /api/access":
+        case "GET /api/access/me": {
+          const r = parseResource(url.searchParams.get("resource"));
+          if (!r || r.kind === "all" || !("id" in r)) return send(res, 400, { error: "bad_request", code: "bad_request", detail: "resource is agent:<id> or room:<id>" });
+          const kind = r.kind, rid = r.id, t = { kind, id: rid };
+          if (kind === "agent" ? !store.agent(rid) : store.conversation(rid)?.kind !== "room") return notFound(res);
+          const me = session.person, sc = scopeOf(me);
+          if (sc && !(kind === "agent" ? scopeSet(sc).has(rid) : scopedSees(me, scopeSet(sc), rid))) return notFound(res);
+          const verbs = PERMISSION_VERBS.filter((v) => PERMISSIONS[v].resourceKinds.includes(kind));
+          const may = (p, v) => (kind === "agent" ? checkAgent(p, v, rid) : check(p, v, t)).ok;
+          if (hit.policy.pattern === "/api/access/me") {
+            if (me.role === "owner") return send(res, 200, { perms: verbs });
+            const perms = verbs.filter((v) => !IMPLICIT_ONLY_VERBS.includes(v) && !OWNER_ONLY_VERBS.includes(v) && may(me, v));
+            if (kind === "room" ? !perms.includes("room.read") : perms.length === 0) return notFound(res);
+            return send(res, 200, { perms });
+          }
+          if (me.role !== "owner" && !may(me, kind === "agent" ? "agent.configure" : "room.manage")) return notFound(res);
+          const rows2 = [];
+          const all = policiesStore.rows(), members = people.list().filter((p) => p.role !== "owner" && p.state === "approved");
+          for (const v of verbs) {
+            if (OWNER_ONLY_VERBS.includes(v) || IMPLICIT_ONLY_VERBS.includes(v)) continue;
+            rows2.push({ principal: "role:owner", name: "Owner", perm: v, effect: "allow", via: "owner" });
+            for (const p of members) {
+              const sub2 = kind === "agent" ? agentSubjectOf(p) : subjectOf(p);
+              const verdict = evaluate(all, sub2, v, t), hits2 = matching(all, sub2, v, t);
+              const base2 = { principal: `person:${p.id}`, name: memberLabel(p), perm: v };
+              if (verdict.ok) {
+                const a = hits2.find((x) => x.effect === "allow" && x.principalKind === "person") ?? hits2.find((x) => x.effect === "allow");
+                rows2.push({ ...base2, effect: "allow", via: a ? a.principalKind === "person" ? "person" : "role" : "scope", ...a?.id ? { policyId: a.id } : {} });
+              } else if (verdict.reason === "deny") {
+                const d = hits2.find((x) => x.effect === "deny");
+                rows2.push({ ...base2, effect: "deny", via: d?.principalKind === "person" ? "person" : "role", ...d?.id ? { policyId: d.id } : {} });
+              }
+            }
+          }
+          return send(res, 200, { rows: rows2 });
         }
         case "PUT /api/people/:id/access": {
           const body = await readJson(req);
