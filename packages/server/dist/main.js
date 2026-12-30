@@ -1190,7 +1190,10 @@ var EXTERNAL_LIMITS = {
   publicNoteMax: 500,
   stepsPerClaim: 30,
   progressPerMinute: 60,
-  stepMsMax: 864e5
+  stepMsMax: 864e5,
+  /** byo-agents §9.7: how long a done claim (and its `posted`) is kept for a repeat and GET /x/v1/claims; at most claimsListMax listed. */
+  claimKeepDays: 7,
+  claimsListMax: 20
 };
 var EXTERNAL_CLIENT = { minVersion: "1.0.0", recommendedVersion: "1.0.0" };
 var EXTERNAL_DEVICE_LIMITS = {
@@ -14355,9 +14358,12 @@ ${l.note}`;
       scheduler.wake(id2, conversationId, isAsked(id2) && !idle2);
     }
   }
-  function externalWorking(agentId, conversationId, on) {
+  function externalWorking(agentId, conversationId, on, card) {
     const ext = externalOn.get(agentId) ?? /* @__PURE__ */ new Set();
-    if (on === ext.has(conversationId)) return;
+    if (on === ext.has(conversationId)) {
+      if (on && card) d.store.publishEvent({ type: "typing", conversationId, agentId, on, ...card });
+      return;
+    }
     if (on) ext.add(conversationId);
     else ext.delete(conversationId);
     externalOn.set(agentId, ext);
@@ -14370,7 +14376,7 @@ ${l.note}`;
       else here.delete(conversationId);
       if (here.size === 0) running.delete(agentId);
     }
-    d.store.publishEvent({ type: "typing", conversationId, agentId, on });
+    d.store.publishEvent({ type: "typing", conversationId, agentId, on, ...on ? card : {} });
     publishStatus(agentId);
   }
   return {
@@ -14435,9 +14441,11 @@ ${l.note}`;
     },
     blocked,
     externalWorking,
-    externalStep(agentId, conversationId, step) {
-      externalWorking(agentId, conversationId, true);
-      d.store.publishEvent({ type: "typing", conversationId, agentId, on: true, step });
+    externalStep(agentId, conversationId, step, card) {
+      externalWorking(agentId, conversationId, true, { ...card, step });
+    },
+    externalWaiting(agentId, conversationId, queued, card) {
+      externalWorking(agentId, conversationId, true, { ...card, ...queued !== void 0 ? { waiting: "session", queued } : {} });
     },
     pauseAgent(agentId) {
       scheduler.cancel(agentId);
@@ -22480,7 +22488,34 @@ var jsonArray = (s) => {
     return [];
   }
 };
-var claimOf = (r) => r && { claimId: r.claim_id, agentId: r.agent_id, conversationId: r.conversation_id, upto: Number(r.upto), expiresAt: r.expires_at, state: r.state, posted: r.posted };
+var startsOf = (json3) => {
+  try {
+    const v = JSON.parse(json3 ?? "[]");
+    return Array.isArray(v) ? v.filter((p) => Array.isArray(p) && typeof p[0] === "string" && typeof p[1] === "string") : [];
+  } catch {
+    return [];
+  }
+};
+var stepOf = (r) => {
+  if (!r.last_step || !r.step_starts) return {};
+  const at2 = startsOf(r.step_starts).find(([n2]) => n2 === r.last_step)?.[1];
+  return at2 ? { step: r.last_step, stepAt: at2 } : {};
+};
+var claimOf = (r) => r && {
+  claimId: r.claim_id,
+  agentId: r.agent_id,
+  conversationId: r.conversation_id,
+  upto: Number(r.upto),
+  expiresAt: r.expires_at,
+  state: r.state,
+  posted: r.posted,
+  ...r.task_id ? { taskId: r.task_id } : {},
+  /* a done claim is "done" whatever this says (claimView) */
+  waiting: !!r.waiting,
+  ...r.created_at ? { createdAt: r.created_at } : {},
+  ...stepOf(r)
+};
+var keepFrom = (now) => new Date(now.getTime() - EXTERNAL_LIMITS.claimKeepDays * 864e5).toISOString();
 var CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 var normCode = (c) => c.toUpperCase().replace(/[\s-]/g, "");
 var hash = (t) => createHash21("sha256").update(t, "utf8").digest("hex");
@@ -22509,6 +22544,27 @@ function openSqliteExternal(dataDir2, workspaceId2) {
     db.exec("ALTER TABLE external_claims ADD COLUMN steps TEXT");
   } catch {
   }
+  try {
+    db.exec("ALTER TABLE external_claims ADD COLUMN task_id TEXT");
+  } catch {
+  }
+  try {
+    db.exec("ALTER TABLE external_claims ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0");
+  } catch {
+  }
+  try {
+    db.exec("ALTER TABLE external_claims ADD COLUMN created_at TEXT");
+  } catch {
+  }
+  try {
+    db.exec("ALTER TABLE external_claims ADD COLUMN last_step TEXT");
+  } catch {
+  }
+  try {
+    db.exec("ALTER TABLE external_claims ADD COLUMN step_starts TEXT");
+  } catch {
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS external_claim_task ON external_claims (workspace_id, agent_id, task_id) WHERE task_id IS NOT NULL");
   const q = (sql) => db.prepare(sql);
   const readSteps = (id2) => {
     const r = q("SELECT steps FROM external_claims WHERE workspace_id=? AND claim_id=?").get(workspaceId2, id2);
@@ -22622,36 +22678,45 @@ ${r.id}`)?.latest ?? 0) < Date.parse(cutoff));
     openClaim(a, c) {
       return claimOf(q("SELECT * FROM external_claims WHERE workspace_id=? AND agent_id=? AND conversation_id=? AND state='open'").get(workspaceId2, a, c));
     },
-    getClaim(id2) {
-      return typeof id2 === "string" ? claimOf(q("SELECT * FROM external_claims WHERE workspace_id=? AND claim_id=?").get(workspaceId2, id2)) : void 0;
+    getClaim(id2, now) {
+      if (typeof id2 !== "string") return void 0;
+      const r = q("SELECT * FROM external_claims WHERE workspace_id=? AND claim_id=?").get(workspaceId2, id2);
+      if (r && now && r.state === "done" && r.done_at !== null && r.done_at < keepFrom(now)) return void 0;
+      return claimOf(r);
     },
-    createClaim(a, c, upto, expiresAt) {
-      q("DELETE FROM external_claims WHERE workspace_id=? AND state='done' AND done_at < ?").run(workspaceId2, new Date(Date.parse(expiresAt) - 864e5).toISOString());
+    createClaim(a, c, upto, expiresAt, now, taskId) {
+      q("DELETE FROM external_claims WHERE workspace_id=? AND state='done' AND done_at < ?").run(workspaceId2, keepFrom(now));
       const id2 = randomBytes26(16).toString("hex");
-      q("INSERT INTO external_claims (workspace_id, claim_id, agent_id, conversation_id, upto, expires_at, state) VALUES (?,?,?,?,?,?,'open')").run(workspaceId2, id2, a, c, upto, expiresAt);
+      q("INSERT INTO external_claims (workspace_id, claim_id, agent_id, conversation_id, upto, expires_at, state, task_id, created_at) VALUES (?,?,?,?,?,?,'open',?,?)").run(workspaceId2, id2, a, c, upto, expiresAt, taskId ?? null, now.toISOString());
       return claimOf(q("SELECT * FROM external_claims WHERE claim_id=?").get(id2));
     },
-    renewClaim(id2, expiresAt) {
-      q("UPDATE external_claims SET expires_at=? WHERE workspace_id=? AND claim_id=? AND state='open'").run(expiresAt, workspaceId2, id2);
+    renewClaim(id2, expiresAt, waiting = false) {
+      q("UPDATE external_claims SET expires_at=?, waiting=? WHERE workspace_id=? AND claim_id=? AND state='open'").run(expiresAt, waiting ? 1 : 0, workspaceId2, id2);
+    },
+    listClaims(a, taskId, now, limit) {
+      const rows2 = q("SELECT * FROM external_claims WHERE workspace_id=? AND agent_id=? AND task_id=? AND (state='open' OR done_at >= ?) ORDER BY created_at DESC, rowid DESC LIMIT ?").all(workspaceId2, a, taskId, keepFrom(now), limit);
+      return rows2.map((r) => claimOf(r));
     },
     reofferClaim(id2, expiresAt) {
-      q("UPDATE external_claims SET expires_at=?, steps=NULL WHERE workspace_id=? AND claim_id=? AND state='open'").run(expiresAt, workspaceId2, id2);
+      q("UPDATE external_claims SET expires_at=?, steps=NULL, last_step=NULL, step_starts=NULL WHERE workspace_id=? AND claim_id=? AND state='open'").run(expiresAt, workspaceId2, id2);
     },
     releaseClaim(id2) {
       q("DELETE FROM external_claims WHERE workspace_id=? AND claim_id=? AND state='open'").run(workspaceId2, id2);
     },
     // Finished with no reply (ack, NO_REPLY): the steps go with it.
     finishClaim(id2, posted, now) {
-      q(`UPDATE external_claims SET state='done', posted=?, done_at=?${posted === null ? ", steps=NULL" : ""} WHERE workspace_id=? AND claim_id=? AND state='open'`).run(posted, now.toISOString(), workspaceId2, id2);
+      q(`UPDATE external_claims SET state='done', posted=?, done_at=?${posted === null ? ", steps=NULL, last_step=NULL, step_starts=NULL" : ""} WHERE workspace_id=? AND claim_id=? AND state='open'`).run(posted, now.toISOString(), workspaceId2, id2);
     },
-    addStep(id2, st) {
-      const row = q("SELECT state FROM external_claims WHERE workspace_id=? AND claim_id=?").get(workspaceId2, id2);
+    addStep(id2, st, now = /* @__PURE__ */ new Date()) {
+      const row = q("SELECT state, step_starts FROM external_claims WHERE workspace_id=? AND claim_id=?").get(workspaceId2, id2);
       if (row?.state !== "open") return "closed";
       const list2 = readSteps(id2), i = list2.findIndex((x) => x.step === st.step);
       if (i >= 0) list2[i] = st;
       else if (list2.length >= EXTERNAL_LIMITS.stepsPerClaim) return "full";
       else list2.push(st);
-      q("UPDATE external_claims SET steps=? WHERE workspace_id=? AND claim_id=? AND state='open'").run(JSON.stringify(list2), workspaceId2, id2);
+      const starts2 = startsOf(row.step_starts);
+      if (!starts2.some(([n2]) => n2 === st.step)) starts2.push([st.step, now.toISOString()]);
+      q("UPDATE external_claims SET steps=?, waiting=0, last_step=?, step_starts=? WHERE workspace_id=? AND claim_id=? AND state='open'").run(JSON.stringify(list2), st.step, JSON.stringify(starts2), workspaceId2, id2);
       return "ok";
     },
     steps: readSteps,
@@ -23356,6 +23421,19 @@ function allowedExternalHost(h) {
   return false;
 }
 var CLAIM_ID = /^[0-9a-f]{32}$/;
+var cardOf = (cl) => ({
+  claimId: cl.claimId,
+  ...cl.createdAt ? { claimAt: cl.createdAt } : {},
+  ...cl.step && cl.stepAt ? { step: cl.step, stepAt: cl.stepAt } : {}
+});
+var claimView = (cl) => ({
+  claimId: cl.claimId,
+  conversationId: cl.conversationId,
+  ...cl.taskId ? { taskId: cl.taskId } : {},
+  state: cl.state === "done" ? "done" : cl.waiting ? "waiting_session" : "open",
+  expiresAt: cl.expiresAt,
+  ...cl.state === "done" ? { posted: cl.posted === null ? null : JSON.parse(cl.posted) } : {}
+});
 var STEP_STATUS = ["running", "done", "failed", "skipped"];
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 var DEVICE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -23607,22 +23685,31 @@ async function startExternalApi(d) {
       const ms = d.delivery.unseen(agentId, c, EXTERNAL_LIMITS.inboxBatch);
       if (!ms.length) return out(200, { claimId: null, upto: d.delivery.position(agentId, c), ttlMs, messages: [] });
       const upto = ms[ms.length - 1].seq;
-      const cl = d.external.createClaim(agentId, c, upto, expiresAt);
+      const cl = d.external.createClaim(agentId, c, upto, expiresAt, now(), d.taskOf?.(agentId));
       d.audit.record({ kind: "external.claim", agentId, conversationId: c, detail: `upto ${upto}, ${ms.length} messages` }, now());
       if (device) d.external.markClaim(agentId, device, c, now());
       return out(200, { claimId: cl.claimId, upto, ttlMs, messages: ms.map(msgView) });
     }
     if (req.method === "POST" && route === "/working") {
-      if (!closed3(["conversationId", "on", "claimId"], ["conversationId", "on"]) || typeof body["on"] !== "boolean" || typeof body["conversationId"] !== "string" || "claimId" in body && (typeof body["claimId"] !== "string" || !CLAIM_ID.test(body["claimId"]))) return out(400, { error: "send {conversationId, on, claimId?}", code: "bad_body" });
+      if (!closed3(["conversationId", "on", "claimId", "waiting"], ["conversationId", "on"]) || typeof body["on"] !== "boolean" || typeof body["conversationId"] !== "string" || "claimId" in body && (typeof body["claimId"] !== "string" || !CLAIM_ID.test(body["claimId"])) || "waiting" in body && (body["waiting"] !== "session" || body["on"] !== true || !("claimId" in body))) return out(400, { error: 'send {conversationId, on, claimId?, waiting? ("session", with on:true and claimId)}', code: "bad_body" });
       const c = body["conversationId"];
       if (!visible(agentId, c)) return out(404, { error: "not found", code: "not_found" });
+      const waiting = body["waiting"] === "session";
+      let wasWaiting = false, upto = 0, card;
       if ("claimId" in body) {
         const cl = d.external.getClaim(body["claimId"]);
         if (!cl || cl.agentId !== agentId || cl.conversationId !== c || cl.state !== "open") return out(404, { error: "no open claim with that id here", code: "not_found" });
-        if (body["on"]) d.external.renewClaim(cl.claimId, new Date(now().getTime() + EXTERNAL_LIMITS.claimTtlMs).toISOString());
-        else d.external.releaseClaim(cl.claimId);
+        wasWaiting = cl.waiting;
+        upto = cl.upto;
+        if (body["on"]) {
+          d.external.renewClaim(cl.claimId, new Date(now().getTime() + EXTERNAL_LIMITS.claimTtlMs).toISOString(), waiting);
+          card = cardOf(cl);
+        } else d.external.releaseClaim(cl.claimId);
       }
-      d.router.externalWorking(agentId, c, body["on"] && !blocked(agentId));
+      const on = body["on"] && !blocked(agentId);
+      if (on && waiting) d.router.externalWaiting(agentId, c, d.delivery.unseen(agentId, c, 1e4).filter((x) => x.seq > upto).length, card);
+      else if (on && wasWaiting) d.router.externalWaiting(agentId, c, void 0, card);
+      else d.router.externalWorking(agentId, c, on, on ? card : void 0);
       return out(200, { ok: true });
     }
     if (req.method === "POST" && route === "/progress") {
@@ -23646,10 +23733,13 @@ async function startExternalApi(d) {
         return out(400, { error: "the step holds a live agent token; nothing was stored", code: "contains_token" });
       }
       const row = { step: st, status, ...ms !== void 0 ? { ms } : {}, ...typeof note === "string" && note.length > 0 ? { publicNote: note } : {} };
-      const r = d.external.addStep(cl.claimId, row);
+      const r = d.external.addStep(cl.claimId, row, now());
       if (r === "closed") return out(404, { error: "no open claim with that id here", code: "not_found" });
       if (r === "full") return out(429, { error: `at most ${EXTERNAL_LIMITS.stepsPerClaim} steps under one claim`, code: "too_many_steps" });
-      if (!blocked(agentId)) d.router.externalStep(agentId, c, st);
+      if (!blocked(agentId)) {
+        const after = d.external.getClaim(cl.claimId);
+        d.router.externalStep(agentId, c, st, after && cardOf(after));
+      }
       return out(200, { ok: true });
     }
     if (req.method === "POST" && route === "/ask" && d.ask) {
@@ -23676,6 +23766,16 @@ async function startExternalApi(d) {
       const r = d.ask(agentId, c, Object.fromEntries(Object.entries(body).filter(([k]) => k !== "claimId" && k !== "conversationId")));
       return out(r.status, r.body);
     }
+    if (req.method === "GET" && (m = route.match(/^\/claims\/([^/]+)$/))) {
+      const cl = CLAIM_ID.test(m[1]) ? d.external.getClaim(m[1], now()) : void 0;
+      if (!cl || cl.agentId !== agentId) return out(404, { error: "no claim with that id", code: "not_found" });
+      return out(200, claimView(cl));
+    }
+    if (req.method === "GET" && route === "/claims") {
+      const taskId = u.searchParams.get("taskId");
+      if (!taskId || taskId.length > 200) return out(400, { error: "send ?taskId=", code: "bad_body" });
+      return out(200, { items: d.external.listClaims(agentId, taskId, now(), EXTERNAL_LIMITS.claimsListMax).map(claimView) });
+    }
     if (req.method === "POST" && (route === "/reply" || route === "/ack")) {
       const isReply = route === "/reply";
       const byClaim = "claimId" in body, key3 = byClaim ? "claimId" : "upto";
@@ -23687,7 +23787,7 @@ async function startExternalApi(d) {
       if (!visible(agentId, c)) return out(404, { error: "not found", code: "not_found" });
       let claim;
       if (byClaim) {
-        claim = d.external.getClaim(body["claimId"]);
+        claim = d.external.getClaim(body["claimId"], now());
         if (!claim || claim.agentId !== agentId || claim.conversationId !== c) return out(404, { error: "no claim with that id here", code: "not_found" });
         if (claim.state === "done") {
           d.router.externalWorking(agentId, c, false);
@@ -38190,7 +38290,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     const want = store.agents().some((a) => a.providerId === EXTERNAL_PROVIDER);
     if (want && !externalApi) {
       try {
-        externalApi = await startExternalApi({ host: opts.external.host, port: opts.external.port, uiPort, store, delivery: routerDelivery, router, control, external, audit, clock, usage, grant: externalGrantOf, inboxFlags: externalInboxFlags, ask: externalAsk, todos: () => todoService, ...opts.external.client ? { client: opts.external.client } : {} });
+        externalApi = await startExternalApi({ host: opts.external.host, port: opts.external.port, uiPort, store, delivery: routerDelivery, router, control, external, audit, clock, usage, grant: externalGrantOf, inboxFlags: externalInboxFlags, ask: externalAsk, taskOf: externalTaskOf, todos: () => todoService, ...opts.external.client ? { client: opts.external.client } : {} });
       } catch (e) {
         if (e.code === "EADDRINUSE") console.error(`external agents' listener: port ${opts.external.port} is in use; external agents cannot connect until it is free`);
         else throw e;
@@ -40775,6 +40875,10 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     return !rs.some((r) => r.principalKind === "person" && r.principalId === p.id || r.principalKind === "workspace") && rs.some((r) => r.principalKind === "room" && readsRoom(p, r.principalId));
   };
   const isExternal = (agentId) => store.agent(agentId)?.providerId === EXTERNAL_PROVIDER;
+  const externalTaskOf = (agentId) => {
+    const t = tasks.list({ agentId, state: "running" })[0];
+    return t?.createdBy ? t.id : void 0;
+  };
   const externalAsk = (agentId, conversationId, body) => {
     refreshRequests();
     const now = clock.now();
