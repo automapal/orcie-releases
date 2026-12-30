@@ -149,6 +149,25 @@ var OWNER_ONLY_PERMISSIONS = [
 function isPermissionKey(v) {
   return typeof v === "string" && PERMISSION_KEYS.includes(v);
 }
+var PERMISSIONS = {
+  "room.read": { label: "Read the room", area: "rooms", resourceKinds: ["room"] },
+  "room.post": { label: "Post in the room", area: "rooms", resourceKinds: ["room"] },
+  "room.manage": { label: "Manage the room's people and agents", area: "rooms", resourceKinds: ["room"] },
+  "agent.view": { label: "See the agent", area: "agents", resourceKinds: ["agent"] },
+  "agent.configure": { label: "Configure the agent", area: "agents", resourceKinds: ["agent"] },
+  "agent.run": { label: "Run, stop and answer the agent", area: "agents", resourceKinds: ["agent"] },
+  "agent.talk": { label: "Talk to the agent", area: "agents", resourceKinds: ["agent"] },
+  "agent.execute": { label: "Let the agent run its local tools", area: "agents", resourceKinds: ["agent"] },
+  "agent.share": { label: "Share the agent", area: "agents", resourceKinds: ["agent"] },
+  "people.view": { label: "See people", area: "people", resourceKinds: ["workspace"] },
+  "people.manage": { label: "Manage people", area: "people", resourceKinds: ["workspace"] },
+  "people.signout": { label: "Sign people out", area: "people", resourceKinds: ["workspace"] },
+  "vault.use": { label: "Use the vault", area: "vault", resourceKinds: ["workspace"] },
+  "settings.signin": { label: "Sign-in settings", area: "settings", resourceKinds: ["workspace"] },
+  "settings.plugins": { label: "Plugins", area: "settings", resourceKinds: ["workspace"] },
+  "settings.billing": { label: "Billing and platform keys", area: "settings", resourceKinds: ["workspace"] },
+  "audit.view": { label: "Audit log", area: "audit", resourceKinds: ["workspace"] }
+};
 var LEGACY_KEY = {
   "rooms.read": ["room.read"],
   "rooms.post": ["room.post"],
@@ -164,6 +183,39 @@ var LEGACY_KEY = {
   "audit.view": ["audit.view"]
 };
 var OWNER_ONLY_VERBS = OWNER_ONLY_PERMISSIONS.flatMap((k) => LEGACY_KEY[k]);
+function isPermission(v) {
+  return typeof v === "string" && Object.prototype.hasOwnProperty.call(PERMISSIONS, v);
+}
+var RESOURCE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+function parseResource(v) {
+  if (v === "*") return { kind: "all" };
+  if (typeof v !== "string") return null;
+  if (v === "room:granted" || v === "agent:granted") return { kind: v === "room:granted" ? "room" : "agent", scope: "granted" };
+  if (v === "agent:managed") return { kind: "agent", scope: "managed" };
+  if (v === "agent:in-room") return { kind: "agent", scope: "in-room" };
+  const m = /^(room|agent):(.+)$/.exec(v);
+  if (!m || !RESOURCE_ID.test(m[2]) || m[2] === "managed" || m[2] === "in-room") return null;
+  return { kind: m[1], id: m[2] };
+}
+function resourceFits(perm, resource) {
+  const r = parseResource(resource);
+  if (!r) return false;
+  if (r.kind === "all") return true;
+  return PERMISSIONS[perm].resourceKinds.includes(r.kind);
+}
+var BUILTIN_ROLES = ["owner", "member", "viewer"];
+var CUSTOM_ROLE_NAME = /^[a-z][a-z0-9-]{1,30}$/;
+function parsePrincipal(v) {
+  if (typeof v !== "string") return null;
+  const m = /^(person|role|group|room|workspace):(.+)$/.exec(v);
+  if (!m) return null;
+  const kind = m[1], id2 = m[2];
+  if ((kind === "person" || kind === "room") && !RESOURCE_ID.test(id2)) return null;
+  if (kind === "workspace" && id2 !== "*") return null;
+  if (kind === "role" && !BUILTIN_ROLES.includes(id2) && !CUSTOM_ROLE_NAME.test(id2)) return null;
+  if (kind === "group" && !/^[A-Za-z0-9_-]{1,64}:[^\s:][^\s]{0,127}$/.test(id2)) return null;
+  return { kind, id: id2 };
+}
 
 // packages/contract/src/session-policy.ts
 var MIN = 6e4;
@@ -2775,9 +2827,9 @@ function hostPathOk(path, p = hostPlatform) {
 function findOnPath(name2, l, extra = []) {
   if (l.os === "win32") {
     const exts = (l.pathext ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.[A-Za-z0-9]+$/.test(e));
-    const names2 = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
+    const names3 = win32.extname(name2) ? [name2] : exts.map((e) => name2 + e.toLowerCase());
     const dirs2 = [...l.path.split(";").filter((d) => d !== "" && win32.isAbsolute(d) && /^([A-Za-z]:\\|\\\\)/.test(d)), ...extra];
-    for (const d of dirs2) for (const n2 of names2) {
+    for (const d of dirs2) for (const n2 of names3) {
       const p = win32.join(d, n2);
       if (l.exists(p)) return p;
     }
@@ -3070,8 +3122,8 @@ var classifyAsk = (text6) => /[?？]/.test(text6) ? "question" : "task";
 function nameOnly(text6, otherNames) {
   const t = text6.trim();
   if (!t || /[?？]/.test(t)) return false;
-  const names2 = otherNames.map((n2) => n2.trim()).filter(Boolean);
-  const stripped = names2.reduce((acc, n2) => acc.replace(new RegExp(`@?${n2.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b[:,]?`, "gi"), ""), t).replace(/[\s.,!:;-]+/g, " ").trim();
+  const names3 = otherNames.map((n2) => n2.trim()).filter(Boolean);
+  const stripped = names3.reduce((acc, n2) => acc.replace(new RegExp(`@?${n2.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b[:,]?`, "gi"), ""), t).replace(/[\s.,!:;-]+/g, " ").trim();
   const words = stripped.toLowerCase().split(" ").filter(Boolean);
   return words.length === 0 || words.length <= 5 && words.every((w) => ACK_PHRASES.some((a) => a.split(" ").includes(w)));
 }
@@ -6244,14 +6296,14 @@ function ownAddresses(ifaces) {
   for (const list2 of Object.values(ifaces)) for (const x of list2 ?? []) s.add(unwrap(x.address));
   return s;
 }
-function hostAllowed(host, binds, port, names2 = []) {
+function hostAllowed(host, binds, port, names3 = []) {
   if (typeof host !== "string") return false;
   const m = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]{1,253})(?::(\d{1,5}))?$/.exec(host);
   if (!m) return false;
   if (Number(m[2] ?? 80) !== port) return false;
   const h = m[1].replace(/^\[|\]$/g, "").toLowerCase();
   if (binds.some((b) => b.address.toLowerCase() === h)) return true;
-  return names2.some((n2) => n2.toLowerCase() === h);
+  return names3.some((n2) => n2.toLowerCase() === h);
 }
 function diffBinds(prev, next) {
   const key3 = (b) => `${b.address}/${b.prefix}`;
@@ -8316,7 +8368,7 @@ function createProviderRegistry() {
 // packages/server/src/domain/beta-drops.ts
 var BETA_DROP_NAMES_MAX = 16;
 function createBetaDrops(audit, max = BETA_DROP_NAMES_MAX) {
-  const names2 = [];
+  const names3 = [];
   const listeners = [];
   let more = false;
   const tell = (agentId, name2) => {
@@ -8329,19 +8381,19 @@ function createBetaDrops(audit, max = BETA_DROP_NAMES_MAX) {
   };
   return {
     dropped(agentId, name2) {
-      if (names2.includes(name2)) return;
-      if (names2.length >= max) {
+      if (names3.includes(name2)) return;
+      if (names3.length >= max) {
         if (more) return;
         more = true;
         audit(agentId, `more than ${max} different betas dropped; further names are not recorded`);
         tell(agentId, void 0);
         return;
       }
-      names2.push(name2);
+      names3.push(name2);
       audit(agentId, name2);
       tell(agentId, name2);
     },
-    list: () => ({ names: [...names2], more }),
+    list: () => ({ names: [...names3], more }),
     onNew(fn) {
       listeners.push(fn);
     }
@@ -8476,8 +8528,8 @@ function createBrowserSidecars(d) {
     for (; ; ) {
       const up = [...all].filter(([id2, s]) => id2 !== forId && (s.running || s.starting));
       const free = await d.port.freeMemoryMb().catch(() => void 0);
-      const fits4 = up.length < max && (free === void 0 || free >= SIDECAR_MB * (up.length + 1));
-      if (fits4) return true;
+      const fits5 = up.length < max && (free === void 0 || free >= SIDECAR_MB * (up.length + 1));
+      if (fits5) return true;
       const idle2 = up.filter(([id2, s]) => s.running && !isBusy(id2, s)).sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
       if (!idle2) return false;
       await removeNow(idle2[0], idle2[1]);
@@ -8671,11 +8723,11 @@ var ROOM_LIST_MAX = 40;
 var ROOM_AGENTS_MAX = 20;
 function roomLines(rooms) {
   return rooms.slice(0, ROOM_LIST_MAX).map((r) => {
-    const names2 = r.agents.slice(0, ROOM_AGENTS_MAX).map((n2) => neutralize(flatten(n2)).slice(0, 60));
+    const names3 = r.agents.slice(0, ROOM_AGENTS_MAX).map((n2) => neutralize(flatten(n2)).slice(0, 60));
     const more = r.agents.length > ROOM_AGENTS_MAX ? ` and ${r.agents.length - ROOM_AGENTS_MAX} more` : "";
     const purpose = r.purpose ? ` | purpose: ${[...neutralize(flatten(r.purpose))].slice(0, ROOM_PURPOSE_MAX).join("")}` : "";
     const from = r.sharedFrom !== void 0 ? ` | shared from ${neutralize(flatten(r.sharedFrom)).slice(0, 60)}, read-only` : "";
-    return `- #${neutralize(flatten(r.title)).slice(0, 80)} (id ${r.id}): agents ${names2.join(", ")}${more}${purpose}${from}`;
+    return `- #${neutralize(flatten(r.title)).slice(0, 80)} (id ${r.id}): agents ${names3.join(", ")}${more}${purpose}${from}`;
   });
 }
 function roomByName(memory, ctx, raw) {
@@ -9212,7 +9264,7 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash37, createPrivateKey as createPrivateKey7, randomBytes as randomBytes40, sign as edSign, timingSafeEqual as timingSafeEqual8, verify as edVerify, createPublicKey as createPublicKey15, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash37, createPrivateKey as createPrivateKey7, randomBytes as randomBytes40, sign as edSign, timingSafeEqual as timingSafeEqual8, verify as edVerify, createPublicKey as createPublicKey15, randomUUID as randomUUID7 } from "node:crypto";
 import { chmodSync as chmodSync14, createReadStream as createReadStream4, existsSync as existsSync20, mkdirSync as mkdirSync60, readFileSync as readFileSync20, realpathSync as realpathSync6, rmSync as rmSync16, statSync as statSync10, statfsSync as statfsSync2, writeFileSync as writeFileSync17 } from "node:fs";
 import { extname, isAbsolute as isAbsolute8, join as join67, resolve as resolve7, sep as sep6 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
@@ -10164,7 +10216,7 @@ function planImport(dataDir2, workspaceId2, unpacked, h) {
       promises: has("promises") ? ids("promises") : /* @__PURE__ */ new Set(),
       tasks: has("tasks") ? ids("tasks") : /* @__PURE__ */ new Set()
     };
-    const names2 = new Set(db.prepare("SELECT name FROM agents WHERE workspace_id = ? AND retired = 0").all(workspaceId2).map((r) => agentNameKey(r.name)));
+    const names3 = new Set(db.prepare("SELECT name FROM agents WHERE workspace_id = ? AND retired = 0").all(workspaceId2).map((r) => agentNameKey(r.name)));
     let nextRequest = has("requests") ? Number(db.prepare("SELECT COALESCE(MAX(id), 0) AS n FROM requests WHERE workspace_id = ?").get(workspaceId2).n) + 1 : 1;
     const agentMap = /* @__PURE__ */ new Map(), convMap = /* @__PURE__ */ new Map(), fileMap = /* @__PURE__ */ new Map();
     const agentRows = src.agents;
@@ -10210,15 +10262,15 @@ function planImport(dataDir2, workspaceId2, unpacked, h) {
       const dmSrc = str(a, "dm_id");
       convMap.set(dmSrc, taken.conversations.has(dmSrc) ? freeId(`dm-${id2}`, taken.conversations) : (taken.conversations.add(dmSrc), dmSrc));
       let newName = name2;
-      if (names2.has(agentNameKey(newName))) {
+      if (names3.has(agentNameKey(newName))) {
         warnings.add("names_changed");
         const base2 = name2.slice(0, 28).trimEnd();
         for (let n2 = 1; ; n2++) {
           newName = n2 === 1 ? `${base2} imported` : `${base2} imported ${n2}`;
-          if (!names2.has(agentNameKey(newName))) break;
+          if (!names3.has(agentNameKey(newName))) break;
         }
       }
-      names2.add(agentNameKey(newName));
+      names3.add(agentNameKey(newName));
       if (!h.providerSignedIn(str(a, "provider_id"))) warnings.add("provider_not_signed_in");
       outAgents.push({
         ...a,
@@ -10677,7 +10729,7 @@ function parseExportRequest(v) {
 // packages/server/src/domain/doctor.ts
 var GB = 1024 ** 3;
 var MB2 = 1024 ** 2;
-var list = (names2) => names2.join(", ");
+var list = (names3) => names3.join(", ");
 function doctorChecks(f) {
   const out = [];
   if (f.containers) {
@@ -11081,16 +11133,16 @@ import { createRequire as createRequire2 } from "node:module";
 import { mkdirSync as mkdirSync11 } from "node:fs";
 import { join as join13 } from "node:path";
 var { DatabaseSync: DatabaseSync4 } = createRequire2(import.meta.url)("node:sqlite");
-function todoCard(r, names2) {
+function todoCard(r, names3) {
   return {
     id: r.id,
     state: r.state,
     source: {
       conversationId: r.conversation_id,
-      roomTitle: names2.roomTitle,
+      roomTitle: names3.roomTitle,
       agentId: r.agent_id,
-      agentName: names2.agentName,
-      ...r.on_behalf_of ? { onBehalfOf: { id: r.on_behalf_of, name: names2.onBehalfOfName ?? r.on_behalf_of } } : {}
+      agentName: names3.agentName,
+      ...r.on_behalf_of ? { onBehalfOf: { id: r.on_behalf_of, name: names3.onBehalfOfName ?? r.on_behalf_of } } : {}
     },
     recipientId: r.recipient_id,
     title: r.title,
@@ -12727,10 +12779,10 @@ function humanSize(n2) {
 }
 var plainName = (name2) => /^[\w.\-()+,=@]{1,200}$/.test(name2) ? name2 : JSON.stringify(name2);
 var WAITING_NAMES = 3;
-function waitingForDownloads(names2) {
-  if (names2.length === 0) return "";
-  const shown2 = names2.slice(0, WAITING_NAMES).map((n2) => `downloads/${plainName(n2)}`).join(", ");
-  return `; waiting for owner to clear ${shown2}${names2.length > WAITING_NAMES ? ` and ${names2.length - WAITING_NAMES} more` : ""}`;
+function waitingForDownloads(names3) {
+  if (names3.length === 0) return "";
+  const shown2 = names3.slice(0, WAITING_NAMES).map((n2) => `downloads/${plainName(n2)}`).join(", ");
+  return `; waiting for owner to clear ${shown2}${names3.length > WAITING_NAMES ? ` and ${names3.length - WAITING_NAMES} more` : ""}`;
 }
 function capText(max, limit, asked = false) {
   const head = `over the ${Math.floor(max / MB3)} MB per-file cap`;
@@ -14317,7 +14369,7 @@ function retryLine(attempt, earlier) {
   const more = earlier.length > 10 ? `; and ${earlier.length - 10} more` : "";
   return `${head} Platform tool calls already made: ${listed.join("; ")}${more}. Posts, reminders, promises and notes already made are not made again, and an approval already used stays used (use_approval answers already_used).]`;
 }
-var runbookNote = (names2) => names2.length === 0 ? "" : `Your runbooks (read one with runbook_read): ${names2.join(", ")}.`;
+var runbookNote = (names3) => names3.length === 0 ? "" : `Your runbooks (read one with runbook_read): ${names3.join(", ")}.`;
 
 // packages/server/src/domain/todos.ts
 var DAY2 = 864e5;
@@ -15061,7 +15113,7 @@ function validateManifest(raw, o = {}) {
   if (isObj8(ports) && portCount === 0 && tools.length === 0 && problems.every((x) => !x.path.startsWith("ports") && !x.path.startsWith("tools"))) {
     bad2("ports", "no_ports", "the plugin must implement at least one port (signin, notify, hooks, messages or channels) or offer a tool");
   }
-  const names2 = /* @__PURE__ */ new Set();
+  const names3 = /* @__PURE__ */ new Set();
   let urlSlots = 0;
   list2("secrets", raw["secrets"], PLUGIN_LIMITS.secrets, false).forEach((s, i) => {
     const p = `secrets[${i}]`;
@@ -15072,8 +15124,8 @@ function validateManifest(raw, o = {}) {
     fields(p, s, ["name", "label", "hosts", "url"]);
     const n2 = s["name"];
     if (typeof n2 !== "string" || !PLUGIN_SECRET_NAME.test(n2)) bad2(`${p}.name`, "secret_name_invalid", `${p}.name must be upper case: A-Z, 0-9 and _, starting with a letter`);
-    else if (names2.has(n2)) bad2(`${p}.name`, "duplicate", `${p}.name "${n2}" is listed twice`);
-    else names2.add(n2);
+    else if (names3.has(n2)) bad2(`${p}.name`, "duplicate", `${p}.name "${n2}" is listed twice`);
+    else names3.add(n2);
     text6(`${p}.label`, s["label"], PLUGIN_LIMITS.labelChars);
     if ("url" in s) {
       if (s["url"] !== true) bad2(`${p}.url`, "url_invalid", `${p}.url must be true (or left out)`);
@@ -16213,8 +16265,8 @@ async function listToolsOn(s, server2) {
       const o = obj3(t);
       const name2 = typeof o?.["name"] === "string" ? o["name"] : "";
       const schema = obj3(o?.["inputSchema"]) ?? { type: "object" };
-      const fits4 = CONNECTOR_TOOL.test(name2) && `mcp__${server2}__${name2}`.length <= TOOL_NAME_MAX && JSON.stringify(schema).length <= MCP_LIMITS.schemaBytes;
-      if (!fits4 || tools.some((x) => x.name === name2) || tools.length >= MCP_LIMITS.tools) {
+      const fits5 = CONNECTOR_TOOL.test(name2) && `mcp__${server2}__${name2}`.length <= TOOL_NAME_MAX && JSON.stringify(schema).length <= MCP_LIMITS.schemaBytes;
+      if (!fits5 || tools.some((x) => x.name === name2) || tools.length >= MCP_LIMITS.tools) {
         dropped2.push(cutChars(name2.replace(/[^\x20-\x7e]/g, "?"), 80));
         continue;
       }
@@ -16736,8 +16788,8 @@ function createPluginHost(o) {
     return false;
   };
   const stageSecrets = (id2, secrets, g) => {
-    const names2 = /* @__PURE__ */ new Set([...Object.keys(secrets), ...store.secretNames(id2).filter((n2) => !g.secrets.includes(n2))]);
-    const was = [...names2].map((n2) => ({ n: n2, v: store.secret(id2, n2), at: store.secretSetAt(id2, n2) }));
+    const names3 = /* @__PURE__ */ new Set([...Object.keys(secrets), ...store.secretNames(id2).filter((n2) => !g.secrets.includes(n2))]);
+    const was = [...names3].map((n2) => ({ n: n2, v: store.secret(id2, n2), at: store.secretSetAt(id2, n2) }));
     for (const [name2, v] of Object.entries(secrets)) store.setSecret(id2, name2, v, o.now());
     for (const name2 of store.secretNames(id2)) if (!g.secrets.includes(name2)) store.dropSecret(id2, name2);
     return () => {
@@ -20223,12 +20275,12 @@ function devicesQuery(q) {
   const after = decodeCursor(c);
   return after ? { limit, after } : void 0;
 }
-function itemOf(r, names2) {
+function itemOf(r, names3) {
   return {
     deviceId: r.deviceId,
     name: r.name,
     agentId: r.agentId,
-    agentName: names2.agentName(r.agentId),
+    agentName: names3.agentName(r.agentId),
     clientVersion: r.clientVersion,
     updateAvailable: r.updateAvailable,
     state: r.state,
@@ -20236,15 +20288,15 @@ function itemOf(r, names2) {
     lastSeenAt: r.lastSeenAt,
     firstSeenAt: r.firstSeenAt,
     adapters: r.adapters.map((a) => ({ name: a.name, output: a.output })),
-    sessions: r.sessions.map((s) => s.conversationId === null ? { ...ALL_CONVERSATIONS, adapter: s.adapter, lastClaimAt: s.lastClaimAt } : { conversationId: s.conversationId, conversationTitle: names2.conversationTitle(s.conversationId), adapter: s.adapter, lastClaimAt: s.lastClaimAt })
+    sessions: r.sessions.map((s) => s.conversationId === null ? { ...ALL_CONVERSATIONS, adapter: s.adapter, lastClaimAt: s.lastClaimAt } : { conversationId: s.conversationId, conversationTitle: names3.conversationTitle(s.conversationId), adapter: s.adapter, lastClaimAt: s.lastClaimAt })
   };
 }
-function devicesPage(all, q, names2) {
+function devicesPage(all, q, names3) {
   const sorted = [...all].sort((x, y) => cmp2(keyOf(x), keyOf(y)));
   const rest = q.after ? sorted.filter((r) => cmp2(keyOf(r), q.after) > 0) : sorted;
   const take = rest.slice(0, q.limit);
   const last = take.at(-1);
-  return { items: take.map((r) => itemOf(r, names2)), ...last && rest.length > q.limit ? { nextCursor: encodeCursor(keyOf(last)) } : {} };
+  return { items: take.map((r) => itemOf(r, names3)), ...last && rest.length > q.limit ? { nextCursor: encodeCursor(keyOf(last)) } : {} };
 }
 
 // packages/server/src/adapters/http/server.ts
@@ -20901,13 +20953,13 @@ function hostSearchRefusal(input, tool, o, max = HOST_SEARCH_MAX) {
   const todo = [start];
   while (todo.length) {
     const at2 = todo.pop();
-    let names2;
+    let names3;
     try {
-      names2 = readdirSync6(at2);
+      names3 = readdirSync6(at2);
     } catch {
       continue;
     }
-    for (const n2 of names2) {
+    for (const n2 of names3) {
       if (++seen > max) return `the search folder has more than ${max} entries; search a smaller folder`;
       const p = join34(at2, n2);
       let st;
@@ -26142,7 +26194,7 @@ function createInProcessCloud(nowS, keep, opts = {}) {
     return `${head}.${body}.${sign8("RSA-SHA256", Buffer.from(`${head}.${body}`), google.privateKey).toString("base64url")}`;
   };
   const instances = keep?.instances ?? /* @__PURE__ */ new Map();
-  const names2 = keep?.names ?? /* @__PURE__ */ new Map();
+  const names3 = keep?.names ?? /* @__PURE__ */ new Map();
   const nameRequests = /* @__PURE__ */ new Map();
   const nonces = /* @__PURE__ */ new Set();
   const state = { holdNames: false, failDelete: false, oldCloud: false };
@@ -26154,7 +26206,7 @@ function createInProcessCloud(nowS, keep, opts = {}) {
   const certOrders = /* @__PURE__ */ new Map();
   let list2;
   const lookupName = (name2) => {
-    for (const [id2, v] of names2) if (v.name === name2) return { instanceId: id2, publicKey: instances.get(id2), revoked: v.revoked };
+    for (const [id2, v] of names3) if (v.name === name2) return { instanceId: id2, publicKey: instances.get(id2), revoked: v.revoked };
     return void 0;
   };
   const fetchFn = (async (url, init) => {
@@ -26248,7 +26300,7 @@ ${raw}`), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       if (name2.length > 64 || u.searchParams.has("key") && !/^[A-Za-z0-9_-]{43}$/.test(key3)) return Response.json({ error: "malformed" }, { status: 400 });
       const c = checkName(name2);
       if (c !== "ok") return Response.json({ name: name2, available: false, reason: c === "name_reserved" ? "reserved" : "invalid" });
-      const owner = [...names2].find(([, v]) => v.name === name2);
+      const owner = [...names3].find(([, v]) => v.name === name2);
       if (owner && instances.get(owner[0]) !== key3) return Response.json({ name: name2, available: false, reason: "taken" });
       return Response.json({ name: name2, available: true });
     }
@@ -26258,7 +26310,7 @@ ${raw}`), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       const name2 = String(b["name"]);
       const c = checkName(name2);
       if (c !== "ok") return Response.json({ error: c }, { status: 400 });
-      const owner = [...names2].find(([, v]) => v.name === name2);
+      const owner = [...names3].find(([, v]) => v.name === name2);
       if (owner && owner[0] !== b["instance_id"]) return Response.json({ error: "name_taken" }, { status: 409 });
       const id2 = randomBytes30(16).toString("base64url");
       nameRequests.set(id2, { instanceId: String(b["instance_id"]), name: name2 });
@@ -26283,7 +26335,7 @@ ${raw}`), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       nonces.add(b["nonce"]);
       if (state.failDelete) return new Response("", { status: 503 });
       instances.delete(id2);
-      names2.delete(id2);
+      names3.delete(id2);
       for (const [rid, r] of nameRequests) if (r.instanceId === id2) nameRequests.delete(rid);
       return Response.json({ deleted: true });
     }
@@ -26294,8 +26346,8 @@ ${raw}`), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       if (!b || !r || r.instanceId !== b["instance_id"] || b["request_id"] !== nc[1]) return new Response("", { status: 404 });
       if (state.holdNames) return Response.json({ state: "waiting" }, { status: 202 });
       nameRequests.delete(nc[1]);
-      const old = names2.get(r.instanceId);
-      names2.set(r.instanceId, { name: r.name, revoked: false });
+      const old = names3.get(r.instanceId);
+      names3.set(r.instanceId, { name: r.name, revoked: false });
       return Response.json({ name: r.name, name_changed: !!old && old.name !== r.name });
     }
     const st = /^\/api\/v1\/names\/([A-Za-z0-9_-]{1,64})\/statement$/.exec(u.pathname);
@@ -26313,7 +26365,7 @@ ${raw}`), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
       if (Math.abs(nowS() - Number(iat)) > INVITE_REQUEST_SKEW_S) return Response.json({ error: "request_expired" }, { status: 400 });
       inviteNonces.add(`${inst}.${nonce}`);
       const j = (status, body2) => Response.json(body2, { status });
-      const myName = names2.get(inst)?.name;
+      const myName = names3.get(inst)?.name;
       let body = {};
       if (raw) {
         try {
@@ -26400,7 +26452,7 @@ ${iat}`), opts.relayPublic, Buffer.from(sig, "base64url"))) return Response.json
     if (opts.certs && u.pathname === "/api/v1/certs" && init?.method === "POST") {
       const b = signedBody("orcie-c1-cert");
       if (!b) return Response.json({ error: "not_found" }, { status: 404 });
-      const mine = names2.get(String(b["instance_id"]));
+      const mine = names3.get(String(b["instance_id"]));
       if (!mine || mine.revoked || b["name"] !== mine.name) return Response.json({ error: "name_not_active" }, { status: 409 });
       if (typeof b["csr"] !== "string" || !Buffer.from(b["csr"].replace(/-----[A-Z ]+-----|\s/g, ""), "base64").includes(Buffer.from(`${mine.name}.${NAME_DOMAIN}`, "ascii"))) return Response.json({ error: "csr_invalid" }, { status: 400 });
       if ([...certOrders.values()].some((o) => o.instanceId === b["instance_id"] && o.state === "pending")) return Response.json({ error: "order_in_progress" }, { status: 409 });
@@ -26451,11 +26503,11 @@ ${iat}`), createPublicKey12({ key: { kty: "OKP", crv: "Ed25519", x: pk }, format
         return instances.has(instanceId);
       },
       revoke(name2) {
-        for (const v of names2.values()) if (v.name === name2) v.revoked = true;
+        for (const v of names3.values()) if (v.name === name2) v.revoked = true;
       },
       /** Another instance already holds `name`, so a claim for it is refused as taken. */
       take(name2) {
-        names2.set("inst_other", { name: name2, revoked: false });
+        names3.set("inst_other", { name: name2, revoked: false });
       },
       /**
        * D94: the owner's Google sign-in for the Connect in flight: the cloud registers it at once and holds Google's ID token
@@ -29129,10 +29181,10 @@ function openSqliteSkills(dataDir2) {
   };
   return {
     get,
-    set: (a, names2, hash2, at2, folders = []) => {
+    set: (a, names3, hash2, at2, folders = []) => {
       const old = get(a);
       const prev = old && old.hash !== hash2 ? old.prevHash ?? old.hash : old?.prevHash;
-      db.prepare("INSERT OR REPLACE INTO agent_skills (agent_id, names, folders, hash, prev_hash, updated_at) VALUES (?,?,?,?,?,?)").run(a, JSON.stringify([...names2]), JSON.stringify([...folders]), hash2, prev && prev !== hash2 ? prev : null, at2.toISOString());
+      db.prepare("INSERT OR REPLACE INTO agent_skills (agent_id, names, folders, hash, prev_hash, updated_at) VALUES (?,?,?,?,?,?)").run(a, JSON.stringify([...names3]), JSON.stringify([...folders]), hash2, prev && prev !== hash2 ? prev : null, at2.toISOString());
       return get(a);
     },
     clearPrev: (a) => {
@@ -29661,7 +29713,7 @@ function parseOpenApi(text6, opts = {}) {
     else if (s.in === "query" && !queryApiKeys.includes(s.name)) queryApiKeys.push(s.name);
   }
   const operations = [];
-  const names2 = /* @__PURE__ */ new Set();
+  const names3 = /* @__PURE__ */ new Set();
   const paths = isObj14(doc.paths) ? doc.paths : {};
   for (const [pathTemplate, rawItem] of Object.entries(paths)) {
     let item;
@@ -29674,7 +29726,7 @@ function parseOpenApi(text6, opts = {}) {
     for (const m of METHODS) {
       if (!isObj14(item[m])) continue;
       if (operations.length >= OPENAPI_LIMITS.operations) throw new OpenApiError("too_many_operations", "the spec has more than 500 operations");
-      operations.push(readOperation(resolver, pathTemplate, item, m, names2, extraHeaders, queryApiKeys));
+      operations.push(readOperation(resolver, pathTemplate, item, m, names3, extraHeaders, queryApiKeys));
     }
   }
   return {
@@ -29774,10 +29826,10 @@ var Resolver = class {
     return out;
   }
 };
-function readOperation(resolver, pathTemplate, item, m, names2, extraHeaders, queryApiKeys) {
+function readOperation(resolver, pathTemplate, item, m, names3, extraHeaders, queryApiKeys) {
   const op = item[m];
   const method = m.toUpperCase();
-  const tool = toolName(op.operationId, m, pathTemplate, names2);
+  const tool = toolName(op.operationId, m, pathTemplate, names3);
   const description = cut3(op.summary) ?? cut3(op.description);
   const dropped2 = [];
   const blockedHeaders = /* @__PURE__ */ new Set();
@@ -30312,18 +30364,18 @@ function openSqliteMcpConnectors(dataDir2) {
     },
     agent: (a) => agentQ.all(a).map((r) => {
       const t = json2(r.tools, []);
-      const names2 = /* @__PURE__ */ new Set();
+      const names3 = /* @__PURE__ */ new Set();
       const who = {};
       const approval = {};
       const own = {};
       for (const x of Array.isArray(t) ? t : []) {
         if (typeof x === "string") {
-          names2.add(x);
+          names3.add(x);
           continue;
         }
         const n2 = typeof x === "object" && x !== null ? x["name"] : void 0;
         if (typeof n2 !== "string") continue;
-        names2.add(n2);
+        names3.add(n2);
         const o = x;
         if (!("approval" in o) && !("ownReplies" in o) || "who" in o) who[n2] = parseWho(o["who"]) ?? "owners";
         if ("approval" in o) approval[n2] = o["approval"] === "never" ? "never" : "always";
@@ -30331,7 +30383,7 @@ function openSqliteMcpConnectors(dataDir2) {
       }
       return {
         server: r.server,
-        tools: [...names2].sort(),
+        tools: [...names3].sort(),
         ...Object.keys(who).length > 0 ? { who } : {},
         ...Object.keys(approval).length > 0 ? { approval } : {},
         ...Object.keys(own).length > 0 ? { ownReplies: own } : {},
@@ -30904,13 +30956,13 @@ function readSkill(dir, name2, source) {
 function skillsIn(skillsDir, source) {
   const st = lstatOrUndefined(skillsDir);
   if (!st?.isDirectory()) return [];
-  let names2;
+  let names3;
   try {
-    names2 = readdirSync8(skillsDir).sort();
+    names3 = readdirSync8(skillsDir).sort();
   } catch {
     return [];
   }
-  return names2.flatMap((n2) => {
+  return names3.flatMap((n2) => {
     try {
       const s = readSkill(join55(skillsDir, n2), n2, source);
       return s ? [s] : [];
@@ -31932,41 +31984,163 @@ function openSqliteNotificationPrefs(dataDir2, workspaceId2) {
   };
 }
 
-// packages/server/src/adapters/sqlite-role-perms.ts
+// packages/server/src/adapters/sqlite-policies.ts
 import { createRequire as createRequire32 } from "node:module";
 import { mkdirSync as mkdirSync53 } from "node:fs";
 import { join as join60 } from "node:path";
+import { randomUUID as randomUUID6 } from "node:crypto";
 var { DatabaseSync: DatabaseSync35 } = createRequire32(import.meta.url)("node:sqlite");
-function openSqliteRolePerms(dataDir2, workspaceId2) {
+function openSqlitePolicies(dataDir2, workspaceId2) {
   mkdirSync53(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync35(join60(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS policies (
+      workspace_id TEXT NOT NULL, id TEXT NOT NULL,
+      principal_kind TEXT NOT NULL CHECK (principal_kind IN ('person','role','group')), principal_id TEXT NOT NULL,
+      effect TEXT NOT NULL CHECK (effect IN ('allow','deny')), perm TEXT NOT NULL, resource TEXT NOT NULL,
+      created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+      PRIMARY KEY (workspace_id, id),
+      UNIQUE (workspace_id, principal_kind, principal_id, effect, perm, resource));
+    CREATE TABLE IF NOT EXISTS custom_roles (workspace_id TEXT NOT NULL, name TEXT NOT NULL, label TEXT NOT NULL,
+      base TEXT NOT NULL CHECK (base IN ('member','viewer')), created_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, name));
+    CREATE TABLE IF NOT EXISTS policy_version (workspace_id TEXT PRIMARY KEY, version INTEGER NOT NULL);
+    -- #1633's table stays (read once by the migration below, never written or emptied again).
     CREATE TABLE IF NOT EXISTS role_perms_off (workspace_id TEXT NOT NULL, role TEXT NOT NULL, perm TEXT NOT NULL, updated_at TEXT NOT NULL,
       PRIMARY KEY (workspace_id, role, perm));
   `);
+  const getVersion = db.prepare("SELECT version FROM policy_version WHERE workspace_id=?");
+  const setVersion = db.prepare("INSERT INTO policy_version (workspace_id, version) VALUES (?, ?) ON CONFLICT(workspace_id) DO UPDATE SET version=excluded.version");
+  const bump = db.prepare("INSERT INTO policy_version (workspace_id, version) VALUES (?, 1) ON CONFLICT(workspace_id) DO UPDATE SET version=version+1");
+  const insert = db.prepare(`INSERT OR IGNORE INTO policies (workspace_id, id, principal_kind, principal_id, effect, perm, resource, created_by, created_at)
+    VALUES (?,?,?,?,?,?,?,?,?)`);
+  const findId = db.prepare("SELECT id FROM policies WHERE workspace_id=? AND principal_kind=? AND principal_id=? AND effect=? AND perm=? AND resource=?");
+  const del = db.prepare("DELETE FROM policies WHERE workspace_id=? AND id=?");
+  const delRoleDeny = db.prepare("DELETE FROM policies WHERE workspace_id=? AND principal_kind='role' AND principal_id=? AND effect='deny' AND perm=? AND resource='*'");
+  const all = db.prepare("SELECT id, principal_kind, principal_id, effect, perm, resource FROM policies WHERE workspace_id=? ORDER BY created_at, id");
+  const tx = (f) => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const v = f();
+      db.exec("COMMIT");
+      return v;
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  };
+  const put = (p, at2) => {
+    insert.run(workspaceId2, randomUUID6(), p.principalKind, p.principalId, p.effect, p.perm, p.resource, p.createdBy, at2.getTime());
+    return findId.get(workspaceId2, p.principalKind, p.principalId, p.effect, p.perm, p.resource).id;
+  };
+  tx(() => {
+    if (getVersion.get(workspaceId2)) return;
+    const off = db.prepare("SELECT role, perm FROM role_perms_off WHERE workspace_id=?").all(workspaceId2);
+    const at2 = /* @__PURE__ */ new Date();
+    for (const { role: role2, perm: key3 } of off) {
+      if (!isPermissionKey(key3)) continue;
+      for (const perm of LEGACY_KEY[key3]) put({ principalKind: "role", principalId: role2, effect: "deny", perm, resource: "*", createdBy: "migration" }, at2);
+    }
+    setVersion.run(workspaceId2, 1);
+  });
   setupDone();
-  const list2 = db.prepare("SELECT perm FROM role_perms_off WHERE workspace_id=? AND role=?");
-  const clear = db.prepare("DELETE FROM role_perms_off WHERE workspace_id=? AND role=?");
-  const add = db.prepare("INSERT INTO role_perms_off (workspace_id, role, perm, updated_at) VALUES (?,?,?,?)");
+  let cachedAt = -1, cached = [];
+  const version = () => getVersion.get(workspaceId2)?.version ?? 0;
+  const rows = () => {
+    const v = version();
+    if (v !== cachedAt) {
+      cached = all.all(workspaceId2).map((r) => ({ id: r.id, principalKind: r.principal_kind, principalId: r.principal_id, effect: r.effect, perm: r.perm, resource: r.resource }));
+      cachedAt = v;
+    }
+    return cached;
+  };
+  const keyOff = (role2, key3, rs) => LEGACY_KEY[key3].every((perm) => rs.some((r) => r.principalKind === "role" && r.principalId === role2 && r.effect === "deny" && r.perm === perm && r.resource === "*"));
   return {
-    off: (role2) => list2.all(workspaceId2, role2).map((r) => r.perm),
-    setOff: (role2, off, at2) => {
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        clear.run(workspaceId2, role2);
-        for (const k of off) add.run(workspaceId2, role2, k, at2.toISOString());
-        db.exec("COMMIT");
-      } catch (e) {
-        db.exec("ROLLBACK");
-        throw e;
-      }
+    rows,
+    version,
+    add: (p, at2) => tx(() => {
+      const id2 = put(p, at2);
+      bump.run(workspaceId2);
+      return id2;
+    }),
+    remove: (id2) => tx(() => {
+      const n2 = Number(del.run(workspaceId2, id2).changes);
+      if (n2) bump.run(workspaceId2);
+      return n2 > 0;
+    }),
+    // §7 shim: /api/roles reads and writes its keys as role denies on `*`.
+    off: (role2) => {
+      const rs = rows();
+      return Object.keys(LEGACY_KEY).filter((k) => keyOff(role2, k, rs));
     },
+    setOff: (role2, offKeys, at2) => tx(() => {
+      const rs = rows();
+      for (const key3 of Object.keys(LEGACY_KEY)) {
+        const want = offKeys.includes(key3);
+        if (want === keyOff(role2, key3, rs)) continue;
+        for (const perm of LEGACY_KEY[key3]) {
+          if (want) put({ principalKind: "role", principalId: role2, effect: "deny", perm, resource: "*", createdBy: "owner" }, at2);
+          else delRoleDeny.run(workspaceId2, role2, perm);
+        }
+      }
+      bump.run(workspaceId2);
+    }),
     close: () => db.close()
   };
 }
+
+// packages/server/src/domain/policies.ts
+var BUILTIN_DEFAULTS = {
+  member: [
+    { perm: "room.read", resource: "room:granted" },
+    { perm: "room.post", resource: "room:granted" },
+    { perm: "agent.view", resource: "agent:managed" },
+    { perm: "agent.view", resource: "agent:granted" },
+    { perm: "agent.configure", resource: "agent:managed" },
+    { perm: "agent.run", resource: "agent:managed" }
+  ],
+  viewer: [
+    { perm: "room.read", resource: "room:granted" },
+    { perm: "agent.view", resource: "agent:managed" },
+    { perm: "agent.view", resource: "agent:granted" }
+  ]
+};
+var SEND_VERBS = ["room.post", "agent.run", "agent.configure"];
+var fits4 = (s, resource, t) => {
+  const r = parseResource(resource);
+  if (!r) return false;
+  if (r.kind === "all") return true;
+  if (r.kind !== t.kind) return false;
+  if ("id" in r) return r.id === t.id;
+  if (r.kind === "room") return s.grantedRooms.includes(t.id);
+  return (r.scope === "managed" ? s.managedAgents : s.grantedAgents).includes(t.id);
+};
+var usable2 = (row) => {
+  if (row.effect !== "allow" && row.effect !== "deny") return false;
+  if (!isPermission(row.perm) || OWNER_ONLY_VERBS.includes(row.perm) || !resourceFits(row.perm, row.resource)) return false;
+  const p = parsePrincipal(`${row.principalKind}:${row.principalId}`);
+  return !!p && p.kind !== "group" && !(p.kind === "role" && p.id === "owner");
+};
+var names2 = (s, row) => row.principalKind === "person" && row.principalId === s.id || row.principalKind === "role" && row.principalId === s.role;
+var applicable = (rows, s, perm) => rows.filter((r) => r.perm === perm && usable2(r) && names2(s, r));
+var defaultAllows = (s, perm, t) => (s.role === "member" || s.role === "viewer") && BUILTIN_DEFAULTS[s.role].some((d) => d.perm === perm && fits4(s, d.resource, t));
+function evaluate(rows, s, perm, t) {
+  if (s.role === "owner") return { ok: true, reach: true };
+  if (OWNER_ONLY_VERBS.includes(perm) || t.dm) return { ok: false, reason: "ceiling", reach: false };
+  if (!s.approved) return { ok: false, reason: "identity", reach: false };
+  const mine = applicable(rows, s, perm);
+  const explicitAllow = mine.some((r) => r.effect === "allow");
+  const dflt = defaultAllows(s, perm, t);
+  const reach = dflt || explicitAllow;
+  if (mine.some((r) => r.effect === "deny" && fits4(s, r.resource, t))) return { ok: false, reason: "deny", reach };
+  if (!dflt && !mine.some((r) => r.effect === "allow" && fits4(s, r.resource, t))) return { ok: false, reason: "no_allow", reach };
+  if (SEND_VERBS.includes(perm) && !s.canPost) return { ok: false, reason: "cannot_send", reach };
+  return { ok: true, reach: true };
+}
+var denied = (rows, s, perm, t) => s.role !== "owner" && applicable(rows, s, perm).some((r) => r.effect === "deny" && fits4(s, r.resource, t));
+var explicitlyAllowed = (rows, s, perm, t) => s.role !== "owner" && !t.dm && !OWNER_ONLY_VERBS.includes(perm) && applicable(rows, s, perm).some((r) => r.effect === "allow" && fits4(s, r.resource, t));
 
 // packages/server/src/domain/role-perms.ts
 var ROLE_DEFAULTS = {
@@ -35331,9 +35505,9 @@ async function startServer(given) {
   };
   const SKILL_FOLDERS_MAX = 20;
   const skillFolderOk = (f) => isAbsolute8(f) && f.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(f);
-  const skillPick = (found, names2) => {
+  const skillPick = (found, names3) => {
     const ok4 = [], refused = [];
-    for (const n2 of names2) {
+    for (const n2 of names3) {
       const all = found.filter((s2) => s2.name === n2), s = all.find((x) => !x.refused);
       if (s) ok4.push({ name: n2, dir: s.dir });
       else refused.push({ name: n2.slice(0, 64), reason: all[0]?.refused ?? "not found", code: all[0]?.refusedCode ?? "not_found" });
@@ -35959,7 +36133,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const d62 = store.d62Switched();
   if (d62.length > 0) {
     for (const a of d62) audit.record({ kind: "agent.profile_changed", agentId: a.id, detail: "web=true, browser=true (D62 default)" }, clock.now());
-    const names2 = d62.slice(0, 20).map((a) => a.name).join(", ") + (d62.length > 20 ? ` and ${d62.length - 20} more` : "");
+    const names3 = d62.slice(0, 20).map((a) => a.name).join(", ") + (d62.length > 20 ? ` and ${d62.length - 20} more` : "");
     const where = store.agents().find((a) => a.role === "hr")?.dmId ?? d62[0].dmId;
     store.append({
       conversationId: where,
@@ -35967,7 +36141,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       senderName: "System",
       senderRole: "system",
       ...reasonFields(["agent.web_browser_default_on", { names: d62.slice(0, 20).map((a) => a.name).join(", "), ...d62.length > 20 ? { more: d62.length - 20 } : {} }]),
-      text: `Web access and the browser are now on by default for every agent, so they were switched on for: ${names2}. To switch either off for an agent, open its Profile.`
+      text: `Web access and the browser are now on by default for every agent, so they were switched on for: ${names3}. To switch either off for an agent, open its Profile.`
     });
     store.d62Told(d62.map((a) => a.id));
   }
@@ -36416,8 +36590,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const holdsVaultSecret = (text6) => (vault?.redactionSecrets("") ?? []).some((v) => text6.includes(v.secret));
   const people = openSqlitePeople(opts.dataDir, workspaceId2, clock.now());
   const notifyPrefs = openSqliteNotificationPrefs(opts.dataDir, workspaceId2);
-  const rolePermsDb = openSqliteRolePerms(opts.dataDir, workspaceId2);
-  const roles = rolePerms(rolePermsDb);
+  const policiesStore = openSqlitePolicies(opts.dataDir, workspaceId2);
+  const roles = rolePerms(policiesStore);
   const notifier = createNotifier({ prefs: notifyPrefs, audit, now: () => clock.now() });
   notifier.register({
     id: "inbox",
@@ -38593,8 +38767,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     res.end(req.method === "HEAD" ? void 0 : data);
   }
   const NOBODY = { role: "member", canSeeConversation: () => false, sharesAgent: () => false };
-  const grantableAgent = (agentId) => {
-    const a = store.agents().find((x) => x.id === agentId);
+  const grantableAgent = (agentId, agents = store.agents()) => {
+    const a = agents.find((x) => x.id === agentId);
     return a !== void 0 && a.role === "worker" && a.providerId !== HOST_PROVIDER;
   };
   const managerEligible = (a) => a.role === "worker" && a.providerId !== HOST_PROVIDER && !noBox(a) && a.noSharedRooms !== true;
@@ -38621,6 +38795,11 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     return out;
   };
   const managedBy = (personId) => managedMap().get(personId) ?? [];
+  const newPass = () => {
+    let agents, map;
+    const all = () => agents ??= store.agents();
+    return { agents: all, managedBy: (id2) => (map ??= managedMap(all())).get(id2) ?? [] };
+  };
   const managedListIds = (p, route, agentId) => {
     if (p.role === "owner") return void 0;
     const ids = managedBy(p.id);
@@ -38630,7 +38809,10 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     }
     return ids;
   };
-  const seenConversationIds = (p) => store.conversations().map((c) => c.id).filter((cid) => canSee(p, cid));
+  const seenConversationIds = (p) => {
+    const sees = seer(p);
+    return store.conversations().map((c) => c.id).filter(sees);
+  };
   const scopeEligible = (a) => a.role === "worker" && a.providerId !== HOST_PROVIDER && !noBox(a);
   const scopeOf = (p) => {
     const f = people.get(p.id);
@@ -38784,8 +38966,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     return "refused";
   };
   const managedView = (a, ids) => ({ id: a.id, name: a.name, role: a.profile.role, team: a.org.team, manager: ids.includes(a.org.manager) ? a.org.manager : "" });
-  const memberDmAgents = (p) => p.role !== "member" ? [] : [.../* @__PURE__ */ new Set([...people.grants(p.id).agents.filter(grantableAgent), ...p.state === "approved" ? managedBy(p.id) : []])];
-  const memberDmGranted = (p, agentId) => p.role === "member" && grantableAgent(agentId) && (people.grants(p.id).agents.includes(agentId) || p.state === "approved" && managedBy(p.id).includes(agentId));
+  const memberDmAgents = (p) => p.role !== "member" ? [] : [.../* @__PURE__ */ new Set([...people.grants(p.id).agents.filter((a) => grantableAgent(a)), ...p.state === "approved" ? managedBy(p.id) : []])];
+  const memberDmGranted = (p, agentId, pass = newPass()) => p.role === "member" && grantableAgent(agentId, pass.agents()) && (people.grants(p.id).agents.includes(agentId) || p.state === "approved" && pass.managedBy(p.id).includes(agentId));
   const ensureMemberDms = (p) => {
     if (p.role === "member" && p.state === "approved") for (const a of memberDmAgents(p)) store.ensureMemberDm(a, p.id);
   };
@@ -38898,22 +39080,44 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     }
   };
   const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  const canSee = (p, cid) => {
-    if (p.role === "owner") {
-      const sc = scopeOf(p);
-      return !sc || scopedSees(p, scopeSet(sc), cid);
-    }
-    if (p.state !== "approved") return false;
-    const md = store.memberDmOf(cid);
-    if (md !== void 0) return md.personId === p.id && memberDmGranted(p, md.agentId);
-    if (!people.grants(p.id).rooms.includes(cid)) return false;
-    const conv = store.conversation(cid);
-    if (conv?.archived) return false;
-    return conv?.kind === "room" && !mirrors.byConversation(cid);
+  const subjectOf = (p, pass = newPass()) => {
+    const g = people.grants(p.id);
+    let managed;
+    return {
+      id: p.id,
+      role: p.role,
+      approved: p.state === "approved",
+      canPost: p.role === "member" && p.state === "approved" && p.canSend,
+      grantedRooms: g.rooms,
+      grantedAgents: g.agents,
+      get managedAgents() {
+        return managed ??= p.state === "approved" ? pass.managedBy(p.id) : [];
+      }
+    };
   };
-  const rosterOf = (cid) => [
+  const check = (p, perm, t) => evaluate(policiesStore.rows(), subjectOf(p), perm, t);
+  const agentSubjectOf = (p) => ({ ...subjectOf(p), grantedAgents: [] });
+  const checkAgent = (p, perm, aid) => evaluate(policiesStore.rows(), agentSubjectOf(p), perm, { kind: "agent", id: aid });
+  const seer = (p, pass = newPass()) => {
+    let sub2, scope;
+    return (cid) => {
+      if (p.role === "owner") {
+        const sc = scopeOf(p);
+        return !sc || scopedSees(p, scope ??= scopeSet(sc, pass.agents()), cid);
+      }
+      if (p.state !== "approved") return false;
+      const md = store.memberDmOf(cid);
+      if (md !== void 0) return md.personId === p.id && memberDmGranted(p, md.agentId, pass);
+      if (!evaluate(policiesStore.rows(), sub2 ??= subjectOf(p, pass), "room.read", { kind: "room", id: cid }).ok) return false;
+      const conv = store.conversation(cid);
+      if (conv?.archived) return false;
+      return conv?.kind === "room" && !mirrors.byConversation(cid);
+    };
+  };
+  const canSee = (p, cid) => seer(p)(cid);
+  const rosterOf = (cid, pass = newPass()) => [
     ...people.list().filter((p) => p.role === "owner").map((p) => ({ id: p.id, name: ownerName(p), role: "owner" })),
-    ...people.list().filter((p) => p.role !== "owner" && canSee(p, cid)).map((p) => ({ id: p.id, name: memberLabel(p), role: p.role === "viewer" ? "viewer" : "member" }))
+    ...people.list().filter((p) => p.role !== "owner" && seer(p, pass)(cid)).map((p) => ({ id: p.id, name: memberLabel(p), role: p.role === "viewer" ? "viewer" : "member" }))
   ];
   const dmHiddenFrom = (p, cid) => {
     const o = store.dmOwnerOf(cid);
@@ -38979,10 +39183,10 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       })
     };
   };
-  const roomReaders = (cid) => {
+  const roomReaders = (cid, pass = newPass()) => {
     let generic = 0;
-    return people.list().filter((p) => p.role !== "owner" && canSee(p, cid)).map((p) => {
-      const name2 = sanitizeDisplayName(p.displayName, [...store.agents().map((a) => a.name), ...store.conversations().map((x) => x.title), ...people.list().filter((o) => o.id !== p.id).map((o) => o.displayName)]);
+    return people.list().filter((p) => p.role !== "owner" && seer(p, pass)(cid)).map((p) => {
+      const name2 = sanitizeDisplayName(p.displayName, [...pass.agents().map((a) => a.name), ...store.conversations().map((x) => x.title), ...people.list().filter((o) => o.id !== p.id).map((o) => o.displayName)]);
       return { p, name: name2 === "Member" ? ++generic === 1 ? "Member" : `Member ${generic}` : name2 };
     });
   };
@@ -39000,13 +39204,13 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     }
     pushRoster(roomId);
   };
-  const memberRoomView = (me, c) => {
+  const memberRoomView = (me, c, pass = newPass()) => {
     const base2 = { ...c, unread: 0 };
     if (c.kind === "member-dm") return { ...base2, owners: people.list().filter((p) => p.role === "owner").length };
     if (c.kind !== "room") return base2;
     const answers = canPost(me);
     const agents = c.memberIds.map((id2) => ({ id: id2, name: store.agent(id2)?.name ?? "" })).filter((a) => a.name !== "").map((a) => ({ name: a.name, answersYou: answers, id: a.id }));
-    const named = roomReaders(c.id);
+    const named = roomReaders(c.id, pass);
     const folk = [...people.list().filter((p) => p.role === "owner").map((p) => ({ name: ownerName(p) })), ...named.map((n2) => n2.p.id === me.id ? { name: n2.name, you: true } : { name: n2.name })];
     return { ...base2, memberIds: [...c.memberIds], people: folk, agents };
   };
@@ -39414,12 +39618,20 @@ data: ${json3}
           const agentRoute = memberRoute ? MEMBER_AGENT_ROUTES.get(`${method} ${pat}`) : void 0;
           if (agentRoute) {
             const aid = hit.params["id"] ?? "";
-            if (!isValidId(aid) || !managedBy(session.person.id).includes(aid)) {
+            const key4 = hit.policy.perm;
+            const verb = hit.policy.verb ?? (key4 ? LEGACY_KEY[key4][0] : void 0);
+            const v = verb && isValidId(aid) ? checkAgent(session.person, verb, aid) : void 0;
+            if (!v || !v.reach) {
               req.resume();
               audit.record({ kind: "owner.refused", detail: `${method} ${pat} (not managed)` }, clock.now());
               return send(res, 404, { error: "not_found" });
             }
-            if (agentRoute === "write" && !canPost(session.person)) {
+            if (!v.ok && v.reason !== "cannot_send" && !(v.reason === "deny" && key4 && roles.removed(session.person.role, key4))) {
+              req.resume();
+              audit.record({ kind: "owner.refused", agentId: aid, detail: `${method} ${pat} (no perm ${verb} agent:${aid})` }, clock.now());
+              return send(res, 403, { error: "forbidden_perm", code: "forbidden_perm", perm: verb, resource: `agent:${aid}` });
+            }
+            if ((agentRoute === "write" || !v.ok && v.reason === "cannot_send") && !canPost(session.person)) {
               req.resume();
               audit.record({ kind: "owner.refused", agentId: aid, detail: `${method} ${pat} (cannot send)` }, clock.now());
               return send(res, 403, { error: "cannot_send", code: "cannot_send" });
@@ -40439,11 +40651,11 @@ data: ${json3}
         case "PUT /api/settings/sessions": {
           const body = await readJson(req);
           if (!secondStepPassed(session)) return send(res, 403, { error: "2fa_setup_required", code: "2fa_setup_required" });
-          const check = body.ok ? validateSessionPolicy(body.value) : { ok: false, field: "body" };
-          if (!check.ok) return send(res, 400, { error: "policy_invalid", code: "policy_invalid", field: check.field });
+          const check2 = body.ok ? validateSessionPolicy(body.value) : { ok: false, field: "body" };
+          if (!check2.ok) return send(res, 400, { error: "policy_invalid", code: "policy_invalid", field: check2.field });
           const before = sessionPolicy.get();
-          sessionPolicy.replace(check.value, clock.now());
-          for (const line3 of sessionPolicyChanges(before, check.value)) audit.record({ kind: "session.policy", detail: line3 }, clock.now());
+          sessionPolicy.replace(check2.value, clock.now());
+          for (const line3 of sessionPolicyChanges(before, check2.value)) audit.record({ kind: "session.policy", detail: line3 }, clock.now());
           const after = sessionPolicy.get();
           return send(res, 200, { workspace: after.workspace ?? policyDefaults, overrides: after.overrides, defaults: policyDefaults });
         }
@@ -40916,8 +41128,8 @@ data: ${json3}
           const b = body.ok ? body.value : void 0;
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "name" || typeof b["name"] !== "string") return send(res, 400, { error: "bad request", code: "bad_request" });
           const name2 = b["name"];
-          const check = checkName(name2);
-          if (check !== "ok") return send(res, 400, { error: check === "name_reserved" ? "that name is reserved" : "3 to 32 characters: a-z, 0-9 and inner -", code: check });
+          const check2 = checkName(name2);
+          if (check2 !== "ok") return send(res, 400, { error: check2 === "name_reserved" ? "that name is reserved" : "3 to 32 characters: a-z, 0-9 and inner -", code: check2 });
           if (staticPublic) return send(res, 409, { error: "this Orcie has a fixed public address", code: "public_fixed" });
           if (!cloud?.instanceId()) return send(res, 409, { error: "connect to the cloud first", code: "not_registered" });
           if (cloudStore.nameState().active === name2) return send(res, 409, { error: "that is already this Orcie's name", code: "same_name" });
@@ -40960,8 +41172,8 @@ data: ${json3}
           if (!rb || typeof rb !== "object" || Array.isArray(rb) || Object.keys(rb).some((k) => k !== "name") || rb["name"] !== void 0 && typeof rb["name"] !== "string") return send(res, 400, { error: "bad request", code: "bad_request" });
           const wantName = typeof rb["name"] === "string" && rb["name"] !== "" ? rb["name"] : void 0;
           if (wantName !== void 0) {
-            const check = checkName(wantName);
-            if (check !== "ok") return send(res, 400, { error: check === "name_reserved" ? "that name is reserved" : "3 to 32 characters: a-z, 0-9 and inner -", code: check });
+            const check2 = checkName(wantName);
+            if (check2 !== "ok") return send(res, 400, { error: check2 === "name_reserved" ? "that name is reserved" : "3 to 32 characters: a-z, 0-9 and inner -", code: check2 });
             if (staticPublic) return send(res, 409, { error: "this Orcie has a fixed public address", code: "public_fixed" });
             if (pub) return notFound(res);
             const nonce = randomBytes40(32).toString("base64url");
@@ -41033,8 +41245,8 @@ data: ${json3}
             if (!rb2 || typeof rb2 !== "object" || Array.isArray(rb2) || Object.keys(rb2).some((k) => k !== "name") || typeof rb2["name"] !== "string") return send(res, 400, { error: "bad_request", code: "bad_request" });
             if (cloud.instanceId()) return send(res, 409, { error: "already_registered", code: "already_registered" });
             if (staticPublic) return send(res, 409, { error: "public_fixed", code: "public_fixed" });
-            const check = checkName(rb2["name"]);
-            if (check !== "ok") return send(res, 400, { error: check, code: check });
+            const check2 = checkName(rb2["name"]);
+            if (check2 !== "ok") return send(res, 400, { error: check2, code: check2 });
             if (cloudStore.pendingDelete() && await c1Deregister() === "pending") return send(res, 409, { error: "disconnect_pending", code: "disconnect_pending" });
             const nonce = randomBytes40(32).toString("base64url");
             const c = await cloud.connect(rb2["name"], nonce);
@@ -41352,8 +41564,8 @@ data: ${json3}
             if (!rb || typeof rb !== "object" || Array.isArray(rb) || Object.keys(rb).some((k) => k !== "name") || typeof rb["name"] !== "string") return send(res, 400, { error: "bad_request", code: "bad_request" });
             if (cloud.instanceId()) return send(res, 409, { error: "already_registered", code: "already_registered" });
             if (staticPublic) return send(res, 409, { error: "public_fixed", code: "public_fixed" });
-            const check = checkName(rb["name"]);
-            if (check !== "ok") return send(res, 400, { error: check, code: check });
+            const check2 = checkName(rb["name"]);
+            if (check2 !== "ok") return send(res, 400, { error: check2, code: check2 });
             if (cloudStore.pendingDelete() && await c1Deregister() === "pending") return send(res, 409, { error: "disconnect_pending", code: "disconnect_pending" });
             const nonce = randomBytes40(32).toString("base64url");
             const c = await cloud.connect(rb["name"], nonce);
@@ -41526,7 +41738,8 @@ data: ${json3}
           const me = session.person;
           ensureCoOwnerDms(me);
           ensureMemberDms(me);
-          return send(res, 200, { conversations: me.role === "owner" ? store.conversations().filter((c) => c.kind !== "peerdm" && !dmHiddenFrom(me, c.id) && (!scopeOf(me) || canSee(me, c.id))).map(withC4) : store.conversations().filter((c) => canSee(me, c.id)).map((c) => memberRoomView(me, c)) });
+          const pass = newPass(), sees = seer(me, pass);
+          return send(res, 200, { conversations: me.role === "owner" ? store.conversations().filter((c) => c.kind !== "peerdm" && !dmHiddenFrom(me, c.id) && (!scopeOf(me) || sees(c.id))).map(withC4) : store.conversations().filter((c) => sees(c.id)).map((c) => memberRoomView(me, c, pass)) });
         }
         case "GET /api/conversations/:id": {
           const c = canSee(session.person, id2) ? store.conversation(id2) : void 0;
@@ -41608,6 +41821,15 @@ data: ${json3}
               req.resume();
               audit.record({ kind: "member.send_refused", detail: me.id }, clock.now());
               return send(res, 403, { error: "cannot_send" });
+            }
+            if (store.memberDmOf(id2) === void 0) {
+              const v = check(me, "room.post", { kind: "room", id: id2 });
+              if (!v.ok) {
+                req.resume();
+                if (!v.reach) return notFound(res);
+                audit.record({ kind: "owner.refused", detail: `POST /api/conversations/:id/messages (no perm room.post room:${id2})` }, clock.now());
+                return send(res, 403, { error: "forbidden_perm", code: "forbidden_perm", perm: "room.post", resource: `room:${id2}` });
+              }
             }
           }
           const body = await readJson(req);
@@ -42116,7 +42338,13 @@ data: ${json3}
               audit.record({ kind: "owner.refused", ...r && status !== 404 ? { agentId: r.agentId } : {}, detail: `${key3} #${rid} by member ${me.id}: ${why}` }, clock.now());
               return status === 404 ? notFound(res) : send(res, status, { error: code, code });
             };
-            if (!r || !managedBy(me.id).includes(r.agentId)) return refuse3(404, "not_found", r ? "not their managed agent" : "no such request");
+            if (!r) return refuse3(404, "not_found", "no such request");
+            const v = checkAgent(me, "agent.run", r.agentId);
+            if (!v.reach) return refuse3(404, "not_found", "not their managed agent");
+            if (!v.ok && v.reason !== "cannot_send") {
+              audit.record({ kind: "owner.refused", agentId: r.agentId, detail: `${key3} #${rid} by member ${me.id}: no perm agent.run agent:${r.agentId}` }, clock.now());
+              return send(res, 403, { error: "forbidden_perm", code: "forbidden_perm", perm: "agent.run", resource: `agent:${r.agentId}` });
+            }
             if (!canPost(me)) return refuse3(403, "cannot_send", "read-only");
             if (r.kind === "approval" || r.kind === "password") return refuse3(403, "owner_only_request", `a ${r.kind} request is the owner's`);
           }
@@ -42330,9 +42558,14 @@ data: ${json3}
           const verb = key3.endsWith("/cancel") ? "cancel" : key3.endsWith("/approve") ? "approve" : "retry";
           if (session && session.person.role !== "owner") {
             const own = isValidId(id2 ?? "") ? tasks.get(id2) : void 0;
-            if (!own || !managedBy(session.person.id).includes(own.agentId)) {
+            const v = own ? checkAgent(session.person, "agent.run", own.agentId) : void 0;
+            if (!own || !v?.reach) {
               audit.record({ kind: "owner.refused", ...own ? { agentId: own.agentId } : {}, detail: "POST /api/tasks/:id/cancel (not managed)" }, clock.now());
               return notFound(res);
+            }
+            if (!v.ok && v.reason !== "cannot_send") {
+              audit.record({ kind: "owner.refused", agentId: own.agentId, detail: `POST /api/tasks/:id/cancel (no perm agent.run agent:${own.agentId})` }, clock.now());
+              return send(res, 403, { error: "forbidden_perm", code: "forbidden_perm", perm: "agent.run", resource: `agent:${own.agentId}` });
             }
             if (!canPost(session.person)) {
               audit.record({ kind: "owner.refused", agentId: own.agentId, detail: "POST /api/tasks/:id/cancel (cannot send)" }, clock.now());
@@ -42410,8 +42643,8 @@ data: ${json3}
           if (asked.some((f) => !skillFolderOk(f))) return send(res, 400, { error: "a folder must be an absolute path", code: "bad_folder" });
           const folders = [.../* @__PURE__ */ new Set([...row?.folders ?? [], ...asked])].slice(0, SKILL_FOLDERS_MAX);
           const found = discoverSkills({ configDir: opts.skillsConfigDir ?? claudeConfigDir(), folders });
-          const names2 = url.searchParams.has("name") ? url.searchParams.getAll("name") : [...row?.names ?? []];
-          const pick2 = skillPick(found, names2);
+          const names3 = url.searchParams.has("name") ? url.searchParams.getAll("name") : [...row?.names ?? []];
+          const pick2 = skillPick(found, names3);
           const diff = diffFiles(row ? snapshotFiles(snapshotDir(opts.dataDir, a.id, row.hash)) : /* @__PURE__ */ new Map(), pickFiles(pick2.ok));
           const view = { skills: found.map(({ dir: _dir, ...s }) => s), picked: [...row?.names ?? []], folders, ...row ? { hash: row.hash } : {}, diff };
           return send(res, 200, view);
@@ -42433,7 +42666,7 @@ data: ${json3}
           const host2 = a.providerId === HOST_PROVIDER;
           if (!hasContainer(a) && !host2) return send(res, 409, NO_CONTAINER(a));
           if (host2 && control.hostLink?.(a.id)) return send(res, 409, { error: "this agent is linked to a tmux session you started, which uses your own skills", code: "host_linked" });
-          const names2 = b["names"];
+          const names3 = b["names"];
           const before = skillStore.get(a.id);
           const restart = (after) => {
             if (host2) {
@@ -42452,7 +42685,7 @@ data: ${json3}
             }).finally(() => pending.delete(p));
             pending.add(p);
           };
-          if (names2.length === 0) {
+          if (names3.length === 0) {
             if (skillStore.remove(a.id)) {
               audit.record({ kind: "skills.snapshot", agentId: a.id, detail: "removed" }, clock.now());
               restart(() => {
@@ -42462,7 +42695,7 @@ data: ${json3}
             const view2 = { names: [], folders: [], files: 0 };
             return send(res, 200, view2);
           }
-          const pick2 = skillPick(discoverSkills({ configDir: opts.skillsConfigDir ?? claudeConfigDir(), folders }), names2);
+          const pick2 = skillPick(discoverSkills({ configDir: opts.skillsConfigDir ?? claudeConfigDir(), folders }), names3);
           if (pick2.refused.length) return send(res, 409, { error: "some skills can't be copied", code: "skills_refused", refused: pick2.refused });
           let snap;
           try {
@@ -42983,10 +43216,10 @@ data: ${json3}
             const plugin = row ? void 0 : pluginStore.get(c.server);
             const listed = row?.tools ?? (plugin?.current?.grants ? plugin.current.manifest.tools ?? [] : void 0);
             if (!listed) return send(res, 409, { error: `${c.server} is not connected: refresh it first`, code: "connector_unknown" });
-            const names2 = c.tools.map((t) => typeof t === "string" ? t : t.name);
-            if (new Set(names2).size !== names2.length) return send(res, 400, { error: "a tool is ticked twice", code: "bad_body" });
+            const names3 = c.tools.map((t) => typeof t === "string" ? t : t.name);
+            if (new Set(names3).size !== names3.length) return send(res, 400, { error: "a tool is ticked twice", code: "bad_body" });
             if (row && c.tools.some((t) => typeof t !== "string" && t.ownReplies !== void 0)) return send(res, 400, { error: "ownReplies is for a plugin's tools only", code: "bad_body" });
-            const missing = names2.filter((t) => !listed.some((x) => x.name === t));
+            const missing = names3.filter((t) => !listed.some((x) => x.name === t));
             if (missing.length) return send(res, 409, { error: `${c.server} doesn't list these tools: refresh it`, code: "tool_unknown", tools: missing });
             const who = {};
             for (const t of c.tools) if (typeof t !== "string" && t.who !== void 0) who[t.name] = parseWho(t.who);
@@ -42998,7 +43231,7 @@ data: ${json3}
             for (const t of c.tools) if (typeof t !== "string" && t.ownReplies === true) ownReplies[t.name] = true;
             pick2.push({
               server: c.server,
-              tools: names2,
+              tools: names3,
               ...Object.keys(who).length > 0 ? { who } : {},
               ...Object.keys(approval).length > 0 ? { approval } : {},
               ...Object.keys(ownReplies).length > 0 ? { ownReplies } : {},
@@ -43132,9 +43365,9 @@ data: ${json3}
           const b = body.ok ? body.value : null;
           if (key3 === "POST /api/peers/invites") {
             if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "name" || typeof b["name"] !== "string") return send(res, 400, { error: "bad_body", code: "bad_body" });
-            const check = checkName(b["name"]);
-            if (check === "name_invalid") return send(res, 400, { error: "name_invalid", code: "name_invalid" });
-            if (check === "name_reserved") return send(res, 404, { error: "name_unknown", code: "name_unknown" });
+            const check2 = checkName(b["name"]);
+            if (check2 === "name_invalid") return send(res, 400, { error: "name_invalid", code: "name_invalid" });
+            if (check2 === "name_reserved") return send(res, 404, { error: "name_unknown", code: "name_unknown" });
             try {
               return send(res, 201, { invite: ownerInviteView(await pairing.start(b["name"]), clock.now()) });
             } catch (e) {
@@ -43254,7 +43487,7 @@ data: ${json3}
           if (peer.state !== "active") return send(res, 409, { error: "the pairing is not confirmed on both sides yet", code: "peer_not_active" });
           const now = clock.now();
           if (remoteDms.sentSince(peer.id, new Date(now.getTime() - 6e4).toISOString()) >= SHARED_AGENT_LIMITS.dmPerMinutePerPeer) return send(res, 429, { error: "slow down", code: "slow_down" });
-          const dmId = randomUUID6();
+          const dmId = randomUUID7();
           if (!peers.sendFrame(peer.id, "agent.dm", { ref, dmId, text: text6 })) return send(res, 409, { error: "the other Orcie is not reachable right now", code: "peer_offline" });
           remoteDms.add({ dmId, peerId: peer.id, ref, text: text6, at: now.toISOString() });
           audit.record({ kind: "peer.dm_sent", detail: `pairing ${peer.id}: a message sent to a shared agent` }, now);
@@ -43297,13 +43530,13 @@ data: ${json3}
           if (!q2) return send(res, 400, { error: "bad_query" });
           const sc = scopeOf(session.person), held = sc ? scopeSet(sc) : void 0, now = clock.now();
           const ext = store.agents().filter((a) => a.providerId === EXTERNAL_PROVIDER && (!held || held.has(a.id)));
-          const names2 = new Map(ext.map((a) => [a.id, a.name]));
+          const names3 = new Map(ext.map((a) => [a.id, a.name]));
           const records = ext.flatMap((a) => external.registry(a.id, now, opts.external?.client?.recommendedVersion).devices);
           return send(res, 200, devicesPage(records, q2, {
-            agentName: (id3) => names2.get(id3) ?? id3,
+            agentName: (id3) => names3.get(id3) ?? id3,
             conversationTitle: (cid) => {
               const c = store.conversation(cid);
-              return c?.title || (c?.kind === "owner-dm" ? `DM with ${names2.get(c.memberIds[0] ?? "") ?? "agent"}` : "Conversation");
+              return c?.title || (c?.kind === "owner-dm" ? `DM with ${names3.get(c.memberIds[0] ?? "") ?? "agent"}` : "Conversation");
             }
           }));
         }
@@ -43702,7 +43935,7 @@ data: ${json3}
           if (!USAGE_RANGES.includes(range)) return send(res, 400, { error: "range must be today, 7d or 30d", code: "bad_range" });
           const r = range;
           const known = new Map([...store.agents(), ...store.retiredAgents()].map((a) => [a.id, a]));
-          const names2 = usageStore.names();
+          const names3 = usageStore.names();
           const mine = managedListIds(session.person, "/api/usage", void 0);
           if (mine === null) return notFound(res);
           const usc = scopeOf(session.person), uset = usc ? scopeSet(usc) : mine ? new Set(mine) : void 0;
@@ -43714,7 +43947,7 @@ data: ${json3}
               const a = known.get(id3);
               return a ? { name: a.name, providerId: a.providerId, model: a.model } : void 0;
             },
-            (key4) => usagePersonName(key4, usagePerson, names2),
+            (key4) => usagePersonName(key4, usagePerson, names3),
             clock.now(),
             new Set(recentModelMismatch().keys())
           ));
@@ -44269,7 +44502,14 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).join() !== "agentId" || !isValidId(b["agentId"])) return send(res, 400, { error: "send {agentId}" });
           const agentId = b["agentId"];
           const room = store.conversation(id2);
-          if (!room || room.kind !== "room" || !canSee(me, room.id) || !managedBy(me.id).includes(agentId)) return notFound(res);
+          if (!room || room.kind !== "room") return notFound(res);
+          if (me.role === "owner" && (!canSee(me, room.id) || !managedBy(me.id).includes(agentId))) return notFound(res);
+          const rows = policiesStore.rows(), sub2 = subjectOf(me), rt = { kind: "room", id: room.id };
+          if (!canSee(me, room.id) && !explicitlyAllowed(rows, sub2, "room.manage", rt)) return notFound(res);
+          const av = evaluate(rows, sub2, "agent.configure", { kind: "agent", id: agentId });
+          if (!av.reach) return notFound(res);
+          if (denied(rows, sub2, "room.manage", rt)) return send(res, 403, { error: "forbidden_perm", code: "forbidden_perm", perm: "room.manage", resource: `room:${room.id}` });
+          if (!av.ok && av.reason !== "cannot_send") return send(res, 403, { error: "forbidden_perm", code: "forbidden_perm", perm: "agent.configure", resource: `agent:${agentId}` });
           if (store.agent(agentId)?.providerId === CONNECTED_PROVIDER) return send(res, 403, { error: "a connected agent sends the room's messages to another service; ask an owner to add it", code: "consent_required" });
           if (!canPost(me)) return send(res, 403, { error: "you can read this room but not post in it", code: "cannot_send" });
           if (room.archived) return send(res, 409, { error: "the room is archived", code: "archived" });
@@ -45001,7 +45241,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
       };
       const filter = new RfbClientFilter(() => (!lan || isLanTls(req)) && browserHolder.get(a.id) === "owner" && mayInput());
       let checking2 = false;
-      const check = setInterval(() => {
+      const check2 = setInterval(() => {
         if (checking2) return;
         checking2 = true;
         void (async () => {
@@ -45019,14 +45259,14 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           checking2 = false;
         });
       }, 1500);
-      check.unref();
+      check2.unref();
       const releaseKeys = () => {
         const r = filter.releaseAll();
         if (r.length) pipe.write(r);
       };
       const stop2 = () => {
         untrack();
-        clearInterval(check);
+        clearInterval(check2);
         releaseKeys();
         pipe.close();
         if (liveViews.get(viewKey)?.ws === ws) liveViews.delete(viewKey);
@@ -46087,7 +46327,7 @@ ${seq2}`, hop);
         mcpStore.close();
         requests.close();
         notifyPrefs.close();
-        rolePermsDb.close();
+        policiesStore.close();
         pluginRuntimeStore.close();
         control.close();
         activity.close();
