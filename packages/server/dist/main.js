@@ -2326,6 +2326,7 @@ var PLUGIN_CHANNEL_FILE_LIMITS = {
   /** §7: a revoke cuts a running transfer within 5 s. */
   revokeCutMs: 5e3
 };
+var PLUGIN_FETCH_FILE_ERRORS = ["save_used", "file_scope", "too_large", "revoked"];
 var PLUGIN_CHANNEL_FILE_TYPES = {
   in: ["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "text/plain"],
   held: ["application/zip", "application/gzip"],
@@ -3214,7 +3215,7 @@ function openSqliteAudit(dataDir2, workspaceId2) {
 
 // packages/server/src/main.ts
 import { accessSync, constants as fsConstants, existsSync as existsSync23, mkdirSync as mkdirSync64, readFileSync as readFileSync24 } from "node:fs";
-import { dirname as dirname11, join as join74, resolve as resolve8 } from "node:path";
+import { dirname as dirname11, join as join75, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/server/src/domain/memory-block.ts
@@ -4669,7 +4670,7 @@ function createLocalFetch(resolve9) {
 }
 function pinnedRequest(a, u, init = {}, tls2) {
   const mod = a.https ? https : http;
-  const body = init.body === void 0 ? void 0 : typeof init.body === "string" ? Buffer.from(init.body) : Buffer.from(init.body);
+  const body = init.body === void 0 ? void 0 : typeof init.body === "string" ? Buffer.from(init.body) : init.body instanceof Uint8Array ? Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength) : Buffer.from(init.body);
   return new Promise((ok4, fail3) => {
     const req = mod.request({
       host: a.ip,
@@ -9549,9 +9550,9 @@ function precompressed(webRoot, file, enc) {
 }
 
 // packages/server/src/adapters/http/server.ts
-import { createHash as createHash38, createPrivateKey as createPrivateKey8, randomBytes as randomBytes43, sign as edSign, timingSafeEqual as timingSafeEqual9, verify as edVerify, createPublicKey as createPublicKey16, randomUUID as randomUUID7 } from "node:crypto";
-import { chmodSync as chmodSync14, createReadStream as createReadStream4, existsSync as existsSync20, mkdirSync as mkdirSync62, readFileSync as readFileSync21, realpathSync as realpathSync6, rmSync as rmSync17, statSync as statSync10, statfsSync as statfsSync2, writeFileSync as writeFileSync18 } from "node:fs";
-import { extname, isAbsolute as isAbsolute8, join as join69, resolve as resolve7, sep as sep6 } from "node:path";
+import { createHash as createHash38, createPrivateKey as createPrivateKey8, randomBytes as randomBytes45, sign as edSign, timingSafeEqual as timingSafeEqual9, verify as edVerify, createPublicKey as createPublicKey16, randomUUID as randomUUID7 } from "node:crypto";
+import { chmodSync as chmodSync14, createReadStream as createReadStream4, existsSync as existsSync20, mkdirSync as mkdirSync62, readFileSync as readFileSync21, realpathSync as realpathSync6, rmSync as rmSync18, statSync as statSync10, statfsSync as statfsSync2, writeFileSync as writeFileSync18 } from "node:fs";
+import { extname, isAbsolute as isAbsolute8, join as join70, resolve as resolve7, sep as sep6 } from "node:path";
 import { stat, statfs } from "node:fs/promises";
 
 // packages/server/src/adapters/bundle-export.ts
@@ -12445,6 +12446,13 @@ ${line3}`;
       const message = view(row, counts(cid, seq2));
       publish({ type: "message", message });
       return message;
+    },
+    /** #1794 §6.2 [automapal-orcie-be]: a file of an agent line that did not reach the group, under `files` of its channel_reply. */
+    setChannelFileMark(cid, seq2, fileId, m) {
+      q("UPDATE messages SET channel_reply=json_set(CASE WHEN json_valid(channel_reply) THEN channel_reply ELSE '{}' END, '$.files.' || json_quote(?), json(?)) WHERE workspace_id=? AND conversation_id=? AND seq=? AND sender_role='agent'").run(fileId, JSON.stringify({ code: m.code, ...m.groupLabel !== void 0 ? { groupLabel: m.groupLabel } : {} }), workspaceId2, cid, seq2);
+    },
+    messageFileIds(cid, seq2) {
+      return q("SELECT id FROM files WHERE workspace_id=? AND conversation_id=? AND message_seq=? ORDER BY rowid").all(workspaceId2, cid, seq2).map((r) => r.id);
     },
     /** D128: moves a mirror post along its delivery states. Becoming `delivered` is published as a message event, so members get the line then. */
     setDelivery(cid, seq2, st) {
@@ -19816,9 +19824,9 @@ var pluginSourceId = (pluginId, signinId) => `${pluginId}--${signinId}`;
 var BUILTIN = /* @__PURE__ */ new Set([GOOGLE_SOURCE, PASSWORD_SOURCE]);
 function createSigninSources(d) {
   const enabled = (id2) => d.store.enabled(id2) ?? BUILTIN.has(id2);
-  const join75 = (id2) => d.store.join(id2) ?? { policy: id2 === GOOGLE_SOURCE ? "pending" : "invite" };
+  const join76 = (id2) => d.store.join(id2) ?? { policy: id2 === GOOGLE_SOURCE ? "pending" : "invite" };
   const row = (id2, kind, label5, state, extra = {}) => {
-    const j = join75(id2);
+    const j = join76(id2);
     return { id: id2, kind, label: label5, enabled: enabled(id2), state, reachesOwner: d.ownerReaches(id2, kind), ...extra, joinPolicy: j.policy, joinRole: j.policy === "auto" ? j.role : null };
   };
   const list2 = () => {
@@ -19847,7 +19855,7 @@ function createSigninSources(d) {
       d.store.setEnabled(id2, on, now);
       return { ok: true, row: { ...target, enabled: on } };
     },
-    join: join75,
+    join: join76,
     setJoin(id2, j, now) {
       const target = list2().find((r) => r.id === id2);
       if (!target) return { ok: false, code: "not_found" };
@@ -30496,6 +30504,48 @@ function createChannelReplies(d) {
   const perBinding = /* @__PURE__ */ new Map();
   const tag = (j) => `${j.pluginId} ${j.req.bindingId} ${j.req.conversationId} ${j.seq}`;
   const on = (pluginId, bindingId) => d.channels.get(pluginId, bindingId)?.state === "on";
+  const fileAudit = (j, fileId, bytes, outcome) => {
+    try {
+      d.audit.record({ kind: "channel.file_out", detail: `${tag(j)} ${fileId} ${bytes} ${outcome}` }, new Date(d.now()));
+    } catch {
+    }
+  };
+  const fileMark = (j, fileId, code) => {
+    try {
+      d.markFile?.(j.req.conversationId, j.seq, fileId, { code, groupLabel: j.groupLabel });
+    } catch {
+    }
+  };
+  const filesEnd = (j, how, results) => {
+    if (j.fileIds.length === 0) return;
+    if (d.files) d.files.release(j.req.bindingId, j.req.key);
+    const last = j.last;
+    if (how === "dropped" || !last) {
+      const size = new Map([...(last?.send ?? []).map((f) => [f.fileId, f.size]), ...(last?.refused ?? []).map((f) => [f.fileId, f.bytes])]);
+      for (const id2 of j.fileIds) fileAudit(j, id2, size.get(id2) ?? 0, how === "dropped" ? "dropped revoked" : "failed");
+      if (how !== "dropped") for (const id2 of j.fileIds) fileMark(j, id2, "failed");
+      return;
+    }
+    for (const r of last.refused) {
+      fileAudit(j, r.fileId, r.bytes, r.code === "limited" ? "limited" : `refused ${r.code}`);
+      fileMark(j, r.fileId, r.code);
+    }
+    last.send.forEach((f, i) => {
+      if (how === "failed") {
+        fileAudit(j, f.fileId, f.size, "failed");
+        fileMark(j, f.fileId, "failed");
+        return;
+      }
+      const r = results?.[i];
+      if (r && typeof r === "object" && r.ok === true) {
+        fileAudit(j, f.fileId, f.size, "ok");
+        return;
+      }
+      const code = r && typeof r === "object" && typeof r.error === "string" && /^[a-z_]{1,32}$/.test(r.error) ? r.error : "internal";
+      fileAudit(j, f.fileId, f.size, `error ${code}`);
+      fileMark(j, f.fileId, "error");
+    });
+  };
   const finish = (j) => {
     j.dead = true;
     j.timer?.cancel();
@@ -30506,6 +30556,7 @@ function createChannelReplies(d) {
   const fail3 = (j, why) => {
     audit(`${tag(j)} ${why}`);
     finish(j);
+    filesEnd(j, "failed");
     try {
       d.mark(j.req.conversationId, j.seq, { state: "failed", groupLabel: j.groupLabel });
     } catch {
@@ -30515,20 +30566,34 @@ function createChannelReplies(d) {
     if (!j.dead) {
       audit(`${tag(j)} dropped revoked`);
       finish(j);
+      filesEnd(j, "dropped");
     }
   };
   const attempt = (j) => {
     if (j.dead) return;
     if (!on(j.pluginId, j.req.bindingId)) return dropped2(j);
     j.tries++;
-    void d.host.channelReply(j.pluginId, j.req, () => !j.dead && on(j.pluginId, j.req.bindingId)).then((r) => {
+    let req = j.req;
+    if (j.fileIds.length > 0) {
+      const b = d.channels.get(j.pluginId, j.req.bindingId);
+      if (d.files && b) {
+        j.last = d.files.check(b, { conversationId: j.req.conversationId, seq: j.seq, agentId: j.agentId, tainted: j.tainted, fileIds: j.fileIds });
+        const refs = j.last.send.length > 0 ? d.files.issue(b, j.req.key, j.last.send) : [];
+        if (refs.length > 0) req = { ...j.req, files: refs };
+      } else {
+        j.last = { send: [], refused: j.fileIds.map((id2) => ({ fileId: id2, bytes: 0, code: "files_off" })) };
+      }
+    }
+    void d.host.channelReply(j.pluginId, req, () => !j.dead && on(j.pluginId, j.req.bindingId)).then((r) => {
       if (j.dead) return;
-      if (r === "ok") {
+      if (r === "ok" || typeof r === "object" && "ok" in r && r.ok === true) {
         audit(`${tag(j)} ok`);
         finish(j);
+        filesEnd(j, "sent", typeof r === "object" && "files" in r && Array.isArray(r.files) ? r.files : []);
         return;
       }
       if (r === "dropped") return dropped2(j);
+      if (!("code" in r)) return fail3(j, "error internal");
       if (RETRYABLE.has(r.code) && j.tries <= PLUGIN_CHAT_CHANNEL_LIMITS.replyRetries) {
         const wait = RETRY_AT[j.tries - 1] - (j.tries > 1 ? RETRY_AT[j.tries - 2] : 0);
         j.timer = setTimer(() => attempt(j), wait);
@@ -30548,6 +30613,10 @@ function createChannelReplies(d) {
   const revoke = (pluginId, bindingId, by) => {
     const ok4 = d.channels.revoke(bindingId, by, d.now());
     for (const j of [...jobs.get(bindingId) ?? []]) dropped2(j);
+    try {
+      d.files?.cut(bindingId);
+    } catch {
+    }
     if (!ok4) return false;
     try {
       d.audit.record({ kind: "channel.revoked", detail: `${pluginId} ${bindingId} ${by === "plugin remove" ? "by plugin remove" : by}` }, new Date(d.now()));
@@ -30563,7 +30632,7 @@ function createChannelReplies(d) {
     return true;
   };
   return {
-    agentPosted({ conversationId, seq: seq2, threadSeq, agentId, text: text6 }) {
+    agentPosted({ conversationId, seq: seq2, threadSeq, agentId, text: text6, files, tainted }) {
       if (!d.channels.route) return;
       let b, route;
       for (const c of d.channels.inConversation(conversationId)) {
@@ -30600,6 +30669,9 @@ function createChannelReplies(d) {
         groupLabel: b.groupLabel,
         tries: 0,
         dead: false,
+        agentId,
+        fileIds: [...new Set((files ?? []).filter((x) => typeof x === "string" && x !== ""))],
+        tainted: tainted === true,
         req: { bindingId: b.bindingId, channelId: b.channelId, conversationId, threadSeq, group: route.group, replyTo: route.lastMessage, text: cutChannelReply(d.redact(text6)), key: String(seq2) }
       };
       const s = jobs.get(b.bindingId) ?? /* @__PURE__ */ new Set();
@@ -30615,6 +30687,153 @@ function createChannelReplies(d) {
       if (bindingId !== void 0) return jobs.get(bindingId)?.size ?? 0;
       let n2 = 0;
       for (const s of jobs.values()) n2 += s.size;
+      return n2;
+    }
+  };
+}
+
+// packages/server/src/domain/channel-files-out.ts
+import { randomBytes as randomBytes34 } from "node:crypto";
+import { rmSync as rmSync16 } from "node:fs";
+import { join as join53 } from "node:path";
+var HOUR2 = 60 * 60 * 1e3;
+var DAY5 = 24 * HOUR2;
+var HARD_CAP = PLUGIN_CHANNEL_FILE_LIMITS.maxBytes;
+function createChannelFilesOut(d) {
+  const random = d.random ?? (() => randomBytes34(18).toString("base64url"));
+  const refs = /* @__PURE__ */ new Map();
+  const sent = /* @__PURE__ */ new Map();
+  const counted = /* @__PURE__ */ new Set();
+  const transfers = /* @__PURE__ */ new Map();
+  const capOf = (b, v) => Math.min(HARD_CAP, v.maxBytes > 0 ? v.maxBytes : PLUGIN_CHANNEL_FILE_LIMITS.bindingBytesDefault, d.manifestMaxBytes?.(b.pluginId, b.channelId) ?? HARD_CAP);
+  const window = (bindingId) => {
+    const t = d.now();
+    const v = (sent.get(bindingId) ?? []).filter((x) => x.at > t - DAY5);
+    if (v.length === 0) sent.delete(bindingId);
+    else sent.set(bindingId, v);
+    return { hour: v.filter((x) => x.at > t - HOUR2).length, day: v.reduce((n2, x) => n2 + x.bytes, 0) };
+  };
+  const track = (pluginId, bindingId, kind) => {
+    if (!d.on(pluginId, bindingId)) return { error: "revoked" };
+    const x = { kind, ac: new AbortController() };
+    const s = transfers.get(bindingId) ?? /* @__PURE__ */ new Set();
+    s.add(x);
+    transfers.set(bindingId, s);
+    let open2 = true;
+    return {
+      signal: x.ac.signal,
+      done: () => {
+        if (!open2) return;
+        open2 = false;
+        const v = transfers.get(bindingId);
+        v?.delete(x);
+        if (v && v.size === 0) transfers.delete(bindingId);
+      }
+    };
+  };
+  return {
+    check(b, post) {
+      const refused = [];
+      const send = [];
+      const ids = [...new Set(post.fileIds)].slice(0, PLUGIN_CHANNEL_FILE_LIMITS.filesPerMessage);
+      if (ids.length === 0) return { send, refused };
+      const sizeOf = (id2) => d.file(id2)?.size ?? 0;
+      const v = b.state === "on" ? d.settings(b) : void 0;
+      if (post.tainted) return { send, refused: ids.map((id2) => ({ fileId: id2, bytes: sizeOf(id2), code: "tainted" })) };
+      if (!v || !v.out || !d.manifestOut(b.pluginId, b.channelId)) return { send, refused: ids.map((id2) => ({ fileId: id2, bytes: sizeOf(id2), code: "files_off" })) };
+      const cap = capOf(b, v);
+      const rate = window(b.bindingId);
+      let hour = rate.hour, day = rate.day;
+      for (const id2 of ids) {
+        const f = d.file(id2);
+        if (!f || f.conversationId !== b.conversationId || f.messageSeq !== post.seq || post.conversationId !== b.conversationId || post.agentId !== b.agentId) {
+          refused.push({ fileId: id2, bytes: f?.size ?? 0, code: "not_bound_room" });
+          continue;
+        }
+        if (f.state !== void 0) {
+          refused.push({ fileId: id2, bytes: f.size, code: "not_ready" });
+          continue;
+        }
+        if (f.size > cap) {
+          refused.push({ fileId: id2, bytes: f.size, code: "too_large" });
+          continue;
+        }
+        if (channelFileTypeClass(f.contentType, v.letIn) !== "in") {
+          refused.push({ fileId: id2, bytes: f.size, code: "bad_type" });
+          continue;
+        }
+        if (channelFileMediaType(f.contentType) === "text/plain") {
+          const bytes = d.read(id2);
+          if (!bytes) {
+            refused.push({ fileId: id2, bytes: f.size, code: "not_ready" });
+            continue;
+          }
+          if (d.holdsSecret(b.agentId, bytes.toString("utf8")) || d.holdsSecret(b.agentId, bytes.toString("latin1"))) {
+            refused.push({ fileId: id2, bytes: f.size, code: "holds_secret" });
+            continue;
+          }
+        }
+        const already = counted.has(`${b.bindingId}\0${post.seq}\0${id2}`);
+        if (!already && (hour + 1 > PLUGIN_CHANNEL_FILE_LIMITS.outFilesPerHour || day + f.size > PLUGIN_CHANNEL_FILE_LIMITS.outBytesPerDay)) {
+          refused.push({ fileId: id2, bytes: f.size, code: "limited" });
+          continue;
+        }
+        if (!already) {
+          hour++;
+          day += f.size;
+        }
+        send.push({ fileId: id2, name: f.name, size: f.size, contentType: f.contentType, cap });
+      }
+      return { send, refused };
+    },
+    issue(b, replyKey, files) {
+      const t = d.now();
+      for (const [r, x] of refs) if (x.bindingId === b.bindingId && x.replyKey === replyKey) refs.delete(r);
+      return files.map((f) => {
+        const k = `${b.bindingId}\0${replyKey}\0${f.fileId}`;
+        if (!counted.has(k)) {
+          counted.add(k);
+          sent.set(b.bindingId, [...sent.get(b.bindingId) ?? [], { at: t, bytes: f.size }]);
+        }
+        const fileRef = random();
+        refs.set(fileRef, { pluginId: b.pluginId, bindingId: b.bindingId, replyKey, file: f });
+        return { fileRef, name: f.name, size: f.size, contentType: f.contentType };
+      });
+    },
+    open(pluginId, scope, fileRef) {
+      const r = typeof fileRef === "string" ? refs.get(fileRef) : void 0;
+      if (!r || r.pluginId !== pluginId || !scope || scope.bindingId !== r.bindingId) return { error: "file_scope" };
+      if (!d.on(pluginId, r.bindingId)) return { error: "revoked" };
+      const bytes = d.read(r.file.fileId);
+      if (!bytes) return { error: "file_scope" };
+      if (bytes.byteLength > r.file.cap) return { error: "too_large" };
+      const t = track(pluginId, r.bindingId, "upload");
+      if ("error" in t) return t;
+      return { fileId: r.file.fileId, bytes, contentType: r.file.contentType, signal: t.signal, done: t.done };
+    },
+    release(bindingId, replyKey) {
+      for (const [k, x] of refs) if (x.bindingId === bindingId && x.replyKey === replyKey) refs.delete(k);
+      for (const k of [...counted]) if (k.startsWith(`${bindingId}\0${replyKey}\0`)) counted.delete(k);
+    },
+    track,
+    cut(bindingId) {
+      const s = transfers.get(bindingId);
+      transfers.delete(bindingId);
+      for (const x of s ?? []) x.ac.abort(new Error("revoked"));
+      for (const [k, x] of refs) if (x.bindingId === bindingId) refs.delete(k);
+      for (const k of [...counted]) if (k.startsWith(`${bindingId}\0`)) counted.delete(k);
+      sent.delete(bindingId);
+      if (d.quarantineDir && /^[A-Za-z0-9_-]+$/.test(bindingId)) {
+        try {
+          rmSync16(join53(d.quarantineDir, bindingId), { recursive: true, force: true });
+        } catch {
+        }
+      }
+    },
+    running(bindingId) {
+      if (bindingId !== void 0) return transfers.get(bindingId)?.size ?? 0;
+      let n2 = 0;
+      for (const s of transfers.values()) n2 += s.size;
       return n2;
     }
   };
@@ -30924,12 +31143,12 @@ function createCodeHost(o) {
 // packages/server/src/adapters/sqlite-reminders.ts
 import { createRequire as createRequire25 } from "node:module";
 import { mkdirSync as mkdirSync46 } from "node:fs";
-import { join as join53 } from "node:path";
-import { randomBytes as randomBytes34 } from "node:crypto";
+import { join as join54 } from "node:path";
+import { randomBytes as randomBytes35 } from "node:crypto";
 var { DatabaseSync: DatabaseSync28 } = createRequire25(import.meta.url)("node:sqlite");
 function openSqliteReminders(dataDir2, workspaceId2) {
   mkdirSync46(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync28(join53(dataDir2, "orcie.db"));
+  const db = new DatabaseSync28(join54(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -30953,7 +31172,7 @@ function openSqliteReminders(dataDir2, workspaceId2) {
     ...r.ended_at ? { endedAt: r.ended_at } : {},
     overdue: r.state === "open" && r.due_at !== null && r.due_at <= now.toISOString()
   });
-  const newId = (prefix) => `${prefix}-${randomBytes34(6).toString("hex")}`;
+  const newId = (prefix) => `${prefix}-${randomBytes35(6).toString("hex")}`;
   const agentFilter = (agentId) => agentId ? { sql: " AND agent_id=?", args: [agentId] } : { sql: "", args: [] };
   const listFilter = (agentId, agentIds) => {
     const f = agentFilter(agentId);
@@ -31016,12 +31235,12 @@ function openSqliteReminders(dataDir2, workspaceId2) {
 // packages/server/src/adapters/sqlite-downloads.ts
 import { createRequire as createRequire26 } from "node:module";
 import { mkdirSync as mkdirSync47 } from "node:fs";
-import { join as join54 } from "node:path";
+import { join as join55 } from "node:path";
 var { DatabaseSync: DatabaseSync29 } = createRequire26(import.meta.url)("node:sqlite");
 var DEFAULT_DOWNLOAD_MAX_MB = 100;
 function openSqliteDownloads(dataDir2) {
   mkdirSync47(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync29(join54(dataDir2, "orcie.db"));
+  const db = new DatabaseSync29(join55(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -31071,7 +31290,7 @@ function openSqliteDownloads(dataDir2) {
 // packages/server/src/adapters/sqlite-skills.ts
 import { createRequire as createRequire27 } from "node:module";
 import { mkdirSync as mkdirSync48 } from "node:fs";
-import { join as join55 } from "node:path";
+import { join as join56 } from "node:path";
 var { DatabaseSync: DatabaseSync30 } = createRequire27(import.meta.url)("node:sqlite");
 var strings = (t) => {
   try {
@@ -31086,7 +31305,7 @@ var toRow = (r) => {
 };
 function openSqliteSkills(dataDir2) {
   mkdirSync48(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync30(join55(dataDir2, "orcie.db"));
+  const db = new DatabaseSync30(join56(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -31117,7 +31336,7 @@ function openSqliteSkills(dataDir2) {
 // packages/server/src/adapters/sqlite-mcp-connectors.ts
 import { createRequire as createRequire28 } from "node:module";
 import { mkdirSync as mkdirSync49 } from "node:fs";
-import { join as join56 } from "node:path";
+import { join as join57 } from "node:path";
 
 // packages/server/src/domain/mcp-permissions.ts
 import { createHash as createHash30 } from "node:crypto";
@@ -32236,7 +32455,7 @@ var toRow2 = (r) => {
 };
 function openSqliteMcpConnectors(dataDir2) {
   mkdirSync49(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync31(join56(dataDir2, "orcie.db"));
+  const db = new DatabaseSync31(join57(dataDir2, "orcie.db"));
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -32404,7 +32623,7 @@ function openSqliteMcpConnectors(dataDir2) {
 }
 
 // packages/server/src/domain/mcp-oauth.ts
-import { createHash as createHash31, randomBytes as randomBytes35 } from "node:crypto";
+import { createHash as createHash31, randomBytes as randomBytes36 } from "node:crypto";
 var OAUTH_LIMITS = { flowTtlMs: 10 * 6e4, answerBytes: 64 * 1024, flows: 100, expirySkewMs: 3e4, clientIdChars: 256, scopes: 32 };
 var McpOAuthError = class extends Error {
   constructor(code, message) {
@@ -32616,7 +32835,7 @@ function createMcpOAuth(o) {
       for (const [k, f] of flows) if (f.until <= t) flows.delete(k);
       for (const [k, f] of flows) if (f.sessionKey === p.sessionKey && f.connector === p.connector) flows.delete(k);
       if (flows.size >= OAUTH_LIMITS.flows) flows.delete(flows.keys().next().value);
-      const state = b64url3(randomBytes35(32)), verifier = b64url3(randomBytes35(32));
+      const state = b64url3(randomBytes36(32)), verifier = b64url3(randomBytes36(32));
       flows.set(state, { sessionKey: p.sessionKey, connector: p.connector, verifier, until: t + OAUTH_LIMITS.flowTtlMs, redirect, server: p.server, client: p.client, resource: p.resource, scopes });
       const q = auth.searchParams;
       q.set("response_type", "code");
@@ -32796,16 +33015,16 @@ function createConnectorSidecars(d) {
 }
 
 // packages/server/src/domain/skills.ts
-import { createHash as createHash33, randomBytes as randomBytes36 } from "node:crypto";
-import { chmodSync as chmodSync13, closeSync as closeSync5, constants as fsc, existsSync as existsSync19, fstatSync as fstatSync2, lstatSync as lstatSync11, mkdirSync as mkdirSync50, openSync as openSync5, readdirSync as readdirSync8, readFileSync as readFileSync20, readSync, renameSync as renameSync7, rmSync as rmSync16, writeFileSync as writeFileSync17 } from "node:fs";
+import { createHash as createHash33, randomBytes as randomBytes37 } from "node:crypto";
+import { chmodSync as chmodSync13, closeSync as closeSync5, constants as fsc, existsSync as existsSync19, fstatSync as fstatSync2, lstatSync as lstatSync11, mkdirSync as mkdirSync50, openSync as openSync5, readdirSync as readdirSync8, readFileSync as readFileSync20, readSync, renameSync as renameSync7, rmSync as rmSync17, writeFileSync as writeFileSync17 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { isAbsolute as isAbsolute7, join as join57, relative as relative6, resolve as resolve6, sep as sep5 } from "node:path";
+import { isAbsolute as isAbsolute7, join as join58, relative as relative6, resolve as resolve6, sep as sep5 } from "node:path";
 var SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 var SKILL_LIMITS = { filesPerSkill: 200, bytesPerSkill: 5 * 1024 * 1024, skillsPerAgent: 50, descriptionMax: 300 };
 var SNAPSHOT_HASH2 = /^[0-9a-f]{64}$/;
 function claudeConfigDir(env2 = process.env) {
   const d = env2.CLAUDE_CONFIG_DIR;
-  return d && isAbsolute7(d) ? d : join57(homedir4(), ".claude");
+  return d && isAbsolute7(d) ? d : join58(homedir4(), ".claude");
 }
 var lstatOrUndefined = (p) => {
   try {
@@ -32822,7 +33041,7 @@ function walk2(dir) {
   while (stack.length) {
     const d = stack.pop();
     for (const e of readdirSync8(d).sort()) {
-      const abs = join57(d, e), st = lstatOrUndefined(abs);
+      const abs = join58(d, e), st = lstatOrUndefined(abs);
       if (!st) {
         dropped2++;
         continue;
@@ -32860,13 +33079,13 @@ function readSkill(dir, name2, source) {
   const base2 = { name: name2, source, dir };
   if (st.isSymbolicLink()) return { ...base2, description: "", files: 0, bytes: 0, refused: "the folder is a symlink (symlinks are never followed)", refusedCode: "symlink" };
   if (!st.isDirectory()) return void 0;
-  const md = lstatOrUndefined(join57(dir, "SKILL.md"));
+  const md = lstatOrUndefined(join58(dir, "SKILL.md"));
   if (!md?.isFile()) return void 0;
   const w = walk2(dir);
   const bytes = w.files.reduce((n2, f) => n2 + f.size, 0);
   let description = "";
   try {
-    description = skillDescription(readRegular(join57(dir, "SKILL.md"))?.toString("utf8") ?? "");
+    description = skillDescription(readRegular(join58(dir, "SKILL.md"))?.toString("utf8") ?? "");
   } catch {
   }
   const refused = !SKILL_NAME.test(name2) ? { refused: "the name is not lower-case letters, digits and dashes (at most 64)", refusedCode: "bad_name" } : w.over ? { refused: w.over, refusedCode: w.overCode } : {};
@@ -32883,7 +33102,7 @@ function skillsIn(skillsDir, source) {
   }
   return names3.flatMap((n2) => {
     try {
-      const s = readSkill(join57(skillsDir, n2), n2, source);
+      const s = readSkill(join58(skillsDir, n2), n2, source);
       return s ? [s] : [];
     } catch {
       return [];
@@ -32894,14 +33113,14 @@ function pluginRoots(configDir) {
   const pluginsDir = resolve6(configDir, "plugins");
   let installed = {};
   try {
-    const j = JSON.parse(readFileSync20(join57(pluginsDir, "installed_plugins.json"), "utf8"));
+    const j = JSON.parse(readFileSync20(join58(pluginsDir, "installed_plugins.json"), "utf8"));
     installed = j && typeof j.plugins === "object" && j.plugins ? j.plugins : j;
   } catch {
     return [];
   }
   let enabled = {};
   try {
-    enabled = JSON.parse(readFileSync20(join57(configDir, "settings.json"), "utf8")).enabledPlugins ?? {};
+    enabled = JSON.parse(readFileSync20(join58(configDir, "settings.json"), "utf8")).enabledPlugins ?? {};
   } catch {
   }
   const out = [];
@@ -32920,9 +33139,9 @@ function pluginRoots(configDir) {
 }
 function discoverSkills(src = {}) {
   const configDir = src.configDir ?? claudeConfigDir();
-  const out = skillsIn(join57(configDir, "skills"), { kind: "user" });
-  for (const p of pluginRoots(configDir)) out.push(...skillsIn(join57(p.root, "skills"), { kind: "plugin", plugin: p.plugin }));
-  for (const f of src.folders ?? []) if (isAbsolute7(f)) out.push(...skillsIn(join57(f, ".claude", "skills"), { kind: "folder", folder: f }));
+  const out = skillsIn(join58(configDir, "skills"), { kind: "user" });
+  for (const p of pluginRoots(configDir)) out.push(...skillsIn(join58(p.root, "skills"), { kind: "plugin", plugin: p.plugin }));
+  for (const f of src.folders ?? []) if (isAbsolute7(f)) out.push(...skillsIn(join58(f, ".claude", "skills"), { kind: "folder", folder: f }));
   return out;
 }
 var SkillsRefused = class extends Error {
@@ -32951,8 +33170,8 @@ function readRegular(abs, max = SKILL_LIMITS.bytesPerSkill) {
     closeSync5(fd);
   }
 }
-var skillsRoot = (dataDir2, agentId) => join57(dataDir2, "skills", agentId);
-var snapshotDir = (dataDir2, agentId, hash2) => join57(skillsRoot(dataDir2, agentId), hash2);
+var skillsRoot = (dataDir2, agentId) => join58(dataDir2, "skills", agentId);
+var snapshotDir = (dataDir2, agentId, hash2) => join58(skillsRoot(dataDir2, agentId), hash2);
 function buildSnapshot(dataDir2, agentId, picked) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(agentId)) throw new Error("bad agent id");
   const refused = [];
@@ -33002,37 +33221,37 @@ function buildSnapshot(dataDir2, agentId, picked) {
     }
   }
   const hash2 = h.digest("hex");
-  const root = skillsRoot(dataDir2, agentId), dir = join57(root, hash2);
+  const root = skillsRoot(dataDir2, agentId), dir = join58(root, hash2);
   const result = { hash: hash2, dir, files: contents.length, names: walks.map((w) => w.name) };
-  if (existsSync19(join57(dir, ".claude-plugin", "plugin.json"))) return result;
+  if (existsSync19(join58(dir, ".claude-plugin", "plugin.json"))) return result;
   mkdirSync50(root, { recursive: true, mode: 493 });
-  const tmp = join57(root, `.tmp-${randomBytes36(6).toString("hex")}`);
+  const tmp = join58(root, `.tmp-${randomBytes37(6).toString("hex")}`);
   try {
-    mkdirSync50(join57(tmp, ".claude-plugin"), { recursive: true, mode: 493 });
-    writeFileSync17(join57(tmp, ".claude-plugin", "plugin.json"), PLUGIN_JSON, { mode: 420 });
+    mkdirSync50(join58(tmp, ".claude-plugin"), { recursive: true, mode: 493 });
+    writeFileSync17(join58(tmp, ".claude-plugin", "plugin.json"), PLUGIN_JSON, { mode: 420 });
     for (const c of contents) {
-      const dest = join57(tmp, ...c.rel.split("/"));
-      mkdirSync50(join57(dest, ".."), { recursive: true, mode: 493 });
+      const dest = join58(tmp, ...c.rel.split("/"));
+      mkdirSync50(join58(dest, ".."), { recursive: true, mode: 493 });
       writeFileSync17(dest, c.data, { mode: 420, flag: "wx" });
       chmodSync13(dest, 420);
     }
     renameSync7(tmp, dir);
   } catch (e) {
-    rmSync16(tmp, { recursive: true, force: true });
-    if (existsSync19(join57(dir, ".claude-plugin", "plugin.json"))) return result;
+    rmSync17(tmp, { recursive: true, force: true });
+    if (existsSync19(join58(dir, ".claude-plugin", "plugin.json"))) return result;
     throw e;
   }
   return result;
 }
 function snapshotFiles(dir) {
   const out = /* @__PURE__ */ new Map();
-  const skillsDir = join57(dir, "skills");
+  const skillsDir = join58(dir, "skills");
   if (!lstatOrUndefined(skillsDir)?.isDirectory()) return out;
   const stack = [skillsDir];
   while (stack.length) {
     const d = stack.pop();
     for (const e of readdirSync8(d)) {
-      const abs = join57(d, e), st = lstatSync11(abs);
+      const abs = join58(d, e), st = lstatSync11(abs);
       if (st.isDirectory()) stack.push(abs);
       else if (st.isFile()) {
         const data = readRegular(abs, Infinity);
@@ -33072,7 +33291,7 @@ function pruneSnapshots(dataDir2, agentId, keep) {
   for (const e of readdirSync8(root)) {
     if (e === keep) continue;
     if (!SNAPSHOT_HASH2.test(e) && !e.startsWith(".tmp-")) continue;
-    rmSync16(join57(root, e), { recursive: true, force: true });
+    rmSync17(join58(root, e), { recursive: true, force: true });
     n2++;
   }
   return n2;
@@ -33081,12 +33300,12 @@ function pruneSnapshots(dataDir2, agentId, keep) {
 // packages/server/src/adapters/sqlite-tasks.ts
 import { createRequire as createRequire29 } from "node:module";
 import { mkdirSync as mkdirSync51 } from "node:fs";
-import { join as join58 } from "node:path";
-import { randomBytes as randomBytes37 } from "node:crypto";
+import { join as join59 } from "node:path";
+import { randomBytes as randomBytes38 } from "node:crypto";
 var { DatabaseSync: DatabaseSync32 } = createRequire29(import.meta.url)("node:sqlite");
 function openSqliteTasks(dataDir2, workspaceId2) {
   mkdirSync51(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync32(join58(dataDir2, "orcie.db"));
+  const db = new DatabaseSync32(join59(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -33133,7 +33352,7 @@ function openSqliteTasks(dataDir2, workspaceId2) {
       return tx(() => {
         const n2 = q("SELECT COUNT(*) AS n FROM tasks WHERE workspace_id=? AND agent_id=? AND state IN ('queued','blocked','running')").get(workspaceId2, t.agentId).n;
         if (n2 >= TASK_LIMITS.queuedPerAgent) return "limit";
-        const id2 = `t-${randomBytes37(6).toString("hex")}`;
+        const id2 = `t-${randomBytes38(6).toString("hex")}`;
         q("INSERT INTO tasks (workspace_id, id, agent_id, source, state, due_at, title, text, held, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, t.agentId, t.source, t.held ? "blocked" : "queued", t.dueAt.toISOString(), t.title, t.text, t.held ? 1 : 0, t.createdBy ?? null, now.toISOString(), now.toISOString());
         return view(row(id2));
       });
@@ -33283,12 +33502,12 @@ function createTaskTools(d) {
 // packages/server/src/adapters/sqlite-self-edit.ts
 import { createRequire as createRequire30 } from "node:module";
 import { mkdirSync as mkdirSync52 } from "node:fs";
-import { join as join59 } from "node:path";
-import { randomBytes as randomBytes38 } from "node:crypto";
+import { join as join60 } from "node:path";
+import { randomBytes as randomBytes39 } from "node:crypto";
 var { DatabaseSync: DatabaseSync33 } = createRequire30(import.meta.url)("node:sqlite");
 function openSqliteSelfEdit(dataDir2, workspaceId2) {
   mkdirSync52(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync33(join59(dataDir2, "orcie.db"));
+  const db = new DatabaseSync33(join60(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -33360,7 +33579,7 @@ function openSqliteSelfEdit(dataDir2, workspaceId2) {
       return r && vview(r);
     },
     addProposal(p) {
-      const id2 = `p-${randomBytes38(6).toString("hex")}`, [f, rb] = tcols(p.target);
+      const id2 = `p-${randomBytes39(6).toString("hex")}`, [f, rb] = tcols(p.target);
       q("INSERT INTO held_proposals (workspace_id, id, agent_id, created_at, reason, state, field, runbook, from_text, to_text) VALUES (?,?,?,?,?,?,?,?,?,?)").run(workspaceId2, id2, p.agentId, p.at.toISOString(), p.reason, "held", f, rb, p.from, p.to);
       return pview(prow(p.agentId, id2));
     },
@@ -33538,7 +33757,7 @@ function createSelfEdit(d) {
 // packages/server/src/adapters/sqlite-requests.ts
 import { createRequire as createRequire31 } from "node:module";
 import { mkdirSync as mkdirSync53 } from "node:fs";
-import { join as join60 } from "node:path";
+import { join as join61 } from "node:path";
 
 // packages/server/src/domain/requests.ts
 import { createHash as createHash34 } from "node:crypto";
@@ -33656,11 +33875,11 @@ ${a.text}`;
 // packages/server/src/adapters/sqlite-requests.ts
 var { DatabaseSync: DatabaseSync34 } = createRequire31(import.meta.url)("node:sqlite");
 var PASSWORD_SAVED_ANSWER = "login saved in Passwords";
-var HOUR2 = 36e5;
+var HOUR3 = 36e5;
 var PLATFORM = "platform";
 function openSqliteRequests(dataDir2, workspaceId2) {
   mkdirSync53(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync34(join60(dataDir2, "orcie.db"));
+  const db = new DatabaseSync34(join61(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -33740,7 +33959,7 @@ function openSqliteRequests(dataDir2, workspaceId2) {
           }
           const open2 = q("SELECT COUNT(*) AS n FROM requests WHERE workspace_id=? AND agent_id=? AND state IN ('open','snoozed')").get(workspaceId2, agentId).n;
           if (open2 >= REQUEST_LIMITS.openPerAgent) return { refused: "limit", error: `you already have ${REQUEST_LIMITS.openPerAgent} open requests; wait for answers first` };
-          const hour = q("SELECT COUNT(*) AS n FROM requests WHERE workspace_id=? AND agent_id=? AND kind<>'fyi' AND created_at>?").get(workspaceId2, agentId, iso2(new Date(now.getTime() - HOUR2))).n;
+          const hour = q("SELECT COUNT(*) AS n FROM requests WHERE workspace_id=? AND agent_id=? AND kind<>'fyi' AND created_at>?").get(workspaceId2, agentId, iso2(new Date(now.getTime() - HOUR3))).n;
           if (hour >= REQUEST_LIMITS.asksPerHour) return { refused: "rate", error: `at most ${REQUEST_LIMITS.asksPerHour} requests an hour` };
         }
         const id2 = q("SELECT COALESCE(MAX(id),0)+1 AS n FROM requests WHERE workspace_id=?").get(workspaceId2).n;
@@ -33870,11 +34089,11 @@ function openSqliteRequests(dataDir2, workspaceId2) {
 // packages/server/src/adapters/sqlite-notification-prefs.ts
 import { createRequire as createRequire32 } from "node:module";
 import { mkdirSync as mkdirSync54 } from "node:fs";
-import { join as join61 } from "node:path";
+import { join as join62 } from "node:path";
 var { DatabaseSync: DatabaseSync35 } = createRequire32(import.meta.url)("node:sqlite");
 function openSqliteNotificationPrefs(dataDir2, workspaceId2) {
   mkdirSync54(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync35(join61(dataDir2, "orcie.db"));
+  const db = new DatabaseSync35(join62(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -33908,13 +34127,13 @@ function openSqliteNotificationPrefs(dataDir2, workspaceId2) {
 // packages/server/src/adapters/sqlite-policies.ts
 import { createRequire as createRequire33 } from "node:module";
 import { mkdirSync as mkdirSync55 } from "node:fs";
-import { join as join62 } from "node:path";
+import { join as join63 } from "node:path";
 import { randomUUID as randomUUID6 } from "node:crypto";
 var SHARE_VERBS = SHARER_WRITABLE_VERBS;
 var { DatabaseSync: DatabaseSync36 } = createRequire33(import.meta.url)("node:sqlite");
 function openSqlitePolicies(dataDir2, workspaceId2) {
   mkdirSync55(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync36(join62(dataDir2, "orcie.db"));
+  const db = new DatabaseSync36(join63(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -34252,12 +34471,12 @@ var MEMBER_REACHABLE = /* @__PURE__ */ new Set([...MEMBER_OPEN_ROUTES, ...MEMBER
 // packages/server/src/adapters/sqlite-plugins.ts
 import { createRequire as createRequire34 } from "node:module";
 import { mkdirSync as mkdirSync56 } from "node:fs";
-import { join as join63 } from "node:path";
-import { randomBytes as randomBytes39 } from "node:crypto";
+import { join as join64 } from "node:path";
+import { randomBytes as randomBytes40 } from "node:crypto";
 var { DatabaseSync: DatabaseSync37 } = createRequire34(import.meta.url)("node:sqlite");
 function openSqlitePlugins(dataDir2, workspaceId2) {
   mkdirSync56(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync37(join63(dataDir2, "orcie.db"));
+  const db = new DatabaseSync37(join64(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -34319,7 +34538,7 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
   const target = (r) => ({ conversationId: r.conversation_id, ...r.parent_seq !== null ? { parentSeq: Number(r.parent_seq) } : {}, asMember: Number(r.as_member) === 1 });
   return {
     installId: (pluginId) => {
-      addInstall.run(workspaceId2, pluginId, randomBytes39(16).toString("base64url"));
+      addInstall.run(workspaceId2, pluginId, randomBytes40(16).toString("base64url"));
       return getInstall.get(workspaceId2, pluginId).install_id;
     },
     dropInstall: (pluginId) => {
@@ -34415,7 +34634,7 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
 }
 
 // packages/server/src/domain/plugin-chat-channels.ts
-import { createHash as createHash35, createHmac as createHmac6, randomBytes as randomBytes40, timingSafeEqual as timingSafeEqual6 } from "node:crypto";
+import { createHash as createHash35, createHmac as createHmac6, randomBytes as randomBytes41, timingSafeEqual as timingSafeEqual6 } from "node:crypto";
 
 // packages/server/src/domain/plugin-rpc.ts
 var PluginRpcError = class extends Error {
@@ -34681,7 +34900,7 @@ function createJwksCache(deps) {
 var BINDING_REF_PURPOSE = "orcie-plugin-binding-ref/v1";
 var CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 var MINUTE = 6e4;
-var DAY5 = 24 * 60 * MINUTE;
+var DAY6 = 24 * 60 * MINUTE;
 var SECRET_MAX = 4096;
 var TENANTS_MAX = 50;
 var CHANNEL_BINDING_ID = /^[0-9a-f]{32}$/;
@@ -34766,12 +34985,12 @@ ${senderId}`).slice(0, 32);
 ${event}`), message: sha(`channel-message
 ${message}`) });
   const newCode = () => {
-    const b = randomBytes40(8);
+    const b = randomBytes41(8);
     return `orcie-${[...b].map((x) => CROCKFORD[x & 31]).join("")}`;
   };
   const today = /* @__PURE__ */ new Map();
   const bump = (bid, k) => {
-    const d = Math.floor(now() / DAY5);
+    const d = Math.floor(now() / DAY6);
     const c = today.get(bid);
     const v = c && c.day === d ? c : { day: d, delivered: 0, refused: 0 };
     v[k] += 1;
@@ -34779,7 +34998,7 @@ ${message}`) });
   };
   const counts = (bid) => {
     const c = today.get(bid);
-    return c && c.day === Math.floor(now() / DAY5) ? c : { delivered: 0, refused: 0 };
+    return c && c.day === Math.floor(now() / DAY6) ? c : { delivered: 0, refused: 0 };
   };
   const windows = /* @__PURE__ */ new Map();
   const waitOf = (key3, limit, span, t) => {
@@ -34899,7 +35118,7 @@ ${message}`) });
         waitOf(`b ${bid}`, PLUGIN_CHAT_CHANNEL_LIMITS.deliversPerBindingMinute, MINUTE, t),
         waitOf(`s ${bid} ${sh}`, PLUGIN_CHAT_CHANNEL_LIMITS.deliversPerSenderMinute, MINUTE, t),
         waitOf(`i ${pid}`, PLUGIN_CHAT_CHANNEL_LIMITS.deliversPerInstallMinute, MINUTE, t),
-        waitOf(`d ${pid}`, PLUGIN_CHAT_CHANNEL_LIMITS.deliversPerInstallDay, DAY5, t)
+        waitOf(`d ${pid}`, PLUGIN_CHAT_CHANNEL_LIMITS.deliversPerInstallDay, DAY6, t)
       ].reduce((m, w) => w === void 0 ? m : Math.max(m ?? 0, w), void 0);
       if (wait !== void 0) refuse3(pid, bid, "rate_limited", { retryAfterMs: wait });
       const text6 = p.text;
@@ -35048,7 +35267,7 @@ ${message}`) });
   const openRequest = (pid, path, bindingId, headers, body) => {
     const t = now();
     dropOld(t);
-    const id2 = `rq_${randomBytes40(9).toString("base64url")}`;
+    const id2 = `rq_${randomBytes41(9).toString("base64url")}`;
     const h = {};
     let bytes = body.length;
     for (const [k, v] of Object.entries(headers)) {
@@ -35102,7 +35321,7 @@ ${message}`) });
   };
   const hookKey = (pid, b, e) => {
     if (e.hook === void 0) return void 0;
-    const key3 = randomBytes40(16).toString("base64url");
+    const key3 = randomBytes41(16).toString("base64url");
     store.setHookKey(b.bindingId, sha(key3));
     return `/plugins/${pid}/hook/${e.hook}/${key3}`;
   };
@@ -35159,7 +35378,7 @@ ${message}`) });
     const secrets = o.secrets === void 0 ? {} : o.secrets;
     if (!isObj18(secrets) || Object.keys(secrets).some((k) => !e.secrets?.some((s) => s.name === k))) throw new ChannelOpError("bad_params", 400);
     const row = {
-      bindingId: randomBytes40(16).toString("hex"),
+      bindingId: randomBytes41(16).toString("hex"),
       pluginId: pid,
       channelId: e.id,
       ...byHand ? { tenant: o.tenant, group: o.group } : {},
@@ -35287,7 +35506,7 @@ ${message}`) });
     } else if (o.senderId !== void 0 && o.guestId === void 0 && b.tenant !== void 0 && isChannelVendorId(o.senderId, PLUGIN_CHAT_CHANNEL_LIMITS.vendorIdChars)) {
       hash2 = senderHash(b.bindingId, b.tenant, o.senderId);
     } else throw new ChannelOpError("bad_params", 400);
-    store.setRule(b.bindingId, { ruleId: randomBytes40(9).toString("base64url"), senderHash: hash2, rule: o.rule, label: lb, createdBy: who, createdAt: now() });
+    store.setRule(b.bindingId, { ruleId: randomBytes41(9).toString("base64url"), senderHash: hash2, rule: o.rule, label: lb, createdBy: who, createdAt: now() });
     audit("channel.sender", `${b.pluginId} ${b.bindingId} s:${auditHash(hash2)} ${o.rule} by ${who}`);
     return viewOf(store.byId(b.bindingId));
   };
@@ -35403,7 +35622,7 @@ function parseScheme(v) {
 }
 
 // packages/server/src/domain/plugin-host.ts
-import { createHash as createHash36, createHmac as createHmac7, randomBytes as randomBytes41, timingSafeEqual as timingSafeEqual7 } from "node:crypto";
+import { createHash as createHash36, createHmac as createHmac7, randomBytes as randomBytes42, timingSafeEqual as timingSafeEqual7 } from "node:crypto";
 var PLUGIN_RESTART = { firstMs: 1e3, maxMs: 5 * 6e4, failCrashes: 5, failWindowMs: 10 * 6e4 };
 var PLUGIN_STDERR = { bytesPerMinute: 64 * 1024, keepBytes: 256 * 1024 };
 var PLUGIN_KV = { keyBytes: 256 };
@@ -35996,7 +36215,7 @@ ${top}`;
       const c = linkTarget(channelId);
       if (!c) throw new PluginRpcError("not_linkable");
       prune();
-      const state = randomBytes41(32).toString("base64url");
+      const state = randomBytes42(32).toString("base64url");
       const key3 = sha256(state);
       states.set(key3, { pluginId: c.s.plugin.pluginId, id: c.entry.id, sessionKey, personId, expires: now() + LINK_STATE.ttlMs });
       try {
@@ -36131,13 +36350,20 @@ ${seq2}`;
           replyTo: req.replyTo,
           threadRef: `${req.threadSeq}.${threadRef(pluginId, req.conversationId, req.threadSeq)}`,
           text: req.text,
-          key: req.key
+          key: req.key,
+          ...req.files && req.files.length > 0 ? { files: req.files.map((f) => ({ fileRef: f.fileRef, name: f.name, size: f.size, contentType: f.contentType })) } : {}
         };
         if (!live()) return "dropped";
         scopes.set(pluginId, { bindingId: req.bindingId, channelId: req.channelId });
         try {
-          await r.rpc.call("channel.reply", params, PLUGIN_AGENT_LIMITS.toolTimeoutMs);
-          return "ok";
+          const files = params.files?.length ?? 0;
+          const res = await r.rpc.call("channel.reply", params, files > 0 ? PLUGIN_AGENT_LIMITS.toolTimeoutMs + files * PLUGIN_CHANNEL_FILE_LIMITS.transferTimeoutMs : PLUGIN_AGENT_LIMITS.toolTimeoutMs);
+          if (files === 0) return "ok";
+          const list2 = res !== null && typeof res === "object" && Array.isArray(res.files) ? res.files : [];
+          return { ok: true, files: Array.from({ length: files }, (_v, i) => {
+            const x = list2[i];
+            return x && typeof x === "object" && x.ok === true ? { ok: true } : { error: x && typeof x === "object" && typeof x.error === "string" ? x.error : "internal" };
+          }) };
         } catch (e) {
           if (!(e instanceof PluginRpcError) || e.code === "closed" || s.run !== r || r.rpc.closed) return { code: "stopped" };
           return { code: e.code };
@@ -36198,7 +36424,7 @@ ${seq2}`;
 }
 
 // packages/server/src/adapters/plugin-routes.ts
-import { createHash as createHash37, randomBytes as randomBytes42, timingSafeEqual as timingSafeEqual8 } from "node:crypto";
+import { createHash as createHash37, randomBytes as randomBytes43, timingSafeEqual as timingSafeEqual8 } from "node:crypto";
 var PLUGIN_ROUTES = [
   { method: "POST", pattern: "/plugins/:id/hook/:path", access: "public" },
   // #1662 slice 2 (d1662 §3.4) [automapal-orcie-be-2]: a chat channel's hook, keyed per binding.
@@ -36505,7 +36731,7 @@ function createPluginRoutes(o) {
       }
     }
     sweep();
-    const state = randomBytes42(32).toString("base64url"), pre = randomBytes42(24).toString("base64url");
+    const state = randomBytes43(32).toString("base64url"), pre = randomBytes43(24).toString("base64url");
     const provider = pluginSigninProvider(p, entry, timeoutMs, () => dropCookie(p.id));
     let target;
     try {
@@ -36688,8 +36914,30 @@ function createJwksFetch(o) {
 }
 
 // packages/server/src/adapters/plugin-fetch.ts
+import { randomBytes as randomBytes44 } from "node:crypto";
 import { isIP as isIP11 } from "node:net";
 var PLUGIN_FETCH_LIMITS = { perMinute: 60, timeoutMs: 1e4, requestMaxBytes: 1024 * 1024, responseMaxBytes: 5 * 1024 * 1024 };
+var PLUGIN_FETCH_CODES = [
+  "bad_request",
+  "bad_url",
+  "not_https",
+  "bad_port",
+  "userinfo",
+  "host_not_granted",
+  "private_address",
+  "unreachable",
+  "bad_method",
+  "bad_header",
+  "unknown_secret",
+  "secret_not_set",
+  "secret_not_allowed",
+  "rate_limited",
+  "too_big",
+  "response_too_big",
+  "timeout",
+  "secret_scope",
+  ...PLUGIN_FETCH_FILE_ERRORS
+];
 var PluginFetchError = class extends Error {
   constructor(code) {
     super(code);
@@ -36740,7 +36988,9 @@ function createPluginFetch(o) {
     calls.push(t0);
     const ac = new AbortController();
     const saving = typeof req === "object" && req !== null && "saveTo" in req;
-    const timer = setTimeout(() => ac.abort(), saving ? SAVE_TIMEOUT_MS : PLUGIN_FETCH_LIMITS.timeoutMs);
+    const isFile = typeof req === "object" && req !== null && ("bodyFile" in req || "multipart" in req);
+    let timer = setTimeout(() => ac.abort(), saving ? SAVE_TIMEOUT_MS : PLUGIN_FETCH_LIMITS.timeoutMs);
+    const opened = [];
     const aborted = new Promise((_ok, fail3) => ac.signal.addEventListener("abort", () => fail3(new Error("aborted")), { once: true }));
     aborted.catch(() => void 0);
     let slot;
@@ -36749,7 +36999,7 @@ function createPluginFetch(o) {
     try {
       if (typeof req !== "object" || req === null || typeof req.url !== "string") refuse3("bad_request");
       if (req.body !== void 0 && typeof req.body !== "string") refuse3("bad_request");
-      if (["bodyFile", "multipart"].some((k) => k in req)) refuse3("bad_request");
+      if (isFile && (saving || !o.files || "bodyFile" in req && "multipart" in req || req.body !== void 0)) refuse3("bad_request");
       if (saving) {
         if (typeof req.saveTo !== "string" || req.saveTo === "" || req.body !== void 0) refuse3("bad_request");
         const s = o.saveSlot?.(req.saveTo) ?? "save_used";
@@ -36824,8 +37074,38 @@ function createPluginFetch(o) {
         headers[k] = fill(v);
       }
       for (const v of Object.values(headers)) if (/[\r\n\0]/.test(v)) refuse3("bad_header");
-      const body = req.body === void 0 ? void 0 : fill(req.body);
+      let body = req.body === void 0 ? void 0 : fill(req.body);
       if (body !== void 0 && Buffer.byteLength(body) > PLUGIN_FETCH_LIMITS.requestMaxBytes) refuse3("too_big");
+      let fileBytes2 = 0;
+      if (isFile) {
+        if (method === "GET" || method === "HEAD") refuse3("bad_request");
+        const fscope = o.bindingScope?.();
+        const openRef = (ref) => {
+          const f = typeof ref === "string" ? o.files.open(fscope, ref) : { error: "file_scope" };
+          if ("error" in f) return refuse3(f.error);
+          opened.push(f);
+          f.signal.addEventListener("abort", () => {
+            cut4 = true;
+            ac.abort();
+          }, { once: true });
+          if (f.signal.aborted) {
+            cut4 = true;
+            ac.abort();
+          }
+          return f;
+        };
+        const built = req.bodyFile !== void 0 ? bodyFileBody(req.bodyFile, openRef) : multipartBody(req.multipart, openRef, fill);
+        if (!built) return refuse3("bad_request");
+        body = built.body;
+        fileBytes2 = built.fileBytes;
+        if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type") || req.multipart !== void 0) {
+          for (const k of Object.keys(headers)) if (k.toLowerCase() === "content-type") delete headers[k];
+          headers["content-type"] = built.contentType;
+        }
+        if (body.byteLength > PLUGIN_CHANNEL_FILE_LIMITS.maxBytes + PLUGIN_FETCH_LIMITS.requestMaxBytes) refuse3("too_large");
+        clearTimeout(timer);
+        timer = setTimeout(() => ac.abort(), PLUGIN_CHANNEL_FILE_LIMITS.transferTimeoutMs);
+      }
       let ips;
       try {
         ips = await Promise.race([o.resolve(h), aborted]);
@@ -36896,7 +37176,8 @@ function createPluginFetch(o) {
         return { status: res.status, headers: out, size };
       }
       const text6 = redact(Buffer.concat(chunks).toString("utf8"), secrets);
-      o.audit.record({ kind: "plugin.fetch", detail: `${o.pluginId} ${method} ${h} ${res.status} ${now() - t0}` }, new Date(now()));
+      if (cut4) refuse3("revoked");
+      o.audit.record({ kind: "plugin.fetch", detail: `${o.pluginId} ${method} ${h} ${res.status} ${now() - t0}${isFile ? ` file ${fileBytes2}` : ""}` }, new Date(now()));
       return { status: res.status, headers: out, body: text6 };
     } catch (e) {
       if (slot) {
@@ -36907,9 +37188,48 @@ function createPluginFetch(o) {
       throw e;
     } finally {
       clearTimeout(timer);
+      for (const f of opened) f.done();
     }
   };
   return fetchOne;
+}
+function bodyFileBody(ref, open2) {
+  if (typeof ref !== "string" || ref === "") return void 0;
+  const f = open2(ref);
+  return { body: f.bytes, contentType: f.contentType, fileBytes: f.bytes.byteLength };
+}
+var PART_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+function multipartBody(parts, open2, fill) {
+  if (!Array.isArray(parts) || parts.length === 0 || parts.length > 2 * PLUGIN_CHANNEL_FILE_LIMITS.filesPerMessage + 10) return void 0;
+  const boundary = `orcie-${randomBytes44(12).toString("hex")}`;
+  const out = [];
+  let fileBytes2 = 0;
+  const q = (s) => s.replace(/["\\]/g, "_");
+  for (const p of parts) {
+    if (typeof p !== "object" || p === null) return void 0;
+    const { name: name2, value, fileRef, filename } = p;
+    if (typeof name2 !== "string" || !PART_NAME.test(name2)) return void 0;
+    if (typeof fileRef === "string") {
+      if (value !== void 0 || typeof filename !== "string" || filename === "" || filename.length > 200 || /[\r\n\0]/.test(filename)) return void 0;
+      const f = open2(fileRef);
+      fileBytes2 += f.bytes.byteLength;
+      out.push(Buffer.from(`--${boundary}\r
+content-disposition: form-data; name="${name2}"; filename="${q(filename)}"\r
+content-type: ${f.contentType.replace(/[\r\n]/g, "")}\r
+\r
+`), f.bytes, Buffer.from("\r\n"));
+    } else if (typeof value === "string" && fileRef === void 0 && filename === void 0) {
+      out.push(Buffer.from(`--${boundary}\r
+content-disposition: form-data; name="${name2}"\r
+\r
+${fill(value)}\r
+`));
+    } else return void 0;
+  }
+  if (fileBytes2 === 0 && !parts.some((p) => typeof p.fileRef === "string")) return void 0;
+  out.push(Buffer.from(`--${boundary}--\r
+`));
+  return { body: Buffer.concat(out), contentType: `multipart/form-data; boundary=${boundary}`, fileBytes: fileBytes2 };
 }
 function urlPath(v) {
   const s = urlSlotSyntax(v);
@@ -36932,6 +37252,7 @@ function pluginFetcher(o) {
       bindingScope: () => o.bindingScope?.(p.pluginId),
       bindingSecretValue: (bindingId, name2) => o.bindingSecretValue?.(p.pluginId, bindingId, name2),
       extraRedactions: () => o.extraRedactions?.(p.pluginId) ?? [],
+      ...o.openFile ? { files: { open: (scope, ref) => o.openFile(p.pluginId, scope, ref) } } : {},
       saveSlot: (ref) => o.saveSlot?.(p.pluginId, ref) ?? "save_used"
     });
     return async (params) => {
@@ -36947,11 +37268,11 @@ function pluginFetcher(o) {
 // packages/server/src/adapters/sqlite-control.ts
 import { createRequire as createRequire35 } from "node:module";
 import { mkdirSync as mkdirSync57 } from "node:fs";
-import { join as join64 } from "node:path";
+import { join as join65 } from "node:path";
 var { DatabaseSync: DatabaseSync38 } = createRequire35(import.meta.url)("node:sqlite");
 function openSqliteControl(dataDir2, workspaceId2) {
   mkdirSync57(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync38(join64(dataDir2, "orcie.db"));
+  const db = new DatabaseSync38(join65(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -37087,11 +37408,11 @@ function openSqliteControl(dataDir2, workspaceId2) {
 // packages/server/src/adapters/sqlite-activity.ts
 import { createRequire as createRequire36 } from "node:module";
 import { mkdirSync as mkdirSync58 } from "node:fs";
-import { join as join65 } from "node:path";
+import { join as join66 } from "node:path";
 var { DatabaseSync: DatabaseSync39 } = createRequire36(import.meta.url)("node:sqlite");
 function openSqliteActivity(dataDir2, workspaceId2) {
   mkdirSync58(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync39(join65(dataDir2, "orcie.db"));
+  const db = new DatabaseSync39(join66(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -37231,7 +37552,7 @@ function openSqliteActivity(dataDir2, workspaceId2) {
 // packages/server/src/adapters/sqlite-delivery.ts
 import { createRequire as createRequire37 } from "node:module";
 import { mkdirSync as mkdirSync59 } from "node:fs";
-import { join as join66 } from "node:path";
+import { join as join67 } from "node:path";
 var { DatabaseSync: DatabaseSync40 } = createRequire37(import.meta.url)("node:sqlite");
 function bindingOf(json4) {
   try {
@@ -37243,7 +37564,7 @@ function bindingOf(json4) {
 }
 function openSqliteDelivery(dataDir2, workspaceId2) {
   mkdirSync59(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync40(join66(dataDir2, "orcie.db"));
+  const db = new DatabaseSync40(join67(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -37449,13 +37770,13 @@ function openSqliteDelivery(dataDir2, workspaceId2) {
 // packages/server/src/adapters/sqlite-memory.ts
 import { createRequire as createRequire38 } from "node:module";
 import { mkdirSync as mkdirSync60 } from "node:fs";
-import { join as join67 } from "node:path";
+import { join as join68 } from "node:path";
 var { DatabaseSync: DatabaseSync41 } = createRequire38(import.meta.url)("node:sqlite");
 var MAX_NOTES = 2e4;
 var keywords = (text6, minLength = 4) => [...new Set(text6.toLowerCase().match(new RegExp(`[\\p{L}\\p{N}]{${minLength},}`, "gu")) ?? [])].slice(0, 30);
 function openSqliteMemory(dataDir2, workspaceId2) {
   mkdirSync60(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync41(join67(dataDir2, "orcie.db"));
+  const db = new DatabaseSync41(join68(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -37921,11 +38242,11 @@ function inviteRefusal(e) {
 // packages/server/src/adapters/sqlite-mirrors.ts
 import { createRequire as createRequire39 } from "node:module";
 import { mkdirSync as mkdirSync61 } from "node:fs";
-import { join as join68 } from "node:path";
+import { join as join69 } from "node:path";
 var { DatabaseSync: DatabaseSync42 } = createRequire39(import.meta.url)("node:sqlite");
 function openSqliteMirrors(dataDir2, workspaceId2) {
   mkdirSync61(dataDir2, { recursive: true, mode: 448 });
-  const db = new DatabaseSync42(join68(dataDir2, "orcie.db"));
+  const db = new DatabaseSync42(join69(dataDir2, "orcie.db"));
   const setupDone = beginSetup(db);
   db.exec(`CREATE TABLE IF NOT EXISTS net_mirrors (
     workspace_id TEXT NOT NULL, conversation_id TEXT NOT NULL, peer_id TEXT NOT NULL, room_id TEXT NOT NULL, room_name TEXT NOT NULL,
@@ -38712,8 +39033,8 @@ async function startServer(given) {
   const tsCookieAttrs = `Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.floor(sessionMaxMs / 1e3)}`;
   const cookieAttrsOf = (req) => isTs(req) ? tsCookieAttrs : isLanTls(req) ? lanTlsCookieAttrs : isLan(req) ? lanCookieAttrs : isPub(req) ? publicCookieAttrs : localCookieAttrs;
   const workspaceId2 = opts.workspaceId ?? "default";
-  const exportsDir = join69(opts.dataDir, "exports");
-  rmSync17(exportsDir, { recursive: true, force: true });
+  const exportsDir = join70(opts.dataDir, "exports");
+  rmSync18(exportsDir, { recursive: true, force: true });
   mkdirSync62(exportsDir, { recursive: true, mode: 448 });
   const exportsById = /* @__PURE__ */ new Map();
   const exportNeeds2fa = (res) => {
@@ -38740,7 +39061,7 @@ async function startServer(given) {
   const sweepExports = () => {
     const now = clock.now().getTime();
     for (const [k, e] of exportsById) if (e.view.expiresAt && Date.parse(e.view.expiresAt) <= now) {
-      rmSync17(e.file, { force: true });
+      rmSync18(e.file, { force: true });
       exportsById.delete(k);
     }
   };
@@ -39643,7 +39964,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     file: (id2) => store.file(id2),
     disk: fileDisk,
     store: { addFile: (f) => store.addFile(f), setFileState: (id2, st, ready) => store.setFileState?.(id2, st, ready?.size, ready?.contentType) },
-    newId: () => `f_${randomBytes43(16).toString("base64url")}`,
+    newId: () => `f_${randomBytes45(16).toString("base64url")}`,
     budget: () => uploads.start(),
     changed: roomChanged
   });
@@ -39923,7 +40244,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     bindingRef: (b) => channels.refOf(b) ?? "",
     fileGet: (pid, params) => pluginHost.callPlugin(pid, "channel.file_get", params),
     store: (f) => {
-      const id2 = `f_${randomBytes43(16).toString("base64url")}`;
+      const id2 = `f_${randomBytes45(16).toString("base64url")}`;
       fileDisk.write(id2, f.bytes);
       try {
         store.addFile({
@@ -39947,7 +40268,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       audit.record({ kind, detail }, clock.now());
     },
     now: () => clock.now().getTime(),
-    quarantineDir: join69(opts.dataDir, "quarantine"),
+    quarantineDir: join70(opts.dataDir, "quarantine"),
     storedBytes: () => store.fileBytes()
   });
   const channelFilesSweep = setInterval(() => {
@@ -40008,6 +40329,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       bindingSecretValue: (pid, bid, name2) => channelSecret(pid, bid, name2),
       // #1795 §14.3 [automapal-orcie-be-4]: a token the plugin was given is taken out of its fetch answers while it lives.
       extraRedactions: (pid) => pluginOAuth.liveTokens(pid),
+      // #1794 slice 3 [automapal-orcie-be]: a `bodyFile` or multipart file is a ref channel-files-out gave the running reply.
+      openFile: (pid, scope, ref) => channelFilesOut.open(pid, scope, ref),
       // #1794 §4.1 [automapal-orcie-be-4]: `saveTo` fills only a live one-use ref's own quarantine file.
       saveSlot: (pid, ref) => channelFilesIn.saveSlot(pid, ref)
     }),
@@ -40049,11 +40372,34 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     }
   });
   for (const p of opts.plugins?.installed ?? []) pluginHost.add(p);
+  const channelFilesOut = createChannelFilesOut({
+    settings: () => void 0,
+    manifestOut: (pid, cid) => pluginStore.get(pid)?.current?.grants?.ports.channels?.find((e) => e.id === cid)?.files?.out === true,
+    manifestMaxBytes: (pid, cid) => pluginStore.get(pid)?.current?.grants?.ports.channels?.find((e) => e.id === cid)?.files?.maxBytes,
+    file: (id2) => store.file(id2),
+    read: (id2) => {
+      const p = FILE_ID_PATTERN.test(id2) ? join70(opts.dataDir, "files", id2) : void 0;
+      try {
+        return p ? readFileSync21(p) : void 0;
+      } catch {
+        return void 0;
+      }
+    },
+    holdsSecret: (aid, t) => channelFileSecret(aid, t),
+    on: (pid, bid) => channelStore.get(pid, bid)?.state === "on",
+    now: () => clock.now().getTime(),
+    quarantineDir: join70(opts.dataDir, "quarantine")
+  });
+  const channelFileSecret = platformSecretCheck({ vaultSecrets: (a) => vault?.redactionSecrets(a) ?? [], containsLiveToken: (t) => external.containsLiveToken(t), agentToken: (a) => opts.containers?.token(a) });
   const channelReplies = createChannelReplies({
     channels: channelStore,
     host: pluginHost,
     audit,
     now: () => clock.now().getTime(),
+    files: channelFilesOut,
+    markFile: (cid, seq2, fid, m) => {
+      store.setChannelFileMark?.(cid, seq2, fid, m);
+    },
     // Every saved secret is taken out of a reply, like a connector's output; a vault that can't be read sends nothing.
     redact: (t) => createRedactor(vault?.redactionSecrets("") ?? []).quiet(t),
     mark: (cid, seq2, m) => {
@@ -40213,7 +40559,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     const nowS = () => Math.floor(cloudMs() / 1e3);
     const p = createPairingStore({
       record: pairingRecord,
-      client: createInviteClient({ base: base2, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key3), nowS, nonce: () => randomBytes43(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
+      client: createInviteClient({ base: base2, fetch, instanceId: () => cloud.instanceId(), sign: (m) => edSign(null, m, key3), nowS, nonce: () => randomBytes45(16).toString("base64url"), client: { version: (process.env["ORCIE_VERSION"] ?? "").split("+")[0], os: process.platform } }),
       myName: () => cloudStore.nameState().active,
       myKey: () => peerId.publicKey,
       sign: (m) => edSign(null, m, key3),
@@ -40226,8 +40572,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       },
       statement: nameStatementOf = createNameStatement({ base: base2, fetch, root, ...profile ? { issuer: profile.cloud } : {}, keyList: () => cloudStore.keyList(), refreshKeys: () => cloud.refreshKeys(), nowS }),
       now: () => clock.now().getTime(),
-      random: (n2) => randomBytes43(n2),
-      newId: () => randomBytes43(12).toString("base64url"),
+      random: (n2) => randomBytes45(n2),
+      newId: () => randomBytes45(12).toString("base64url"),
       audit: (event, detail) => audit.record({ kind: event, detail: Object.entries(detail).map(([k, v]) => `${k}=${v}`).join(" ") }, clock.now()),
       // D101: a pairing that reached `paired` is a C2 peer too: the same row a relay pairing makes once both owners confirmed (the owner
       // confirmed here by accepting the code), so a room can be shared over it. The key is the one the cloud-signed statement gave.
@@ -40351,8 +40697,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     const now = clock.now().getTime();
     for (const [k, v] of flows) if (now - v.created > FLOW_MS) flows.delete(k);
     while (flows.size >= 1e3) flows.delete(flows.keys().next().value);
-    const state = randomBytes43(24).toString("base64url");
-    const flow = { ...f, created: now, used: false, nonce: randomBytes43(24).toString("base64url"), verifier: randomBytes43(48).toString("base64url") };
+    const state = randomBytes45(24).toString("base64url");
+    const flow = { ...f, created: now, used: false, nonce: randomBytes45(24).toString("base64url"), verifier: randomBytes45(48).toString("base64url") };
     flows.set(state, flow);
     return { state, flow };
   };
@@ -40370,7 +40716,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     hits.set(key3, list2);
     return count2 ? list2.length > max : list2.length >= max;
   };
-  const twoStepSkipFile = join69(opts.dataDir, "twofa-skipped");
+  const twoStepSkipFile = join70(opts.dataDir, "twofa-skipped");
   const twofa = createTwoFactor({
     store: twofaStore,
     clock,
@@ -40753,7 +41099,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       }
       let logBytes2;
       try {
-        logBytes2 = (await stat(join69(opts.dataDir, "server.log"))).size;
+        logBytes2 = (await stat(join70(opts.dataDir, "server.log"))).size;
       } catch {
       }
       diskCache = { at: now, diskFreeBytes: diskFreeBytes2, logBytes: logBytes2 };
@@ -41536,7 +41882,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     onError: (e) => console.error("agent turn failed:", e instanceof Error ? e.message : "unknown error"),
     imagesBuilding: () => {
       try {
-        return Date.now() - Date.parse(readFileSync21(join69(opts.dataDir, "images-building"), "utf8").trim()) < 30 * 6e4;
+        return Date.now() - Date.parse(readFileSync21(join70(opts.dataDir, "images-building"), "utf8").trim()) < 30 * 6e4;
       } catch {
         return false;
       }
@@ -41599,7 +41945,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   }, 5e3);
   reminderTimer.unref();
   fireDue();
-  const cleanupFile = join69(opts.dataDir, "disk-cleanup.json");
+  const cleanupFile = join70(opts.dataDir, "disk-cleanup.json");
   const diskCleanup = createDiskCleanup({
     enabled: opts.diskCleanup !== false,
     agents: () => store.agents().filter(hasContainer),
@@ -41666,11 +42012,11 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const bootAt = clock.now().getTime();
   const hash2 = (t) => createHash38("sha256").update(t).digest("hex");
   mkdirSync62(opts.dataDir, { recursive: true, mode: 448 });
-  const serviceToken = randomBytes43(32).toString("base64url");
+  const serviceToken = randomBytes45(32).toString("base64url");
   let drainSkip = false;
   let drainTimer;
-  writeFileSync18(join69(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
-  chmodSync14(join69(opts.dataDir, "service-token"), 384);
+  writeFileSync18(join70(opts.dataDir, "service-token"), serviceToken + "\n", { mode: 384 });
+  chmodSync14(join70(opts.dataDir, "service-token"), 384);
   const signInTokens = /* @__PURE__ */ new Map();
   const streams = /* @__PURE__ */ new Set();
   const streamsByKey = /* @__PURE__ */ new Map();
@@ -42044,15 +42390,15 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
         if (!person) return refuse3("requests_full");
       }
     } else if (!person) {
-      const join75 = signinSources.join(sourceId);
-      if (join75.policy === "invite") return refuse3("not_invited");
+      const join76 = signinSources.join(sourceId);
+      if (join76.policy === "invite") return refuse3("not_invited");
       if (!people.takeSignup(clientAddress(req), now, SIGNUPS_PER_HOUR, 36e5)) return refuse3("rate_limited");
-      if (join75.policy === "auto" && signinSourceStore.takeAutoJoin(sourceId, now, AUTO_JOINS_PER_DAY, 864e5)) {
+      if (join76.policy === "auto" && signinSourceStore.takeAutoJoin(sourceId, now, AUTO_JOINS_PER_DAY, 864e5)) {
         person = people.createLinked({ displayName: identity.name ?? "", email: identity.email ?? "" }, link, now);
         people.setState(person.id, "approved", now);
-        if (join75.role !== "member") people.setRole(person.id, join75.role);
-        people.setRoleMarks(person.id, { admitRole: join75.role });
-        audit.record({ kind: "people.join", detail: `${person.id} auto ${sourceId} ${join75.role}` }, now);
+        if (join76.role !== "member") people.setRole(person.id, join76.role);
+        people.setRoleMarks(person.id, { admitRole: join76.role });
+        audit.record({ kind: "people.join", detail: `${person.id} auto ${sourceId} ${join76.role}` }, now);
         person = people.get(person.id);
       } else {
         person = asks();
@@ -42060,8 +42406,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       }
     }
     if (person.state === "disabled") return refuse3("disabled");
-    const sid = randomBytes43(32).toString("base64url");
-    const dev = addSession(req, sid, randomBytes43(24).toString("base64url"), false, person.id, void 0, { source: sourceId, sub: identity.sub });
+    const sid = randomBytes45(32).toString("base64url");
+    const dev = addSession(req, sid, randomBytes45(24).toString("base64url"), false, person.id, void 0, { source: sourceId, sub: identity.sub });
     people.touchLink(link, now);
     audit.record({ kind: "person.signed_in", detail: `${person.id} with ${sourceId}` }, now);
     respond("/", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
@@ -42113,8 +42459,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const rotate = (req, res, oldKey, passed, personId = OWNER_ID) => {
     const old = sessions.get(oldKey);
     sessions.delete(oldKey);
-    const sid = randomBytes43(32).toString("base64url");
-    addSession(req, sid, randomBytes43(24).toString("base64url"), passed, personId, old ? { created: old.created, ...old.device !== void 0 ? { device: old.device } : {}, ...old.deviceNew !== void 0 ? { deviceNew: old.deviceNew } : {}, ...old.source !== void 0 ? { source: old.source } : {}, ...old.sub !== void 0 ? { sub: old.sub } : {} } : void 0);
+    const sid = randomBytes45(32).toString("base64url");
+    addSession(req, sid, randomBytes45(24).toString("base64url"), passed, personId, old ? { created: old.created, ...old.device !== void 0 ? { device: old.device } : {}, ...old.deviceNew !== void 0 ? { deviceNew: old.deviceNew } : {}, ...old.source !== void 0 ? { source: old.source } : {}, ...old.sub !== void 0 ? { sub: old.sub } : {} } : void 0);
     res.setHeader("Set-Cookie", `${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`);
     const newKey = hash2(sid);
     for (const f of flows.values()) if (f.sessionKey === oldKey) f.sessionKey = newKey;
@@ -42225,14 +42571,14 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     if (!webRoot || req.method !== "GET" && req.method !== "HEAD") return notFound(res);
     let file;
     if (isSafeStaticPath(path)) {
-      const candidate = resolve7(join69(webRoot, decodeURIComponent(path)));
+      const candidate = resolve7(join70(webRoot, decodeURIComponent(path)));
       if (candidate.startsWith(webRoot + sep6) && existsSync20(candidate) && statSync10(candidate).isFile()) {
         const real2 = realpathSync6.native(candidate);
         if (real2.startsWith(webRoot + sep6)) file = real2;
       }
     }
     const hashed = file !== void 0 && isHashedAsset(path);
-    file ??= join69(webRoot, "index.html");
+    file ??= join70(webRoot, "index.html");
     if (!existsSync20(file)) return notFound(res);
     const enc = hashed ? pickEncoding(req.headers["accept-encoding"]) : void 0;
     const packed = enc ? precompressed(webRoot, file, enc) : void 0;
@@ -43139,7 +43485,7 @@ data: ${json4}
     if (!carry) {
       let dev = readCookie(req.headers.cookie, deviceCookieName(secureReq(req)));
       if (!dev || !/^[A-Za-z0-9_-]{43}$/.test(dev)) {
-        dev = randomBytes43(32).toString("base64url");
+        dev = randomBytes45(32).toString("base64url");
         devCookie = deviceCookie({ publicMode: secureReq(req), value: dev });
       }
       deviceNew = !sessions.knownDevice(personId, hash2(dev), now, !secureReq(req));
@@ -43151,7 +43497,7 @@ data: ${json4}
       last: now,
       passed,
       personId,
-      publicId: randomBytes43(16).toString("base64url"),
+      publicId: randomBytes45(16).toString("base64url"),
       host: isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? lanTlsSessionHost(lanPort) : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "" : "",
       device: device ?? "",
       deviceNew: deviceNew === true,
@@ -43189,7 +43535,7 @@ data: ${json4}
     const now = clock.now().getTime();
     for (const [k, exp] of signInTokens) if (exp < now) signInTokens.delete(k);
     while (signInTokens.size >= MAX_PENDING_LINKS) signInTokens.delete(signInTokens.keys().next().value);
-    const token = randomBytes43(32).toString("base64url");
+    const token = randomBytes45(32).toString("base64url");
     signInTokens.set(hash2(token), clock.now().getTime() + SIGNIN_TTL_MS);
     return `http://${linkHost()}/api/local-signin?token=${token}`;
   };
@@ -43198,7 +43544,7 @@ data: ${json4}
     const now = clock.now().getTime();
     for (const [k, exp] of publicSignInTokens) if (exp < now) publicSignInTokens.delete(k);
     while (publicSignInTokens.size >= MAX_PENDING_LINKS) publicSignInTokens.delete(publicSignInTokens.keys().next().value);
-    const token = randomBytes43(32).toString("base64url");
+    const token = randomBytes45(32).toString("base64url");
     publicSignInTokens.set(hash2(token), now + PUBLIC_SIGNIN_TTL_MS);
     return `https://${publicHost}/api/public-signin?token=${token}`;
   };
@@ -43207,7 +43553,7 @@ data: ${json4}
     const now = clock.now().getTime();
     for (const [k, exp] of tsSignInTokens) if (exp < now) tsSignInTokens.delete(k);
     while (tsSignInTokens.size >= MAX_PENDING_LINKS) tsSignInTokens.delete(tsSignInTokens.keys().next().value);
-    const token = randomBytes43(32).toString("base64url");
+    const token = randomBytes45(32).toString("base64url");
     tsSignInTokens.set(hash2(token), now + PUBLIC_SIGNIN_TTL_MS);
     return `https://${tsName}/api/tailscale-signin?token=${token}`;
   };
@@ -43220,7 +43566,7 @@ data: ${json4}
     const now = clock.now().getTime();
     for (const [k, t] of lanSignInTokens) if (t.exp < now) lanSignInTokens.delete(k);
     while (lanSignInTokens.size >= MAX_PENDING_LINKS) lanSignInTokens.delete(lanSignInTokens.keys().next().value);
-    const token = randomBytes43(32).toString("base64url");
+    const token = randomBytes45(32).toString("base64url");
     lanSignInTokens.set(hash2(token), { exp: now + PUBLIC_SIGNIN_TTL_MS, tls: tls2 });
     const base2 = tls2 ? `https://${st.tls.name}:${st.port}` : first;
     return `${base2}/api/lan-signin?token=${token}`;
@@ -43475,7 +43821,7 @@ data: ${json4}
         }
       }
       if ((pub || lan || ts) && session && session.person.id === OWNER_ID) {
-        if (twofa.enrolled() && existsSync20(twoStepSkipFile)) rmSync17(twoStepSkipFile, { force: true });
+        if (twofa.enrolled() && existsSync20(twoStepSkipFile)) rmSync18(twoStepSkipFile, { force: true });
         const cloudNoTwoStep = pub && !twofa.enrolled() && existsSync20(twoStepSkipFile);
         const pat = hit?.policy.pattern ?? "";
         const before2fa = pat === "/api/session" || pat === "/api/session/logout" || pat === "/api/auth/methods";
@@ -43556,8 +43902,8 @@ data: ${json4}
           const expiry = signInTokens.get(key4);
           if (token === "" || expiry === void 0 || expiry < clock.now().getTime()) return send(res, 401);
           signInTokens.delete(key4);
-          const sid = randomBytes43(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes43(24).toString("base64url"), false, OWNER_ID, void 0, { source: "automapal" });
+          const sid = randomBytes45(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes45(24).toString("base64url"), false, OWNER_ID, void 0, { source: "automapal" });
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
         }
@@ -43686,8 +44032,8 @@ data: ${json4}
             return send(res, 401);
           }
           tsSignInTokens.delete(k);
-          const sid = randomBytes43(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes43(24).toString("base64url"), false, OWNER_ID, void 0, { source: "automapal" });
+          const sid = randomBytes45(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes45(24).toString("base64url"), false, OWNER_ID, void 0, { source: "automapal" });
           audit.record({ kind: "tailscale.signin", detail: sessions.get(hash2(sid))?.publicId ?? "" }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
@@ -43705,8 +44051,8 @@ data: ${json4}
           if (token === "" || minted === void 0 || minted.exp < clock.now().getTime()) return send(res, 401);
           if (minted.tls !== isLanTls(req)) return send(res, 401);
           lanSignInTokens.delete(k);
-          const sid = randomBytes43(32).toString("base64url");
-          addSession(req, sid, randomBytes43(24).toString("base64url"), false, OWNER_ID, void 0, { source: "lan" });
+          const sid = randomBytes45(32).toString("base64url");
+          addSession(req, sid, randomBytes45(24).toString("base64url"), false, OWNER_ID, void 0, { source: "lan" });
           audit.record({ kind: "lan.signin", detail: sessions.get(hash2(sid))?.publicId ?? "" }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`], "Content-Length": 0 });
           return res.end();
@@ -43718,8 +44064,8 @@ data: ${json4}
           const expiry = publicSignInTokens.get(key4);
           if (token === "" || expiry === void 0 || expiry < clock.now().getTime()) return send(res, 401);
           publicSignInTokens.delete(key4);
-          const sid = randomBytes43(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes43(24).toString("base64url"), false, OWNER_ID, void 0, { source: "automapal" });
+          const sid = randomBytes45(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes45(24).toString("base64url"), false, OWNER_ID, void 0, { source: "automapal" });
           audit.record({ kind: "signin.public", detail: sessions.get(hash2(sid))?.publicId ?? "" }, clock.now());
           res.writeHead(303, { Location: "/", "Set-Cookie": [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []], "Content-Length": 0 });
           return res.end();
@@ -43884,8 +44230,8 @@ data: ${json4}
             if (found.state === "disabled") return send(res, 403, { error: "disabled" });
             personId = found.id;
           }
-          const token = randomBytes43(32).toString("base64url");
-          const dev = addSession(req, token, randomBytes43(24).toString("base64url"), false, personId, void 0, { source: "automapal" });
+          const token = randomBytes45(32).toString("base64url");
+          const dev = addSession(req, token, randomBytes45(24).toString("base64url"), false, personId, void 0, { source: "automapal" });
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${token}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           return send(res, 200, { ok: true });
         }
@@ -43957,8 +44303,8 @@ data: ${json4}
           audit.record({ kind: linkUse ? "invite.link_used" : "invite.used", detail: `${linkUse ? `${linkUse.id}: ` : ""}${person.id} with a password` }, clock.now());
           audit.record({ kind: "password.set", detail: person.id }, clock.now());
           if (admitted) for (const r of grants2.rooms) clearTrust(r, "invite_accepted");
-          const sid = randomBytes43(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes43(24).toString("base64url"), !passwordNeedsSecondFactor(req, people.get(person.id)), person.id, void 0, { source: "password" });
+          const sid = randomBytes45(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes45(24).toString("base64url"), !passwordNeedsSecondFactor(req, people.get(person.id)), person.id, void 0, { source: "password" });
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           audit.record({ kind: "person.signed_in", detail: `${person.id} with a password` }, clock.now());
           return send(res, admitted ? 201 : 202, { state: admitted ? "approved" : "pending", signedIn: true, ...passwordNeedsSecondFactor(req, people.get(person.id)) ? { secondFactor: "enrol" } : {} });
@@ -43996,8 +44342,8 @@ data: ${json4}
           passwords.clearFailures(email);
           passwords.clearBackoff(email);
           const needs = person.id === OWNER_ID || passwordNeedsSecondFactor(req, person);
-          const sid = randomBytes43(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes43(24).toString("base64url"), !needs, person.id, void 0, { source: "password" });
+          const sid = randomBytes45(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes45(24).toString("base64url"), !needs, person.id, void 0, { source: "password" });
           res.setHeader("Set-Cookie", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
           audit.record({ kind: "person.signed_in", detail: `${person.id} with a password` }, clock.now());
           return send(res, 200, { state: person.state, ...needs ? { secondFactor: person.id === OWNER_ID ? "verify" : memberTwofa(person.id, person.email ?? person.id).enrolled() ? "verify" : "enrol" } : {} });
@@ -44241,7 +44587,7 @@ data: ${json4}
             if (cloudFlow) return redirect(cloud.authorizeUrl({ purpose: "link", state: state2, nonce: flow2.nonce, redirectUri }));
             return redirect(googleSource.begin({ state: state2, nonce: flow2.nonce, verifier: flow2.verifier, redirectUri }));
           }
-          const pre = randomBytes43(24).toString("base64url");
+          const pre = randomBytes45(24).toString("base64url");
           const joinToken = url.searchParams.get("join");
           let joinHash;
           if (joinToken !== null) {
@@ -44367,8 +44713,8 @@ data: ${json4}
                 audit.record({ kind: linkUse ? "invite.link_used" : "invite.used", detail: linkUse ? `${linkUse.id}: ${person.id}` : person.id }, clock.now());
                 for (const r of invite.rooms) clearTrust(r, "invite_accepted");
               } else {
-                const join75 = pub && !linkUse ? signinSources.join(GOOGLE_SOURCE) : void 0;
-                if (join75?.policy === "invite") {
+                const join76 = pub && !linkUse ? signinSources.join(GOOGLE_SOURCE) : void 0;
+                if (join76?.policy === "invite") {
                   audit.record({ kind: "google.signin_refused", detail: "not_invited" }, clock.now());
                   return land("/?signin=not_invited");
                 }
@@ -44379,12 +44725,12 @@ data: ${json4}
                     return land("/?signin=rate_limited");
                   }
                 }
-                if (join75?.policy === "auto" && signinSourceStore.takeAutoJoin(GOOGLE_SOURCE, clock.now(), AUTO_JOINS_PER_DAY, 864e5)) {
+                if (join76?.policy === "auto" && signinSourceStore.takeAutoJoin(GOOGLE_SOURCE, clock.now(), AUTO_JOINS_PER_DAY, 864e5)) {
                   person = people.create({ displayName: claims.name, email: claims.email, googleSub: claims.sub }, clock.now());
                   people.setState(person.id, "approved", clock.now());
-                  if (join75.role !== "member") people.setRole(person.id, join75.role);
-                  people.setRoleMarks(person.id, { admitRole: join75.role });
-                  audit.record({ kind: "people.join", detail: `${person.id} auto ${GOOGLE_SOURCE} ${join75.role}` }, clock.now());
+                  if (join76.role !== "member") people.setRole(person.id, join76.role);
+                  people.setRoleMarks(person.id, { admitRole: join76.role });
+                  audit.record({ kind: "people.join", detail: `${person.id} auto ${GOOGLE_SOURCE} ${join76.role}` }, clock.now());
                   person = people.get(person.id);
                 } else {
                   if (pub && people.pendingOpen(clock.now()).length >= REQUEST_CAP) {
@@ -44406,8 +44752,8 @@ data: ${json4}
             audit.record({ kind: "google.signin_refused", detail: `${person.id} is disabled` }, clock.now());
             return land("/?signin=disabled");
           }
-          const sid = randomBytes43(32).toString("base64url");
-          const dev = addSession(req, sid, randomBytes43(24).toString("base64url"), false, person.id, void 0, { source: "google", sub: claims.sub });
+          const sid = randomBytes45(32).toString("base64url");
+          const dev = addSession(req, sid, randomBytes45(24).toString("base64url"), false, person.id, void 0, { source: "google", sub: claims.sub });
           audit.record({ kind: "person.signed_in", detail: `${person.id} with Google` }, clock.now());
           return land(flow.returnTo ?? "/", [`${sidOf(req)}=${sid}; ${cookieAttrsOf(req)}`, ...dev ? [dev] : []]);
         }
@@ -44445,12 +44791,12 @@ data: ${json4}
           const b = body.ok ? body.value : void 0;
           if (!secondStepPassed(session)) return send(res, 403, { error: "2fa_setup_required", code: "2fa_setup_required" });
           const isEnabled = !!b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).join() === "enabled" && typeof b["enabled"] === "boolean";
-          const join75 = isEnabled ? void 0 : parseJoinSetting(b);
-          if (!isEnabled && !join75) return send(res, 400, { error: "bad_request", code: "bad_request" });
-          if (join75 && join75.policy !== "invite" && id2 === PASSWORD_SOURCE) return send(res, 409, { error: "join_not_supported", code: "join_not_supported" });
-          const r = join75 ? signinSources.setJoin(id2 ?? "", join75, clock.now()) : signinSources.set(id2 ?? "", b["enabled"], clock.now());
+          const join76 = isEnabled ? void 0 : parseJoinSetting(b);
+          if (!isEnabled && !join76) return send(res, 400, { error: "bad_request", code: "bad_request" });
+          if (join76 && join76.policy !== "invite" && id2 === PASSWORD_SOURCE) return send(res, 409, { error: "join_not_supported", code: "join_not_supported" });
+          const r = join76 ? signinSources.setJoin(id2 ?? "", join76, clock.now()) : signinSources.set(id2 ?? "", b["enabled"], clock.now());
           if (!r.ok) return send(res, r.code === "not_found" ? 404 : 409, { error: r.code, code: r.code });
-          if (join75) audit.record({ kind: "signin.join", detail: `${r.row.id} ${join75.policy}${join75.policy === "auto" ? ` ${join75.role}` : ""}` }, clock.now());
+          if (join76) audit.record({ kind: "signin.join", detail: `${r.row.id} ${join76.policy}${join76.policy === "auto" ? ` ${join76.role}` : ""}` }, clock.now());
           else audit.record({ kind: "signin.source", detail: `${r.row.id} ${r.row.enabled ? "on" : "off"}` }, clock.now());
           return send(res, 200, signinRowJson(r.row));
         }
@@ -45187,7 +45533,7 @@ data: ${json4}
             if (check2 !== "ok") return send(res, 400, { error: check2 === "name_reserved" ? "that name is reserved" : "3 to 32 characters: a-z, 0-9 and inner -", code: check2 });
             if (staticPublic) return send(res, 409, { error: "this Orcie has a fixed public address", code: "public_fixed" });
             if (pub) return notFound(res);
-            const nonce = randomBytes43(32).toString("base64url");
+            const nonce = randomBytes45(32).toString("base64url");
             const c = await cloud.connect(wantName, nonce);
             if (!c.ok) {
               audit.record({ kind: "cloud.register_failed", detail: c.reason }, clock.now());
@@ -45259,7 +45605,7 @@ data: ${json4}
             const check2 = checkName(rb2["name"]);
             if (check2 !== "ok") return send(res, 400, { error: check2, code: check2 });
             if (cloudStore.pendingDelete() && await c1Deregister() === "pending") return send(res, 409, { error: "disconnect_pending", code: "disconnect_pending" });
-            const nonce = randomBytes43(32).toString("base64url");
+            const nonce = randomBytes45(32).toString("base64url");
             const c = await cloud.connect(rb2["name"], nonce);
             if (!c.ok) {
               audit.record({ kind: "cloud.register_failed", detail: c.reason }, clock.now());
@@ -45529,7 +45875,7 @@ data: ${json4}
           req.resume();
           if (!local || !given2 || !sameToken(given2, serviceToken)) return send(res, 401);
           if (twofa.enrolled()) return send(res, 409, { error: "already_enrolled" });
-          const bytes = randomBytes43(8);
+          const bytes = randomBytes45(8);
           let raw = "";
           for (const b of bytes) raw += SETUP_CODE_ALPHABET[b % SETUP_CODE_ALPHABET.length];
           const until = clock.now().getTime() + SETUP_CODE_MS;
@@ -45578,7 +45924,7 @@ data: ${json4}
             const check2 = checkName(rb["name"]);
             if (check2 !== "ok") return send(res, 400, { error: check2, code: check2 });
             if (cloudStore.pendingDelete() && await c1Deregister() === "pending") return send(res, 409, { error: "disconnect_pending", code: "disconnect_pending" });
-            const nonce = randomBytes43(32).toString("base64url");
+            const nonce = randomBytes45(32).toString("base64url");
             const c = await cloud.connect(rb["name"], nonce);
             if (!c.ok) {
               audit.record({ kind: "cloud.register_failed", detail: c.reason }, clock.now());
@@ -45621,7 +45967,7 @@ data: ${json4}
           }
           await bindConnected(flow, cf.instanceId, cf.name, cf.sub, cf.email);
           if (flow.failed) {
-            if (skip) rmSync17(twoStepSkipFile, { force: true });
+            if (skip) rmSync18(twoStepSkipFile, { force: true });
             return send(res, 409, { error: flow.failed, code: flow.failed });
           }
           return send(res, 200, { state: "done", name: cf.name });
@@ -45657,7 +46003,7 @@ data: ${json4}
           const r = twofa.confirm(code, { session: "local-enroll", client: "local" });
           if (!r.ok) return twofaRefuse(res, r.refusal);
           sessions.deleteOthers("", false);
-          rmSync17(twoStepSkipFile, { force: true });
+          rmSync18(twoStepSkipFile, { force: true });
           audit.record({ kind: "2fa.local_enrolled", detail: "orcie 2fa enroll" }, clock.now());
           return send(res, 200, { recoveryCodes: r.recoveryCodes });
         }
@@ -48393,8 +48739,8 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             }
             let archive;
             if (b["archive"] === true && !noBox(a) && a.providerId !== HOST_PROVIDER) {
-              const dir = opts.containers?.storageDir(a.id) ?? join69(opts.dataDir, "agents", a.id);
-              const outDir = join69(opts.dataDir, "archives");
+              const dir = opts.containers?.storageDir(a.id) ?? join70(opts.dataDir, "agents", a.id);
+              const outDir = join70(opts.dataDir, "archives");
               mkdirSync62(outDir, { recursive: true, mode: 448 });
               mkdirSync62(dir, { recursive: true, mode: 448 });
               const name2 = `${a.id}-${clock.now().toISOString().replace(/[:.]/g, "-")}.tar.gz`;
@@ -48408,12 +48754,12 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
               let ok4;
               try {
                 const packed = await opts.containers?.archive?.(a.id, outDir, name2) ?? false;
-                ok4 = packed ? await listsBack(join69(outDir, name2)) : await packArchive(dir, join69(outDir, name2));
+                ok4 = packed ? await listsBack(join70(outDir, name2)) : await packArchive(dir, join70(outDir, name2));
               } catch {
                 ok4 = false;
               }
               if (!ok4) {
-                rmSync17(join69(outDir, name2), { force: true });
+                rmSync18(join70(outDir, name2), { force: true });
                 if (opts.containers && !noBox(a)) {
                   try {
                     await opts.containers.ensure(a.id);
@@ -48434,7 +48780,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             mcpStore.removeAgent(a.id);
             void connectorSidecars.remove(a.id);
             skillStore.remove(a.id);
-            rmSync17(skillsRoot(opts.dataDir, a.id), { recursive: true, force: true });
+            rmSync18(skillsRoot(opts.dataDir, a.id), { recursive: true, force: true });
             downloads.clear(a.id);
             if (notices.dismissDownloads(a.id) > 0) store.publishEvent({ type: "notices", open: notices.open().length });
             control.clearReport(a.id);
@@ -48945,7 +49291,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             }
             return refuseUpload(req, res, 413, { error: "the file is over 25 MB", code: "too_large" });
           }
-          const fid = `f_${randomBytes43(16).toString("base64url")}`;
+          const fid = `f_${randomBytes45(16).toString("base64url")}`;
           const name2 = cleanFileName(typeof req.headers[FILE_NAME_HEADER.toLowerCase()] === "string" ? req.headers[FILE_NAME_HEADER.toLowerCase()] : void 0);
           const contentType = detectType(got.head);
           try {
@@ -48978,10 +49324,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const live = new Set(store.agents().map((a) => a.id));
           if (ids.some((a) => !live.has(a))) return notFound(res);
           if ([...exportsById.values()].some((e) => e.view.state === "running")) return send(res, 409, { error: "export_running" });
-          const id3 = randomBytes43(16).toString("base64url");
+          const id3 = randomBytes45(16).toString("base64url");
           const createdAt = clock.now().toISOString();
           const view = { id: id3, state: "running", scope: "agents", agents: ids.length, createdAt, progress: { done: 0, total: 0 } };
-          const file = join69(exportsDir, `${id3}.orcie-bundle`);
+          const file = join70(exportsDir, `${id3}.orcie-bundle`);
           exportsById.set(id3, { view, file });
           const passphrase = parsed.value.passphrase;
           void exportAgents({
@@ -49281,7 +49627,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           const e = exportsById.get(id2);
           if (!e) return notFound(res);
           if (e.view.state === "running") return send(res, 409, { error: "export_running" });
-          rmSync17(e.file, { force: true });
+          rmSync18(e.file, { force: true });
           exportsById.delete(id2);
           return send(res, 200, { ok: true });
         }
@@ -49593,7 +49939,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
   let lanPort;
   let lanTlsTimer;
   let lanTlsWhy;
-  const lanTlsDir = tlsCfg?.dir ?? join69(opts.dataDir, "lan-tls");
+  const lanTlsDir = tlsCfg?.dir ?? join70(opts.dataDir, "lan-tls");
   const lanDomain = tlsCfg?.domain ?? "lan.orcie.automapal.com";
   const lanTlsName = () => {
     const t = tlsCfg;
@@ -49611,7 +49957,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     const t = tlsCfg;
     const name2 = lanTlsName();
     if (!t || !name2) return void 0;
-    const r = loadLanTls({ keyFile: t.keyFile ?? join69(lanTlsDir, "key.pem"), certFile: t.certFile ?? join69(lanTlsDir, "chain.pem"), name: name2, now: clock.now().getTime() });
+    const r = loadLanTls({ keyFile: t.keyFile ?? join70(lanTlsDir, "key.pem"), certFile: t.certFile ?? join70(lanTlsDir, "chain.pem"), name: name2, now: clock.now().getTime() });
     const why = r.ok ? void 0 : r.why;
     if (why !== lanTlsWhy) {
       lanTlsWhy = why;
@@ -49743,7 +50089,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     return publicPortBound;
   };
   const c1Cert = instanceCertSource(opts.instanceTlsDir);
-  const c1Limits = new InstanceLimits({ file: join69(opts.dataDir, "unauth-budget.json") });
+  const c1Limits = new InstanceLimits({ file: join70(opts.dataDir, "unauth-budget.json") });
   const certsOn = opts.instanceCerts ?? process.env["ORCIE_INSTANCE_CERTS"] === "1";
   const certDir = opts.instanceTlsDir ?? defaultTlsDir();
   const c1Orderer = certsOn && cloud ? createCertOrderer({ dir: certDir, cloud, nameDomain, name: () => cloud?.instanceId() ? cloudStore.nameState().active : void 0 }) : void 0;
@@ -49765,7 +50111,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     lanTlsEnsure();
     if (!c1Orderer || c1Stopped) return;
     try {
-      ensureInstanceTlsKey({ dataDir: opts.dataDir, ...opts.repoDir ? { repoDir: opts.repoDir } : {}, path: join69(certDir, TLS_KEY_FILE) });
+      ensureInstanceTlsKey({ dataDir: opts.dataDir, ...opts.repoDir ? { repoDir: opts.repoDir } : {}, path: join70(certDir, TLS_KEY_FILE) });
     } catch {
       return;
     }
@@ -50436,7 +50782,15 @@ ${seq2}`, hop);
     queueMicrotask(() => {
       try {
         if (channelStore.inConversation(x.conversationId).length === 0) return;
-        channelReplies.agentPosted({ conversationId: x.conversationId, seq: x.seq, threadSeq: x.parentSeq ?? x.seq, agentId: x.senderId, text: x.text });
+        channelReplies.agentPosted({
+          conversationId: x.conversationId,
+          seq: x.seq,
+          threadSeq: x.parentSeq ?? x.seq,
+          agentId: x.senderId,
+          text: x.text,
+          files: store.messageFileIds?.(x.conversationId, x.seq) ?? [],
+          tainted: x.tainted === true
+        });
       } catch (e) {
         console.error("channel reply:", e instanceof Error ? e.message : "error");
       }
@@ -50693,12 +51047,12 @@ function sessionPolicyChanges(before, after) {
 import { execFile as execFile6 } from "node:child_process";
 import { existsSync as existsSync21 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import { join as join70 } from "node:path";
+import { join as join71 } from "node:path";
 var COLIMA_PROFILE2 = "orcie";
 var COLIMA_CONTEXT = `colima-${COLIMA_PROFILE2}`;
 var BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
 var GiB = 1024 ** 3;
-var COLIMA_LIMA_HOME = join70(".colima", "_lima");
+var COLIMA_LIMA_HOME = join71(".colima", "_lima");
 var OWN_INSTANCE = `colima-${COLIMA_PROFILE2}`;
 var SAFE_NAME2 = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function stopCommand(instance) {
@@ -50737,9 +51091,9 @@ function openColimaVm(o = {}) {
   const exec = o.exec ?? realExec;
   const exists = o.exists ?? existsSync21;
   const restartMs = o.restartMs ?? 10 * 6e4;
-  const colima = BIN_DIRS.map((d) => join70(d, "colima")).find((p) => exists(p));
-  const docker2 = BIN_DIRS.map((d) => join70(d, "docker")).find((p) => exists(p)) ?? "docker";
-  const limactl = BIN_DIRS.map((d) => join70(d, "limactl")).find((p) => exists(p));
+  const colima = BIN_DIRS.map((d) => join71(d, "colima")).find((p) => exists(p));
+  const docker2 = BIN_DIRS.map((d) => join71(d, "docker")).find((p) => exists(p)) ?? "docker";
+  const limactl = BIN_DIRS.map((d) => join71(d, "limactl")).find((p) => exists(p));
   const home = o.home ?? homedir6();
   const profile = async () => {
     if (!colima) return void 0;
@@ -50793,7 +51147,7 @@ function openColimaVm(o = {}) {
     },
     async others() {
       if (platform2 !== "darwin" || !limactl) return [];
-      const lists = await Promise.all([exec(limactl, ["list", "--json"], 15e3), exec(limactl, ["list", "--json"], 15e3, { LIMA_HOME: join70(home, COLIMA_LIMA_HOME) })]);
+      const lists = await Promise.all([exec(limactl, ["list", "--json"], 15e3), exec(limactl, ["list", "--json"], 15e3, { LIMA_HOME: join71(home, COLIMA_LIMA_HOME) })]);
       const seen = /* @__PURE__ */ new Map();
       for (const r of lists) if (r.code === 0) {
         for (const v of parseLimaList(r.stdout)) if (!seen.has(v.name)) seen.set(v.name, v);
@@ -50807,9 +51161,9 @@ function pick(k, v) {
 }
 
 // packages/server/src/adapters/data-dir-lock.ts
-import { closeSync as closeSync6, linkSync, openSync as openSync6, readFileSync as readFileSync22, rmSync as rmSync18, statSync as statSync11, writeSync as writeSync3 } from "node:fs";
+import { closeSync as closeSync6, linkSync, openSync as openSync6, readFileSync as readFileSync22, rmSync as rmSync19, statSync as statSync11, writeSync as writeSync3 } from "node:fs";
 import { uptime } from "node:os";
-import { join as join71 } from "node:path";
+import { join as join72 } from "node:path";
 var DataDirLockedError = class extends Error {
   constructor(pid, dataDir2) {
     super(`another Orcie server (pid ${pid}) is already using ${dataDir2}. Stop it first (orcie down), or point this one at its own data directory.`);
@@ -50819,7 +51173,7 @@ var DataDirLockedError = class extends Error {
   pid;
   dataDir;
 };
-var lockPath = (dataDir2) => join71(dataDir2, "server.lock");
+var lockPath = (dataDir2) => join72(dataDir2, "server.lock");
 var pidAlive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -50870,15 +51224,15 @@ function acquireDataDirLock(dataDir2, opts = {}) {
       }
       place(tmp, `${pid}
 `);
-      rmSync18(tmp, { force: true });
+      rmSync19(tmp, { force: true });
       return { release: () => {
         try {
-          if (Number(readFileSync22(path, "utf8").trim()) === pid) rmSync18(path, { force: true });
+          if (Number(readFileSync22(path, "utf8").trim()) === pid) rmSync19(path, { force: true });
         } catch {
         }
       } };
     } catch (e) {
-      rmSync18(tmp, { force: true });
+      rmSync19(tmp, { force: true });
       if (e.code !== "EEXIST") throw e;
     }
     let other = NaN;
@@ -50920,7 +51274,7 @@ function acquireDataDirLock(dataDir2, opts = {}) {
       }
     }
     if (got === String(other) || got === "") {
-      rmSync18(mine, { force: true });
+      rmSync19(mine, { force: true });
       continue;
     }
     try {
@@ -50928,7 +51282,7 @@ function acquireDataDirLock(dataDir2, opts = {}) {
 `);
     } catch {
     }
-    rmSync18(mine, { force: true });
+    rmSync19(mine, { force: true });
   }
   throw new Error(`could not take the lock on ${dataDir2}`);
 }
@@ -51006,7 +51360,7 @@ function parseCloudProfile(env2) {
 }
 
 // packages/server/src/cli/update.ts
-import { basename as basename4, dirname as dirname8, join as join72 } from "node:path";
+import { basename as basename4, dirname as dirname8, join as join73 } from "node:path";
 var NPM_NAME = "@automapal/orcie";
 var VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 var validVersion = (v) => typeof v === "string" && VERSION.test(v);
@@ -51017,20 +51371,20 @@ function newer2(a, b) {
 }
 function installKind(p) {
   if (p.exists(p.serverEnv)) return "server";
-  if (!p.exists(join72(p.root, "RELEASE"))) return "clone";
+  if (!p.exists(join73(p.root, "RELEASE"))) return "clone";
   try {
-    if (JSON.parse(p.read(join72(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
+    if (JSON.parse(p.read(join73(p.root, "package.json")) ?? "").name === NPM_NAME) return "npm";
   } catch {
   }
   if (p.root.split(/[\\/]/).includes("Caskroom")) return "brew";
   return "release";
 }
 function currentVersion(read, root) {
-  const v = (read(join72(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
+  const v = (read(join73(root, "RELEASE")) ?? "").split("\n")[0]?.trim();
   return validVersion(v) ? v : void 0;
 }
 var CHECK_EVERY_MS2 = 24 * 36e5;
-var cacheFile = (dataDir2) => join72(dataDir2, "update-check.json");
+var cacheFile = (dataDir2) => join73(dataDir2, "update-check.json");
 function parseCache(text6) {
   try {
     const j = JSON.parse(text6 ?? "");
@@ -51060,7 +51414,7 @@ function startUpdateChecks(d) {
 // packages/server/src/cli/update-npm.ts
 import { execFile as execFile7, spawn as spawn2 } from "node:child_process";
 import { existsSync as existsSync22, mkdirSync as mkdirSync63, readFileSync as readFileSync23, writeFileSync as writeFileSync19 } from "node:fs";
-import { dirname as dirname10, join as join73 } from "node:path";
+import { dirname as dirname10, join as join74 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // packages/server/src/cli/self-spawn.ts
@@ -51089,7 +51443,7 @@ function readCacheText(dataDir2) {
     return void 0;
   }
 }
-function refreshInBackground(dataDir2, script2 = join73(dirname10(fileURLToPath(import.meta.url)), "update-check.js")) {
+function refreshInBackground(dataDir2, script2 = join74(dirname10(fileURLToPath(import.meta.url)), "update-check.js")) {
   try {
     const p = spawn2(process.execPath, selfArgs(script2, [dataDir2]), { detached: true, stdio: "ignore", windowsHide: true });
     p.on("error", () => {
@@ -51101,7 +51455,7 @@ function refreshInBackground(dataDir2, script2 = join73(dirname10(fileURLToPath(
 
 // packages/server/src/adapters/plugin-docker.ts
 import { spawn as spawn3 } from "node:child_process";
-import { randomBytes as randomBytes44 } from "node:crypto";
+import { randomBytes as randomBytes46 } from "node:crypto";
 var PLUGIN_CONTAINER_PREFIX = "orcie-plugin-";
 var PLUGIN_NODE20_IMAGE = "node:20-bookworm-slim";
 var PLUGIN_USER = "1000:1000";
@@ -51160,7 +51514,7 @@ function dockerPluginProcesses(o) {
   return (spec) => {
     const env2 = { PATH: process.env.PATH };
     for (const k of ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "HOME"]) if (process.env[k]) env2[k] = process.env[k];
-    const runId = randomBytes44(4).toString("hex");
+    const runId = randomBytes46(4).toString("hex");
     const name2 = pluginContainerName(spec.pluginId, runId);
     const child = spawn3(o.docker ?? "docker", pluginDockerArgs(spec, o, runId), { stdio: ["pipe", "pipe", "pipe"], env: env2 });
     child.stdout.setEncoding("utf8");
@@ -51215,7 +51569,7 @@ function dockerPluginProcesses(o) {
 var env = process.env;
 var releaseRoot = resolve8(dirname11(fileURLToPath2(import.meta.url)), "../../..");
 var testSwitches = Object.keys(env).filter((k) => k.startsWith("ORCIE_TEST_")).sort();
-if (testSwitches.length > 0 && existsSync23(join74(releaseRoot, "RELEASE"))) {
+if (testSwitches.length > 0 && existsSync23(join75(releaseRoot, "RELEASE"))) {
   console.error(`orcie: not starting: ${testSwitches.join(", ")} ${testSwitches.length === 1 ? "is a test-only setting" : "are test-only settings"}, and this is a release build. Unset ${testSwitches.length === 1 ? "it" : "them"} and start again.`);
   process.exit(1);
 }
@@ -51458,7 +51812,7 @@ var stopUpdateChecks = startUpdateChecks({
   disabled: updateOff,
   cache: () => parseCache(readCacheText(dataDir)),
   now: Date.now,
-  refresh: () => refreshInBackground(dataDir, join74(releaseRoot, "packages/server/dist/cli/update-check.js")),
+  refresh: () => refreshInBackground(dataDir, join75(releaseRoot, "packages/server/dist/cli/update-check.js")),
   every: (fn, ms) => {
     const t = setInterval(fn, ms);
     t.unref();
@@ -51513,7 +51867,7 @@ var server = await startServer({
   // D136: home-network access, only with the port `orcie lan on` saved.
   ...env["ORCIE_LAN_PORT"] && Number.isInteger(Number(env["ORCIE_LAN_PORT"])) ? { lan: { on: true, port: Number(env["ORCIE_LAN_PORT"]) } } : {},
   // D144: TLS on the home network's port once the cloud has issued the certificate for `<cloud name>.lan.…`; the server's own key and the chain live in <data>/lan-tls.
-  lanTls: { dir: join74(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
+  lanTls: { dir: join75(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
   // D107: the Tailscale listener, only with the port and tailnet name `orcie public tailscale on` saved (the server refuses a bad name).
   ...env["ORCIE_TAILSCALE_PORT"] && Number.isInteger(Number(env["ORCIE_TAILSCALE_PORT"])) && env["ORCIE_TAILSCALE_NAME"] ? { tailscale: { on: true, port: Number(env["ORCIE_TAILSCALE_PORT"]), name: env["ORCIE_TAILSCALE_NAME"] } } : {},
   // L2.3: member posting is off unless this is 1; each person also needs the owner's can-send grant.
