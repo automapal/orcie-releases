@@ -747,8 +747,32 @@ var PLUGIN_CHAT_CHANNEL_LIMITS = {
   hookKeyChars: 22,
   verifiesPerRequest: 4,
   requestIdTtlMs: 6e4,
-  timestampWindowMs: 5 * 60 * 1e3
+  timestampWindowMs: 5 * 60 * 1e3,
+  /** #1795 §14.1/§14.2 [automapal-orcie-be]: `jwt-rs256`: the token, the key set, skew, the key-set cache and its fetch. */
+  issuerChars: 255,
+  audienceChars: 255,
+  jwtTokenBytes: 8192,
+  jwksBytes: 65536,
+  jwtSkewMs: 5 * 60 * 1e3,
+  jwksMinMs: 5 * 60 * 1e3,
+  jwksMaxMs: 24 * 60 * 60 * 1e3,
+  jwksDefaultMs: 60 * 60 * 1e3,
+  jwksRefetchMs: 60 * 1e3,
+  jwksStaleMs: 24 * 60 * 60 * 1e3,
+  jwksTimeoutMs: 1e4
 };
+var PLUGIN_OAUTH_LIMITS = {
+  perMinute: 30,
+  marginMs: 6e4,
+  responseMaxBytes: 64 * 1024,
+  scopes: 8,
+  scopeChars: 200,
+  tokenChars: 4096,
+  assertionSeconds: 300,
+  expiresInMin: 60,
+  expiresInMax: 86400
+};
+var PLUGIN_OAUTH_SCOPE = /^[\x21-\x7e]{1,200}$/;
 var PLUGIN_CHANNEL_PAIR_CODE = /^orcie-[0-9A-HJKMNP-TV-Z]{8}$/;
 var PLUGIN_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 var PLUGIN_TOOL_NAME_MAX = 64;
@@ -8146,7 +8170,32 @@ function isNetHost(h) {
   const labels = h.split(".");
   return labels.length >= 2 && labels.every((l) => LABEL.test(l)) && !/^[0-9]+$/.test(labels[labels.length - 1]);
 }
-var TOP = ["id", "name", "version", "author", "orcieApi", "entry", "runtime", "ports", "net", "secrets", "people", "tools"];
+var PRINTABLE = /^[\x20-\x7e]+$/;
+function isJwtIssuer(v) {
+  if (typeof v !== "string" || v.length > PLUGIN_CHAT_CHANNEL_LIMITS.issuerChars || !PRINTABLE.test(v)) return false;
+  return !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(v) || /^https:\/\/[^/?#\s]+/.test(v);
+}
+function isJwksUrl(v) {
+  if (typeof v !== "string" || v.length > 2048 || !PRINTABLE.test(v) || v.includes("{{")) return false;
+  let u;
+  try {
+    u = new URL(v);
+  } catch {
+    return false;
+  }
+  return u.protocol === "https:" && u.port === "" && u.username === "" && u.password === "" && u.hostname !== "";
+}
+function isTokenUrl(v) {
+  if (typeof v !== "string" || v.length > 2048 || /\{\{secret:|%7B%7Bsecret:/i.test(v) || PLUGIN_UNSAFE_TEXT.test(v) || /\s/.test(v)) return false;
+  let u;
+  try {
+    u = new URL(v);
+  } catch {
+    return false;
+  }
+  return u.protocol === "https:" && u.port === "" && u.username === "" && u.password === "" && u.hash === "" && isNetHost(u.hostname) && /^https:\/\/[^/?#@]+/i.exec(v)?.[0].slice(8) === u.hostname;
+}
+var TOP = ["id", "name", "version", "author", "orcieApi", "entry", "runtime", "ports", "net", "secrets", "people", "tools", "oauth"];
 function validateManifest(raw, o = {}) {
   const problems = [];
   const bad = (path, code, message) => {
@@ -8183,6 +8232,11 @@ function validateManifest(raw, o = {}) {
   };
   const fields = (path, v, allowed) => {
     for (const k of Object.keys(v)) if (!allowed.includes(k)) bad(`${path}.${k}`, "unknown_field", `unknown field "${path}.${k}"`);
+  };
+  const keySlot = (path, v) => {
+    if (v["key"] !== "rs256") bad(`${path}.key`, "key_invalid", `${path}.key must be "rs256"`);
+    if ("hosts" in v) bad(`${path}.hosts`, "hosts_with_key", `${path} is a key slot, so it can't list hosts`);
+    if (!isObj5(raw["oauth"])) bad(`${path}.key`, "key_needs_oauth", `${path} is a key slot, which needs the top-level oauth`);
   };
   const id = raw["id"];
   const idOk = typeof id === "string" && id.length >= PLUGIN_ID_MIN && id.length <= PLUGIN_ID_MAX && PLUGIN_ID.test(id);
@@ -8277,7 +8331,7 @@ function validateManifest(raw, o = {}) {
         bad(p, "not_object", `${p} must be an object`);
         return;
       }
-      fields(p, e, ["id", "label", "hook", "secrets"]);
+      fields(p, e, ["id", "label", "hook", "jwt", "secrets"]);
       const pid = e["id"];
       if (typeof pid !== "string" || pid.length > PLUGIN_ID_MAX || !PLUGIN_PORT_ID.test(pid)) bad(`${p}.id`, "port_id_invalid", `${p}.id must be a-z, 0-9 and single inner "-", starting with a letter`);
       else if (chIds.has(pid)) bad(`${p}.id`, "duplicate", `${p}.id "${pid}" is listed twice`);
@@ -8289,6 +8343,16 @@ function validateManifest(raw, o = {}) {
         else if (chHooks.has(hk)) bad(`${p}.hook`, "duplicate", `${p}.hook "${hk}" is used by another channel`);
         else chHooks.add(hk);
       }
+      if ("jwt" in e) {
+        const jw = e["jwt"];
+        if (!("hook" in e)) bad(`${p}.jwt`, "jwt_without_hook", `${p}.jwt needs a hook on the same channel`);
+        if (!isObj5(jw)) bad(`${p}.jwt`, "not_object", `${p}.jwt must be an object`);
+        else {
+          fields(`${p}.jwt`, jw, ["issuer", "jwksUrl"]);
+          if (!isJwtIssuer(jw["issuer"])) bad(`${p}.jwt.issuer`, "issuer_invalid", `${p}.jwt.issuer must be 1 to ${PLUGIN_CHAT_CHANNEL_LIMITS.issuerChars} printable ASCII characters, and an https: URL when it is a URL`);
+          if (!isJwksUrl(jw["jwksUrl"])) bad(`${p}.jwt.jwksUrl`, "jwks_url_invalid", `${p}.jwt.jwksUrl must be an https: URL on port 443, with no user name, password or {{secret:\u2026}}`);
+        }
+      }
       const slotNames = /* @__PURE__ */ new Set();
       list(`${p}.secrets`, e["secrets"], PLUGIN_CHAT_CHANNEL_LIMITS.channelSecrets, false).forEach((s, j) => {
         const sp = `${p}.secrets[${j}]`;
@@ -8296,7 +8360,7 @@ function validateManifest(raw, o = {}) {
           bad(sp, "not_object", `${sp} must be an object`);
           return;
         }
-        fields(sp, s, ["name", "label", "hosts", "url"]);
+        fields(sp, s, ["name", "label", "hosts", "url", "audience", "key"]);
         if ("url" in s) {
           bad(`${sp}.url`, "url_not_allowed", `${sp} is a binding secret, so it names hosts, not an owner-set URL`);
           return;
@@ -8306,6 +8370,15 @@ function validateManifest(raw, o = {}) {
         else if (slotNames.has(n2)) bad(`${sp}.name`, "duplicate", `${sp}.name "${n2}" is listed twice`);
         else slotNames.add(n2);
         text(`${sp}.label`, s["label"], PLUGIN_LIMITS.labelChars);
+        if ("audience" in s) {
+          if (s["audience"] !== true) bad(`${sp}.audience`, "audience_invalid", `${sp}.audience must be true (or left out)`);
+          if ("hosts" in s) bad(`${sp}.hosts`, "hosts_with_audience", `${sp} is an audience slot, so it can't list hosts`);
+          return;
+        }
+        if ("key" in s) {
+          keySlot(sp, s);
+          return;
+        }
         const hosts = list(`${sp}.hosts`, s["hosts"], PLUGIN_LIMITS.netHosts, true);
         if (Array.isArray(s["hosts"]) && hosts.length === 0) bad(`${sp}.hosts`, "required", `${sp}.hosts must name at least one host`);
         const seen = /* @__PURE__ */ new Set();
@@ -8351,12 +8424,17 @@ function validateManifest(raw, o = {}) {
       bad(p, "not_object", `${p} must be an object`);
       return;
     }
-    fields(p, s, ["name", "label", "hosts", "url"]);
+    fields(p, s, ["name", "label", "hosts", "url", "key"]);
     const n2 = s["name"];
     if (typeof n2 !== "string" || !PLUGIN_SECRET_NAME.test(n2)) bad(`${p}.name`, "secret_name_invalid", `${p}.name must be upper case: A-Z, 0-9 and _, starting with a letter`);
     else if (names.has(n2)) bad(`${p}.name`, "duplicate", `${p}.name "${n2}" is listed twice`);
     else names.add(n2);
     text(`${p}.label`, s["label"], PLUGIN_LIMITS.labelChars);
+    if ("key" in s) {
+      if ("url" in s) bad(`${p}.url`, "url_with_key", `${p} is a key slot, so it can't be a URL slot`);
+      keySlot(p, s);
+      return;
+    }
     if ("url" in s) {
       if (s["url"] !== true) bad(`${p}.url`, "url_invalid", `${p}.url must be true (or left out)`);
       else if (++urlSlots > PLUGIN_LIMITS.urlSlots) bad(`${p}.url`, "too_many_url_slots", `at most ${PLUGIN_LIMITS.urlSlots} secrets may be URL slots`);
@@ -8373,6 +8451,22 @@ function validateManifest(raw, o = {}) {
       else if (!net.includes(h)) bad(`${p}.hosts[${j}]`, "host_not_in_net", `${p}.hosts[${j}] "${h}" must also be in net`);
     });
   });
+  if ("oauth" in raw) {
+    const oa = raw["oauth"];
+    if (!isObj5(oa)) bad("oauth", "not_object", "oauth must be an object");
+    else {
+      fields("oauth", oa, ["tokenUrl", "scopes"]);
+      if (!isTokenUrl(oa["tokenUrl"])) bad("oauth.tokenUrl", "token_url_invalid", "oauth.tokenUrl must be an https URL on port 443 with an exact lowercase DNS name, no user or password, and no secret");
+      const scopes = list("oauth.scopes", oa["scopes"], PLUGIN_OAUTH_LIMITS.scopes, true);
+      if (Array.isArray(oa["scopes"]) && scopes.length === 0) bad("oauth.scopes", "required", "oauth.scopes must name at least one scope");
+      const seen = /* @__PURE__ */ new Set();
+      scopes.forEach((sc, i) => {
+        if (typeof sc !== "string" || !PLUGIN_OAUTH_SCOPE.test(sc)) bad(`oauth.scopes[${i}]`, "scope_invalid", `oauth.scopes[${i}] must be 1 to ${PLUGIN_OAUTH_LIMITS.scopeChars} printable characters with no space`);
+        else if (seen.has(sc)) bad(`oauth.scopes[${i}]`, "duplicate", `oauth.scopes[${i}] is listed twice`);
+        seen.add(sc);
+      });
+    }
+  }
   const people = /* @__PURE__ */ new Set();
   list("people", raw["people"], PLUGIN_PEOPLE_GRANTS.length, false).forEach((g, i) => {
     if (!PLUGIN_PEOPLE_GRANTS.includes(g)) bad(`people[${i}]`, "people_invalid", `people[${i}] must be one of: ${PLUGIN_PEOPLE_GRANTS.join(", ")}`);

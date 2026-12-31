@@ -362,7 +362,30 @@ var PLUGIN_CHAT_CHANNEL_LIMITS = {
   hookKeyChars: 22,
   verifiesPerRequest: 4,
   requestIdTtlMs: 6e4,
-  timestampWindowMs: 5 * 60 * 1e3
+  timestampWindowMs: 5 * 60 * 1e3,
+  /** #1795 §14.1/§14.2 [automapal-orcie-be]: `jwt-rs256`: the token, the key set, skew, the key-set cache and its fetch. */
+  issuerChars: 255,
+  audienceChars: 255,
+  jwtTokenBytes: 8192,
+  jwksBytes: 65536,
+  jwtSkewMs: 5 * 60 * 1e3,
+  jwksMinMs: 5 * 60 * 1e3,
+  jwksMaxMs: 24 * 60 * 60 * 1e3,
+  jwksDefaultMs: 60 * 60 * 1e3,
+  jwksRefetchMs: 60 * 1e3,
+  jwksStaleMs: 24 * 60 * 60 * 1e3,
+  jwksTimeoutMs: 1e4
+};
+var PLUGIN_OAUTH_LIMITS = {
+  perMinute: 30,
+  marginMs: 6e4,
+  responseMaxBytes: 64 * 1024,
+  scopes: 8,
+  scopeChars: 200,
+  tokenChars: 4096,
+  assertionSeconds: 300,
+  expiresInMin: 60,
+  expiresInMax: 86400
 };
 
 // packages/relay/src/rename.ts
