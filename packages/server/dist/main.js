@@ -882,7 +882,7 @@ var M1_ROUTES = [
   { method: "GET", pattern: "/api/plugins/:id/channels", access: "owner" },
   /** Body {tenants: string[]}; answers the view. */
   { method: "PUT", pattern: "/api/plugins/:id/channels/tenants", access: "owner" },
-  /** Body {channelId, conversationId, agentId, grant, senders, groupLabel, secrets?, tenant?, group?}; 201 {binding, code?, expiresAt?}. */
+  /** Body {channelId, conversationId, agentId, grant? (default "discuss", #1662 §8), senders, groupLabel, secrets?, tenant?, group?}; 201 {binding, code?, expiresAt?}. */
   { method: "POST", pattern: "/api/plugins/:id/channels/bindings", access: "owner" },
   /** Body {grant?, senders?, groupLabel?, files?: ChannelBindingFilesPatch (#1794 §9)}; 200 the binding view, with `files`. */
   { method: "PATCH", pattern: "/api/plugins/:id/channels/bindings/:bid", access: "owner" },
@@ -35391,7 +35391,8 @@ ${message}`) });
     const o = isObj18(body) ? body : {};
     const e = typeof o.channelId === "string" ? info.channels.find((c) => c.id === o.channelId) : void 0;
     if (!e) throw new ChannelOpError("not_found", 404);
-    if (o.grant !== "discuss" && o.grant !== "execute") throw new ChannelOpError("bad_params", 400);
+    const grant = o.grant === void 0 ? "discuss" : o.grant;
+    if (grant !== "discuss" && grant !== "execute") throw new ChannelOpError("bad_params", 400);
     if (o.senders !== "all" && o.senders !== "listed") throw new ChannelOpError("bad_params", 400);
     const gl = label4(o.groupLabel, PLUGIN_CHAT_CHANNEL_LIMITS.groupLabelChars);
     if (!gl) throw new ChannelOpError("bad_label", 400);
@@ -35412,7 +35413,7 @@ ${message}`) });
       groupLabel: gl,
       conversationId: o.conversationId,
       agentId: o.agentId,
-      grant: o.grant,
+      grant,
       senders: o.senders,
       state: byHand ? "on" : "pairing",
       createdBy: who,
@@ -49527,7 +49528,10 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
         case "POST /api/plugins/:id/enable": {
           req.resume();
           if (!secondStepPassed(session)) return pluginNeeds2fa(res, id2);
-          return pluginSend(res, await plugins.enable(id2, pluginBy(session)));
+          const regrouped = watchGroups(pluginGroupHolders(id2));
+          const out = await plugins.enable(id2, pluginBy(session));
+          regrouped();
+          return pluginSend(res, out);
         }
         // The kill switch: never behind two-step (§8).
         case "POST /api/plugins/:id/disable": {
