@@ -614,6 +614,10 @@ var M1_ROUTES = [
   /** #1662 slice 2: from a guest line, by binding id alone: block or allow a guest (body as the plugin route's), and revoke. */
   { method: "POST", pattern: "/api/channels/bindings/:bid/senders", access: "owner" },
   { method: "DELETE", pattern: "/api/channels/bindings/:bid", access: "owner" },
+  /** #1794 §4.3 [automapal-orcie-fe-3]: the binding's held files from the room, the same as the plugin routes below. */
+  { method: "GET", pattern: "/api/channels/bindings/:bid/held-files", access: "owner" },
+  { method: "POST", pattern: "/api/channels/bindings/:bid/held-files/:fileId/let-in", access: "owner" },
+  { method: "DELETE", pattern: "/api/channels/bindings/:bid/held-files/:fileId", access: "owner" },
   /** Parent and its replies. No grant on the conversation means 404, same as the conversation. */
   { method: "GET", pattern: "/api/conversations/:id/threads/:seq", access: "viewer", perm: "rooms.read", resource: "conv:id" },
   /** The latest plan HR proposed in its DM (agents.ts HirePlanView), 404 when none. */
@@ -891,6 +895,12 @@ var M1_ROUTES = [
   { method: "DELETE", pattern: "/api/plugins/:id/channels/bindings/:bid/senders/:ruleId", access: "owner" },
   /** Body {value}; the value is sealed and never shown again. */
   { method: "PUT", pattern: "/api/plugins/:id/channels/bindings/:bid/secrets/:slot", access: "owner" },
+  /** #1794 §4.3 [automapal-orcie-fe-3]: {files: ChannelHeldFile[]}, oldest first. Let in: 200 {attachment} (now `ready`), audited
+   *  with who; delete: 204, the attachment becomes `blocked` with code `deleted`. `fileId` is the attachment id. Two-step for both.
+   *  A file that isn't `held`: 409 {error: "not_held"}. An unknown fileId, or one of another binding: 404. */
+  { method: "GET", pattern: "/api/plugins/:id/channels/bindings/:bid/held-files", access: "owner" },
+  { method: "POST", pattern: "/api/plugins/:id/channels/bindings/:bid/held-files/:fileId/let-in", access: "owner" },
+  { method: "DELETE", pattern: "/api/plugins/:id/channels/bindings/:bid/held-files/:fileId", access: "owner" },
   /** #1538 [automapal-orcie-be-4] (plugin-store.md §5.2): body exactly {on: boolean}; answers {autoUpdate}. Two-step required. */
   { method: "PUT", pattern: "/api/plugins/store/auto-update", access: "owner" },
   /** #1538 [automapal-orcie-be-4] (plugin-store.md §5): body {version?} or none; answers an upload's {pendingId, manifest, badge,
@@ -19919,6 +19929,14 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "DELETE /api/plugins/:id/channels/bindings/:bid/senders/:ruleId",
   "POST /api/channels/bindings/:bid/senders",
   "DELETE /api/channels/bindings/:bid",
+  "POST /api/channels/bindings/:bid/held-files/:fileId/let-in",
+  // #1794 [automapal-orcie-fe-3]: letting a held file in to the agents is owner power
+  "DELETE /api/channels/bindings/:bid/held-files/:fileId",
+  // #1794
+  "POST /api/plugins/:id/channels/bindings/:bid/held-files/:fileId/let-in",
+  // #1794
+  "DELETE /api/plugins/:id/channels/bindings/:bid/held-files/:fileId",
+  // #1794
   "PUT /api/plugins/store/auto-update",
   // #1538 [automapal-orcie-be-4]: the store's automatic-updates switch installs code
   "POST /api/plugins/store/:id/install",
@@ -20061,6 +20079,10 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/plugins/:id/channels",
   // #1662 [automapal-orcie-be-2]: no secret values, no hook keys
   "GET /api/conversations/:id/channels",
+  "GET /api/channels/bindings/:bid/held-files",
+  // #1794 [automapal-orcie-fe-3]: names, types and senders of held files, no contents
+  "GET /api/plugins/:id/channels/bindings/:bid/held-files",
+  // #1794
   "GET /api/plugins/store",
   // #1538 [automapal-orcie-be]: the public store index, plus installed versions
   "POST /api/plugins/:id/disable",
