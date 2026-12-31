@@ -42017,6 +42017,14 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const check = (p, perm, t) => evaluate(policiesStore.rows(), subjectOf(p), perm, t);
   const agentSubjectOf = (p) => ({ ...subjectOf(p), grantedAgents: [] });
   const checkAgent = (p, perm, aid) => evaluate(policiesStore.rows(), agentSubjectOf(p), perm, { kind: "agent", id: aid });
+  const orgAgentIds = (p) => {
+    if (!managerPersonOk(p.id)) return [];
+    const ids = managedBy(p.id), rows2 = policiesStore.rows(), sub2 = agentSubjectOf(p);
+    for (const a of store.agents()) {
+      if (!ids.includes(a.id) && managerEligible(a) && evaluate(rows2, sub2, "agent.configure", { kind: "agent", id: a.id }).ok) ids.push(a.id);
+    }
+    return ids;
+  };
   const seer = (p, pass = newPass()) => {
     let sub2, scope;
     return (cid) => {
@@ -43748,9 +43756,10 @@ data: ${json4}
         // included, gets an empty list, never a 404, so a manager and a non-manager look alike from outside.
         case "GET /api/org": {
           const me = session.person;
-          const ids = managedBy(me.id);
+          const ids = orgAgentIds(me);
           const agents = ids.map((x) => store.agent(x)).filter((a) => a !== void 0);
-          return send(res, 200, { agents: agents.map((a) => managedView(a, ids)) });
+          const d125 = ids.length ? managedBy(me.id) : [];
+          return send(res, 200, { agents: agents.map((a) => ({ ...managedView(a, ids), ...d125.includes(a.id) ? {} : { viaPolicy: true } })) });
         }
         // D125 slice 4 (owner decision): a manager hires into their own chain. `reportsTo` is "me" (managerPerson = the caller) or an
         // agent they manage (manager = it); any other id is 404. The hire gets the owner's defaults (HR's provider and model, the
@@ -43809,7 +43818,7 @@ data: ${json4}
         // agent until an owner saves the field (conversation-router). Audited with the field names only.
         case "PATCH /api/org/agents/:id": {
           const me = session.person;
-          const ids = managedBy(me.id);
+          const ids = orgAgentIds(me);
           if (!ids.includes(id2)) {
             req.resume();
             return notFound(res);
