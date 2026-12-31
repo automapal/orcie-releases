@@ -376,6 +376,40 @@ var PLUGIN_CHAT_CHANNEL_LIMITS = {
   jwksStaleMs: 24 * 60 * 60 * 1e3,
   jwksTimeoutMs: 1e4
 };
+var MB = 1024 * 1024;
+var PLUGIN_CHANNEL_FILE_LIMITS = {
+  /** §2 `files.maxBytes`: 1 KB to the file store's cap. */
+  maxBytesMin: 1024,
+  maxBytes: FILE_LIMITS.maxBytes,
+  /** §4.2 step 3: the binding's own cap until the owner changes it. */
+  bindingBytesDefault: 10 * MB,
+  /** §3.1 `files[]` per delivery or reply, and a `key`'s length. */
+  filesPerMessage: FILE_LIMITS.attachmentsPerMessage,
+  keyChars: 512,
+  /** §4.2 step 2: inbound budget per binding. */
+  inFilesPerDay: 50,
+  inBytesPerDay: 200 * MB,
+  storedBytes: 1024 * MB,
+  /** §3.2: a saveRef lives 2 min; one transfer gets 60 s; nothing saved in 2 min is `stalled`, retried once after 30 s. */
+  saveRefTtlMs: 2 * 60 * 1e3,
+  transferTimeoutMs: 6e4,
+  stalledMs: 2 * 60 * 1e3,
+  retryAfterMs: 3e4,
+  /** §3.2: downloads at once per install and pending per binding; over that, `busy`. */
+  downloadsPerInstall: 4,
+  pendingPerBinding: 20,
+  /** §4.3: a held file is kept 7 days, then `expired`; a scanner that doesn't answer in 60 s leaves it held. */
+  heldMs: 7 * 24 * 60 * 60 * 1e3,
+  scanWaitMs: 6e4,
+  /** §5: a `text/plain` file up to 32 KB is quoted in the turn; the turn waits up to 60 s for `scanning` files. */
+  textQuoteBytes: 32 * 1024,
+  turnWaitMs: 6e4,
+  /** §6 step 6: outbound rate per binding; over it, `limited`. */
+  outFilesPerHour: 20,
+  outBytesPerDay: 200 * MB,
+  /** §7: a revoke cuts a running transfer within 5 s. */
+  revokeCutMs: 5e3
+};
 var PLUGIN_OAUTH_LIMITS = {
   perMinute: 30,
   marginMs: 6e4,
@@ -407,8 +441,8 @@ function renameWithRetry(from, to, o = {}) {
 }
 
 // packages/relay/src/cap.ts
-var MB = 1024 * 1024;
-var DEFAULT_CAP = { globalBytes: 900 * MB, perNameBytes: 300 * MB, unauthNameBytes: 50 * MB, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
+var MB2 = 1024 * 1024;
+var DEFAULT_CAP = { globalBytes: 900 * MB2, perNameBytes: 300 * MB2, unauthNameBytes: 50 * MB2, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
 
 // packages/relay/src/offline-page.ts
 var T = {

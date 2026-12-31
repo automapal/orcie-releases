@@ -761,6 +761,40 @@ var PLUGIN_CHAT_CHANNEL_LIMITS = {
   jwksStaleMs: 24 * 60 * 60 * 1e3,
   jwksTimeoutMs: 1e4
 };
+var MB = 1024 * 1024;
+var PLUGIN_CHANNEL_FILE_LIMITS = {
+  /** §2 `files.maxBytes`: 1 KB to the file store's cap. */
+  maxBytesMin: 1024,
+  maxBytes: FILE_LIMITS.maxBytes,
+  /** §4.2 step 3: the binding's own cap until the owner changes it. */
+  bindingBytesDefault: 10 * MB,
+  /** §3.1 `files[]` per delivery or reply, and a `key`'s length. */
+  filesPerMessage: FILE_LIMITS.attachmentsPerMessage,
+  keyChars: 512,
+  /** §4.2 step 2: inbound budget per binding. */
+  inFilesPerDay: 50,
+  inBytesPerDay: 200 * MB,
+  storedBytes: 1024 * MB,
+  /** §3.2: a saveRef lives 2 min; one transfer gets 60 s; nothing saved in 2 min is `stalled`, retried once after 30 s. */
+  saveRefTtlMs: 2 * 60 * 1e3,
+  transferTimeoutMs: 6e4,
+  stalledMs: 2 * 60 * 1e3,
+  retryAfterMs: 3e4,
+  /** §3.2: downloads at once per install and pending per binding; over that, `busy`. */
+  downloadsPerInstall: 4,
+  pendingPerBinding: 20,
+  /** §4.3: a held file is kept 7 days, then `expired`; a scanner that doesn't answer in 60 s leaves it held. */
+  heldMs: 7 * 24 * 60 * 60 * 1e3,
+  scanWaitMs: 6e4,
+  /** §5: a `text/plain` file up to 32 KB is quoted in the turn; the turn waits up to 60 s for `scanning` files. */
+  textQuoteBytes: 32 * 1024,
+  turnWaitMs: 6e4,
+  /** §6 step 6: outbound rate per binding; over it, `limited`. */
+  outFilesPerHour: 20,
+  outBytesPerDay: 200 * MB,
+  /** §7: a revoke cuts a running transfer within 5 s. */
+  revokeCutMs: 5e3
+};
 var PLUGIN_OAUTH_LIMITS = {
   perMinute: 30,
   marginMs: 6e4,
@@ -1402,8 +1436,8 @@ function renameWithRetry(from, to, o = {}) {
 }
 
 // packages/relay/src/cap.ts
-var MB = 1024 * 1024;
-var DEFAULT_CAP = { globalBytes: 900 * MB, perNameBytes: 300 * MB, unauthNameBytes: 50 * MB, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
+var MB2 = 1024 * 1024;
+var DEFAULT_CAP = { globalBytes: 900 * MB2, perNameBytes: 300 * MB2, unauthNameBytes: 50 * MB2, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
 
 // packages/relay/src/offline-page.ts
 var T = {
@@ -8331,7 +8365,7 @@ function validateManifest(raw, o = {}) {
         bad(p, "not_object", `${p} must be an object`);
         return;
       }
-      fields(p, e, ["id", "label", "hook", "jwt", "secrets"]);
+      fields(p, e, ["id", "label", "hook", "jwt", "secrets", "files"]);
       const pid = e["id"];
       if (typeof pid !== "string" || pid.length > PLUGIN_ID_MAX || !PLUGIN_PORT_ID.test(pid)) bad(`${p}.id`, "port_id_invalid", `${p}.id must be a-z, 0-9 and single inner "-", starting with a letter`);
       else if (chIds.has(pid)) bad(`${p}.id`, "duplicate", `${p}.id "${pid}" is listed twice`);
@@ -8342,6 +8376,22 @@ function validateManifest(raw, o = {}) {
         if (typeof hk !== "string" || !paths.has(hk)) bad(`${p}.hook`, "hook_unknown", `${p}.hook must be one of the ports.hooks paths`);
         else if (chHooks.has(hk)) bad(`${p}.hook`, "duplicate", `${p}.hook "${hk}" is used by another channel`);
         else chHooks.add(hk);
+      }
+      if ("files" in e) {
+        const fp = `${p}.files`;
+        const f = e["files"];
+        if (!isObj5(f)) bad(fp, "not_object", `${fp} must be an object`);
+        else {
+          fields(fp, f, ["in", "out", "maxBytes"]);
+          for (const k of ["in", "out"]) {
+            if (!(k in f)) bad(`${fp}.${k}`, "required", `${fp}.${k} must be true or false`);
+            else if (typeof f[k] !== "boolean") bad(`${fp}.${k}`, "not_boolean", `${fp}.${k} must be true or false`);
+          }
+          const mb = f["maxBytes"];
+          const { maxBytesMin, maxBytes } = PLUGIN_CHANNEL_FILE_LIMITS;
+          if (!("maxBytes" in f)) bad(`${fp}.maxBytes`, "required", `${fp}.maxBytes must be a whole number of bytes from ${maxBytesMin} to ${maxBytes}`);
+          else if (!(Number.isSafeInteger(mb) && mb >= maxBytesMin && mb <= maxBytes)) bad(`${fp}.maxBytes`, "max_bytes_invalid", `${fp}.maxBytes must be a whole number of bytes from ${maxBytesMin} to ${maxBytes}`);
+        }
       }
       if ("jwt" in e) {
         const jw = e["jwt"];

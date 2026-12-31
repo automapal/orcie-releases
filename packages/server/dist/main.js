@@ -2281,6 +2281,40 @@ var PLUGIN_CHAT_CHANNEL_LIMITS = {
   jwksStaleMs: 24 * 60 * 60 * 1e3,
   jwksTimeoutMs: 1e4
 };
+var MB = 1024 * 1024;
+var PLUGIN_CHANNEL_FILE_LIMITS = {
+  /** §2 `files.maxBytes`: 1 KB to the file store's cap. */
+  maxBytesMin: 1024,
+  maxBytes: FILE_LIMITS.maxBytes,
+  /** §4.2 step 3: the binding's own cap until the owner changes it. */
+  bindingBytesDefault: 10 * MB,
+  /** §3.1 `files[]` per delivery or reply, and a `key`'s length. */
+  filesPerMessage: FILE_LIMITS.attachmentsPerMessage,
+  keyChars: 512,
+  /** §4.2 step 2: inbound budget per binding. */
+  inFilesPerDay: 50,
+  inBytesPerDay: 200 * MB,
+  storedBytes: 1024 * MB,
+  /** §3.2: a saveRef lives 2 min; one transfer gets 60 s; nothing saved in 2 min is `stalled`, retried once after 30 s. */
+  saveRefTtlMs: 2 * 60 * 1e3,
+  transferTimeoutMs: 6e4,
+  stalledMs: 2 * 60 * 1e3,
+  retryAfterMs: 3e4,
+  /** §3.2: downloads at once per install and pending per binding; over that, `busy`. */
+  downloadsPerInstall: 4,
+  pendingPerBinding: 20,
+  /** §4.3: a held file is kept 7 days, then `expired`; a scanner that doesn't answer in 60 s leaves it held. */
+  heldMs: 7 * 24 * 60 * 60 * 1e3,
+  scanWaitMs: 6e4,
+  /** §5: a `text/plain` file up to 32 KB is quoted in the turn; the turn waits up to 60 s for `scanning` files. */
+  textQuoteBytes: 32 * 1024,
+  turnWaitMs: 6e4,
+  /** §6 step 6: outbound rate per binding; over it, `limited`. */
+  outFilesPerHour: 20,
+  outBytesPerDay: 200 * MB,
+  /** §7: a revoke cuts a running transfer within 5 s. */
+  revokeCutMs: 5e3
+};
 var PLUGIN_OAUTH_LIMITS = {
   perMinute: 30,
   marginMs: 6e4,
@@ -2342,8 +2376,8 @@ function renameWithRetry(from, to, o = {}) {
 
 // packages/relay/src/cap.ts
 var DEFAULT_UNAUTH_PAGE_PER_MINUTE = 120;
-var MB = 1024 * 1024;
-var DEFAULT_CAP = { globalBytes: 900 * MB, perNameBytes: 300 * MB, unauthNameBytes: 50 * MB, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
+var MB2 = 1024 * 1024;
+var DEFAULT_CAP = { globalBytes: 900 * MB2, perNameBytes: 300 * MB2, unauthNameBytes: 50 * MB2, unauthPerMinute: 30, unauthResponseBytes: 256 * 1024 };
 var hashedAsset = (path) => /^\/assets\/[A-Za-z0-9._-]+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?|svg|png|webp|ico)$/.test(path.split("?")[0] ?? "");
 
 // packages/relay/src/offline-page.ts
@@ -11006,7 +11040,7 @@ function parseExportRequest(v) {
 
 // packages/server/src/domain/doctor.ts
 var GB = 1024 ** 3;
-var MB2 = 1024 ** 2;
+var MB3 = 1024 ** 2;
 var list = (names3) => names3.join(", ");
 function doctorChecks(f) {
   const out = [];
@@ -11087,8 +11121,8 @@ function doctorChecks(f) {
     });
   }
   if (f.agentDisks) out.push(agentDisksCheck(f.agentDisks.full));
-  if (f.logBytes !== void 0 && f.logBytes > 200 * MB2) {
-    out.push({ id: "server-log", code: "server-log.big", params: { mb: Math.round(f.logBytes / MB2) }, name: "Server log", level: "warn", detail: `${Math.round(f.logBytes / MB2)} MB`, fix: "It is safe to empty the server log in the data folder while Orcie is stopped." });
+  if (f.logBytes !== void 0 && f.logBytes > 200 * MB3) {
+    out.push({ id: "server-log", code: "server-log.big", params: { mb: Math.round(f.logBytes / MB3) }, name: "Server log", level: "warn", detail: `${Math.round(f.logBytes / MB3)} MB`, fix: "It is safe to empty the server log in the data folder while Orcie is stopped." });
   }
   if (f.lanTls) out.push(lanHttpsCheck(f.lanTls));
   if (f.vm) out.push(vmCheck(f.vm));
@@ -13104,9 +13138,9 @@ function createReview(d) {
 // packages/server/src/domain/browser-downloads.ts
 import { createHash as createHash11 } from "node:crypto";
 var CHUNK = 2 * 1024 * 1024;
-var MB3 = 1024 * 1024;
+var MB4 = 1024 * 1024;
 function humanSize(n2) {
-  return n2 < 1024 ? `${n2} B` : n2 < MB3 ? `${(n2 / 1024).toFixed(1)} KB` : n2 < 1024 * MB3 ? `${(n2 / MB3).toFixed(1)} MB` : `${(n2 / (1024 * MB3)).toFixed(1)} GB`;
+  return n2 < 1024 ? `${n2} B` : n2 < MB4 ? `${(n2 / 1024).toFixed(1)} KB` : n2 < 1024 * MB4 ? `${(n2 / MB4).toFixed(1)} MB` : `${(n2 / (1024 * MB4)).toFixed(1)} GB`;
 }
 var plainName = (name2) => /^[\w.\-()+,=@]{1,200}$/.test(name2) ? name2 : JSON.stringify(name2);
 var WAITING_NAMES = 3;
@@ -13116,9 +13150,9 @@ function waitingForDownloads(names3) {
   return `; waiting for owner to clear ${shown2}${names3.length > WAITING_NAMES ? ` and ${names3.length - WAITING_NAMES} more` : ""}`;
 }
 function capText(max, limit, asked = false) {
-  const head = `over the ${Math.floor(max / MB3)} MB per-file cap`;
+  const head = `over the ${Math.floor(max / MB4)} MB per-file cap`;
   if (asked) return `${head}; the owner was asked to allow this one file. Once they approve, download it again from the same URL`;
-  return `${head}; ask the owner to raise it in Settings > Browser${limit !== void 0 ? ` (up to ${Math.floor(limit / MB3)} MB)` : ""}`;
+  return `${head}; ask the owner to raise it in Settings > Browser${limit !== void 0 ? ` (up to ${Math.floor(limit / MB4)} MB)` : ""}`;
 }
 var TYPES = {
   zip: "application/zip",
@@ -15461,7 +15495,7 @@ function validateManifest(raw, o = {}) {
         bad2(p, "not_object", `${p} must be an object`);
         return;
       }
-      fields(p, e, ["id", "label", "hook", "jwt", "secrets"]);
+      fields(p, e, ["id", "label", "hook", "jwt", "secrets", "files"]);
       const pid = e["id"];
       if (typeof pid !== "string" || pid.length > PLUGIN_ID_MAX || !PLUGIN_PORT_ID.test(pid)) bad2(`${p}.id`, "port_id_invalid", `${p}.id must be a-z, 0-9 and single inner "-", starting with a letter`);
       else if (chIds.has(pid)) bad2(`${p}.id`, "duplicate", `${p}.id "${pid}" is listed twice`);
@@ -15472,6 +15506,22 @@ function validateManifest(raw, o = {}) {
         if (typeof hk !== "string" || !paths.has(hk)) bad2(`${p}.hook`, "hook_unknown", `${p}.hook must be one of the ports.hooks paths`);
         else if (chHooks.has(hk)) bad2(`${p}.hook`, "duplicate", `${p}.hook "${hk}" is used by another channel`);
         else chHooks.add(hk);
+      }
+      if ("files" in e) {
+        const fp = `${p}.files`;
+        const f = e["files"];
+        if (!isObj9(f)) bad2(fp, "not_object", `${fp} must be an object`);
+        else {
+          fields(fp, f, ["in", "out", "maxBytes"]);
+          for (const k of ["in", "out"]) {
+            if (!(k in f)) bad2(`${fp}.${k}`, "required", `${fp}.${k} must be true or false`);
+            else if (typeof f[k] !== "boolean") bad2(`${fp}.${k}`, "not_boolean", `${fp}.${k} must be true or false`);
+          }
+          const mb = f["maxBytes"];
+          const { maxBytesMin, maxBytes } = PLUGIN_CHANNEL_FILE_LIMITS;
+          if (!("maxBytes" in f)) bad2(`${fp}.maxBytes`, "required", `${fp}.maxBytes must be a whole number of bytes from ${maxBytesMin} to ${maxBytes}`);
+          else if (!(Number.isSafeInteger(mb) && mb >= maxBytesMin && mb <= maxBytes)) bad2(`${fp}.maxBytes`, "max_bytes_invalid", `${fp}.maxBytes must be a whole number of bytes from ${maxBytesMin} to ${maxBytes}`);
+        }
       }
       if ("jwt" in e) {
         const jw = e["jwt"];
@@ -36108,6 +36158,7 @@ function createPluginFetch(o) {
     try {
       if (typeof req !== "object" || req === null || typeof req.url !== "string") refuse3("bad_request");
       if (req.body !== void 0 && typeof req.body !== "string") refuse3("bad_request");
+      if (["saveTo", "bodyFile", "multipart"].some((k) => k in req)) refuse3("bad_request");
       const method = (req.method ?? "GET").toUpperCase();
       if (!METHODS2.has(method)) refuse3("bad_method");
       let u;
@@ -42177,19 +42228,32 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       if (!p || p.role !== "member" || p.state !== "approved") return false;
       return (dm || readsRoom(p, cid)) && talksTo(p, agentId, { conversation: { id: cid, kind: dm ? "dm" : "room" } });
     };
+    const posts = (pid, cid) => {
+      const p = people.get(pid);
+      return p !== void 0 && canPost(p) && readsRoom(p, cid) && check(p, "room.post", { kind: "room", id: cid }).ok;
+    };
     const before = convs.map((c) => {
       const md = store.memberDmOf(c.id), dm = md !== void 0 && md.agentId === agentId;
       const unseen = routerDelivery.unseen(agentId, c.id, 1e4).filter((m) => m.senderRole === "member");
       const pids = new Set(dm ? [md.personId] : unseen.map((m) => m.senderId));
       const passed = ext && c.kind === "room" && notSharedReaders(c.id, agentId).length === 0;
-      return { cid: c.id, dm, unseen, talked: [...pids].filter((pid) => can(pid, c.id, dm)), readers: new Set(passed ? roomReaders(c.id).map((x) => x.p.id) : []), passed };
+      return {
+        cid: c.id,
+        dm,
+        unseen,
+        talked: [...pids].filter((pid) => can(pid, c.id, dm)),
+        posted: dm ? [] : [...pids].filter((pid) => posts(pid, c.id)),
+        readers: new Set(passed ? roomReaders(c.id).map((x) => x.p.id) : []),
+        passed
+      };
     });
     return () => {
       const now = clock.now(), name2 = store.agent(agentId)?.name ?? agentId;
       for (const b of before) {
         const gone = b.talked.filter((pid) => !can(pid, b.cid, b.dm));
-        if (!gone.length) continue;
-        for (const pid of gone) {
+        const dropped2 = [.../* @__PURE__ */ new Set([...gone, ...b.posted.filter((pid) => !posts(pid, b.cid))])];
+        if (!dropped2.length) continue;
+        for (const pid of dropped2) {
           const seqs = b.unseen.filter((m) => m.senderId === pid).map((m) => m.seq);
           if (ext && seqs.length) {
             const n2 = external.withdraw(agentId, b.cid, seqs, "revoked", now);
@@ -42198,8 +42262,17 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
             if (cl && seqs.some((q) => q <= cl.upto)) external.revokeClaim(cl.claimId);
           }
         }
-        if (!ext && b.dm) router.stopIn(agentId, b.cid);
-        roomLine(b.cid, `${name2} is no longer shared with you.`, ["sharing.revoked", { agent: name2 }]);
+        if (!ext && b.dm && gone.length) router.stopIn(agentId, b.cid);
+        if (!ext && !b.dm) {
+          const lost = new Set(dropped2);
+          let upto = 0;
+          for (const m of routerDelivery.unseen(agentId, b.cid, 1e4)) {
+            if (m.senderRole !== "member" || !lost.has(m.senderId)) break;
+            upto = m.seq;
+          }
+          if (upto > 0) routerDelivery.advance(agentId, b.cid, upto);
+        }
+        if (gone.length) roomLine(b.cid, `${name2} is no longer shared with you.`, ["sharing.revoked", { agent: name2 }]);
       }
       for (const b of before) if (b.passed && roomReaders(b.cid).some((x) => b.readers.has(x.p.id) && !readerTalks(x.p, agentId, b.cid))) removeFromRoom(b.cid, agentId, true);
     };
@@ -44097,7 +44170,7 @@ data: ${json4}
           const principalOf = (r) => `${r.principalKind}:${r.principalId}`;
           const shown2 = (r) => ({ id: r.id, principal: principalOf(r), effect: r.effect, perm: r.perm, resource: r.resource });
           const changed = (r, sign10) => {
-            audit.record({ kind: "policy.set", detail: `${sign10}${r.effect} ${r.perm} ${r.resource} ${principalOf(r)}` }, clock.now());
+            audit.record({ kind: "policy.set", detail: `${sign10}${r.effect} ${r.perm} ${r.resource} ${principalOf(r)} (by ${session.person.id})` }, clock.now());
             store.publishEvent({ type: "policy.changed", version: policiesStore.version(), ...r.principalKind === "person" ? { personId: r.principalId } : { role: r.principalId } });
             recheckTodos();
           };
