@@ -930,7 +930,8 @@ var M1_ROUTES = [
    *  `?principal=` and `?resource=` filter. Two-step required (403 2fa_setup_required). */
   { method: "GET", pattern: "/api/policies", access: "owner" },
   /** Body exactly PolicyInput; answers 201 the Policy. 400 bad_request | outside_ceiling | fixed_role, 409 exists. Two-step
-   *  required, audited policy.set, sends `policy.changed` to the owners and to the person or role it names. */
+   *  required, audited policy.set, sends `policy.changed` to the owners and to the person or role it names. The principal is
+   *  person:<id>, role:<name> or group:<sourceId>:<group> of a known sign-in source (#1672 criterion 5 [automapal-orcie-be-3]). */
   { method: "POST", pattern: "/api/policies", access: "owner" },
   /** Removes a stored row (204; 404 when unknown or built-in). Two-step required, audited policy.set, sends `policy.changed`. */
   { method: "DELETE", pattern: "/api/policies/:id", access: "owner" },
@@ -19647,6 +19648,9 @@ function openSqliteSigninSources(dataDir2, workspaceId2) {
       role TEXT NOT NULL CHECK (role <> 'owner'), updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, source_id, grp));
     CREATE TABLE IF NOT EXISTS signin_auto_joins (workspace_id TEXT NOT NULL, source_id TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS signin_auto_joins_at ON signin_auto_joins (workspace_id, source_id, at);
+    CREATE TABLE IF NOT EXISTS signin_person_groups (workspace_id TEXT NOT NULL, person_id TEXT NOT NULL, source_id TEXT NOT NULL, grp TEXT NOT NULL,
+      at TEXT NOT NULL, PRIMARY KEY (workspace_id, person_id, source_id, grp));
+    CREATE INDEX IF NOT EXISTS signin_person_groups_by_source ON signin_person_groups (workspace_id, source_id);
   `);
   const made2 = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='signin_group_roles'").get();
   if (made2?.sql.includes("IN ('member','viewer')")) {
@@ -19711,6 +19715,29 @@ function openSqliteSigninSources(dataDir2, workspaceId2) {
         db.exec("ROLLBACK");
         throw e;
       }
+    },
+    // #1672 criterion 5 [automapal-orcie-be-4]: each person's groups from their last sign-in per source, replaced whole.
+    signinGroups(personId) {
+      return q("SELECT source_id, grp FROM signin_person_groups WHERE workspace_id=? AND person_id=? ORDER BY source_id, grp").all(workspaceId2, personId).map((r) => ({ source: r.source_id, group: r.grp }));
+    },
+    setSigninGroups(sourceId, personId, groups2, now) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        q("DELETE FROM signin_person_groups WHERE workspace_id=? AND person_id=? AND source_id=?").run(workspaceId2, personId, sourceId);
+        const ins = q("INSERT OR IGNORE INTO signin_person_groups (workspace_id, person_id, source_id, grp, at) VALUES (?,?,?,?,?)");
+        for (const g of groups2) ins.run(workspaceId2, personId, sourceId, g, now.toISOString());
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+    dropPersonGroups(personId) {
+      q("DELETE FROM signin_person_groups WHERE workspace_id=? AND person_id=?").run(workspaceId2, personId);
+    },
+    // A plugin id has no "--" (contract PLUGIN_ID), so the prefix names only this plugin's sources.
+    dropPluginGroups(pluginId) {
+      q("DELETE FROM signin_person_groups WHERE workspace_id=? AND substr(source_id, 1, ?)=?").run(workspaceId2, pluginId.length + 2, `${pluginId}--`);
     },
     close() {
       db.close();
@@ -34334,9 +34361,9 @@ var usable2 = (row) => {
   if (row.effect !== "allow" && row.effect !== "deny") return false;
   if (!isPermission(row.perm) || OWNER_ONLY_VERBS.includes(row.perm) || !resourceFits(row.perm, row.resource)) return false;
   const p = parsePrincipal(`${row.principalKind}:${row.principalId}`);
-  return !!p && p.kind !== "group" && !(p.kind === "role" && p.id === "owner");
+  return !!p && !(p.kind === "role" && p.id === "owner");
 };
-var names2 = (s, row, ctx) => row.principalKind === "person" && row.principalId === s.id || row.principalKind === "role" && row.principalId === s.role || row.principalKind === "workspace" && row.principalId === "*" && s.approved || row.principalKind === "room" && principalInContext(`room:${row.principalId}`, ctx);
+var names2 = (s, row, ctx) => row.principalKind === "person" && row.principalId === s.id || row.principalKind === "role" && row.principalId === s.role || row.principalKind === "group" && (s.groups ?? []).includes(row.principalId) || row.principalKind === "workspace" && row.principalId === "*" && s.approved || row.principalKind === "room" && principalInContext(`room:${row.principalId}`, ctx);
 var applicable = (rows2, s, perm, ctx) => rows2.filter((r) => r.perm === perm && usable2(r) && names2(s, r, ctx));
 var defaultAllows = (s, perm, t, ctx) => {
   const base2 = s.role === "member" || s.role === "viewer" ? s.role : s.role === "owner" ? void 0 : s.base;
@@ -40446,6 +40473,11 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
         } catch (e) {
           console.error("plugin remove: channels", e instanceof Error ? e.message : "error");
         }
+        try {
+          signinSourceStore.dropPluginGroups(p.id);
+        } catch (e) {
+          console.error("plugin remove: sign-in groups", e instanceof Error ? e.message : "error");
+        }
         await pluginHooks?.remove?.(p);
       },
       targetOk: (cid, ps) => pluginTargetOk(cid) && (ps === void 0 || pluginIsThread(cid, ps)),
@@ -40832,6 +40864,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     if (!id2) return;
     notifyPrefs.forget(id2);
     void pluginHost.forgetPerson(id2);
+    signinSourceStore.dropPersonGroups(id2);
     cutStreams(sessions.deletePerson(id2));
     audit.record({ kind: "owner.took_over_request", detail: `${id2}, by the cloud sign-in` }, clock.now());
     publishAccess();
@@ -40841,6 +40874,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     for (const id2 of gone) {
       notifyPrefs.forget(id2);
       void pluginHost.forgetPerson(id2);
+      signinSourceStore.dropPersonGroups(id2);
       cutStreams(sessions.deletePerson(id2));
     }
     if (gone.length) publishAccess();
@@ -40850,6 +40884,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     if (r.ok && r.tookOver) {
       notifyPrefs.forget(r.tookOver);
       void pluginHost.forgetPerson(r.tookOver);
+      signinSourceStore.dropPersonGroups(r.tookOver);
       cutStreams(sessions.deletePerson(r.tookOver));
       audit.record({ kind: "owner.took_over_request", detail: `${r.tookOver}, by ${path}` }, clock.now());
       publishAccess();
@@ -41232,7 +41267,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
         return sc === void 0 || r.agentId !== PLATFORM_AGENT && scopeSet(sc, agents).has(r.agentId);
       }
       if (r.kind === "approval" || r.kind === "password" || !canPost(p)) return false;
-      return r.agentId !== PLATFORM_AGENT && managedBy(p.id).includes(r.agentId);
+      return r.agentId !== PLATFORM_AGENT && orgAgentIds(p).includes(r.agentId);
     }).map((p) => p.id);
   };
   const newRequest = (r, audience = requestAudience(r)) => {
@@ -42428,10 +42463,19 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     now: () => clock.now().getTime(),
     sources: () => signinSources.list().flatMap((r) => r.kind === "plugin" ? [{ pluginId: r.pluginId, signinId: r.signinId, enabled: r.enabled, state: r.state }] : []),
     // #1632 slice 4 (d1632 §3) [automapal-orcie-be-4]: the source's group map sets an approved person's role (never an owner's, never
-    // one set by hand), and only suggests one for a pending person. The groups themselves are not kept or audited.
+    // one set by hand), and only suggests one for a pending person. The groups are not audited.
+    // #1672 criterion 5 [automapal-orcie-be-4]: they are kept, replacing this source's last list, for group policy rows to match.
+    // Kept for anyone, owner included; a store failure never fails the sign-in.
     groupRoles: ({ sourceId, personId, groups: groups2 }) => {
       const person = people.get(personId);
       if (!person) return;
+      const regrouped = watchGroups([personId]);
+      try {
+        signinSourceStore.setSigninGroups(sourceId, personId, groups2, clock.now());
+      } catch (e) {
+        console.error("sign-in groups", e instanceof Error ? e.message : "error");
+      }
+      regrouped();
       const d = groupRoleDecision(person, groups2, signinSourceStore.groupRoles(sourceId), roleBaseOf);
       const to = d.kind === "set" ? resolveRole(d.to) : void 0;
       if (d.kind === "suggest") {
@@ -42724,7 +42768,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       const sc = scopeOf(p);
       return !sc || scopeSet(sc).has(agentId);
     }
-    return p.role === "member" && managedBy(p.id).includes(agentId);
+    return p.role === "member" && orgAgentIds(p).includes(agentId);
   };
   const SCOPED_CONVERSATION_ROUTES = /* @__PURE__ */ new Set([
     "GET /api/conversations/:id",
@@ -42809,7 +42853,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       ix = /* @__PURE__ */ new Map();
       for (const r of rows2) {
         if (r.effect !== "allow" || !SHARE_VERBS2.includes(r.perm) || !r.resource.startsWith("agent:")) continue;
-        if (r.principalKind !== "person" && r.principalKind !== "room" && r.principalKind !== "workspace") continue;
+        if (r.principalKind !== "person" && r.principalKind !== "room" && r.principalKind !== "workspace" && r.principalKind !== "group") continue;
         const id2 = r.resource.slice("agent:".length), l = ix.get(id2) ?? [];
         l.push(r);
         ix.set(id2, l);
@@ -42820,15 +42864,27 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   };
   const shareRows = (agentId) => shareIndex().get(agentId) ?? [];
   const memberDmIdOf = (agentId, personId) => `dm-${agentId}-m-${createHash38("sha256").update(personId).digest("hex").slice(0, 12)}`;
-  const lightSubject = (p) => ({
-    id: p.id,
-    role: p.role,
-    approved: p.state === "approved",
-    canPost: p.role === "member" && p.state === "approved" && p.canSend,
-    grantedRooms: people.grants(p.id).rooms,
-    grantedAgents: [],
-    managedAgents: []
-  });
+  const groupsOf = (personId) => {
+    const rows2 = signinSourceStore.signinGroups(personId);
+    if (rows2.length === 0) return [];
+    const live = new Set(pluginHost.signinSources().map((x) => `${x.pluginId}--${x.signinId}`));
+    return rows2.filter((r) => live.has(r.source)).map((r) => `${r.source}:${r.group}`);
+  };
+  const lightSubject = (p) => {
+    let gs;
+    return {
+      id: p.id,
+      role: p.role,
+      approved: p.state === "approved",
+      canPost: p.role === "member" && p.state === "approved" && p.canSend,
+      grantedRooms: people.grants(p.id).rooms,
+      grantedAgents: [],
+      managedAgents: [],
+      get groups() {
+        return gs ??= groupsOf(p.id);
+      }
+    };
+  };
   const readsRoom = (p, rid) => {
     if (!evaluate(policiesStore.rows(), lightSubject(p), "room.read", { kind: "room", id: rid }).ok) return false;
     const c = store.conversation(rid);
@@ -43107,6 +43163,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const subjectOf = (p, pass = newPass()) => {
     const g = people.grants(p.id);
     let managed;
+    let gs;
     return {
       id: p.id,
       role: p.customRole ?? p.role,
@@ -43117,6 +43174,9 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       grantedAgents: g.agents,
       get managedAgents() {
         return managed ??= p.state === "approved" ? pass.managedBy(p.id) : [];
+      },
+      get groups() {
+        return gs ??= groupsOf(p.id);
       }
     };
   };
@@ -43345,7 +43405,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const blockedAgentsFor = (p, rid) => (store.conversation(rid)?.memberIds ?? []).filter((aid) => {
     if (!isExternal(aid)) return false;
     const rs = shareRows(aid);
-    return rs.length > 0 && rs.every((r) => r.principalKind === "person") && !talksTo(p, aid, { conversation: { id: rid, kind: "room" } });
+    return rs.length > 0 && rs.every((r) => r.principalKind === "person" || r.principalKind === "group") && !talksTo(p, aid, { conversation: { id: rid, kind: "room" } });
   }).map((aid) => store.agent(aid)?.name ?? aid);
   const roomAdminRows = (rid) => policiesStore.rows().filter((r) => r.principalKind === "person" && r.effect === "allow" && r.perm === "room.manage" && r.resource === `room:${rid}`);
   const forbiddenRoom = (rid) => ({ error: "forbidden_perm", code: "forbidden_perm", perm: "room.manage", resource: `room:${rid}` });
@@ -43413,6 +43473,33 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   } catch (e) {
     console.error("to-do sweep failed:", e instanceof Error ? e.message : "unknown error");
   }
+  const policyAgents = (resource) => {
+    const t = parseResource(resource);
+    if (t && t.kind === "agent" && "id" in t) return [t.id];
+    if (t && t.kind === "room" && "id" in t) return [...store.conversation(t.id)?.memberIds ?? []];
+    return store.agents().map((a) => a.id);
+  };
+  const pluginGroupHolders = (pluginId) => people.list().filter((p) => signinSourceStore.signinGroups(p.id).some((g) => g.source.startsWith(`${pluginId}--`))).map((p) => p.id);
+  const watchGroups = (personIds) => {
+    const ids = [...new Set(personIds)];
+    const key3 = (id2) => [...groupsOf(id2)].sort().join("\n");
+    const before = new Map(ids.map((id2) => [id2, key3(id2)]));
+    const held = new Set(ids.flatMap((id2) => groupsOf(id2)));
+    const rows2 = held.size ? policiesStore.rows().filter((r) => r.principalKind === "group" && held.has(r.principalId)) : [];
+    const lost = rows2.length ? revokeSnapshotOf(rows2.flatMap((r) => policyAgents(r.resource))) : () => {
+    };
+    return () => {
+      const moved = ids.filter((id2) => key3(id2) !== before.get(id2));
+      if (moved.length === 0) return;
+      for (const personId of moved) store.publishEvent({ type: "policy.changed", version: policiesStore.version(), personId });
+      try {
+        lost();
+      } catch (e) {
+        console.error("group loss: queued work", e instanceof Error ? e.message : "error");
+      }
+      recheckTodos();
+    };
+  };
   const addressableFor = (p, cid) => {
     const c = store.conversation(cid);
     const md = store.memberDmOf(cid);
@@ -44900,12 +44987,12 @@ data: ${json4}
           const b = body.value;
           const FIELDS3 = ["name", "reportsTo", "role", "description", "skills", "startingMemory", "instructions", "team"];
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !FIELDS3.includes(k)) || typeof b["name"] !== "string" || typeof b["reportsTo"] !== "string") return send(res, 400, { error: `send {name, reportsTo, and any of role, description, skills, startingMemory, instructions, team}`, code: "bad_hire" });
-          const ids = managedBy(me.id);
+          const ids = orgAgentIds(me);
           const reportsTo = b["reportsTo"];
           if (!ids.length || reportsTo !== "me" && !ids.includes(reportsTo)) {
             return notFound(res);
           }
-          if (reportsTo === "me" && !managerPersonOk(me.id)) return notFound(res);
+          if (reportsTo === "me" && (!managerPersonOk(me.id) || !managedBy(me.id).length)) return notFound(res);
           if (!canPost(me)) return send(res, 403, { error: "you can read but not post, so you can't hire agents", code: "cannot_send" });
           const { name: name2, reportsTo: _r, team, ...prof } = b;
           const hr = store.agents().find((a) => a.role === "hr");
@@ -44939,7 +45026,7 @@ data: ${json4}
             }).finally(() => pending.delete(pr));
             pending.add(pr);
           }
-          return send(res, 201, managedView(placed, managedBy(me.id)));
+          return send(res, 201, managedView(placed, orgAgentIds(me)));
         }
         // D125 slice 3 (owner decision): a manager edits the profile of an agent they manage. Closed body of the six fields; 404 for any
         // other agent. What they write is member text: stored with its writer (profileBy), quoted as data and tainting every turn of the
@@ -45216,17 +45303,16 @@ data: ${json4}
             audit.record({ kind: "owner.refused", detail: `${routeKey} needs_2fa` }, clock.now());
             return send(res, 403, { error: "2fa_setup_required", code: "2fa_setup_required" });
           }
-          const policyAgents = (resource2) => {
-            const t = parseResource(resource2);
-            if (t && t.kind === "agent" && "id" in t) return [t.id];
-            if (t && t.kind === "room" && "id" in t) return [...store.conversation(t.id)?.memberIds ?? []];
-            return store.agents().map((a) => a.id);
-          };
           const principalOf = (r) => `${r.principalKind}:${r.principalId}`;
           const shown2 = (r) => ({ id: r.id, principal: principalOf(r), effect: r.effect, perm: r.perm, resource: r.resource });
           const changed = (r, sign10) => {
             audit.record({ kind: "policy.set", detail: `${sign10}${r.effect} ${r.perm} ${r.resource} ${principalOf(r)} (by ${session.person.id})` }, clock.now());
-            store.publishEvent({ type: "policy.changed", version: policiesStore.version(), ...r.principalKind === "person" ? { personId: r.principalId } : { role: r.principalId } });
+            const version = policiesStore.version();
+            if (r.principalKind === "group") {
+              const holders = people.list().filter((p) => signinSourceStore.signinGroups(p.id).some((g) => `${g.source}:${g.group}` === r.principalId));
+              for (const p of holders) store.publishEvent({ type: "policy.changed", version, personId: p.id });
+              if (holders.length === 0) store.publishEvent({ type: "policy.changed", version });
+            } else store.publishEvent({ type: "policy.changed", version, ...r.principalKind === "person" ? { personId: r.principalId } : { role: r.principalId } });
             recheckTodos();
           };
           if (method === "GET") {
@@ -45252,7 +45338,8 @@ data: ${json4}
           const perm = b["perm"], resource = b["resource"], effect = b["effect"];
           if (!isPermission(perm)) return bad2("bad_request", "unknown perm");
           const pr = parsePrincipal(b["principal"]);
-          if (!pr || pr.kind !== "person" && pr.kind !== "role") return bad2("bad_request", "principal is person:<id> or role:<name>");
+          if (!pr || pr.kind !== "person" && pr.kind !== "role" && pr.kind !== "group") return bad2("bad_request", "principal is person:<id>, role:<name> or group:<sourceId>:<group>");
+          if (pr.kind === "group" && !signinSources.get(pr.id.slice(0, pr.id.indexOf(":")))) return bad2("bad_request", "unknown sign-in source");
           if (typeof resource !== "string" || !resourceFits(perm, resource)) return bad2("bad_request", "resource does not fit the perm");
           if (OWNER_ONLY_VERBS.includes(perm) || IMPLICIT_ONLY_VERBS.includes(perm)) return bad2("outside_ceiling", `${perm} is not a policy's in v1`);
           const res0 = parseResource(resource);
@@ -45292,6 +45379,7 @@ data: ${json4}
           }
           if (me.role !== "owner" && !may(me, kind === "agent" ? "agent.configure" : "room.manage")) return notFound(res);
           const rows2 = [];
+          const why = (x) => x.principalKind === "person" ? { via: "person" } : x.principalKind === "group" ? { via: "group", group: x.principalId } : { via: "role" };
           const all = policiesStore.rows(), members = people.list().filter((p) => p.role !== "owner" && p.state === "approved");
           for (const v of verbs) {
             if (OWNER_ONLY_VERBS.includes(v) || IMPLICIT_ONLY_VERBS.includes(v)) continue;
@@ -45302,10 +45390,10 @@ data: ${json4}
               const base2 = { principal: `person:${p.id}`, name: memberLabel(p), perm: v };
               if (verdict.ok) {
                 const a = hits2.find((x) => x.effect === "allow" && x.principalKind === "person") ?? hits2.find((x) => x.effect === "allow");
-                rows2.push({ ...base2, effect: "allow", via: a ? a.principalKind === "person" ? "person" : "role" : "scope", ...a?.id ? { policyId: a.id } : {} });
+                rows2.push({ ...base2, effect: "allow", ...a ? why(a) : { via: "scope" }, ...a?.id ? { policyId: a.id } : {} });
               } else if (verdict.reason === "deny") {
                 const d = hits2.find((x) => x.effect === "deny");
-                rows2.push({ ...base2, effect: "deny", via: d?.principalKind === "person" ? "person" : "role", ...d?.id ? { policyId: d.id } : {} });
+                rows2.push({ ...base2, effect: "deny", ...d ? why(d) : { via: "role" }, ...d?.id ? { policyId: d.id } : {} });
               }
             }
           }
@@ -46690,7 +46778,7 @@ data: ${json4}
           const agentId = p.get("agentId") ?? void 0;
           if (agentId !== void 0 && !isValidId(agentId)) return send(res, 400, { error: "agentId is not a valid id" });
           if (session.person.role !== "owner") {
-            const set = new Set(managedBy(session.person.id));
+            const set = new Set(orgAgentIds(session.person));
             if (set.size === 0) {
               audit.record({ kind: "owner.refused", detail: `GET /api/requests by member ${session.person.id}: manages no agent` }, clock.now());
               return notFound(res);
@@ -46720,9 +46808,9 @@ data: ${json4}
               return status === 404 ? notFound(res) : send(res, status, { error: code, code });
             };
             if (!r) return refuse3(404, "not_found", "no such request");
-            const v = checkAgent(me, "agent.run", r.agentId);
-            if (!v.reach) return refuse3(404, "not_found", "not their managed agent");
-            if (!v.ok && v.reason !== "cannot_send") {
+            const v = checkAgent(me, "agent.run", r.agentId), org = orgAgentIds(me).includes(r.agentId);
+            if (!v.reach && !org) return refuse3(404, "not_found", "not their managed agent");
+            if (!v.ok && v.reason !== "cannot_send" && !(org && v.reason === "no_allow")) {
               audit.record({ kind: "owner.refused", agentId: r.agentId, detail: `${key3} #${rid} by member ${me.id}: no perm agent.run agent:${r.agentId}` }, clock.now());
               return send(res, 403, { error: "forbidden_perm", code: "forbidden_perm", perm: "agent.run", resource: `agent:${r.agentId}` });
             }
@@ -49444,12 +49532,18 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
         // The kill switch: never behind two-step (§8).
         case "POST /api/plugins/:id/disable": {
           req.resume();
-          return pluginSend(res, await plugins.disable(id2, pluginBy(session)));
+          const ungrouped = watchGroups(pluginGroupHolders(id2));
+          const out = await plugins.disable(id2, pluginBy(session));
+          ungrouped();
+          return pluginSend(res, out);
         }
         case "DELETE /api/plugins/:id": {
           req.resume();
           if (!secondStepPassed(session)) return pluginNeeds2fa(res, id2);
-          return pluginSend(res, await plugins.remove(id2));
+          const ungrouped = watchGroups(pluginGroupHolders(id2));
+          const out = await plugins.remove(id2);
+          ungrouped();
+          return pluginSend(res, out);
         }
         case "PUT /api/plugins/:id/secrets/:name": {
           if (!secondStepPassed(session)) {
