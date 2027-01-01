@@ -3584,6 +3584,19 @@ function findCredential(text6) {
   for (const [re, kind] of CREDENTIAL) if (re.test(text6)) return kind;
   return void 0;
 }
+function holdsAnySecret(text6, secrets) {
+  let hit = 0;
+  for (const s of secrets) {
+    const n2 = s.length;
+    if (n2 === 0) continue;
+    for (let i = 0; i + n2 <= text6.length; i++) {
+      let diff = 0;
+      for (let j = 0; j < n2; j++) diff |= text6.charCodeAt(i + j) ^ s.charCodeAt(j);
+      hit |= diff - 1 >>> 31;
+    }
+  }
+  return hit === 1;
+}
 function scrubTokens(text6) {
   let out = text6;
   for (const [re, to] of PATTERNS) out = out.replace(re, to);
@@ -40277,7 +40290,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     vaultDown = e.message;
     console.error(`vault unavailable: ${e.message}`);
   }
-  const holdsVaultSecret = (text6) => (vault?.redactionSecrets("") ?? []).some((v) => text6.includes(v.secret));
+  const holdsVaultSecret = (text6) => holdsAnySecret(text6, (vault?.redactionSecrets("") ?? []).map((v) => v.secret));
   const people = openSqlitePeople(opts.dataDir, workspaceId2, clock.now());
   const notifyPrefs = openSqliteNotificationPrefs(opts.dataDir, workspaceId2);
   const policiesStore = openSqlitePolicies(opts.dataDir, workspaceId2);
@@ -47001,7 +47014,7 @@ data: ${json4}
           if (key3 === "POST /api/requests/:id/answer") {
             const a = parseAnswer(body.value, r);
             if (typeof a === "string") return send(res, 400, { error: "bad_answer", detail: a });
-            const secret = "text" in a ? findCredential(a.text) ?? (holdsVaultSecret(a.text) ? SAVED_PASSWORD : void 0) : void 0;
+            const secret = "text" in a ? findCredential(a.text) ?? (!byMember && holdsVaultSecret(a.text) ? SAVED_PASSWORD : void 0) : void 0;
             if (secret) {
               audit.record({ kind: "request.answer_refused", agentId: r.agentId, detail: `#${rid} looks like a secret (${secret})` }, now);
               return send(res, 400, { error: "answer_is_secret", code: "answer_is_secret", detail: secret === SAVED_PASSWORD ? "this answer holds a password saved in Passwords; grant it to the agent there instead" : `this answer looks like a secret (${secret}); save it in Passwords and grant it to the agent instead` });
