@@ -456,7 +456,8 @@ var T = {
     // #665: the real switch, word for word: Settings > Connections > Automapal cloud (Q82: Settings opens on one section, and the
     // cloud section is under Connections), the button apps/web/src/i18n/*.json call settings.cloud.access.expose.
     step1: "On your own network, open Orcie, go to Settings > Connections > Automapal cloud, and click \u201CExpose it to the cloud\u201D.",
-    step2: (cmd) => `Not linked yet? On the machine Orcie runs on, run ${cmd} and open the cloud link it prints.`
+    // Q120: a Mac refuses `setup --server` (server-install.ts) and links with `orcie connect` (ops.ts setupCloudNext, connect-core).
+    step2: (cmd, mac) => `Not linked yet? On the machine Orcie runs on, run ${cmd} (on a Mac, ${mac}) and open the cloud link it prints.`
   },
   "zh-CN": {
     title: "Orcie \u672A\u8FDE\u63A5",
@@ -466,7 +467,7 @@ var T = {
     seen: (d) => `\u6700\u8FD1\u4E00\u6B21\u5728\u7EBF\uFF1A${d}\u3002`,
     owner: "\u5982\u679C\u8FD9\u662F\u4F60\u7684 Orcie\uFF0C\u6309\u4EE5\u4E0B\u6B65\u9AA4\u8FDE\u63A5\uFF1A",
     step1: "\u5728\u4F60\u81EA\u5DF1\u7684\u7F51\u7EDC\u4E2D\u6253\u5F00 Orcie\uFF0C\u8FDB\u5165\u201C\u8BBE\u7F6E\u201D>\u201C\u8FDE\u63A5\u201D>\u201CAutomapal \u4E91\u201D\uFF0C\u70B9\u51FB\u201C\u5411\u4E91\u7AEF\u516C\u5F00\u201D\u3002",
-    step2: (cmd) => `\u8FD8\u6CA1\u6709\u5173\u8054\uFF1F\u5728\u8FD0\u884C Orcie \u7684\u673A\u5668\u4E0A\u8FD0\u884C ${cmd}\uFF0C\u7136\u540E\u6253\u5F00\u5B83\u663E\u793A\u7684\u4E91\u7AEF\u94FE\u63A5\u3002`
+    step2: (cmd, mac) => `\u8FD8\u6CA1\u6709\u5173\u8054\uFF1F\u5728\u8FD0\u884C Orcie \u7684\u673A\u5668\u4E0A\u8FD0\u884C ${cmd}\uFF08Mac \u4E0A\u8FD0\u884C ${mac}\uFF09\uFF0C\u7136\u540E\u6253\u5F00\u5B83\u663E\u793A\u7684\u4E91\u7AEF\u94FE\u63A5\u3002`
   }
 };
 var OFF_TEXT_EN = T.en.off;
@@ -480,8 +481,9 @@ var CSS = "body{font-family:system-ui,sans-serif;line-height:1.5;max-width:34rem
 function offlinePage(kind, lang, lastSeen) {
   const t = T[lang];
   const cmd = "<code>sudo orcie setup --server</code>";
+  const mac = "<code>orcie connect</code>";
   const seen = kind === "offline" && lastSeen !== void 0 && Number.isFinite(lastSeen) && lastSeen > 0 ? `<p class="seen">${esc(t.seen(seenDay(lastSeen, lang)))}</p>` : "";
-  const steps = kind === "off" ? `<li>${esc(t.step1)}</li>` : `<li>${esc(t.step1)}</li><li>${esc(t.step2("\0")).replace("\0", cmd)}</li>`;
+  const steps = kind === "off" ? `<li>${esc(t.step1)}</li>` : `<li>${esc(t.step1)}</li><li>${esc(t.step2("\0", "")).replace("\0", cmd).replace("", mac)}</li>`;
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(t.title)}</title><style>${CSS}</style></head><body><main><h1>${esc(t.title)}</h1><p>${esc(t[kind])}</p>${seen}<p>${esc(t.owner)}</p><ol>${steps}</ol></main></body></html>`;
 }
 
