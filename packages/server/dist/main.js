@@ -38990,6 +38990,7 @@ var CODE_HOST_CONTAINER_PROVIDERS = ["claude", "openai", "deepseek"];
 var C1_FRESH_CLAIM_MS = 6e4;
 var C1_FRESH_RETRY_MS = 1e4;
 var MAX_SESSIONS = 10;
+var MAX_ENDED_KEYS = 1e4;
 var DEFAULT_SESSION_IDLE_MS = 14 * 24 * 36e5;
 var DEFAULT_SESSION_MAX_MS = 30 * 24 * 36e5;
 var TEST_LOGIN = { method: "POST", pattern: "/api/test/login", access: "local" };
@@ -42294,6 +42295,19 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const sessionHostOf = (req) => isTs(req) ? tsSessionHost(tsName ?? "") : isLanTls(req) ? lanTlsSessionHost(lanPort) : isLan(req) ? LAN_SESSION_HOST : isPub(req) ? publicHost ?? "\0" : "";
   const secureReq = (req) => isPub(req) || isTs(req);
   const cookieToken = (req) => readCookie(req.headers.cookie, sidOf(req));
+  const endedKeys = /* @__PURE__ */ new Map();
+  const markEnded = (keys, code) => {
+    for (const k of keys) {
+      endedKeys.delete(k);
+      endedKeys.set(k, code);
+    }
+    while (endedKeys.size > MAX_ENDED_KEYS) endedKeys.delete(endedKeys.keys().next().value);
+  };
+  const noSession = (req, res) => {
+    const t = cookieToken(req);
+    const code = t ? endedKeys.get(hash2(t)) : void 0;
+    return code ? send(res, 401, { error: code, code }) : send(res, 401);
+  };
   const sessionOf = (req) => {
     const t = cookieToken(req);
     if (!t) return void 0;
@@ -42308,11 +42322,13 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     const expired = lanTls ? now - s.last > LAN_TLS_REMEMBER_MS : now - (p.renew ? s.last : s.created) > idleMs || now - s.created > maxMs;
     if (expired) {
       sessions.delete(key3);
+      markEnded([key3], "session_expired");
       return void 0;
     }
     const person = people.get(s.personId);
     if (!person || person.state === "disabled") {
       sessions.delete(key3);
+      markEnded([key3], "signed_out");
       return void 0;
     }
     const touched = now - s.last >= Math.min(6e4, Math.floor(p.idleMs / 100));
@@ -43613,6 +43629,7 @@ data: ${json4}
     };
   };
   const cutStreams = (keys) => {
+    markEnded(keys, "signed_out");
     for (const k of keys) for (const r of streamsByKey.get(k) ?? []) {
       r.end();
       r.destroy();
@@ -43928,7 +43945,7 @@ data: ${json4}
         req.resume();
         return send(res, 403, { error: "2fa_required" });
       }
-      if (!hit) return session ? notFound(res) : send(res, 401);
+      if (!hit) return session ? notFound(res) : noSession(req, res);
       const local = !pub && !lan && !ts && isLocalRequest({
         remoteAddress: req.socket.remoteAddress,
         host: hostHeader,
@@ -43939,7 +43956,7 @@ data: ${json4}
       const { access } = hit.policy;
       if (access !== "health" && access !== "public") {
         const allowed2 = access === "local" ? local || !!session && session.person.role === "owner" : !!session;
-        if (!allowed2) return send(res, 401);
+        if (!allowed2) return session ? send(res, 401) : noSession(req, res);
       }
       if (method !== "GET" && hit.policy !== TEST_LOGIN && hit.policy !== MINT_LINK && hit.policy !== LISTENERS && hit.policy !== FLEET_RECREATE && !TEST_CONTROLS.includes(hit.policy) && !(method === "POST" && (hit.policy.pattern === "/api/2fa/reset" || hit.policy.pattern === "/api/2fa/setup-code" || hit.policy.pattern === "/api/2fa/local-enroll" || hit.policy.pattern === "/api/2fa/local-confirm" || hit.policy.pattern === "/api/2fa/local-status" || hit.policy.pattern.startsWith("/api/cloud/device/") || hit.policy.pattern === "/api/local/stop" || hit.policy.pattern === "/api/local/drain" || hit.policy.pattern === "/api/owner/password/reset" || PASSWORD_PUBLIC_POSTS.has(hit.policy.pattern)))) {
         const tok = req.headers["x-csrf-token"];
