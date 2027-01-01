@@ -652,7 +652,7 @@ var PLUGIN_CHANNEL_ID = /^[a-z][a-z0-9-]{1,31}$/;
 var PLUGIN_CHANNEL_SEPARATOR = "--";
 var pluginChannelId = (pluginId, portId) => `${pluginId}${PLUGIN_CHANNEL_SEPARATOR}${portId}`;
 var PLUGIN_UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
-var PLUGIN_API_VERSION = "1.1.0";
+var PLUGIN_API_VERSION = "1.2.0";
 var PLUGIN_RUNTIMES = ["node20"];
 var PLUGIN_PEOPLE_GRANTS = ["link"];
 var PLUGIN_LIMITS = {
@@ -5242,9 +5242,18 @@ Orcie is running: ${url(port)}`);
   if (link) d.log(`Sign in with this one-time link (works once, within 10 minutes, on this machine only):
 ${link}`);
   d.log(`Later: ${["status", "down", "up", "signin"].map((c) => `\`${localCmd(d, c)}\``).join(", ")}.`);
+  let cloud;
+  try {
+    cloud = d.cloudName?.();
+  } catch {
+    cloud = void 0;
+  }
+  if (cloud) d.log(`Cloud: linked as ${cloud} (\`${localCmd(d, "status")}\` shows it).`);
+  else if (!d.stack) d.log(setupCloudNext(d));
   if (mode === "docker") d.log(SETUP_PROVIDER_NEXT);
   return 0;
 }
+var setupCloudNext = (d) => `Optional: to reach Orcie away from this machine, link it to your Automapal account with \`${d.prebuilt ? "orcie" : "./orcie"} connect\` (or in Settings \u2192 Connections).`;
 async function awaitServer(d, ms = 6e4) {
   const s = readSettings(d);
   if (!s) return false;

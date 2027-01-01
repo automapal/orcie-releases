@@ -469,6 +469,8 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/2fa/verify", access: "session" },
   /** Sign-in methods and Google sign-in (spec 04 section 1, L2.2): open, also signed out. The callback always redirects to "/". */
   { method: "GET", pattern: "/api/auth/methods", access: "public" },
+  /** d1632 §4 [automapal-orcie-be-3]: a plugin's refusal for the sign-in page, once, by the one-use `outcome` id of its redirect (2 minutes). */
+  { method: "GET", pattern: "/api/auth/signin-outcome/:id", access: "public" },
   { method: "GET", pattern: "/api/auth/google/start", access: "public" },
   { method: "GET", pattern: "/api/auth/google/callback", access: "public" },
   { method: "GET", pattern: "/api/auth/cloud/callback", access: "public" },
@@ -545,7 +547,10 @@ var M1_ROUTES = [
   { method: "PATCH", pattern: "/api/vault/:id", access: "owner" },
   { method: "DELETE", pattern: "/api/vault/:id", access: "owner" },
   { method: "PUT", pattern: "/api/vault/:id/grants", access: "owner" },
+  /** #1633 gap 7: ?q= (name or email prefix, any case), ?limit= (1 to 200) and ?cursor= (PeopleListBody.nextCursor). */
   { method: "GET", pattern: "/api/people", access: "owner" },
+  /** #1633 gap 7: one role for many people (PeopleBulkAccess), all or nothing; each keeps their rooms and agents. */
+  { method: "PUT", pattern: "/api/people/access", access: "owner" },
   { method: "PATCH", pattern: "/api/people/:id", access: "owner" },
   /** L2.3: role (member or viewer), can-send, and the rooms and agents a member is granted. The owner's record is never changed. */
   { method: "PUT", pattern: "/api/people/:id/access", access: "owner" },
@@ -2177,7 +2182,7 @@ var PLUGIN_CHANNEL_ID = /^[a-z][a-z0-9-]{1,31}$/;
 var PLUGIN_CHANNEL_SEPARATOR = "--";
 var pluginChannelId = (pluginId, portId) => `${pluginId}${PLUGIN_CHANNEL_SEPARATOR}${portId}`;
 var PLUGIN_UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
-var PLUGIN_API_VERSION = "1.1.0";
+var PLUGIN_API_VERSION = "1.2.0";
 var PLUGIN_SIGNIN_CHECK_REASONS = ["unknown", "disabled", "revoked"];
 var PLUGIN_SIGNIN_CHECK_TIMEOUT_MS = 3e3;
 function pluginApiHasSigninCheck(api) {
@@ -20129,6 +20134,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "PUT /api/conversations/:id/relaxed",
   "PUT /api/invites/:id",
   "PUT /api/people/:id/access",
+  "PUT /api/people/access",
   "PUT /api/settings/signin/:id/groups",
   // #1632 slice 4 [automapal-orcie-be-4]: the group map sets other people's roles
   "DELETE /api/people/:id/role-by-hand",
@@ -20200,6 +20206,8 @@ var LAN_OK = /* @__PURE__ */ new Set([
   "GET /api/2fa",
   "POST /api/2fa/verify",
   "GET /api/auth/methods",
+  "GET /api/auth/signin-outcome/:id",
+  // d1632 §4 [automapal-orcie-be-3]: a plugin's refusal words, one-use; no secret
   "GET /api/auth/google/start",
   "GET /api/auth/google/callback",
   "GET /api/auth/cloud/callback",
@@ -36470,7 +36478,12 @@ var PLUGIN_ROUTE_LIMITS = {
   stateTtlMs: 10 * 6e4,
   stateMax: 1e3,
   /** Open sign-ins per client; a client's oldest is dropped past it. */
-  statePerClient: 5
+  statePerClient: 5,
+  /** d1632 §4: how long a plugin's refusal waits for the sign-in page, and how many wait at once (the oldest gives way). */
+  outcomeTtlMs: 2 * 6e4,
+  outcomeMax: 1e3,
+  /** The longest refusal text per locale, in characters; a longer one is cut and ends in "…". */
+  refusalMaxChars: 200
 };
 var PLUGIN_ID2 = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 var HOOK_PATH = /^[A-Za-z0-9_-]{1,64}$/;
@@ -36484,6 +36497,36 @@ var PluginPortError = class extends Error {
   }
   code;
 };
+var PluginRefusal = class extends Error {
+  constructor(code, texts) {
+    super(code);
+    this.code = code;
+    this.texts = texts;
+    this.name = "PluginRefusal";
+  }
+  code;
+  texts;
+};
+var REFUSAL_CODE = /^[a-z][a-z0-9_]{0,31}$/;
+var REFUSAL_LOCALES = ["en", "zh-CN"];
+var UNSAFE2 = new RegExp(PLUGIN_UNSAFE_TEXT.source, "gu");
+function refusalText(v) {
+  if (typeof v !== "string") return void 0;
+  const t = v.slice(0, 4096).replace(UNSAFE2, "").trim();
+  if (!t) return void 0;
+  const chars = [...t];
+  const max = PLUGIN_ROUTE_LIMITS.refusalMaxChars;
+  return chars.length <= max ? t : `${chars.slice(0, max - 1).join("").trimEnd()}\u2026`;
+}
+function refusalTexts(v) {
+  if (!isObj19(v)) return void 0;
+  const out = {};
+  for (const l of REFUSAL_LOCALES) {
+    const t = refusalText(v[l]);
+    if (t !== void 0) out[l] = t;
+  }
+  return Object.keys(out).length ? out : void 0;
+}
 async function callWithTimeout(p, method, params, ms) {
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -36546,6 +36589,11 @@ function pluginSigninProvider(p, entry, timeoutMs = PLUGIN_ROUTE_LIMITS.timeoutM
     },
     async complete({ query }) {
       const r = noRoleClaim(seen(await callWithTimeout(p, "signin.complete", { id: entry.id, query }, timeoutMs)));
+      if (isObj19(r) && "error" in r) {
+        const code = r["error"];
+        if (typeof code !== "string" || !REFUSAL_CODE.test(code)) throw new PluginPortError("bad_reply");
+        throw new PluginRefusal(code, refusalTexts(r["message"]));
+      }
       if (!isObj19(r) || !text5(r["sub"], 255)) throw new PluginPortError("bad_identity");
       const email = r["email"], name2 = r["name"], tenant = r["tenant"];
       if (tenant !== void 0 && !(typeof tenant === "string" && /^[\x21-\x7e]{1,255}$/.test(tenant))) throw new PluginPortError("bad_identity");
@@ -36595,6 +36643,7 @@ function createPluginRoutes(o) {
   const now = o.now ?? Date.now;
   const timeoutMs = o.timeoutMs ?? PLUGIN_ROUTE_LIMITS.timeoutMs;
   const flows = /* @__PURE__ */ new Map();
+  const outcomes = /* @__PURE__ */ new Map();
   const audit = (kind, detail) => {
     o.audit.record({ kind, detail }, new Date(now()));
   };
@@ -36645,6 +36694,17 @@ function createPluginRoutes(o) {
   const sweep = () => {
     const t = now();
     for (const [k, f] of flows) if (t - f.created > PLUGIN_ROUTE_LIMITS.stateTtlMs) flows.delete(k);
+  };
+  const sweepOutcomes = () => {
+    const t = now();
+    for (const [k, x] of outcomes) if (t - x.created > PLUGIN_ROUTE_LIMITS.outcomeTtlMs) outcomes.delete(k);
+  };
+  const keepOutcome = (view) => {
+    sweepOutcomes();
+    while (outcomes.size >= PLUGIN_ROUTE_LIMITS.outcomeMax) outcomes.delete(outcomes.keys().next().value);
+    const oid3 = randomBytes43(18).toString("base64url");
+    outcomes.set(oid3, { view, created: now() });
+    return oid3;
   };
   async function hook(req, res, id2, path, key3) {
     const p = find(id2);
@@ -36799,6 +36859,11 @@ function createPluginRoutes(o) {
     try {
       identity = await provider.complete({ query: url.search.replace(/^\?/, "") });
     } catch (e) {
+      if (e instanceof PluginRefusal) {
+        audit("plugin.signin", `${p.id} refused ${e.code}`);
+        const oid3 = keepOutcome({ source: entry.label, code: e.code, ...e.texts ? { message: e.texts } : {} });
+        return redirect(res, `/?signin=failed&outcome=${oid3}`, clear);
+      }
       return refuse3(e instanceof PluginPortError ? e.code : "plugin_error");
     }
     appendCookie(res, clear);
@@ -36857,6 +36922,12 @@ function createPluginRoutes(o) {
         label: e.label,
         href: `/plugins/${p.id}/signin/start?entry=${encodeURIComponent(e.id)}`
       })));
+    },
+    takeOutcome(id2) {
+      const x = outcomes.get(id2);
+      if (!x) return void 0;
+      outcomes.delete(id2);
+      return now() - x.created > PLUGIN_ROUTE_LIMITS.outcomeTtlMs ? void 0 : x.view;
     }
   };
 }
@@ -38853,6 +38924,46 @@ function createRoomHost(d) {
       };
     }
   };
+}
+
+// packages/server/src/domain/people-page.ts
+var PEOPLE_PAGE_MAX = 200;
+var personKey = (p) => [p.role === "owner" ? 0 : 1, p.createdAt, p.id];
+function comparePersonKey(a, b) {
+  if (a[0] !== b[0]) return a[0] - b[0];
+  if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1;
+  return a[2] === b[2] ? 0 : a[2] < b[2] ? -1 : 1;
+}
+var encodePersonCursor = (k) => Buffer.from(JSON.stringify(k), "utf8").toString("base64url");
+function decodePersonCursor(s) {
+  if (s.length === 0 || s.length > 400 || !/^[A-Za-z0-9_-]+$/.test(s)) return void 0;
+  try {
+    const v = JSON.parse(Buffer.from(s, "base64url").toString("utf8"));
+    if (!Array.isArray(v) || v.length !== 3) return void 0;
+    const [o, c, id2] = v;
+    if (o !== 0 && o !== 1 || typeof c !== "string" || typeof id2 !== "string" || c.length > 100 || id2.length === 0 || id2.length > 100) return void 0;
+    return [o, c, id2];
+  } catch {
+    return void 0;
+  }
+}
+function peoplePage(params) {
+  const rawQ = params.get("q"), rawL = params.get("limit"), rawC = params.get("cursor");
+  let q, limit, after;
+  if (rawQ !== null) {
+    const t = rawQ.trim().toLowerCase();
+    if (t.length > 100) return { ok: false, code: "bad_query" };
+    if (t.length > 0) q = t;
+  }
+  if (rawL !== null) {
+    if (!/^[1-9][0-9]{0,2}$/.test(rawL) || Number(rawL) > PEOPLE_PAGE_MAX) return { ok: false, code: "bad_limit" };
+    limit = Number(rawL);
+  }
+  if (rawC !== null) {
+    after = decodePersonCursor(rawC);
+    if (after === void 0 || limit === void 0) return { ok: false, code: "bad_cursor" };
+  }
+  return { ok: true, ...q !== void 0 ? { q } : {}, ...limit !== void 0 ? { limit } : {}, ...after !== void 0 ? { after } : {} };
 }
 
 // packages/server/src/adapters/http/server.ts
@@ -44666,6 +44777,12 @@ data: ${json4}
           const sources = signinSources.list().filter((r) => r.enabled && (r.kind !== "google" || google)).map((r) => ({ id: r.id, kind: r.kind, label: r.label, state: r.state }));
           return send(res, 200, { google, ...lan ? { lan: true } : {}, ...automapal ? { automapal: true, memberPassword: true } : {}, sources });
         }
+        // d1632 §4 [automapal-orcie-be-3]: the refusal a sign-in plugin gave, for the sign-in page; one-use, so a second read is 404.
+        case "GET /api/auth/signin-outcome/:id": {
+          req.resume();
+          const v = pluginRoutes.takeOutcome(hit.params["id"] ?? "");
+          return v ? send(res, 200, v) : send(res, 404, { error: "not_found" });
+        }
         case "GET /api/auth/google/start":
         case "GET /api/auth/google/link": {
           req.resume();
@@ -44967,7 +45084,17 @@ data: ${json4}
         case "GET /api/people": {
           const managed = managedMap(), via = /* @__PURE__ */ new Map();
           for (const a of store.agents()) if (a.org.managerPerson) via.set(a.org.managerPerson, [...via.get(a.org.managerPerson) ?? [], a.id]);
-          const list2 = people.list().map((p) => ({
+          const page = peoplePage(url.searchParams);
+          if (!page.ok) return send(res, 400, { error: "bad_request", code: page.code });
+          let rows2 = people.list();
+          if (page.q !== void 0) rows2 = rows2.filter((p) => p.displayName.toLowerCase().startsWith(page.q) || (p.email ?? "").toLowerCase().startsWith(page.q));
+          if (page.after !== void 0) {
+            const a = page.after;
+            rows2 = rows2.filter((p) => comparePersonKey(personKey(p), a) > 0);
+          }
+          const more = page.limit !== void 0 && rows2.length > page.limit;
+          if (page.limit !== void 0) rows2 = rows2.slice(0, page.limit);
+          const list2 = rows2.map((p) => ({
             id: p.id,
             displayName: p.displayName,
             email: p.email,
@@ -44985,7 +45112,7 @@ data: ${json4}
             ...p.role === "owner" && p.ownerScope ? { ownerScope: p.ownerScope } : {},
             ...managed.get(p.id)?.length || via.get(p.id)?.length ? { manages: { agents: managed.get(p.id) ?? [], via: via.get(p.id) ?? [] } } : {}
           }));
-          return send(res, 200, { people: list2 });
+          return send(res, 200, { people: list2, ...more ? { nextCursor: encodePersonCursor(personKey(rows2[rows2.length - 1])) } : {} });
         }
         // D125: the caller's managed agents, as a manager sees them (ManagedAgentView): nothing owner-only. Everyone else, the owner
         // included, gets an empty list, never a 404, so a manager and a non-manager look alike from outside.
@@ -45418,6 +45545,38 @@ data: ${json4}
             }
           }
           return send(res, 200, { rows: rows2 });
+        }
+        // #1633 gap 7 [automapal-orcie-be-2]: one role for many people ({ids, role}), all or nothing: an unknown id (404
+        // unknown_person), an owner (409 owner_record) or an unknown role (400) changes no one. Each person keeps their rooms and
+        // agents, and is set as PUT /api/people/:id/access would (a viewer never sends), audited, and sent one policy.changed.
+        case "PUT /api/people/access": {
+          const body = await readJson(req);
+          const b = body.ok ? body.value : void 0;
+          const keys = b && typeof b === "object" && !Array.isArray(b) ? Object.keys(b).sort().join() : "";
+          const raw = b?.["ids"];
+          const ids = Array.isArray(raw) && raw.length > 0 && raw.length <= 500 && raw.every((x) => typeof x === "string" && x.length > 0 && x.length <= 100) ? [...new Set(raw)] : void 0;
+          if (keys !== "ids,role" || !ids) return send(res, 400, { error: "bad_request", detail: "exactly {ids: string[] (1 to 500), role: member|viewer|<custom role>}" });
+          const given2 = resolveRole(b["role"]);
+          if (!given2) return send(res, 400, { error: "bad_request", code: "unknown_role" });
+          const found = ids.map((x) => people.get(x));
+          const unknown = ids.filter((_, i) => !found[i]);
+          if (unknown.length) return send(res, 404, { error: "not_found", code: "unknown_person", ids: unknown });
+          const owners = found.filter((p) => p.role === "owner").map((p) => p.id);
+          if (owners.length) return send(res, 409, { error: "owner_record", code: "owner_record", ids: owners });
+          const role2 = b["role"], out = [];
+          for (const person of found) {
+            const g = people.grants(person.id), can = person.canSend && given2.base === "member";
+            const lost = revokeSnapshotOf(agentsReachedBy(person.id, g.rooms));
+            setAccessAudited(person.id, { role: given2.base, customRole: given2.custom, canSend: can, rooms: g.rooms, agents: g.agents });
+            lost();
+            if (role2 !== (person.customRole ?? person.role)) people.setRoleMarks(person.id, { byHand: true });
+            audit.record({ kind: "person.access", detail: `${person.id}: role ${role2}, canSend ${can}, ${g.rooms.length} room(s), ${g.agents.length} agent(s) (bulk)` }, clock.now());
+            store.publishEvent({ type: "policy.changed", version: policiesStore.version(), personId: person.id });
+            const p = people.get(person.id);
+            out.push({ id: p.id, role: p.role, ...p.customRole ? { customRole: p.customRole } : {}, canSend: p.canSend });
+          }
+          recheckTodos();
+          return send(res, 200, { people: out });
         }
         case "PUT /api/people/:id/access": {
           const body = await readJson(req);
