@@ -24822,13 +24822,15 @@ async function startExternalApi(d) {
         refuse3(agentId, "a progress step holding a live agent token; nothing was stored");
         return out(400, { error: "the step holds a live agent token; nothing was stored", code: "contains_token" });
       }
-      const row = { step: st, status, ...ms !== void 0 ? { ms } : {}, ...typeof note === "string" && note.length > 0 ? { publicNote: note } : {} };
+      const step = scrubTokens(st).slice(0, EXTERNAL_LIMITS.stepMax);
+      const pub = typeof note === "string" ? scrubTokens(note).slice(0, EXTERNAL_LIMITS.publicNoteMax) : "";
+      const row = { step, status, ...ms !== void 0 ? { ms } : {}, ...pub.length > 0 ? { publicNote: pub } : {} };
       const r = d.external.addStep(cl.claimId, row, now());
       if (r === "closed") return out(404, { error: "no open claim with that id here", code: "not_found" });
       if (r === "full") return out(429, { error: `at most ${EXTERNAL_LIMITS.stepsPerClaim} steps under one claim`, code: "too_many_steps" });
       if (!blocked(agentId)) {
         const after = d.external.getClaim(cl.claimId);
-        d.router.externalStep(agentId, c, st, after && cardOf(after));
+        d.router.externalStep(agentId, c, step, after && cardOf(after));
       }
       return out(200, { ok: true });
     }
