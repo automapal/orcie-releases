@@ -5030,7 +5030,7 @@ async function up(d, o = {}) {
   return 1;
 }
 var DRAIN_TIMEOUT_MS = 10 * 6e4;
-async function drainServer(d, timeoutMs = DRAIN_TIMEOUT_MS) {
+async function drainServer(d, timeoutMs = DRAIN_TIMEOUT_MS, took) {
   const s = readSettings(d);
   if (!s) return 0;
   const token = (() => {
@@ -5047,6 +5047,7 @@ async function drainServer(d, timeoutMs = DRAIN_TIMEOUT_MS) {
   const ttlMs = timeoutMs + 6e4;
   let st = left(await d.post(api, h, { json: { on: true, ttlMs } }).catch(() => void 0));
   if (!st) return 0;
+  if (took) took.drained = st.draining === true;
   let waited = 0, said = -1;
   while ((st.running?.length ?? 0) > 0 && waited < timeoutMs && !st.skip) {
     const n2 = st.running.length;
@@ -7423,9 +7424,11 @@ async function restart(d, o = {}) {
   }
   const st = await status(d);
   if (st.running && !o.now) {
-    const waitMs = o.waitMs ?? 10 * 6e4, pollMs = o.pollMs ?? 2e3;
+    const waitMs = o.waitMs ?? DRAIN_TIMEOUT_MS, pollMs = o.pollMs ?? 2e3;
+    const took = {};
+    await drainServer(d, waitMs, took);
     let waited = 0, said = -1;
-    for (; ; ) {
+    while (!took.drained) {
       const agents = await fleet(d, s.port);
       if (!agents) {
         d.log("Couldn't ask the server which agents are working; restarting anyway.");
@@ -7435,8 +7438,8 @@ async function restart(d, o = {}) {
       if (busy.length === 0) break;
       const names = busy.map((a) => a.name).join(", ");
       if (waited >= waitMs) {
-        d.log(`Still working after ${Math.round(waitMs / 1e3)} s: ${names}. Nothing was restarted. Run \`orcie restart --now\` to stop their turns.`);
-        return 1;
+        d.log(`Still working after ${Math.round(waitMs / 1e3)} s: ${names}. Restarting anyway; each cut turn is retried once after the restart.`);
+        break;
       }
       if (said < 0 || waited - said >= 15e3) {
         d.log(`Waiting for ${names} to finish (up to ${Math.round((waitMs - waited) / 1e3)} s more)...`);
@@ -7445,6 +7448,15 @@ async function restart(d, o = {}) {
       await d.sleep(pollMs);
       waited += pollMs;
     }
+    const r = await down(d, void 0, { restart: true }).catch(async (e) => {
+      await endDrain(d);
+      throw e;
+    });
+    if (r !== 0) {
+      await endDrain(d);
+      return r;
+    }
+    return up(d);
   }
   if (st.running) {
     const r = await down(d, void 0, { restart: true });
