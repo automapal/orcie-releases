@@ -28381,6 +28381,7 @@ var SIGN_CERT = "orcie-c1-cert\n";
 var SIGN_CERT_GET = "orcie-c1-cert-get\n";
 var SIGN_LAN_ADDRESS = "orcie-d144-lan-address\n";
 var SIGN_D84_REGISTER = "orcie-d84-register\n";
+var SIGN_MEMBERS = "orcie-3242-members\n";
 var REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
 var CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 function createCloudSignIn(o) {
@@ -28605,6 +28606,18 @@ ${iat}`), o.instanceKey).toString("base64url");
       const instanceId = api.instanceId();
       if (!instanceId) return { kind: "refused", code: "not_registered" };
       const r = await signedPost("/api/v1/names/lan-address", { instance_id: instanceId, name: name2, addresses: [...addresses], nonce: randomBytes31(18).toString("base64url"), iat: o.nowS() }, SIGN_LAN_ADDRESS);
+      if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
+      if (r.status === 200) return { kind: "ok" };
+      if (r.status === 429) {
+        const ra = Number(r.json?.["retry_after"]);
+        return { kind: "rate_limited", retryAfterS: Number.isFinite(ra) && ra > 0 ? Math.min(ra, 86400) : 600 };
+      }
+      return { kind: "refused", code: typeof r.json?.["error"] === "string" ? String(r.json["error"]).slice(0, 40) : `http_${r.status}` };
+    },
+    async reportMembers(subs) {
+      const instanceId = api.instanceId();
+      if (!instanceId) return { kind: "refused", code: "not_registered" };
+      const r = await signedPost("/api/v1/instances/members", { instance_id: instanceId, subs: [...subs], nonce: randomBytes31(18).toString("base64url"), iat: o.nowS() }, SIGN_MEMBERS);
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       if (r.status === 200) return { kind: "ok" };
       if (r.status === 429) {
@@ -29069,6 +29082,59 @@ function createLanTlsOrderer(o) {
     pending = void 0;
   }
   return { ensure, forget, state: () => last };
+}
+
+// packages/server/src/adapters/cloud-members.ts
+var MEMBERS_HEARTBEAT_MS = 24 * 36e5;
+var MEMBERS_RETRY_MS = 6e4;
+var MEMBERS_MAX = 2e3;
+function memberSubs(people) {
+  const subs = /* @__PURE__ */ new Set();
+  for (const p of people.list()) {
+    if (p.state !== "approved") continue;
+    for (const l of people.links(p.id)) if (l.source === "cloud" && l.tenant === "") subs.add(l.sub);
+  }
+  return [...subs].sort().slice(0, MEMBERS_MAX);
+}
+function createMemberReporter(o) {
+  const now = o.now ?? Date.now;
+  let sent;
+  let retryAt = 0, failures = 0, running = false;
+  let last;
+  const backoff = () => {
+    failures++;
+    return Math.min(MEMBERS_RETRY_MS * 2 ** Math.min(failures - 1, 6), 36e5);
+  };
+  async function tick() {
+    if (running) return "skipped";
+    const id2 = o.cloud.instanceId(), name2 = o.name();
+    if (!id2 || !name2) return "skipped";
+    const subs = memberSubs(o.people);
+    const key3 = JSON.stringify([id2, name2, subs]);
+    if (sent && sent.key === key3 && now() - sent.at < MEMBERS_HEARTBEAT_MS) return "unchanged";
+    if (now() < retryAt) return "skipped";
+    running = true;
+    try {
+      last = await o.cloud.reportMembers(subs);
+      if (last.kind === "ok") {
+        sent = { key: key3, at: now() };
+        failures = 0;
+        retryAt = 0;
+        return "sent";
+      }
+      retryAt = now() + (last.kind === "rate_limited" ? last.retryAfterS * 1e3 : last.kind === "refused" ? 36e5 : backoff());
+      return "failed";
+    } finally {
+      running = false;
+    }
+  }
+  function forget() {
+    sent = void 0;
+    retryAt = 0;
+    failures = 0;
+    last = void 0;
+  }
+  return { tick, forget, state: () => ({ ...last ? { last: last.kind } : {}, ...retryAt > now() ? { retryAt: new Date(retryAt).toISOString() } : {} }) };
 }
 
 // packages/server/src/adapters/sqlite-cloud.ts
@@ -52339,6 +52405,11 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     void lanTlsOrderer.ensure().then(() => lanManager?.reloadTls()).catch(() => void 0);
   };
   let lanTlsTimer2;
+  const memberReporter = cloud ? createMemberReporter({ cloud, people, name: () => cloud?.instanceId() ? cloudStore.nameState().active : void 0 }) : void 0;
+  let membersTimer;
+  const membersTick = () => {
+    if (memberReporter && !c1Stopped) void memberReporter.tick().catch(() => void 0);
+  };
   let c1CertTimer;
   let c1CertServing = false;
   const c1CertEnsure = () => {
@@ -52616,6 +52687,11 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     lanTlsTimer2 = setInterval(lanTlsEnsure, tlsCfg?.orderEveryMs ?? 10 * 6e4);
     lanTlsTimer2.unref();
   }
+  if (memberReporter) {
+    membersTick();
+    membersTimer = setInterval(membersTick, 3e4);
+    membersTimer.unref();
+  }
   c1DeregisterLater();
   c1Stop = () => {
     c1Stopped = true;
@@ -52624,6 +52700,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     clearTimeout(c1DelTimer);
     clearTimeout(c1CertTimer);
     clearInterval(lanTlsTimer2);
+    clearInterval(membersTimer);
     c1Reset();
   };
   peers = createPeerLink({

@@ -6427,36 +6427,42 @@ async function obtainImage(d, file, tag, label) {
   const r = await d.run("docker", ["build", "-f", file, "-t", tag, ...label, "."], { cwd: d.imageContext ?? d.root, inherit: true });
   return r.code === 0 ? { ok: true, how: "built" } : { ok: false, how: "failed" };
 }
-async function buildImages(d, hadCodex, hadGemini = false) {
+function wantedProviderImages(d, s) {
+  const names = d.credentials.list("provider");
+  const signedIn = (p) => names.some((n2) => n2 === p || n2.startsWith(`${p}--`));
+  return { codex: s?.codexImage !== void 0 || signedIn("openai"), gemini: s?.geminiImage !== void 0 || signedIn("gemini") };
+}
+async function buildImages(d, want, hadCodex, hadGemini = false) {
   if (d.mirrors && !d.mirrors.ok) {
     d.log(`Not building the images: ${d.mirrors.error}.`);
-    return { agent: false, codex: false, gemini: false };
+    return { agent: false };
   }
   const label = [...d.buildId ? ["--label", `${IMAGE_BUILD_LABEL}=${d.buildId}`] : [], ...mirrorBuildArgs(d.mirrors?.mirrors)];
   const img = imagesFor(d.buildId);
   const r = await obtainImage(d, "packages/agent/Dockerfile", img.agent, label);
   if (!r.ok) {
     d.log("Building the agent image failed (see above).");
-    return { agent: false, codex: false, gemini: false };
+    return { agent: false };
   }
   const b = await obtainImage(d, "packages/browser/Dockerfile", img.browser, label);
   if (!b.ok) d.log("Building the browser image failed (see above). Agents work; an agent's browser will not start until setup builds it.");
   const k = await obtainImage(d, "packages/connectors/Dockerfile", img.connectors, label);
   if (!k.ok) d.log("Building the plugins image failed (see above). Agents work; local MCP plugins will not start until setup builds it.");
-  const c = await obtainImage(d, "packages/agent/Dockerfile.codex", img.codex, label);
-  if (!c.ok) d.log(`Building the Codex (OpenAI) agent image failed (see above). Claude agents work; OpenAI agents are ${hadCodex ? "no longer" : "not"} offered until setup builds it.`);
-  const g = await obtainImage(d, "packages/agent/Dockerfile.gemini", img.gemini, label);
-  if (!g.ok) d.log(`Building the Gemini agent image failed (see above). Other agents work; Gemini agents are ${hadGemini ? "no longer" : "not"} offered until setup builds it.`);
-  return { agent: true, codex: c.ok, gemini: g.ok };
+  const c = want.codex ? await obtainImage(d, "packages/agent/Dockerfile.codex", img.codex, label) : void 0;
+  if (c && !c.ok) d.log(`Building the Codex (OpenAI) agent image failed (see above). Claude agents work; OpenAI agents are ${hadCodex ? "no longer" : "not"} offered until it is built again (add OpenAI on the page under Settings \u2192 AI providers).`);
+  const g = want.gemini ? await obtainImage(d, "packages/agent/Dockerfile.gemini", img.gemini, label) : void 0;
+  if (g && !g.ok) d.log(`Building the Gemini agent image failed (see above). Other agents work; Gemini agents are ${hadGemini ? "no longer" : "not"} offered until it is built again (add Gemini on the page under Settings \u2192 AI providers).`);
+  return { agent: true, ...c ? { codex: c.ok } : {}, ...g ? { gemini: g.ok } : {} };
 }
 async function addMissingImages(d, s0) {
   if (s0.mode !== "docker" || !d.buildId || d.mirrors && !d.mirrors.ok) return { s: s0, added: [] };
   let s = s0;
   const img = imagesFor(d.buildId);
   const label = ["--label", `${IMAGE_BUILD_LABEL}=${d.buildId}`, ...mirrorBuildArgs(d.mirrors?.ok ? d.mirrors.mirrors : void 0)];
+  const wanted = wantedProviderImages(d, s);
   const want = [
-    ...!s.codexImage ? [{ key: "codex", name: "Codex (OpenAI)", file: "packages/agent/Dockerfile.codex", tag: img.codex, record: { codexImage: CODEX_IMAGE } }] : [],
-    ...!s.geminiImage ? [{ key: "gemini", name: "Gemini", file: "packages/agent/Dockerfile.gemini", tag: img.gemini, record: { geminiImage: GEMINI_IMAGE } }] : []
+    ...!s.codexImage && wanted.codex ? [{ key: "codex", name: "Codex (OpenAI)", file: "packages/agent/Dockerfile.codex", tag: img.codex, record: { codexImage: CODEX_IMAGE } }] : [],
+    ...!s.geminiImage && wanted.gemini ? [{ key: "gemini", name: "Gemini", file: "packages/agent/Dockerfile.gemini", tag: img.gemini, record: { geminiImage: GEMINI_IMAGE } }] : []
   ].filter((x) => s.triedImages?.[x.key] !== d.buildId);
   const added = [];
   for (const x of want) {
@@ -6717,7 +6723,7 @@ async function up(d, o = {}) {
         for (const i of stale) if (await imageBuild(d, i) !== d.buildId) old.push(i);
         if (old.length) {
           d.log(`The agent images are not from this Orcie (${d.buildId}): ${old.join(", ")}. Rebuilding them (this can take a few minutes)...`);
-          const built = await buildImages(d, s.codexImage !== void 0, s.geminiImage !== void 0);
+          const built = await buildImages(d, wantedProviderImages(d, s), s.codexImage !== void 0, s.geminiImage !== void 0);
           if (!built.agent) {
             d.log(`Agents can't start on an image from another build. Run \`${localCmd(d, "setup")}\`.`);
             return 1;
@@ -6732,8 +6738,8 @@ async function up(d, o = {}) {
             s = rest2;
             writeSettings(d, s);
           }
-          if (!built.codex || !built.gemini) {
-            s = { ...s, triedImages: { ...s.triedImages ?? {}, ...!built.codex ? { codex: d.buildId } : {}, ...!built.gemini ? { gemini: d.buildId } : {} } };
+          if (built.codex === false || built.gemini === false) {
+            s = { ...s, triedImages: { ...s.triedImages ?? {}, ...built.codex === false ? { codex: d.buildId } : {}, ...built.gemini === false ? { gemini: d.buildId } : {} } };
             writeSettings(d, s);
           }
           if (!s.codexImage && built.codex) {
@@ -7042,10 +7048,10 @@ ${r.stderr.trim().split("\n").slice(-8).join("\n")}`);
   }
   if (mode === "docker") {
     step("images");
-    const built = await buildImages(d, prior?.codexImage !== void 0, prior?.geminiImage !== void 0);
+    const built = await buildImages(d, wantedProviderImages(d, prior), prior?.codexImage !== void 0, prior?.geminiImage !== void 0);
     if (!built.agent) return 1;
-    codexBuilt = built.codex;
-    geminiBuilt = built.gemini;
+    codexBuilt = built.codex === true;
+    geminiBuilt = built.gemini === true;
   }
   const next = {
     version: 1,
@@ -8396,6 +8402,7 @@ var SIGN_CERT = "orcie-c1-cert\n";
 var SIGN_CERT_GET = "orcie-c1-cert-get\n";
 var SIGN_LAN_ADDRESS = "orcie-d144-lan-address\n";
 var SIGN_D84_REGISTER = "orcie-d84-register\n";
+var SIGN_MEMBERS = "orcie-3242-members\n";
 var REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
 var CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 function createCloudSignIn(o) {
@@ -8620,6 +8627,18 @@ ${iat}`), o.instanceKey).toString("base64url");
       const instanceId = api.instanceId();
       if (!instanceId) return { kind: "refused", code: "not_registered" };
       const r = await signedPost("/api/v1/names/lan-address", { instance_id: instanceId, name: name2, addresses: [...addresses], nonce: randomBytes6(18).toString("base64url"), iat: o.nowS() }, SIGN_LAN_ADDRESS);
+      if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
+      if (r.status === 200) return { kind: "ok" };
+      if (r.status === 429) {
+        const ra = Number(r.json?.["retry_after"]);
+        return { kind: "rate_limited", retryAfterS: Number.isFinite(ra) && ra > 0 ? Math.min(ra, 86400) : 600 };
+      }
+      return { kind: "refused", code: typeof r.json?.["error"] === "string" ? String(r.json["error"]).slice(0, 40) : `http_${r.status}` };
+    },
+    async reportMembers(subs) {
+      const instanceId = api.instanceId();
+      if (!instanceId) return { kind: "refused", code: "not_registered" };
+      const r = await signedPost("/api/v1/instances/members", { instance_id: instanceId, subs: [...subs], nonce: randomBytes6(18).toString("base64url"), iat: o.nowS() }, SIGN_MEMBERS);
       if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
       if (r.status === 200) return { kind: "ok" };
       if (r.status === 429) {
