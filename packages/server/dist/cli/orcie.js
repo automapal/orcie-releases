@@ -1448,8 +1448,9 @@ var T = {
     offline: "This Orcie isn't connected right now. It may be switched off or offline.",
     seen: (d) => `Last seen ${d}.`,
     owner: "If it's yours, to connect it:",
-    // #665: the real switch, word for word: Settings > Automapal cloud, the button apps/web/src/i18n/*.json call settings.cloud.access.expose.
-    step1: "On your own network, open Orcie, go to Settings > Automapal cloud, and click \u201CExpose it to the cloud\u201D.",
+    // #665: the real switch, word for word: Settings > Connections > Automapal cloud (Q82: Settings opens on one section, and the
+    // cloud section is under Connections), the button apps/web/src/i18n/*.json call settings.cloud.access.expose.
+    step1: "On your own network, open Orcie, go to Settings > Connections > Automapal cloud, and click \u201CExpose it to the cloud\u201D.",
     step2: (cmd2) => `Not linked yet? On the machine Orcie runs on, run ${cmd2} and open the cloud link it prints.`
   },
   "zh-CN": {
@@ -1459,7 +1460,7 @@ var T = {
     offline: "\u8FD9\u4E2A Orcie \u73B0\u5728\u672A\u8FDE\u63A5\uFF0C\u53EF\u80FD\u5DF2\u5173\u673A\u6216\u79BB\u7EBF\u3002",
     seen: (d) => `\u6700\u8FD1\u4E00\u6B21\u5728\u7EBF\uFF1A${d}\u3002`,
     owner: "\u5982\u679C\u8FD9\u662F\u4F60\u7684 Orcie\uFF0C\u6309\u4EE5\u4E0B\u6B65\u9AA4\u8FDE\u63A5\uFF1A",
-    step1: "\u5728\u4F60\u81EA\u5DF1\u7684\u7F51\u7EDC\u4E2D\u6253\u5F00 Orcie\uFF0C\u8FDB\u5165\u201C\u8BBE\u7F6E\u201D>\u201CAutomapal \u4E91\u201D\uFF0C\u70B9\u51FB\u201C\u5411\u4E91\u7AEF\u516C\u5F00\u201D\u3002",
+    step1: "\u5728\u4F60\u81EA\u5DF1\u7684\u7F51\u7EDC\u4E2D\u6253\u5F00 Orcie\uFF0C\u8FDB\u5165\u201C\u8BBE\u7F6E\u201D>\u201C\u8FDE\u63A5\u201D>\u201CAutomapal \u4E91\u201D\uFF0C\u70B9\u51FB\u201C\u5411\u4E91\u7AEF\u516C\u5F00\u201D\u3002",
     step2: (cmd2) => `\u8FD8\u6CA1\u6709\u5173\u8054\uFF1F\u5728\u8FD0\u884C Orcie \u7684\u673A\u5668\u4E0A\u8FD0\u884C ${cmd2}\uFF0C\u7136\u540E\u6253\u5F00\u5B83\u663E\u793A\u7684\u4E91\u7AEF\u94FE\u63A5\u3002`
   }
 };
@@ -2734,11 +2735,14 @@ function createDockerRuntime(opts) {
       const i = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}|{{.Name}}|{{.Config.Image}}|{{range .Mounts}}{{.Name}}={{.Destination}}	{{end}}|{{.State.Status}}`, id]);
       if (i.code !== 0) continue;
       const [ws, rawName = "", image = "", mounts = "", state = ""] = i.stdout.trim().split("|");
-      if (ws !== opts.workspaceId || !["created", "exited", "dead"].includes(state.trim())) continue;
+      if (ws !== opts.workspaceId) continue;
+      const running = !["created", "exited", "dead"].includes(state.trim());
       const name2 = rawName.replace(/^\//, "");
       const vol = mounts.split("	").map((m) => m.split("=")[0] ?? "").find((v) => v.endsWith("-hostblock"));
-      if (!vol || name2 === vol.slice(0, -"-hostblock".length)) continue;
-      out.push({ name: name2, image, volume: vol });
+      if (!vol) continue;
+      const agent = vol.slice(0, -"-hostblock".length);
+      if (name2 === agent || running && name2 === `${agent}.hostblock`) continue;
+      out.push(running ? { name: name2, image, volume: vol, running: true } : { name: name2, image, volume: vol });
     }
     return out;
   }
@@ -3177,12 +3181,12 @@ function createDockerRuntime(opts) {
     }
   }
   async function ensureConnectorsNow(spec, user) {
-    if (!IMAGE_REF.test(spec.image) || !IMAGE_REF.test(spec.egressImage)) throw new Error("invalid connectors image reference");
+    if (!IMAGE_REF.test(spec.image) || !IMAGE_REF.test(spec.egressImage)) throw new Error("invalid plugins image reference");
     const base = nameOf(spec.agentId), sc = `${base}-connectors`, net = `${base}-connectors-net`, vol = `${base}-connectors-cache`;
     const l = await lookup(spec.agentId, "-connectors");
     if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
     const want = await exec(["image", "inspect", "--format", "{{.Id}}", spec.image]);
-    if (want.code !== 0) throw new Error("connectors image not found; run setup again to build it");
+    if (want.code !== 0) throw new Error("plugins image not found; run setup again to build it");
     const wantId = want.stdout.trim();
     const hmac = envLabel(envKey, wantId, spec.fingerprint);
     const fixed = await sidecarAddr(net);
@@ -3204,9 +3208,9 @@ function createDockerRuntime(opts) {
       await serial("egress", () => exec(["network", "disconnect", "--force", net, egressName]));
       await must(["network", "rm", net]);
     }
-    if (!good) await createSidecarNet(net, "connector sidecar");
+    if (!good) await createSidecarNet(net, "plugin sidecar");
     const addr = await sidecarAddr(net);
-    if (!addr) throw new Error("the connector sidecar's network has no fixed address for it");
+    if (!addr) throw new Error("the plugin sidecar's network has no fixed address for it");
     await ensureEgress(spec.egressImage, user, net);
     if ((await exec(["volume", "inspect", vol])).code !== 0) await must(["volume", "create", "--label", label, vol]);
     await must([
@@ -3256,7 +3260,7 @@ function createDockerRuntime(opts) {
         forget(started.j.Id);
         await exec(["rm", "--force", started.j.Id ?? sc]);
       }
-      throw new Error("the connector sidecar stopped right after it started; see its log");
+      throw new Error("the plugin sidecar stopped right after it started; see its log");
     }
     await connectorsUnhold(addr);
   }
@@ -3270,7 +3274,7 @@ function createDockerRuntime(opts) {
       ok = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "").held === false;
     } catch {
     }
-    if (!ok) throw new Error("the egress proxy didn't take the connector sidecar's address");
+    if (!ok) throw new Error("the egress proxy didn't take the plugin sidecar's address");
   }
   async function removeConnectorsNow(agentId) {
     const base = nameOf(agentId);
@@ -4300,7 +4304,7 @@ async function serverSetup(given, flags = {}) {
     return 1;
   }
   if (/^\/(home|root)(\/|$)/.test(io.root) || /^\/(home|root)(\/|$)/.test(io.launcher)) {
-    say(`Orcie is installed under ${io.root}, which the service can't read (it runs with home folders hidden). Install it system-wide and run setup again: ${REINSTALL}, which installs to /opt/orcie and /usr/local/bin as root. Nothing changed.`);
+    say(`Orcie is installed under ${io.root}, which the service can't read (it runs with home folders hidden). Install it system-wide with ${REINSTALL} (it installs to /opt/orcie and /usr/local/bin as root), then run sudo orcie setup. Nothing changed.`);
     return 1;
   }
   const prog = io.stat(io.root);
@@ -4650,7 +4654,7 @@ async function buildImages(d, hadCodex, hadGemini = false) {
   const b = await obtainImage(d, "packages/browser/Dockerfile", img.browser, label);
   if (!b.ok) d.log("Building the browser image failed (see above). Agents work; an agent's browser will not start until setup builds it.");
   const k = await obtainImage(d, "packages/connectors/Dockerfile", img.connectors, label);
-  if (!k.ok) d.log("Building the connectors image failed (see above). Agents work; local MCP connectors will not start until setup builds it.");
+  if (!k.ok) d.log("Building the plugins image failed (see above). Agents work; local MCP plugins will not start until setup builds it.");
   const c = await obtainImage(d, "packages/agent/Dockerfile.codex", img.codex, label);
   if (!c.ok) d.log(`Building the Codex (OpenAI) agent image failed (see above). Claude agents work; OpenAI agents are ${hadCodex ? "no longer" : "not"} offered until setup builds it.`);
   const g = await obtainImage(d, "packages/agent/Dockerfile.gemini", img.gemini, label);
@@ -5476,7 +5480,7 @@ async function reset(d, r, o = {}) {
       d.log("run orcie reset again when this machine is online. Or run orcie reset --offline to delete everything anyway; the name is then NOT released.");
       return 1;
     }
-    done.push("cloud not reached (--offline): the name was NOT released; it stays held for 30 days, then can be claimed again");
+    done.push("cloud not reached (--offline): the name was NOT released; it stays linked to this old Orcie until you unlink it on your account page");
   } else if (cloud !== "none") done.push(cloud === "deleted" ? "cloud name released" : "the cloud had no record of it");
   const ws = await d.runtime.removeWorkspace?.().catch(() => void 0);
   await unloadShared(engineIo(d, false), d.dataDir).catch(() => "failed");

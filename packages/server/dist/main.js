@@ -1019,7 +1019,9 @@ var SECRET_HEADER = new RegExp(`^((?:-{1,2}[A-Za-z0-9_.-]+=)?[A-Za-z0-9_-]*(?:${
 var FLAG_LIKE = /^(?:--[A-Za-z][A-Za-z-]*[A-Za-z]|-[A-Za-z])(?:=.*)?$/;
 var URL_IN_ARG = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#\s]*@)?([^?#\s]*)(\?[^#\s]*)?(#\S*)?/g;
 var PATH_TOKEN = /^(?=[^/]*[0-9])(?=[^/]*[A-Za-z])[A-Za-z0-9_\-:~%]{20,}$/;
-var hidePath = (rest) => rest.split("/").map((seg, i) => i > 0 && PATH_TOKEN.test(seg) ? ARG_HIDDEN : seg).join("/");
+var BOT_SEG = /^bot(?=[0-9A-Z:])[A-Za-z0-9_\-:]+$/;
+var pathSecret = (segs, i) => i > 0 && (PATH_TOKEN.test(segs[i]) || i === 1 && BOT_SEG.test(segs[i]) || i >= 4 && segs[i - 3] === "services" && /^T[A-Z0-9]+$/.test(segs[i - 2]) && /^B[A-Z0-9]+$/.test(segs[i - 1]) && segs[i] !== "");
+var hidePath = (rest) => rest.split("/").map((seg, i, segs) => pathSecret(segs, i) ? ARG_HIDDEN : seg).join("/");
 var hideUrls = (a) => a.replace(URL_IN_ARG, (_m, scheme, user, rest, q, frag) => `${scheme}${user ? `${ARG_HIDDEN}@` : ""}${hidePath(rest)}${q ? `?${ARG_HIDDEN}` : ""}${frag ? `#${ARG_HIDDEN}` : ""}`);
 var SCHEMELESS_LOGIN = /(^|=)[^\s:/@=]+:[^\s/]+@(?=[A-Za-z0-9[])/;
 var JSON_SECRET = new RegExp(`("[^"]*(?:${SECRET_WORD}|cookie)[^"]*"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`, "gi");
@@ -1077,8 +1079,8 @@ function argSecretValues(args, opts = {}) {
     if (inner) return add(kv[2].slice(inner[1].length));
     for (const m of a.matchAll(URL_IN_ARG)) {
       if (m[2]) login(m[2].slice(0, -1));
-      m[3].split("/").forEach((seg, j) => {
-        if (j > 0 && PATH_TOKEN.test(seg)) out.push(seg);
+      m[3].split("/").forEach((seg, j, segs) => {
+        if (pathSecret(segs, j)) out.push(seg);
       });
       if (m[4]) {
         out.push(m[4].slice(1));
@@ -2419,8 +2421,9 @@ var T = {
     offline: "This Orcie isn't connected right now. It may be switched off or offline.",
     seen: (d) => `Last seen ${d}.`,
     owner: "If it's yours, to connect it:",
-    // #665: the real switch, word for word: Settings > Automapal cloud, the button apps/web/src/i18n/*.json call settings.cloud.access.expose.
-    step1: "On your own network, open Orcie, go to Settings > Automapal cloud, and click \u201CExpose it to the cloud\u201D.",
+    // #665: the real switch, word for word: Settings > Connections > Automapal cloud (Q82: Settings opens on one section, and the
+    // cloud section is under Connections), the button apps/web/src/i18n/*.json call settings.cloud.access.expose.
+    step1: "On your own network, open Orcie, go to Settings > Connections > Automapal cloud, and click \u201CExpose it to the cloud\u201D.",
     step2: (cmd) => `Not linked yet? On the machine Orcie runs on, run ${cmd} and open the cloud link it prints.`
   },
   "zh-CN": {
@@ -2430,7 +2433,7 @@ var T = {
     offline: "\u8FD9\u4E2A Orcie \u73B0\u5728\u672A\u8FDE\u63A5\uFF0C\u53EF\u80FD\u5DF2\u5173\u673A\u6216\u79BB\u7EBF\u3002",
     seen: (d) => `\u6700\u8FD1\u4E00\u6B21\u5728\u7EBF\uFF1A${d}\u3002`,
     owner: "\u5982\u679C\u8FD9\u662F\u4F60\u7684 Orcie\uFF0C\u6309\u4EE5\u4E0B\u6B65\u9AA4\u8FDE\u63A5\uFF1A",
-    step1: "\u5728\u4F60\u81EA\u5DF1\u7684\u7F51\u7EDC\u4E2D\u6253\u5F00 Orcie\uFF0C\u8FDB\u5165\u201C\u8BBE\u7F6E\u201D>\u201CAutomapal \u4E91\u201D\uFF0C\u70B9\u51FB\u201C\u5411\u4E91\u7AEF\u516C\u5F00\u201D\u3002",
+    step1: "\u5728\u4F60\u81EA\u5DF1\u7684\u7F51\u7EDC\u4E2D\u6253\u5F00 Orcie\uFF0C\u8FDB\u5165\u201C\u8BBE\u7F6E\u201D>\u201C\u8FDE\u63A5\u201D>\u201CAutomapal \u4E91\u201D\uFF0C\u70B9\u51FB\u201C\u5411\u4E91\u7AEF\u516C\u5F00\u201D\u3002",
     step2: (cmd) => `\u8FD8\u6CA1\u6709\u5173\u8054\uFF1F\u5728\u8FD0\u884C Orcie \u7684\u673A\u5668\u4E0A\u8FD0\u884C ${cmd}\uFF0C\u7136\u540E\u6253\u5F00\u5B83\u663E\u793A\u7684\u4E91\u7AEF\u94FE\u63A5\u3002`
   }
 };
@@ -3221,7 +3224,7 @@ function openSqliteAudit(dataDir2, workspaceId2) {
 
 // packages/server/src/main.ts
 import { accessSync, constants as fsConstants, existsSync as existsSync23, mkdirSync as mkdirSync64, readFileSync as readFileSync24 } from "node:fs";
-import { dirname as dirname11, join as join75, resolve as resolve8 } from "node:path";
+import { dirname as dirname11, join as join76, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/server/src/domain/memory-block.ts
@@ -6353,8 +6356,8 @@ function createAgentContainers(opts) {
       return opts.runtime.browserLive?.(agentId);
     },
     async startConnectors(agentId, fingerprint2) {
-      if (!opts.connectors) throw new Error("this server has no connectors image; run setup again");
-      if (!opts.runtime.startConnectors) throw new Error("this runtime can't run local connectors");
+      if (!opts.connectors) throw new Error("this server has no plugins image; run setup again");
+      if (!opts.runtime.startConnectors) throw new Error("this runtime can't run local plugins");
       await requireBuild(opts.connectors.image);
       await opts.runtime.startConnectors({ agentId, image: opts.connectors.image, egressImage: opts.connectors.egressImage, fingerprint: fingerprint2, ...opts.user ? { user: opts.user } : {} });
     },
@@ -7403,11 +7406,14 @@ function createDockerRuntime(opts) {
       const i = await exec(["container", "inspect", "--format", `{{index .Config.Labels "${WORKSPACE_LABEL}"}}|{{.Name}}|{{.Config.Image}}|{{range .Mounts}}{{.Name}}={{.Destination}}	{{end}}|{{.State.Status}}`, id2]);
       if (i.code !== 0) continue;
       const [ws, rawName = "", image2 = "", mounts = "", state = ""] = i.stdout.trim().split("|");
-      if (ws !== opts.workspaceId || !["created", "exited", "dead"].includes(state.trim())) continue;
+      if (ws !== opts.workspaceId) continue;
+      const running = !["created", "exited", "dead"].includes(state.trim());
       const name2 = rawName.replace(/^\//, "");
       const vol = mounts.split("	").map((m) => m.split("=")[0] ?? "").find((v) => v.endsWith("-hostblock"));
-      if (!vol || name2 === vol.slice(0, -"-hostblock".length)) continue;
-      out.push({ name: name2, image: image2, volume: vol });
+      if (!vol) continue;
+      const agent = vol.slice(0, -"-hostblock".length);
+      if (name2 === agent || running && name2 === `${agent}.hostblock`) continue;
+      out.push(running ? { name: name2, image: image2, volume: vol, running: true } : { name: name2, image: image2, volume: vol });
     }
     return out;
   }
@@ -7846,12 +7852,12 @@ function createDockerRuntime(opts) {
     }
   }
   async function ensureConnectorsNow(spec, user) {
-    if (!IMAGE_REF.test(spec.image) || !IMAGE_REF.test(spec.egressImage)) throw new Error("invalid connectors image reference");
+    if (!IMAGE_REF.test(spec.image) || !IMAGE_REF.test(spec.egressImage)) throw new Error("invalid plugins image reference");
     const base2 = nameOf(spec.agentId), sc = `${base2}-connectors`, net = `${base2}-connectors-net`, vol = `${base2}-connectors-cache`;
     const l = await lookup(spec.agentId, "-connectors");
     if (l.kind === "foreign") throw new Error("container runtime refused: a container with this name is not ours (D34)");
     const want = await exec(["image", "inspect", "--format", "{{.Id}}", spec.image]);
-    if (want.code !== 0) throw new Error("connectors image not found; run setup again to build it");
+    if (want.code !== 0) throw new Error("plugins image not found; run setup again to build it");
     const wantId = want.stdout.trim();
     const hmac = envLabel(envKey, wantId, spec.fingerprint);
     const fixed = await sidecarAddr(net);
@@ -7873,9 +7879,9 @@ function createDockerRuntime(opts) {
       await serial("egress", () => exec(["network", "disconnect", "--force", net, egressName]));
       await must(["network", "rm", net]);
     }
-    if (!good) await createSidecarNet(net, "connector sidecar");
+    if (!good) await createSidecarNet(net, "plugin sidecar");
     const addr = await sidecarAddr(net);
-    if (!addr) throw new Error("the connector sidecar's network has no fixed address for it");
+    if (!addr) throw new Error("the plugin sidecar's network has no fixed address for it");
     await ensureEgress(spec.egressImage, user, net);
     if ((await exec(["volume", "inspect", vol])).code !== 0) await must(["volume", "create", "--label", label5, vol]);
     await must([
@@ -7925,7 +7931,7 @@ function createDockerRuntime(opts) {
         forget(started.j.Id);
         await exec(["rm", "--force", started.j.Id ?? sc]);
       }
-      throw new Error("the connector sidecar stopped right after it started; see its log");
+      throw new Error("the plugin sidecar stopped right after it started; see its log");
     }
     await connectorsUnhold(addr);
   }
@@ -7939,7 +7945,7 @@ function createDockerRuntime(opts) {
       ok4 = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "").held === false;
     } catch {
     }
-    if (!ok4) throw new Error("the egress proxy didn't take the connector sidecar's address");
+    if (!ok4) throw new Error("the egress proxy didn't take the plugin sidecar's address");
   }
   async function removeConnectorsNow(agentId) {
     const base2 = nameOf(agentId);
@@ -10129,7 +10135,7 @@ var VAULT_ENABLED = true;
 var VAULT_FILL_ENABLED = false;
 
 // packages/server/src/domain/capabilities.generated.ts
-var CAPABILITIES_SECTION = "What Orcie can do now (generated from the guide docs at build time). When an owner asks what Orcie or a new agent can do, name these, with the setting or tool that turns each one on:\n- Install Orcie on a Mac, run agents in their own containers, and open it from a phone or another computer. Turn on: brew install --cask automapal/tap/orcie, orcie setup, then Settings \u2192 Automapal cloud. (docs/guide/beta.md)\n- Connect a group in an outside chat app to one room and one agent, so people without an Orcie account can ask that agent questions as labelled guests and get its answers back in the group. Turn on: install a chat-channel plugin, then Settings \u2192 Plugins \u2192 the plugin \u2192 Channels (owners, two-step). (docs/guide/channels.md)\n- Write a plugin that adds a feature such as a notification channel, with the plugin SDK from the Orcie repository. Turn on: install the package in Settings \u2192 Plugins (owners, needs Docker). (docs/guide/first-plugin.md)\n- Install a plugin from the store or a file, approve what it asks for, set its secrets, update or remove it. Turn on: Settings \u2192 Plugins. (docs/guide/install-plugin.md)\n- Publish a plugin to the store so owners can install and update it from Settings \u2192 Plugins \u2192 Browse. Turn on: orcie plugin publish in an automapal/orcie-plugins checkout. (docs/guide/publish-plugin.md)\n- Give each person a role (owner, member, viewer or a custom role you make) and allow or deny one permission for a person or role on one room, one agent or the whole workspace. Turn on: Settings \u2192 People \u2192 Roles, and the Policy API (owners, two-step). (docs/guide/roles.md)\n- Share an agent with named people, named rooms or the whole workspace, choosing for each whether they can see it, talk to it and (for an agent you run yourself) have it run tools. Turn on: open the agent's profile \u2192 Sharing (owners, Execute needs two-step), and members find agents shared with them under Shared with me. (docs/guide/sharing.md)\n- An agent hands a person in its room a to-do (review a merge request, check a figure) that they mark done, send back for rework or reject, with a note to the agent and no access given. Turn on: on for every agent in a room, answered in Needs you \u2192 To-dos. (docs/guide/todos.md)";
+var CAPABILITIES_SECTION = "What Orcie can do now (generated from the guide and design docs at build time). When an owner asks what Orcie or a new agent can do, name these, with the setting or tool that turns each one on:\n- Install Orcie on a Mac, run agents in their own containers, and open it from a phone or another computer. Turn on: brew install --cask automapal/tap/orcie, orcie setup, then Settings \u2192 Automapal cloud. (docs/guide/beta.md)\n- Connect a group in an outside chat app to one room and one agent, so people without an Orcie account can ask that agent questions as labelled guests and get its answers back in the group. Turn on: install a chat-channel plugin, then Settings \u2192 Plugins \u2192 the plugin \u2192 Channels (owners, two-step). (docs/guide/channels.md)\n- Write a plugin that adds a feature such as a notification channel, with the plugin SDK from the Orcie repository. Turn on: install the package in Settings \u2192 Plugins (owners, needs Docker). (docs/guide/first-plugin.md)\n- Install a plugin from the store or a file, approve what it asks for, set its secrets, update or remove it. Turn on: Settings \u2192 Plugins. (docs/guide/install-plugin.md)\n- Publish a plugin to the store so owners can install and update it from Settings \u2192 Plugins \u2192 Browse. Turn on: orcie plugin publish in an automapal/orcie-plugins checkout. (docs/guide/publish-plugin.md)\n- Give each person a role (owner, member, viewer or a custom role you make) and allow or deny one permission for a person or role on one room, one agent or the whole workspace. Turn on: Settings \u2192 People \u2192 Roles, and the Policy API (owners, two-step). (docs/guide/roles.md)\n- Share an agent with named people, named rooms or the whole workspace, choosing for each whether they can see it, talk to it and (for an agent you run yourself) have it run tools. Turn on: open the agent's profile \u2192 Sharing (owners, Execute needs two-step), and members find agents shared with them under Shared with me. (docs/guide/sharing.md)\n- An agent hands a person in its room a to-do (review a merge request, check a figure) that they mark done, send back for rework or reject, with a note to the agent and no access given. Turn on: on for every agent in a room, answered in Needs you \u2192 To-dos. (docs/guide/todos.md)\n- Let people sign in with an outside identity source through a sign-in plugin, and choose for each sign-in method who can join (only people you invite, anyone can ask to join, or anyone gets in right away) and with which role. Turn on: install a sign-in plugin in Settings \u2192 Plugins, then Settings \u2192 Sign-in methods (owners). (docs/design/d1632-signin-plugins.md)\n- Stay signed in through network drops and restarts, see your signed-in devices and sign out of one you don't use, and set how long sessions last for each sign-in method. Turn on: Settings \u2192 Security \u2192 Signed-in devices (everyone) and Settings \u2192 Sign-in methods \u2192 Sessions (owners). (docs/design/d1660-sessions.md)";
 
 // packages/server/src/domain/profile.ts
 var FIELDS = ["role", "description", "instructions", "skills", "startingMemory"];
@@ -11284,8 +11290,9 @@ function reachChecks(r) {
   } else {
     out.push({ id: "agents-reach", name: "Agents reachable", level: "ok", detail: r.probed === 0 ? "no agent container running to reach" : `${r.probed} running agent${r.probed === 1 ? "" : "s"} answered the server` });
   }
-  const orphans = r.orphans ?? [];
-  const strays = r.strays.filter((s) => !orphans.some((o) => o.name === s.name));
+  const busy = (r.orphans ?? []).filter((o) => o.running);
+  const orphans = (r.orphans ?? []).filter((o) => !o.running);
+  const strays = r.strays.filter((s) => !orphans.some((o) => o.name === s.name) && !busy.some((o) => o.name === s.name));
   if (strays.length > 0) {
     out.push({
       id: "containers-stray",
@@ -11303,6 +11310,17 @@ function reachChecks(r) {
       level: "warn",
       detail: `${orphans.length} stopped container${orphans.length === 1 ? " holds" : "s hold"} an agent's host-block volume (${list(vols)}), so that agent's next start fails with "volume is in use": ${list(orphans.map((o) => o.name))}`,
       fix: `Remove ${orphans.length === 1 ? "it" : "them"} with \`docker rm ${orphans.map((o) => o.name).join(" ")}\`. The next start of the agent also removes ${orphans.length === 1 ? "it" : "them"}.`
+    });
+  }
+  if (busy.length > 0) {
+    const vols = [...new Set(busy.map((o) => o.volume))];
+    const one = busy.length === 1;
+    out.push({
+      id: "containers-hostblock-busy",
+      name: "Running containers holding an agent's volume",
+      level: "warn",
+      detail: `${busy.length} running container${one ? " holds" : "s hold"} an agent's host-block volume (${list(vols)}), so that agent's every start fails with "volume is in use" until ${one ? "it stops" : "they stop"}: ${list(busy.map((o) => o.name))}`,
+      fix: `Orcie never removes a running container. If nothing needs ${one ? "it" : "them"}, stop and remove ${one ? "it" : "them"} with \`docker rm --force ${busy.map((o) => o.name).join(" ")}\`, then start the agent again.`
     });
   }
   return out;
@@ -14010,12 +14028,12 @@ ${l.note}`;
         const audit = (outcome) => d.audit.record({ kind: "connector.called", agentId, conversationId, detail: `${server2}.${tool}: ${outcome}` }, d.clock.now());
         if (!offeredNames.has(n2) || d.connectors?.ticked(agentId, server2, tool) !== true) {
           audit("refused");
-          throw new Error("this connector tool is not turned on for this agent");
+          throw new Error("this plugin tool is not turned on for this agent");
         }
         const no5 = d.connectors.allowed?.(agentId, server2, tool, triggers);
         if (no5 !== void 0) {
           audit(`refused (${no5})`);
-          throw new Error(`this connector tool is ${no5}`);
+          throw new Error(`this plugin tool is ${no5}`);
         }
         const wait = d.connectors.approve?.(agentId, server2, tool, a, { tainted: ctx.tainted === true, senders: triggers });
         if (wait !== void 0) {
@@ -14029,7 +14047,7 @@ ${l.note}`;
           return redactor.quiet(out2);
         } catch (e) {
           audit("error");
-          throw new Error(redactor.quiet(e instanceof Error ? e.message : `connector ${server2} did not answer`));
+          throw new Error(redactor.quiet(e instanceof Error ? e.message : `plugin ${server2} did not answer`));
         }
       };
       const withConnectors = inner ? (n2, a, io) => {
@@ -14354,9 +14372,10 @@ ${l.note}`;
         const foreign = agent.providerId === "local" ? void 0 : [...ranIds].find((m) => !usageSameModel({ providerId: agent.providerId, model: m }, agent));
         if (foreign !== void 0 && d.usage) {
           const dayKey = `${agentId}|${day}`;
-          if (!mismatchAudited.has(dayKey)) {
-            mismatchAudited.add(dayKey);
-            if (mismatchAudited.size > 5e3) mismatchAudited.clear();
+          const seen = mismatchAudited.has(dayKey) || d.audit.page({ limit: 1, kind: "turn.model_mismatch", agentIds: [agentId] }).some((e) => e.at.slice(0, 10) === day);
+          if (mismatchAudited.size > 5e3) mismatchAudited.clear();
+          mismatchAudited.add(dayKey);
+          if (!seen) {
             d.audit.record({ kind: "turn.model_mismatch", agentId, conversationId, detail: JSON.stringify({ set: agent.model, ran: foreign.slice(0, 120) }) }, d.clock.now());
           }
         }
@@ -14477,9 +14496,10 @@ ${l.note}`;
       const k = pkey(agentId, conversationId);
       waitForLimit(agentId, conversationId, lastAsked.get(k) ?? false, e.resumeAt);
       const at2 = resumeLabel(e.resumeAt, d.clock.now().getTime());
-      return notice(conversationId, ["turn.provider_limit_until", { at: at2 }], `The AI provider's usage limit was reached. Agents resume at ${at2} and answer then; nothing needs to be sent again.`, "provider-limit");
+      const pname = PROVIDERS[agent.providerId]?.name ?? agent.providerId;
+      return notice(conversationId, ["turn.provider_limit_until", { at: at2, provider: agent.providerId }], `${pname} usage limit reached. Agents resume at ${at2} and answer then; nothing needs to be sent again.`, "provider-limit");
     }
-    if (e instanceof ProviderTurnError && e.code === "provider_limit") return notice(conversationId, ["turn.provider_limit", { agent: agent.name }], `${agent.name} could not answer: its AI provider's usage limit was reached. Try again later.`, "provider-limit", true, agent.id);
+    if (e instanceof ProviderTurnError && e.code === "provider_limit") return notice(conversationId, ["turn.provider_limit", { agent: agent.name, provider: agent.providerId }], `${agent.name} could not answer: its ${PROVIDERS[agent.providerId]?.name ?? agent.providerId} usage limit was reached. Try again later.`, "provider-limit", true, agent.id);
     if (e instanceof ProviderTurnError && e.code === "host_folder_shared") return notice(conversationId, ["turn.host_folder_shared", { agent: agent.name }], `${agent.name} could not answer: another tmux session runs Claude Code in the same folder as its session, so their replies can't be told apart. Nothing was sent. Close the other session or unlink the agent, then send the message again.`, "agent-failed", true, agent.id);
     if (e instanceof ProviderTurnError && e.code === "host_not_claude") return notice(conversationId, ["turn.host_not_claude", { agent: agent.name }], `${agent.name} could not answer: its tmux session is not running Claude Code any more. Nothing was sent. Start claude in it or unlink the agent, then send the message again.`, "agent-failed", true, agent.id);
     if (d.imagesBuilding?.()) {
@@ -16700,7 +16720,7 @@ function createVaultEgress(o = {}) {
         const ok4 = host !== void 0 && held.every((h) => h.host !== void 0 && h.host === host);
         return ok4 ? { allow: true } : refuse3("only the login's own https host can be reached after vault_get");
       }
-      if (connectorName(tool)) return refuse3("connector tools are not allowed after vault_get");
+      if (connectorName(tool)) return refuse3("plugin tools are not allowed after vault_get");
       if (tool.startsWith(PLATFORM_PREFIX2) || /^[a-z_]+$/.test(tool)) {
         const name2 = tool.startsWith(PLATFORM_PREFIX2) ? tool.slice(PLATFORM_PREFIX2.length) : tool;
         return PLATFORM_REFUSED.has(name2) ? refuse3(`${name2} is not allowed after vault_get`) : { allow: true };
@@ -16726,11 +16746,11 @@ var STDIO_COMMANDS = /* @__PURE__ */ new Set(["npx", "uvx", "uv", "node", "pytho
 var STDIO_LIMITS = { args: 32, argChars: 512, envNames: 16 };
 var STDIO_REFUSED = {
   noCommand: "it has no command to run",
-  commandPath: "the command is a path on your machine: Orcie runs only npx, uvx, uv, node or python from its own connector image",
-  commandUnknown: "Orcie runs only npx, uvx, uv, node or python from its own connector image",
-  pathArg: "an argument is a path on your machine, and the connector sidecar can't see your files",
-  filesystem: "a filesystem server needs your files, and connectors that read your files aren't supported",
-  git: "a git server needs your repositories, and connectors that read your files aren't supported",
+  commandPath: "the command is a path on your machine: Orcie runs only npx, uvx, uv, node or python from its own plugin image",
+  commandUnknown: "Orcie runs only npx, uvx, uv, node or python from its own plugin image",
+  pathArg: "an argument is a path on your machine, and the plugin sidecar can't see your files",
+  filesystem: "a filesystem server needs your files, and plugins that read your files aren't supported",
+  git: "a git server needs your repositories, and plugins that read your files aren't supported",
   tooManyArgs: `more than ${STDIO_LIMITS.args} arguments, or an argument over ${STDIO_LIMITS.argChars} characters`,
   tooManyEnv: `more than ${STDIO_LIMITS.envNames} env values`
 };
@@ -16861,7 +16881,7 @@ async function readCapped3(res) {
     size += value.byteLength;
     if (size > MCP_LIMITS.answerBytes) {
       void reader.cancel();
-      throw new McpError("the connector's answer is too large", "too_large");
+      throw new McpError("the plugin's answer is too large", "too_large");
     }
     parts.push(value);
   }
@@ -16884,13 +16904,13 @@ function pickAnswer(text6, eventStream, id2) {
       const j = JSON.parse(text6);
       msgs.push(...Array.isArray(j) ? j : [j]);
     } catch {
-      throw new McpError("the connector's answer is not JSON", "not_json");
+      throw new McpError("the plugin's answer is not JSON", "not_json");
     }
   }
   const m = msgs.map(obj3).find((x) => x !== void 0 && x["id"] === id2);
-  if (!m) throw new McpError("the connector sent no answer", "no_answer");
+  if (!m) throw new McpError("the plugin sent no answer", "no_answer");
   const err2 = obj3(m["error"]);
-  if (err2) throw new McpError(`the connector refused: ${typeof err2["message"] === "string" ? err2["message"].slice(0, 200) : "error"}`, "rpc_error");
+  if (err2) throw new McpError(`the plugin refused: ${typeof err2["message"] === "string" ? err2["message"].slice(0, 200) : "error"}`, "rpc_error");
   return obj3(m["result"]) ?? {};
 }
 async function openMcp(fetchFn, url, headers, signal) {
@@ -16904,11 +16924,11 @@ async function openMcp(fetchFn, url, headers, signal) {
     try {
       res = await fetchFn(url, { method: "POST", headers: h, body: JSON.stringify({ jsonrpc: "2.0", ...payload }), redirect: "error", ...signal ? { signal } : {} });
     } catch (e) {
-      if (signal?.aborted) throw new McpError("the connector timed out", "timeout");
-      throw new McpError(`the connector can't be reached${e instanceof Error && /redirect/i.test(e.message) ? " (it redirected)" : ""}`, "unreachable");
+      if (signal?.aborted) throw new McpError("the plugin timed out", "timeout");
+      throw new McpError(`the plugin can't be reached${e instanceof Error && /redirect/i.test(e.message) ? " (it redirected)" : ""}`, "unreachable");
     }
-    if (res.status === 401 || res.status === 403) throw new McpError(`the connector refused the secret (HTTP ${res.status})`, "secret_refused");
-    if (res.status >= 300) throw new McpError(`the connector answered HTTP ${res.status}`, "http_error");
+    if (res.status === 401 || res.status === 403) throw new McpError(`the plugin refused the secret (HTTP ${res.status})`, "secret_refused");
+    if (res.status >= 300) throw new McpError(`the plugin answered HTTP ${res.status}`, "http_error");
     return res;
   };
   const request = async (method, params) => {
@@ -16965,7 +16985,7 @@ async function callToolOn(s, tool, args) {
   let text6 = parts.join("\n");
   if (!text6 && r["structuredContent"] !== void 0) text6 = JSON.stringify(r["structuredContent"]);
   text6 = cutChars(text6, MCP_LIMITS.outputChars);
-  if (r["isError"] === true) throw new McpError(`the connector's tool failed: ${cutChars(text6, 500) || "no detail"}`, "tool_failed");
+  if (r["isError"] === true) throw new McpError(`the plugin's tool failed: ${cutChars(text6, 500) || "no detail"}`, "tool_failed");
   return text6;
 }
 function openStdioMcp(pipe, signal) {
@@ -16990,7 +17010,7 @@ function openStdioMcp(pipe, signal) {
     if (!w) return;
     waiting.delete(m["id"]);
     const err2 = obj3(m["error"]);
-    if (err2) w.fail(new McpError(`the connector refused: ${typeof err2["message"] === "string" ? err2["message"].slice(0, 200) : "error"}`, "rpc_error"));
+    if (err2) w.fail(new McpError(`the plugin refused: ${typeof err2["message"] === "string" ? err2["message"].slice(0, 200) : "error"}`, "rpc_error"));
     else w.ok(obj3(m["result"]) ?? {});
   };
   pipe.onData((d) => {
@@ -16998,7 +17018,7 @@ function openStdioMcp(pipe, signal) {
     total += d.byteLength;
     buf += d.toString("utf8");
     if (total > MCP_LIMITS.answerBytes * 2 || buf.length > MCP_LIMITS.answerBytes) {
-      die(new McpError("the connector's answer is too large", "too_large"));
+      die(new McpError("the plugin's answer is too large", "too_large"));
       return;
     }
     let i;
@@ -17008,8 +17028,8 @@ function openStdioMcp(pipe, signal) {
       if (line3) onLine(line3);
     }
   });
-  pipe.onEnd(() => die(new McpError("the connector stopped before it answered", "no_answer")));
-  const onAbort = () => die(new McpError("the connector timed out", "timeout"));
+  pipe.onEnd(() => die(new McpError("the plugin stopped before it answered", "no_answer")));
+  const onAbort = () => die(new McpError("the plugin timed out", "timeout"));
   if (signal?.aborted) onAbort();
   else signal?.addEventListener("abort", onAbort, { once: true });
   const send = (payload) => {
@@ -17067,21 +17087,21 @@ async function checkMcpAddress(u, resolve9, allowPrivate, own) {
     try {
       ips = await resolve9(host);
     } catch {
-      throw new McpError("the connector's name does not resolve", "unreachable");
+      throw new McpError("the plugin's name does not resolve", "unreachable");
     }
   }
-  if (ips.length === 0) throw new McpError("the connector's name does not resolve", "unreachable");
+  if (ips.length === 0) throw new McpError("the plugin's name does not resolve", "unreachable");
   const mine = own ?? ownAddresses2();
   for (const ip of ips) {
     const why = refusedAddress(ip, allowPrivate, mine);
-    if (why) throw new McpError(`the connector's address is ${why}, which a connector added in Orcie may not reach`, "private_address");
+    if (why) throw new McpError(`the plugin's address is ${why}, which a plugin added in Orcie may not reach`, "private_address");
   }
   return ips[0];
 }
 function pinnedMcpFetch(ip, origin, tls2) {
   return async (url, init) => {
     const u = new URL(url);
-    if (u.origin !== origin) throw new McpError("the connector asked for another server", "unreachable");
+    if (u.origin !== origin) throw new McpError("the plugin asked for another server", "unreachable");
     const host = u.hostname.replace(/^\[|\]$/g, "");
     return pinnedRequest(
       { ip, port: u.port ? Number(u.port) : 443, https: true, host },
@@ -19869,9 +19889,9 @@ var pluginSourceId = (pluginId, signinId) => `${pluginId}--${signinId}`;
 var BUILTIN = /* @__PURE__ */ new Set([GOOGLE_SOURCE, PASSWORD_SOURCE]);
 function createSigninSources(d) {
   const enabled = (id2) => d.store.enabled(id2) ?? BUILTIN.has(id2);
-  const join76 = (id2) => d.store.join(id2) ?? { policy: id2 === GOOGLE_SOURCE ? "pending" : "invite" };
+  const join77 = (id2) => d.store.join(id2) ?? { policy: id2 === GOOGLE_SOURCE ? "pending" : "invite" };
   const row = (id2, kind, label5, state, extra = {}) => {
-    const j = join76(id2);
+    const j = join77(id2);
     return { id: id2, kind, label: label5, enabled: enabled(id2), state, reachesOwner: d.ownerReaches(id2, kind), ...extra, joinPolicy: j.policy, joinRole: j.policy === "auto" ? j.role : null };
   };
   const list2 = () => {
@@ -19900,7 +19920,7 @@ function createSigninSources(d) {
       d.store.setEnabled(id2, on, now);
       return { ok: true, row: { ...target, enabled: on } };
     },
-    join: join76,
+    join: join77,
     setJoin(id2, j, now) {
       const target = list2().find((r) => r.id === id2);
       if (!target) return { ok: false, code: "not_found" };
@@ -23115,7 +23135,7 @@ async function hostMcpHandle(d, key3, body, server2) {
   if (!(typeof id2 === "string" && id2.length <= 200) && !(typeof id2 === "number" && Number.isFinite(id2))) return { status: 400, body: err(null, -32600, "bad request id") };
   if (!d.enabled()) return { status: 200, body: err(id2, -32002, "host agents are turned off in Settings") };
   if (!d.isHost(agentId)) return { status: 200, body: err(id2, -32002, "this agent is not a host agent") };
-  if (server2 !== void 0 && !hostConnectorServer(server2)) return { status: 200, body: err(id2, -32002, "no such connector") };
+  if (server2 !== void 0 && !hostConnectorServer(server2)) return { status: 200, body: err(id2, -32002, "no such plugin") };
   const params = typeof m["params"] === "object" && m["params"] !== null && !Array.isArray(m["params"]) ? m["params"] : {};
   switch (method) {
     case "initialize": {
@@ -23242,7 +23262,7 @@ function writeHostMcpConfig(dir, o) {
   const entry = (url) => ({ type: "http", url, headers: { Authorization: `Bearer ${o.sessionKey}` } });
   const servers = { orcie: entry(o.url) };
   for (const s of o.connectors ?? []) {
-    if (!hostConnectorServer(s) || Object.hasOwn(servers, s)) throw new Error("invalid connector name");
+    if (!hostConnectorServer(s) || Object.hasOwn(servers, s)) throw new Error("invalid plugin name");
     servers[s] = entry(`${o.url}/c/${s}`);
   }
   rmSync11(p, { force: true });
@@ -31927,7 +31947,7 @@ function parseOpenApi(text6, opts = {}) {
   };
 }
 function readDoc(text6) {
-  const t = text6.replace(/^﻿/, "").trimStart();
+  const t = text6.replace(/^\uFEFF/, "").trimStart();
   if (t.startsWith("{")) {
     try {
       return JSON.parse(t);
@@ -32052,7 +32072,7 @@ function readOperation(resolver, pathTemplate, item, m, names3, extraHeaders, qu
         dropped2.push({ name: name2, in: where, reason });
         if (where === "header") blockedHeaders.add(name2.toLowerCase());
         if (where === "query") blockedQuery.add(name2);
-        if (required2 && reason !== "set by the connector") refuse3(`required ${where} param "${name2}" isn't supported (${reason})`);
+        if (required2 && reason !== "set by the plugin") refuse3(`required ${where} param "${name2}" isn't supported (${reason})`);
       };
       if (where === "cookie") {
         drop("cookie params aren't supported");
@@ -32069,7 +32089,7 @@ function readOperation(resolver, pathTemplate, item, m, names3, extraHeaders, qu
           continue;
         }
         if (TRANSPORT_HEADERS.has(name2.toLowerCase())) {
-          dropped2.push({ name: name2, in: where, reason: "set by the connector" });
+          dropped2.push({ name: name2, in: where, reason: "set by the plugin" });
           blockedHeaders.add(name2.toLowerCase());
           continue;
         }
@@ -32079,7 +32099,7 @@ function readOperation(resolver, pathTemplate, item, m, names3, extraHeaders, qu
         }
       }
       if (where === "query" && queryApiKeys.includes(name2)) {
-        dropped2.push({ name: name2, in: where, reason: "set by the connector" });
+        dropped2.push({ name: name2, in: where, reason: "set by the plugin" });
         blockedQuery.add(name2);
         continue;
       }
@@ -32263,7 +32283,7 @@ function buildOpenApiCall(op, baseUrl, args, opts = {}) {
   const qs = query.toString();
   const url = new URL(`${base2.origin}${base2.path}${path}${qs ? `?${qs}` : ""}`);
   if (url.origin !== base2.origin || !(url.pathname === base2.path || url.pathname.startsWith(`${base2.path}/`))) {
-    throw new OpenApiCallError("bad_argument", "the call would leave the connector's base URL");
+    throw new OpenApiCallError("bad_argument", "the call would leave the plugin's base URL");
   }
   return { method: op.method, url: url.toString(), headers, ...body !== void 0 ? { body } : {} };
 }
@@ -32303,18 +32323,18 @@ function pathSegment(name2, v) {
 var BINARY_TYPES = /^(image|audio|video|font|model)\/|^application\/(octet-stream|pdf|zip|gzip|x-gzip|x-tar|x-7z-compressed|x-rar-compressed|vnd\.|msword|wasm|x-protobuf|protobuf|grpc|cbor|msgpack|x-msgpack|bson)/;
 var isJsonType = (t) => t === "application/json" || t.endsWith("+json");
 function readOpenApiResponse(status, contentType, bytes) {
-  if (!Number.isInteger(status) || status < 100 || status > 599) throw new OpenApiCallError("bad_status", `the connector answered with a bad status: ${String(status).slice(0, 16)}`);
-  if (status >= 300 && status < 400) throw new OpenApiCallError("redirect", `the connector answered with a redirect (${status}); redirects aren't followed`);
-  if (status < 200) throw new OpenApiCallError("bad_status", `the connector answered with an unexpected ${status}`);
+  if (!Number.isInteger(status) || status < 100 || status > 599) throw new OpenApiCallError("bad_status", `the plugin answered with a bad status: ${String(status).slice(0, 16)}`);
+  if (status >= 300 && status < 400) throw new OpenApiCallError("redirect", `the plugin answered with a redirect (${status}); redirects aren't followed`);
+  if (status < 200) throw new OpenApiCallError("bad_status", `the plugin answered with an unexpected ${status}`);
   const type = (contentType ?? "").split(";")[0].trim().toLowerCase();
-  if (BINARY_TYPES.test(type)) throw new OpenApiCallError("binary_body", `the connector sent a binary body (${type.slice(0, 64)}), which isn't supported`);
+  if (BINARY_TYPES.test(type)) throw new OpenApiCallError("binary_body", `the plugin sent a binary body (${type.slice(0, 64)}), which isn't supported`);
   let text6;
   try {
     text6 = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    throw new OpenApiCallError("binary_body", "the connector sent a body that isn't UTF-8 text");
+    throw new OpenApiCallError("binary_body", "the plugin sent a body that isn't UTF-8 text");
   }
-  if (text6.includes("\0")) throw new OpenApiCallError("binary_body", "the connector sent a binary body");
+  if (text6.includes("\0")) throw new OpenApiCallError("binary_body", "the plugin sent a binary body");
   const ok4 = status < 300;
   const max = MCP_LIMITS.outputChars;
   if (text6.length > max) {
@@ -32735,7 +32755,7 @@ async function readCappedJson(res, failCode = "bad_token_answer") {
 }
 async function discoverOAuthServer(fetch2, resource) {
   const origin = httpsUrl(resource).origin;
-  const bad2 = (why) => new McpOAuthError("bad_metadata", `the connector's OAuth metadata ${why}`);
+  const bad2 = (why) => new McpOAuthError("bad_metadata", `the plugin's OAuth metadata ${why}`);
   let res;
   try {
     res = await fetch2(`${origin}/.well-known/oauth-authorization-server`, { method: "GET", headers: { accept: "application/json" }, redirect: "error" });
@@ -32782,7 +32802,7 @@ function createMcpOAuth(o) {
     try {
       return o.vault.secretFor(id2);
     } catch {
-      throw new McpOAuthError("vault_unusable", "a vault entry for this connector can't be used");
+      throw new McpOAuthError("vault_unusable", "a vault entry for this plugin can't be used");
     }
   };
   const put = (connector, which, value, known) => {
@@ -32796,7 +32816,7 @@ function createMcpOAuth(o) {
     try {
       return o.vault.create({ service: oauthEntryName(connector, which), account: connector, secret: value }).id;
     } catch {
-      throw new McpOAuthError("vault_unusable", "the connector's tokens can't be stored in the vault");
+      throw new McpOAuthError("vault_unusable", "the plugin's tokens can't be stored in the vault");
     }
   };
   const drop = (id2) => {
@@ -32840,7 +32860,7 @@ function createMcpOAuth(o) {
     drop(auth.refreshEntry);
   };
   const refresh = (connector, auth, fetch2) => {
-    const needs = () => new McpOAuthError("needs_sign_in", "connector needs sign-in");
+    const needs = () => new McpOAuthError("needs_sign_in", "plugin needs sign-in");
     let token;
     try {
       if (auth.refreshEntry === void 0) throw needs();
@@ -32871,7 +32891,7 @@ function createMcpOAuth(o) {
   };
   return {
     start(p) {
-      if (!CONNECTOR_SERVER.test(p.connector) || typeof p.sessionKey !== "string" || p.sessionKey === "") throw new McpOAuthError("bad_request", "bad connector or session");
+      if (!CONNECTOR_SERVER.test(p.connector) || typeof p.sessionKey !== "string" || p.sessionKey === "") throw new McpOAuthError("bad_request", "bad plugin or session");
       const scopes = p.scopes ?? [];
       if (scopes.length > OAUTH_LIMITS.scopes || !scopes.every((s) => SCOPE2.test(s))) throw new McpOAuthError("bad_request", "bad scopes");
       if (p.client.clientId.length > OAUTH_LIMITS.clientIdChars || !CLIENT_ID3.test(p.client.clientId)) throw new McpOAuthError("bad_request", "bad client id");
@@ -32946,7 +32966,7 @@ function createMcpOAuth(o) {
         }
       } catch (e) {
         if (e instanceof McpOAuthError) throw e;
-        const msg = e instanceof Error ? e.message : "the connector did not answer";
+        const msg = e instanceof Error ? e.message : "the plugin did not answer";
         const out = new Error(hideTokens(msg, [...known]));
         if (e !== null && typeof e === "object" && "code" in e) Object.assign(out, { code: e.code });
         throw out;
@@ -32959,7 +32979,7 @@ function createMcpOAuth(o) {
 // packages/server/src/domain/connector-sidecars.ts
 import { createHash as createHash32 } from "node:crypto";
 var CONNECTORS_IDLE_MS_DEFAULT = 10 * 6e4;
-var CONNECTORS_FAILED_NOTE = "Your local connectors are not available in this turn: their sidecar could not start. Their tools are left out; tell the owner if you need them.";
+var CONNECTORS_FAILED_NOTE = "Your local plugins are not available in this turn: their sidecar could not start. Their tools are left out; tell the owner if you need them.";
 var hashOf = (fp) => createHash32("sha256").update(JSON.stringify(Object.keys(fp).sort().map((k) => [k, fp[k]]))).digest("hex");
 function createConnectorSidecars(d) {
   const idleMs = d.idleMs ?? CONNECTORS_IDLE_MS_DEFAULT;
@@ -32979,7 +32999,7 @@ function createConnectorSidecars(d) {
       try {
         await d.port.removeConnectors(id2);
       } catch (e) {
-        console.error("connector sidecar removal failed:", e instanceof Error ? e.message : "unknown error");
+        console.error("plugin sidecar removal failed:", e instanceof Error ? e.message : "unknown error");
       }
       s.running = false;
       s.hash = void 0;
@@ -32999,7 +33019,7 @@ function createConnectorSidecars(d) {
       } catch (e) {
         s.running = false;
         s.hash = void 0;
-        console.error("connector sidecar start failed:", e instanceof Error ? e.message : "unknown error");
+        console.error("plugin sidecar start failed:", e instanceof Error ? e.message : "unknown error");
         return false;
       }
       s.running = true;
@@ -39343,7 +39363,7 @@ async function startServer(given) {
     if (opts.mcpFetch) {
       const f = opts.mcpFetch;
       return (x, init) => {
-        if (new URL(x).origin !== u.origin) throw new McpError("the connector asked for another server", "unreachable");
+        if (new URL(x).origin !== u.origin) throw new McpError("the plugin asked for another server", "unreachable");
         return f(x, init);
       };
     }
@@ -39412,7 +39432,7 @@ async function startServer(given) {
     const json4 = JSON.stringify(args ?? {});
     const cut4 = json4.length > 4096;
     const title = `Run ${server3}.${tool} [${hash3.slice(0, 8)}]?`.slice(0, REQUEST_LIMITS.titleMax);
-    const body = `${agent.name} wants to call the write tool ${tool} on the connector ${server3}. Approve to let this one call with exactly the arguments shown run once; other arguments need a new approval.${o.tainted ? " The turn read untrusted content (web pages, files or tool results) before asking." : ""}`;
+    const body = `${agent.name} wants to call the write tool ${tool} on the plugin ${server3}. Approve to let this one call with exactly the arguments shown run once; other arguments need a new approval.${o.tainted ? " The turn read untrusted content (web pages, files or tool results) before asking." : ""}`;
     const r = requests.ask(agentId, agent.dmId, {
       kind: "approval",
       title,
@@ -39615,13 +39635,13 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     let session;
     try {
       const pipe = await opts.containers?.connectorPipe?.(agentId);
-      if (!pipe) throw new McpError("the agent's connector sidecar is not running", "sidecar_unavailable");
+      if (!pipe) throw new McpError("the agent's plugin sidecar is not running", "sidecar_unavailable");
       pipe.write(Buffer.from(`${JSON.stringify({ command: def.command, args: def.args, env: e.env })}
 `));
       session = await openStdioMcp({ write: (d) => pipe.write(Buffer.from(d)), onData: (fn2) => pipe.onData(fn2), onEnd: (fn2) => pipe.onEnd(fn2), close: () => pipe.close() }, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS));
       return await fn(session);
     } catch (err2) {
-      throw new McpError(hideSecrets(err2 instanceof McpError ? err2.message : "the connector did not answer", [...e.secrets, ...argSecretValues(def.args)]), err2 instanceof McpError ? err2.code : "no_answer");
+      throw new McpError(hideSecrets(err2 instanceof McpError ? err2.message : "the plugin did not answer", [...e.secrets, ...argSecretValues(def.args)]), err2 instanceof McpError ? err2.code : "no_answer");
     } finally {
       session?.close();
     }
@@ -39634,14 +39654,14 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   };
   const mcpCall = async (agentId, server3, tool, args) => {
     const row = mcpStore.get(server3);
-    if (!row || !row.tools.some((t) => t.name === tool)) throw new Error("this connector tool is not turned on for this agent");
+    if (!row || !row.tools.some((t) => t.name === tool)) throw new Error("this plugin tool is not turned on for this agent");
     if (row.stdio) {
-      if (!stdioStillOk(row.stdio)) throw new Error("this local connector's approved definition doesn't check out: press Refresh");
+      if (!stdioStillOk(row.stdio)) throw new Error("this local plugin's approved definition doesn't check out: press Refresh");
       const env2 = stdioEnv(row.stdio.env);
       try {
         return hideSecrets(await stdioRun(agentId, row.stdio, env2, (s) => callToolOn(s, tool, args)), env2.secrets);
       } catch (e) {
-        throw new Error(e instanceof McpError ? e.message : "the connector did not answer");
+        throw new Error(e instanceof McpError ? e.message : "the plugin did not answer");
       }
     }
     if (row.source === "workspace" && row.auth?.kind === "oauth") {
@@ -39649,7 +39669,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       try {
         return await oauthCall(server3, row.url, rowAllowsPrivate(row), auth, (f, h2) => callMcpTool(f, row.url, h2, tool, args, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS)));
       } catch (e) {
-        throw new Error(e instanceof McpOAuthError && e.code === "needs_sign_in" ? "this connector needs sign-in again: the owner signs in from Settings" : e instanceof Error && "code" in e ? e.message : "the connector did not answer");
+        throw new Error(e instanceof McpOAuthError && e.code === "needs_sign_in" ? "this plugin needs sign-in again: the owner signs in from Settings" : e instanceof Error && "code" in e ? e.message : "the plugin did not answer");
       }
     }
     if (row.source === "openapi") return openApiCall(row, tool, args);
@@ -39657,12 +39677,12 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     try {
       return hideSecrets(await callMcpTool(await callFetch(row), row.url, h.headers, tool, args, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS)), h.secrets);
     } catch (e) {
-      throw new Error(hideSecrets(e instanceof McpError ? e.message : "the connector did not answer", h.secrets));
+      throw new Error(hideSecrets(e instanceof McpError ? e.message : "the plugin did not answer", h.secrets));
     }
   };
   const openApiCall = async (row, tool, args) => {
     const op = row.openapi?.ops.find((o) => o.tool === tool);
-    if (!row.openapi || !op) throw new Error("this connector tool is not turned on for this agent");
+    if (!row.openapi || !op) throw new Error("this plugin tool is not turned on for this agent");
     let secrets = [];
     try {
       const call = buildOpenApiCall(op, row.openapi.baseUrl, args, { ...Object.keys(row.headers)[0] ? { authHeader: Object.keys(row.headers)[0] } : {} });
@@ -39674,13 +39694,13 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
         res = await f(call.url, { method: call.method, headers: { ...call.headers, ...h.headers }, ...call.body !== void 0 ? { body: call.body } : {}, redirect: "error", signal: AbortSignal.timeout(CONNECTOR_TIMEOUT_MS) });
       } catch (e) {
         if (e instanceof McpError) throw e;
-        throw new McpError("the connector did not answer", "unreachable");
+        throw new McpError("the plugin did not answer", "unreachable");
       }
       const bytes = await readAnswer(res, MCP_LIMITS.outputChars * 4 + 4);
       const out = readOpenApiResponse(res.status, res.headers.get("content-type"), bytes);
       return hideSecrets(JSON.stringify({ status: out.status, ...out.kind === "json" && out.json !== void 0 ? { body: out.json } : { text: out.text }, ...out.truncated ? { truncated: true } : {} }), secrets);
     } catch (e) {
-      throw new Error(hideSecrets(e instanceof OpenApiCallError || e instanceof McpError ? e.message : "the connector did not answer", secrets));
+      throw new Error(hideSecrets(e instanceof OpenApiCallError || e instanceof McpError ? e.message : "the plugin did not answer", secrets));
     }
   };
   const mcpPut = (row) => {
@@ -39752,7 +39772,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     }
   };
   const oauthList = async (name2, url, allowPrivate, auth, noRefresh = false) => JSON.parse(await oauthCall(name2, url, allowPrivate, auth, async (f, h) => JSON.stringify(await listMcpTools(f, name2, url, h, AbortSignal.timeout(CONNECTOR_TIMEOUT_MS))), noRefresh));
-  const oauthFailed = (res, e) => e instanceof McpOAuthError ? send(res, e.code === "needs_sign_in" ? 502 : e.code === "vault_unusable" ? 409 : 502, { error: e.message, code: e.code === "needs_sign_in" || e.code === "vault_unusable" ? e.code : "connector_failed", reason: e.code }) : send(res, 502, { error: e instanceof Error ? e.message : "the connector did not answer", code: "connector_failed", reason: e !== null && typeof e === "object" && typeof e.code === "string" ? e.code : "no_answer" });
+  const oauthFailed = (res, e) => e instanceof McpOAuthError ? send(res, e.code === "needs_sign_in" ? 502 : e.code === "vault_unusable" ? 409 : 502, { error: e.message, code: e.code === "needs_sign_in" || e.code === "vault_unusable" ? e.code : "connector_failed", reason: e.code }) : send(res, 502, { error: e instanceof Error ? e.message : "the plugin did not answer", code: "connector_failed", reason: e !== null && typeof e === "object" && typeof e.code === "string" ? e.code : "no_answer" });
   const oauthPending = /* @__PURE__ */ new Map();
   const oauthPendingSweep = () => {
     const t = clock.now().getTime();
@@ -40005,7 +40025,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   sidecarSweep.unref();
   const connectorSidecars = createConnectorSidecars({
     port: {
-      startConnectors: (id2, fp) => opts.containers?.startConnectors ? opts.containers.startConnectors(id2, fp) : Promise.reject(new Error("this runtime can't run local connectors")),
+      startConnectors: (id2, fp) => opts.containers?.startConnectors ? opts.containers.startConnectors(id2, fp) : Promise.reject(new Error("this runtime can't run local plugins")),
       removeConnectors: (id2) => opts.containers?.removeConnectors?.(id2) ?? Promise.resolve()
     },
     clock
@@ -42352,7 +42372,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     if (Object.values(mapped).some((m) => !vault.get(m.entry))) return send(res, 409, { error: "a vault entry was not found", code: "entry_not_found" });
     let imp, tools;
     if (!o) {
-      if (!before?.openapi) return send(res, 409, { error: "this connector's import is missing: send openapi again", code: "bad_spec" });
+      if (!before?.openapi) return send(res, 409, { error: "this plugin's import is missing: send openapi again", code: "bad_spec" });
       imp = before.openapi;
       tools = [...before.tools];
     } else {
@@ -42568,15 +42588,15 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
         if (!person) return refuse3("requests_full");
       }
     } else if (!person) {
-      const join76 = signinSources.join(sourceId);
-      if (join76.policy === "invite") return refuse3("not_invited");
+      const join77 = signinSources.join(sourceId);
+      if (join77.policy === "invite") return refuse3("not_invited");
       if (!people.takeSignup(clientAddress(req), now, SIGNUPS_PER_HOUR, 36e5)) return refuse3("rate_limited");
-      if (join76.policy === "auto" && signinSourceStore.takeAutoJoin(sourceId, now, AUTO_JOINS_PER_DAY, 864e5)) {
+      if (join77.policy === "auto" && signinSourceStore.takeAutoJoin(sourceId, now, AUTO_JOINS_PER_DAY, 864e5)) {
         person = people.createLinked({ displayName: identity.name ?? "", email: identity.email ?? "" }, link, now);
         people.setState(person.id, "approved", now);
-        if (join76.role !== "member") people.setRole(person.id, join76.role);
-        people.setRoleMarks(person.id, { admitRole: join76.role });
-        audit.record({ kind: "people.join", detail: `${person.id} auto ${sourceId} ${join76.role}` }, now);
+        if (join77.role !== "member") people.setRole(person.id, join77.role);
+        people.setRoleMarks(person.id, { admitRole: join77.role });
+        audit.record({ kind: "people.join", detail: `${person.id} auto ${sourceId} ${join77.role}` }, now);
         person = people.get(person.id);
       } else {
         person = asks();
@@ -44950,8 +44970,8 @@ data: ${json4}
                 audit.record({ kind: linkUse ? "invite.link_used" : "invite.used", detail: linkUse ? `${linkUse.id}: ${person.id}` : person.id }, clock.now());
                 for (const r of invite.rooms) clearTrust(r, "invite_accepted");
               } else {
-                const join76 = pub && !linkUse ? signinSources.join(GOOGLE_SOURCE) : void 0;
-                if (join76?.policy === "invite") {
+                const join77 = pub && !linkUse ? signinSources.join(GOOGLE_SOURCE) : void 0;
+                if (join77?.policy === "invite") {
                   audit.record({ kind: "google.signin_refused", detail: "not_invited" }, clock.now());
                   return land("/?signin=not_invited");
                 }
@@ -44962,12 +44982,12 @@ data: ${json4}
                     return land("/?signin=rate_limited");
                   }
                 }
-                if (join76?.policy === "auto" && signinSourceStore.takeAutoJoin(GOOGLE_SOURCE, clock.now(), AUTO_JOINS_PER_DAY, 864e5)) {
+                if (join77?.policy === "auto" && signinSourceStore.takeAutoJoin(GOOGLE_SOURCE, clock.now(), AUTO_JOINS_PER_DAY, 864e5)) {
                   person = people.create({ displayName: claims.name, email: claims.email, googleSub: claims.sub }, clock.now());
                   people.setState(person.id, "approved", clock.now());
-                  if (join76.role !== "member") people.setRole(person.id, join76.role);
-                  people.setRoleMarks(person.id, { admitRole: join76.role });
-                  audit.record({ kind: "people.join", detail: `${person.id} auto ${GOOGLE_SOURCE} ${join76.role}` }, clock.now());
+                  if (join77.role !== "member") people.setRole(person.id, join77.role);
+                  people.setRoleMarks(person.id, { admitRole: join77.role });
+                  audit.record({ kind: "people.join", detail: `${person.id} auto ${GOOGLE_SOURCE} ${join77.role}` }, clock.now());
                   person = people.get(person.id);
                 } else {
                   if (pub && people.pendingOpen(clock.now()).length >= REQUEST_CAP) {
@@ -45028,12 +45048,12 @@ data: ${json4}
           const b = body.ok ? body.value : void 0;
           if (!secondStepPassed(session)) return send(res, 403, { error: "2fa_setup_required", code: "2fa_setup_required" });
           const isEnabled = !!b && typeof b === "object" && !Array.isArray(b) && Object.keys(b).join() === "enabled" && typeof b["enabled"] === "boolean";
-          const join76 = isEnabled ? void 0 : parseJoinSetting(b);
-          if (!isEnabled && !join76) return send(res, 400, { error: "bad_request", code: "bad_request" });
-          if (join76 && join76.policy !== "invite" && id2 === PASSWORD_SOURCE) return send(res, 409, { error: "join_not_supported", code: "join_not_supported" });
-          const r = join76 ? signinSources.setJoin(id2 ?? "", join76, clock.now()) : signinSources.set(id2 ?? "", b["enabled"], clock.now());
+          const join77 = isEnabled ? void 0 : parseJoinSetting(b);
+          if (!isEnabled && !join77) return send(res, 400, { error: "bad_request", code: "bad_request" });
+          if (join77 && join77.policy !== "invite" && id2 === PASSWORD_SOURCE) return send(res, 409, { error: "join_not_supported", code: "join_not_supported" });
+          const r = join77 ? signinSources.setJoin(id2 ?? "", join77, clock.now()) : signinSources.set(id2 ?? "", b["enabled"], clock.now());
           if (!r.ok) return send(res, r.code === "not_found" ? 404 : 409, { error: r.code, code: r.code });
-          if (join76) audit.record({ kind: "signin.join", detail: `${r.row.id} ${join76.policy}${join76.policy === "auto" ? ` ${join76.role}` : ""}` }, clock.now());
+          if (join77) audit.record({ kind: "signin.join", detail: `${r.row.id} ${join77.policy}${join77.policy === "auto" ? ` ${join77.role}` : ""}` }, clock.now());
           else audit.record({ kind: "signin.source", detail: `${r.row.id} ${r.row.enabled ? "on" : "off"}` }, clock.now());
           return send(res, 200, signinRowJson(r.row));
         }
@@ -47411,14 +47431,14 @@ data: ${json4}
           if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
           const b = body.value;
           const name2 = hit.params["name"] ?? "";
-          if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a connector name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
+          if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a plugin name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => k !== "secrets" && k !== "url" && k !== "folders" && k !== "agentId")) return send(res, 400, { error: "send {secrets?, url?, folders?, agentId?}", code: "bad_body" });
           const folders = b["folders"];
           if (folders !== void 0 && (!Array.isArray(folders) || folders.length > SKILL_FOLDERS_MAX || !folders.every((f) => typeof f === "string" && skillFolderOk(f)))) return send(res, 400, { error: "a folder must be an absolute path", code: "bad_folder" });
           const rawSecrets = b["secrets"];
           if (rawSecrets !== void 0 && (typeof rawSecrets !== "object" || rawSecrets === null || Array.isArray(rawSecrets))) return send(res, 400, { error: "secrets maps a header to {entry, bearer?}", code: "bad_body" });
           const before = mcpStore.get(name2);
-          if (before?.source === "openapi") return send(res, 409, { error: "re-import this connector's spec with PATCH /api/mcp-connectors/:name", code: "is_openapi" });
+          if (before?.source === "openapi") return send(res, 409, { error: "re-import this plugin's spec with PATCH /api/mcp-connectors/:name", code: "is_openapi" });
           const workspace = before?.source === "workspace";
           const found = workspace ? void 0 : mcpFound(folders ?? []).find((f) => f.name === name2);
           if (found?.refused) return send(res, 409, { error: found.refused, code: "connector_refused", ...found.refusedCode ? { reason: found.refusedCode } : {} });
@@ -47426,9 +47446,9 @@ data: ${json4}
             if (b["url"] !== void 0) return send(res, 400, { error: "a local server has no URL", code: "bad_url" });
             const agentIdRaw = b["agentId"];
             const agent = typeof agentIdRaw === "string" ? store.agent(agentIdRaw) : void 0;
-            if (agentIdRaw === void 0) return send(res, 400, { error: "a local connector is connected through an agent's connector sidecar: send agentId", code: "agent_needed" });
+            if (agentIdRaw === void 0) return send(res, 400, { error: "a local plugin is connected through an agent's plugin sidecar: send agentId", code: "agent_needed" });
             if (!agent) return send(res, 404, { error: "not_found", code: "not_found" });
-            if (before?.stdio && rawSecrets === void 0 && before.stdio.pin !== found.pin && found.envNames.length > 0) return send(res, 409, { error: "this local connector now runs another command: map its env values to vault entries again", code: "secrets_needed" });
+            if (before?.stdio && rawSecrets === void 0 && before.stdio.pin !== found.pin && found.envNames.length > 0) return send(res, 409, { error: "this local plugin now runs another command: map its env values to vault entries again", code: "secrets_needed" });
             const env2 = {};
             for (const [n2, m] of Object.entries(rawSecrets ?? before?.stdio?.env ?? {})) {
               const o = m;
@@ -47445,7 +47465,7 @@ data: ${json4}
             try {
               const e = stdioEnv(env2);
               lease = await connectorSidecars.lease(agent.id, { [name2]: stdioPrint(def, e.env) });
-              if (!lease.ok) throw new McpError("the agent's connector sidecar could not start", "sidecar_unavailable");
+              if (!lease.ok) throw new McpError("the agent's plugin sidecar could not start", "sidecar_unavailable");
               listed2 = await stdioRun(agent.id, def, e, (s) => listToolsOn(s, name2));
             } catch (e) {
               if (!(e instanceof McpError)) throw e;
@@ -47460,9 +47480,9 @@ data: ${json4}
             const view2 = { ...mcpConnectorView(row2), dropped: listed2.dropped };
             return send(res, 200, view2);
           }
-          if (b["agentId"] !== void 0) return send(res, 400, { error: "agentId is only for a local connector", code: "bad_body" });
+          if (b["agentId"] !== void 0) return send(res, 400, { error: "agentId is only for a local plugin", code: "bad_body" });
           let target2;
-          if (workspace && b["url"] !== void 0) return send(res, 400, { error: "change this connector's URL with PATCH /api/mcp-connectors/:name", code: "bad_url" });
+          if (workspace && b["url"] !== void 0) return send(res, 400, { error: "change this plugin's URL with PATCH /api/mcp-connectors/:name", code: "bad_url" });
           if (found) {
             if (b["url"] !== void 0) return send(res, 400, { error: "this server's URL comes from your config", code: "bad_url" });
             target2 = found.url;
@@ -47472,7 +47492,7 @@ data: ${json4}
           } else target2 = before?.url;
           if (!target2) return send(res, 404, { error: "no MCP server with this name was found: give its https URL", code: "not_found" });
           if (workspace && before.auth?.kind === "oauth") {
-            if (rawSecrets !== void 0) return send(res, 400, { error: "this connector signs in with OAuth: change its auth with PATCH /api/mcp-connectors/:name", code: "bad_body" });
+            if (rawSecrets !== void 0) return send(res, 400, { error: "this plugin signs in with OAuth: change its auth with PATCH /api/mcp-connectors/:name", code: "bad_body" });
             let listed2;
             try {
               listed2 = await oauthList(name2, target2, rowAllowsPrivate(before), before.auth);
@@ -47487,7 +47507,7 @@ data: ${json4}
             const view2 = { ...mcpConnectorView(row2), dropped: listed2.dropped };
             return send(res, 200, view2);
           }
-          if (before && !before.stdio && rawSecrets === void 0 && new URL(target2).origin !== new URL(before.url).origin) return send(res, 409, { error: "this connector now points at another server: map its headers to vault entries again", code: "secrets_needed" });
+          if (before && !before.stdio && rawSecrets === void 0 && new URL(target2).origin !== new URL(before.url).origin) return send(res, 409, { error: "this plugin now points at another server: map its headers to vault entries again", code: "secrets_needed" });
           const mapped = {};
           for (const [h, m] of Object.entries(rawSecrets ?? before?.headers ?? {})) {
             const o = m;
@@ -47560,14 +47580,14 @@ data: ${json4}
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some((k) => !keys.includes(k)) || adding && (b["url"] === void 0 === (b["openapi"] === void 0) || b["auth"] === void 0) || !adding && Object.keys(b).length === 0)
             return send(res, 400, { error: adding ? "send {name, url or openapi, auth}" : "send {url?, auth?} (or {openapi?, auth?} for one imported from a spec)", code: "bad_body" });
           const name2 = adding ? typeof b["name"] === "string" ? b["name"] : "" : hit.params["name"] ?? "";
-          if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a connector name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
+          if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a plugin name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
           const before = mcpStore.get(name2);
-          if (adding && (before || mcpFound([]).some((f2) => f2.name === name2))) return send(res, 409, { error: "a connector already has this name", code: "name_taken" });
+          if (adding && (before || mcpFound([]).some((f2) => f2.name === name2))) return send(res, 409, { error: "a plugin already has this name", code: "name_taken" });
           if (!adding && !before) return send(res, 404, { error: "not_found", code: "not_found" });
-          if (!adding && before.source !== "workspace" && before.source !== "openapi") return send(res, 409, { error: "this connector comes from your config: change it there and press Refresh", code: "not_workspace" });
+          if (!adding && before.source !== "workspace" && before.source !== "openapi") return send(res, 409, { error: "this plugin comes from your config: change it there and press Refresh", code: "not_workspace" });
           const isOpenApi = adding ? b["openapi"] !== void 0 : before.source === "openapi";
-          if (!adding && !isOpenApi && b["openapi"] !== void 0) return send(res, 409, { error: "this connector was added by URL, not from a spec", code: "not_openapi" });
-          if (!adding && isOpenApi && b["url"] !== void 0) return send(res, 409, { error: "this connector was imported from a spec: send openapi with its baseUrl", code: "not_openapi" });
+          if (!adding && !isOpenApi && b["openapi"] !== void 0) return send(res, 409, { error: "this plugin was added by URL, not from a spec", code: "not_openapi" });
+          if (!adding && isOpenApi && b["url"] !== void 0) return send(res, 409, { error: "this plugin was imported from a spec: send openapi with its baseUrl", code: "not_openapi" });
           const a = b["auth"];
           let authGiven;
           if (a !== void 0) {
@@ -47660,7 +47680,7 @@ data: ${json4}
         case "DELETE /api/local/mcp/:server": {
           if (!secondStepPassed(session)) return exportNeeds2fa(res);
           const name2 = hit.params["server"] ?? "";
-          if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a connector name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
+          if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a plugin name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
           const prev = mcpStore.get(name2);
           const had = mcpStore.remove(name2);
           if (!had) return send(res, 404, { error: "not_found", code: "not_found" });
@@ -47683,10 +47703,10 @@ data: ${json4}
           if (typeof b["clientId"] !== "string" || b["clientSecretEntry"] !== void 0 && typeof b["clientSecretEntry"] !== "string") return bad2();
           if (b["scopes"] !== void 0 && (!Array.isArray(b["scopes"]) || !b["scopes"].every((s) => typeof s === "string"))) return bad2();
           const name2 = typeof b["name"] === "string" ? b["name"] : "";
-          if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a connector name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
+          if (!CONNECTOR_SERVER.test(name2) || name2.endsWith("_") || name2.includes("__") || RESERVED_CONNECTORS.has(name2)) return send(res, 400, { error: "a plugin name must be lower-case letters, digits, - or _ (at most 32), and not Orcie's own", code: "bad_name" });
           const before = mcpStore.get(name2);
-          if (!before && mcpFound([]).some((f) => f.name === name2)) return send(res, 409, { error: "a connector already has this name", code: "name_taken" });
-          if (before && before.source !== "workspace") return send(res, 409, { error: "this connector comes from your config: change it there and press Refresh", code: "not_workspace" });
+          if (!before && mcpFound([]).some((f) => f.name === name2)) return send(res, 409, { error: "a plugin already has this name", code: "name_taken" });
+          if (before && before.source !== "workspace") return send(res, 409, { error: "this plugin comes from your config: change it there and press Refresh", code: "not_workspace" });
           const target2 = connectorUrl(b["url"])?.toString();
           if (!target2) return send(res, 400, { error: "the URL must be https, without a user name or password", code: "bad_url" });
           if (!vault) return send(res, 503, { error: vaultDown ?? "the vault is not open", code: "vault_unavailable" });
@@ -47762,8 +47782,8 @@ data: ${json4}
           oauthPending.delete(state);
           const name2 = p.name, host2 = new URL(p.url).hostname;
           const before = mcpStore.get(name2);
-          if (!before && mcpFound([]).some((f) => f.name === name2)) return send(res, 409, { error: "a connector already has this name", code: "name_taken" });
-          if (before && before.source !== "workspace") return send(res, 409, { error: "this connector comes from your config: change it there and press Refresh", code: "not_workspace" });
+          if (!before && mcpFound([]).some((f) => f.name === name2)) return send(res, 409, { error: "a plugin already has this name", code: "name_taken" });
+          if (before && before.source !== "workspace") return send(res, 409, { error: "this plugin comes from your config: change it there and press Refresh", code: "not_workspace" });
           const prev = before?.auth?.kind === "oauth" ? before.auth : void 0;
           const kept = [];
           for (const id3 of [prev?.accessEntry, prev?.refreshEntry]) if (id3 !== void 0) {
@@ -51854,11 +51874,61 @@ function dockerPluginProcesses(o) {
   };
 }
 
+// packages/server/src/adapters/plugin-host-test.ts
+import { spawn as spawn4 } from "node:child_process";
+import { join as join75 } from "node:path";
+function testHostPluginProcesses(node = process.execPath) {
+  return (spec) => {
+    if (spec.entry.startsWith("/") || spec.entry.split("/").includes("..")) throw new Error("plugin entry must stay inside the package");
+    const child = spawn4(node, [join75(spec.packageDir, spec.entry)], {
+      cwd: spec.packageDir,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { PATH: process.env.PATH, ORCIE_PLUGIN_ID: spec.pluginId, ORCIE_API: PLUGIN_API_VERSION }
+    });
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdin.on("error", () => {
+    });
+    let exited = false;
+    const exitCbs = [];
+    const done = (c) => {
+      if (exited) return;
+      exited = true;
+      for (const cb of exitCbs) cb(c);
+    };
+    child.on("exit", (code) => done(code));
+    child.on("error", () => done(null));
+    return {
+      write: (line3) => {
+        if (!exited) child.stdin.write(line3);
+      },
+      onStdout: (cb) => {
+        child.stdout.on("data", cb);
+      },
+      onStderr: (cb) => {
+        child.stderr.on("data", cb);
+      },
+      onExit: (cb) => {
+        exitCbs.push(cb);
+      },
+      kill: () => {
+        if (!exited) child.kill("SIGKILL");
+      }
+    };
+  };
+}
+function parseTestPluginHost(v, testLogin) {
+  if (v === void 0) return void 0;
+  if (!testLogin) throw new Error("ORCIE_TEST_PLUGIN_HOST is a test-only setting and needs ORCIE_TEST_LOGIN=1");
+  if (v !== "1") throw new Error("ORCIE_TEST_PLUGIN_HOST must be 1");
+  return testHostPluginProcesses();
+}
+
 // packages/server/src/main.ts
 var env = process.env;
 var releaseRoot = resolve8(dirname11(fileURLToPath2(import.meta.url)), "../../..");
 var testSwitches = Object.keys(env).filter((k) => k.startsWith("ORCIE_TEST_")).sort();
-if (testSwitches.length > 0 && existsSync23(join75(releaseRoot, "RELEASE"))) {
+if (testSwitches.length > 0 && existsSync23(join76(releaseRoot, "RELEASE"))) {
   console.error(`orcie: not starting: ${testSwitches.join(", ")} ${testSwitches.length === 1 ? "is a test-only setting" : "are test-only settings"}, and this is a release build. Unset ${testSwitches.length === 1 ? "it" : "them"} and start again.`);
   process.exit(1);
 }
@@ -52036,6 +52106,7 @@ var cloudProfile = parseCloudProfile(env);
 var localCloud = parseLocalCloud(env["ORCIE_TEST_LOCAL_CLOUD"], env["ORCIE_TEST_LOGIN"] === "1");
 var testMcpEgress = parseTestMcpEgress(env["ORCIE_TEST_MCP_EGRESS"], env["ORCIE_TEST_LOGIN"] === "1");
 var testPluginStore = parseTestPluginStore(env, env["ORCIE_TEST_LOGIN"] === "1");
+var testPluginHost = real ? void 0 : parseTestPluginHost(env["ORCIE_TEST_PLUGIN_HOST"], env["ORCIE_TEST_LOGIN"] === "1");
 var testMaxAgents = testCap("ORCIE_TEST_MAX_AGENTS");
 var testPerHour = testCap("ORCIE_TEST_HIRES_PER_HOUR");
 var testPairingPoll = (() => {
@@ -52101,7 +52172,7 @@ var stopUpdateChecks = startUpdateChecks({
   disabled: updateOff,
   cache: () => parseCache(readCacheText(dataDir)),
   now: Date.now,
-  refresh: () => refreshInBackground(dataDir, join75(releaseRoot, "packages/server/dist/cli/update-check.js")),
+  refresh: () => refreshInBackground(dataDir, join76(releaseRoot, "packages/server/dist/cli/update-check.js")),
   every: (fn, ms) => {
     const t = setInterval(fn, ms);
     t.unref();
@@ -52140,6 +52211,7 @@ var server = await startServer({
   ...localCloud ? { localCloud } : {},
   ...testMcpEgress ? { testMcpEgress } : {},
   ...testPluginStore ? { testPluginStore } : {},
+  ...testPluginHost ? { plugins: { processes: testPluginHost } } : {},
   ...testFakeClaude ? { testFakeClaude } : {},
   ...cloudProfile ? { cloudProfile } : {},
   ...testPairingPoll !== void 0 ? { pairingPollMs: testPairingPoll } : {},
@@ -52156,7 +52228,7 @@ var server = await startServer({
   // D136: home-network access, only with the port `orcie lan on` saved.
   ...env["ORCIE_LAN_PORT"] && Number.isInteger(Number(env["ORCIE_LAN_PORT"])) ? { lan: { on: true, port: Number(env["ORCIE_LAN_PORT"]) } } : {},
   // D144: TLS on the home network's port once the cloud has issued the certificate for `<cloud name>.lan.…`; the server's own key and the chain live in <data>/lan-tls.
-  lanTls: { dir: join75(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
+  lanTls: { dir: join76(dataDir, "lan-tls"), twoStep: env["ORCIE_LAN_TLS_TWOSTEP"] === "required" ? "required" : "skip" },
   // D107: the Tailscale listener, only with the port and tailnet name `orcie public tailscale on` saved (the server refuses a bad name).
   ...env["ORCIE_TAILSCALE_PORT"] && Number.isInteger(Number(env["ORCIE_TAILSCALE_PORT"])) && env["ORCIE_TAILSCALE_NAME"] ? { tailscale: { on: true, port: Number(env["ORCIE_TAILSCALE_PORT"]), name: env["ORCIE_TAILSCALE_NAME"] } } : {},
   // L2.3: member posting is off unless this is 1; each person also needs the owner's can-send grant.
