@@ -23194,7 +23194,8 @@ function createChannelFilesIn(d) {
     r.timer = setTimeout(() => attemptFailed(r, ref, "stalled"), PLUGIN_CHANNEL_FILE_LIMITS.stalledMs);
     let call;
     try {
-      call = d.fileGet(r.pluginId, { bindingRef: d.bindingRef(r.binding), key: r.key, saveRef: ref });
+      const cloud = d.shared?.(r.pluginId, r.binding) === true;
+      call = d.fileGet(r.pluginId, { bindingRef: d.bindingRef(r.binding), key: r.key, saveRef: ref, ...cloud ? { mode: "cloud" } : {} });
     } catch {
       call = Promise.reject(new Error("throw"));
     }
@@ -29930,8 +29931,10 @@ function createCloudPushIntake(deps) {
 
 // packages/server/src/domain/cloud-call.ts
 var PATH2 = /^[A-Za-z0-9._~:-]+(\/[A-Za-z0-9._~:-]+)*$/;
+var MEDIA_PATH = /^media(\/[A-Za-z0-9._=+-]+)+$/;
 var QUERY_KEY = /^[A-Za-z0-9._-]{1,64}$/;
 var DAY_MS2 = 864e5;
+var SAVE_REF = /^[A-Za-z0-9._~-]{1,128}$/;
 var B64 = /^[A-Za-z0-9+/_-]*={0,2}$/;
 var CONTENT_TYPE2 = /^[\w.+-]+\/[\w.+-]+$/;
 function base64Bytes(data) {
@@ -29964,10 +29967,11 @@ function jsonObject(s) {
 function checkParams(p) {
   if (typeof p !== "object" || p === null || Array.isArray(p)) return void 0;
   const o = p;
-  for (const k of Object.keys(o)) if (!["method", "path", "query", "body", "media", "upload"].includes(k)) return void 0;
-  const { method, path, query, body, media, upload } = o;
+  for (const k of Object.keys(o)) if (!["method", "path", "query", "body", "media", "upload", "saveTo"].includes(k)) return void 0;
+  const { method, path, query, body, media, upload, saveTo } = o;
+  if (saveTo !== void 0 && (typeof saveTo !== "string" || !SAVE_REF.test(saveTo) || method !== "GET" || media !== true || body !== void 0)) return void 0;
   if (typeof method !== "string" || !PLUGIN_CLOUD_CALL_METHODS.includes(method)) return void 0;
-  if (typeof path !== "string" || path.length > PLUGIN_CLOUD_CALL_LIMITS.pathChars || !PATH2.test(path) || path.split("/").some((s) => s === "." || s === "..")) return void 0;
+  if (typeof path !== "string" || path.length > PLUGIN_CLOUD_CALL_LIMITS.pathChars || !(PATH2.test(path) || media === true && MEDIA_PATH.test(path)) || path.split("/").some((s) => s === "." || s === "..")) return void 0;
   if (query !== void 0) {
     if (typeof query !== "object" || query === null || Array.isArray(query)) return void 0;
     const e = Object.entries(query);
@@ -29984,7 +29988,8 @@ function checkParams(p) {
     ...query !== void 0 ? { query: { ...query } } : {},
     ...body !== void 0 ? { body } : {},
     ...media !== void 0 ? { media } : {},
-    ...up ? { upload: up } : {}
+    ...up ? { upload: up } : {},
+    ...saveTo !== void 0 ? { saveTo } : {}
   };
 }
 function createCloudCall(deps) {
@@ -29997,29 +30002,36 @@ function createCloudCall(deps) {
     }
   };
   const err2 = (code) => ({ error: { code } });
+  const admit = (req, now) => {
+    while (calls.length > 0 && calls[0] <= now - 6e4) calls.shift();
+    while (media.length > 0 && media[0].at <= now - DAY_MS2) media.shift();
+    const used = media.reduce((n2, m) => n2 + m.bytes, 0);
+    const upBytes = req.upload ? base64Bytes(req.upload.data) ?? 0 : 0;
+    if (calls.length >= PLUGIN_CLOUD_CALL_LIMITS.perMinute || req.media && used >= PLUGIN_CLOUD_CALL_LIMITS.mediaBytesPerDay || req.upload && used + upBytes > PLUGIN_CLOUD_CALL_LIMITS.mediaBytesPerDay) return false;
+    calls.push(now);
+    if (req.upload) media.push({ at: now, bytes: upBytes });
+    return true;
+  };
+  const sendSafe = async (b, req) => {
+    try {
+      return await deps.send(b, req);
+    } catch {
+      return { kind: "error", code: "cloud_unreachable" };
+    }
+  };
   const call = async (pluginId, params, scope) => {
+    if (typeof params === "object" && params !== null && "saveTo" in params) return save(pluginId, params);
     const b = scope ? deps.sharedBinding(pluginId, scope) : void 0;
     if (!b) return err2("not_shared");
     const req = checkParams(params);
     if (!req) return err2("bad_params");
     const now = deps.nowMs();
-    while (calls.length > 0 && calls[0] <= now - 6e4) calls.shift();
-    while (media.length > 0 && media[0].at <= now - DAY_MS2) media.shift();
     const what = `${req.method} ${pathTemplate(req.path)}`;
-    const used = media.reduce((n2, m) => n2 + m.bytes, 0);
-    const upBytes = req.upload ? base64Bytes(req.upload.data) ?? 0 : 0;
-    if (calls.length >= PLUGIN_CLOUD_CALL_LIMITS.perMinute || req.media && used >= PLUGIN_CLOUD_CALL_LIMITS.mediaBytesPerDay || req.upload && used + upBytes > PLUGIN_CLOUD_CALL_LIMITS.mediaBytesPerDay) {
+    if (!admit(req, now)) {
       audit(`${what} rate_limited`);
       return err2("rate_limited");
     }
-    calls.push(now);
-    if (req.upload) media.push({ at: now, bytes: upBytes });
-    let r;
-    try {
-      r = await deps.send(b, req);
-    } catch {
-      r = { kind: "error", code: "cloud_unreachable" };
-    }
+    const r = await sendSafe(b, req);
     if (r.kind === "error") {
       audit(`${what} ${r.code}`);
       return err2(r.code);
@@ -30027,6 +30039,51 @@ function createCloudCall(deps) {
     if (req.media) media.push({ at: now, bytes: Math.floor(r.body.length * 3 / 4) });
     audit(`${what} ${r.status}`);
     return { status: r.status, headers: r.headers, body: r.body };
+  };
+  const save = async (pluginId, params) => {
+    const req = checkParams(params);
+    if (!req || req.saveTo === void 0) return err2("bad_params");
+    if (!deps.saveSlot) return err2("not_shared");
+    const taken = deps.saveSlot(pluginId, req.saveTo);
+    if (taken === "save_used" || taken === "revoked") return err2(taken);
+    const slot = taken;
+    const refuse3 = (code, slotCode = "fetch_failed") => {
+      slot.fail(slotCode);
+      return err2(code);
+    };
+    const b = deps.sharedBinding(pluginId, { bindingId: slot.bindingId, channelId: slot.channelId });
+    if (!b) return refuse3("not_shared");
+    const now = deps.nowMs();
+    const what = `${req.method} ${pathTemplate(req.path)} save`;
+    if (!admit(req, now)) {
+      audit(`${what} rate_limited`);
+      return refuse3("rate_limited");
+    }
+    const { saveTo: _ref, ...wire } = req;
+    const r = await sendSafe(b, wire);
+    if (slot.signal.aborted) {
+      audit(`${what} revoked`);
+      return refuse3("revoked", "revoked");
+    }
+    if (r.kind === "error") {
+      audit(`${what} ${r.code}`);
+      return refuse3(r.code);
+    }
+    const bytes = Buffer.from(r.body, "base64");
+    media.push({ at: now, bytes: bytes.length });
+    if (r.status < 200 || r.status >= 300) {
+      audit(`${what} ${r.status} 0`);
+      slot.fail("fetch_failed");
+      return { status: r.status, headers: r.headers, size: 0 };
+    }
+    if (bytes.length > slot.maxBytes || bytes.length > PLUGIN_CLOUD_CALL_LIMITS.mediaBytes) {
+      audit(`${what} ${r.status} too_large`);
+      return refuse3("too_large", "too_large");
+    }
+    slot.write(bytes);
+    slot.done(bytes.length);
+    audit(`${what} ${r.status} ${bytes.length}`);
+    return { status: r.status, headers: r.headers, size: bytes.length };
   };
   const isShared = (pluginId, scope) => !!deps.sharedBinding(pluginId, scope);
   return { call, isShared };
@@ -43885,6 +43942,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     manifestMaxBytes: (pid, cid) => channels.manifestFiles(pid, cid)?.maxBytes,
     bindingRef: (b) => channels.refOf(b) ?? "",
     fileGet: (pid, params) => pluginHost.callPlugin(pid, "channel.file_get", params),
+    shared: (pid, b) => pluginCloudCall.isShared(pid, { bindingId: b.bindingId, channelId: b.channelId }),
     store: (f) => {
       const id2 = `f_${randomBytes46(16).toString("base64url")}`;
       fileDisk.write(id2, f.bytes);
@@ -54069,7 +54127,9 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     nowMs: () => clock.now().getTime(),
     audit: (kind, detail) => {
       audit.record({ kind, detail }, clock.now());
-    }
+    },
+    saveSlot: (pid, ref) => channelFilesIn.saveSlot(pid, ref)
+    // Q165 [automapal-orcie-be-3]: a shared-mode file_get saves through cloud.call
   });
   const cloudPushes = createCloudPushIntake({
     verify: (token, body) => cloud?.verifyPush?.(token, body) ?? { ok: false, reason: "unknown_kid" },
