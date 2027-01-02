@@ -26262,6 +26262,7 @@ var REVOKED = { error: "this agent is no longer shared with the person who asked
 async function startExternalApi(d) {
   if (!allowedExternalHost(d.host)) throw new Error(`external agents' listener: refusing to bind ${d.host}; use loopback or a private-network address (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7)`);
   if (d.port !== 0 && d.port === d.uiPort) throw new Error("external agents' listener: its port must differ from the UI's");
+  const cardWith = (cl) => ({ ...cardOf(cl), ...d.cardFlags?.(cl.agentId, cl.conversationId) });
   const failures = /* @__PURE__ */ new Map();
   const calls = /* @__PURE__ */ new Map();
   const progressCalls = /* @__PURE__ */ new Map();
@@ -26502,7 +26503,7 @@ async function startExternalApi(d) {
         upto = cl.upto;
         if (body["on"]) {
           d.external.renewClaim(cl.claimId, new Date(now().getTime() + EXTERNAL_LIMITS.claimTtlMs).toISOString(), waiting, now());
-          card = cardOf(d.external.getClaim(cl.claimId) ?? cl);
+          card = cardWith(d.external.getClaim(cl.claimId) ?? cl);
         } else d.external.releaseClaim(cl.claimId);
       }
       const on = body["on"] && !blocked(agentId);
@@ -26539,7 +26540,7 @@ async function startExternalApi(d) {
       if (r === "full") return out(429, { error: `at most ${EXTERNAL_LIMITS.stepsPerClaim} steps under one claim`, code: "too_many_steps" });
       if (!blocked(agentId)) {
         const after = d.external.getClaim(cl.claimId);
-        d.router.externalStep(agentId, c, step, after && cardOf(after));
+        d.router.externalStep(agentId, c, step, after && cardWith(after));
       }
       return out(200, { ok: true });
     }
@@ -42186,7 +42187,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     const want = store.agents().some((a) => a.providerId === EXTERNAL_PROVIDER);
     if (want && !externalApi) {
       try {
-        externalApi = await startExternalApi({ host: opts.external.host, port: opts.external.port, uiPort, store, delivery: routerDelivery, router, control, external, audit, clock, usage, grant: externalGrantOf, inboxFlags: externalInboxFlags, ask: externalAsk, taskOf: externalTaskOf, startedBy: externalStartedBy, assignerCap: externalAssignerCap, todos: () => todoService, ...opts.external.client ? { client: opts.external.client } : {} });
+        externalApi = await startExternalApi({ host: opts.external.host, port: opts.external.port, uiPort, store, delivery: routerDelivery, router, control, external, audit, clock, usage, grant: externalGrantOf, inboxFlags: externalInboxFlags, ask: externalAsk, taskOf: externalTaskOf, startedBy: externalStartedBy, cardFlags: (aid, cid) => externalCardFlags(aid, cid), assignerCap: externalAssignerCap, todos: () => todoService, ...opts.external.client ? { client: opts.external.client } : {} });
       } catch (e) {
         if (e.code === "EADDRINUSE") console.error(`external agents' listener: port ${opts.external.port} is in use; external agents cannot connect until it is free`);
         else throw e;
@@ -43319,7 +43320,11 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       hasBrowser: (agentId) => opts.containers.hasBrowser?.(agentId) !== false
     } : {}
   });
-  const publishRequest = (r) => store.publishEvent({ type: "request", request: r, openCount: requests.openCount() });
+  let externalAskChanged;
+  const publishRequest = (r) => {
+    store.publishEvent({ type: "request", request: r, openCount: requests.openCount() });
+    externalAskChanged?.(r.agentId, r.conversationId);
+  };
   const PLATFORM_AGENT = "platform";
   const requestAudience = (r) => {
     const agents = store.agents();
@@ -43822,6 +43827,16 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     hrFollowTried = state;
     if (runProviderSwitch(hr, to, model)) audit.record({ kind: "hr.followed_provider", agentId: hr.id, detail: `${hr.providerId} is not signed in -> ${to} ${model}` }, clock.now());
   };
+  const hireDefault = async (hr) => {
+    if (hr.providerId !== EXTERNAL_PROVIDER) return { providerId: hr.providerId, model: hr.model };
+    const ids = hireableProviderIds();
+    for (const pid of /* @__PURE__ */ new Set([...PROVIDER_ORDER, ...ids])) {
+      if (pid === EXTERNAL_PROVIDER || !ids.includes(pid) || !await providerSignedIn(pid)) continue;
+      const offered = await providers.models(pid).catch(() => []);
+      return { providerId: pid, model: offered.find((m) => modelSupported(pid, m)) ?? offered[0] ?? defaultModel(pid) ?? pid };
+    }
+    return void 0;
+  };
   const providerPoll = setInterval(() => {
     void checkProviders();
   }, 3e3);
@@ -44017,9 +44032,31 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       }
     }
   });
+  const externalCardFlags = (agentId, conversationId, now = clock.now()) => {
+    const asks = [...requests.list("open", agentId), ...requests.list("snoozed", agentId)];
+    const owner = asks.some((r) => r.conversationId === conversationId && r.kind !== "fyi");
+    const devices = external.registry(agentId, now).devices;
+    const offline = devices.length > 0 && devices.every((x) => x.state === "offline");
+    return { ...owner ? { owner: true } : {}, ...offline ? { offline: true } : {} };
+  };
+  const sessionWait = (cl) => cl.waiting ? { waiting: "session", queued: routerDelivery.unseen(cl.agentId, cl.conversationId, 1e4).filter((x) => x.seq > cl.upto).length } : {};
+  const cardFlagsSent = /* @__PURE__ */ new Map();
+  const republishCard = (cl, now) => {
+    const flags = externalCardFlags(cl.agentId, cl.conversationId, now), key3 = `${flags.owner ? 1 : 0}|${flags.offline ? 1 : 0}`;
+    if ((cardFlagsSent.get(cl.claimId) ?? "0|0") === key3) return;
+    cardFlagsSent.set(cl.claimId, key3);
+    if (router.blocked(cl.agentId) === void 0) router.externalWorking(cl.agentId, cl.conversationId, true, { ...cardOf(cl), ...sessionWait(cl), ...flags });
+  };
+  externalAskChanged = (agentId, conversationId) => {
+    const now = clock.now();
+    for (const cl of external.liveOpenClaims(now)) if (cl.agentId === agentId && cl.conversationId === conversationId) republishCard(cl, now);
+  };
   const externalStallSweep = () => {
     const now = clock.now();
-    for (const cl of external.liveOpenClaims(now)) {
+    const open2 = external.liveOpenClaims(now);
+    for (const id2 of cardFlagsSent.keys()) if (!open2.some((cl) => cl.claimId === id2)) cardFlagsSent.delete(id2);
+    for (const cl of open2) republishCard(cl, now);
+    for (const cl of open2) {
       if (router.blocked(cl.agentId) !== void 0) continue;
       const room = store.conversation(cl.conversationId);
       if (!room) continue;
@@ -44038,7 +44075,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
         ...reasonFields(["claim.stalled", { name: who, minutes, room: room.title }])
       });
       const after = external.getClaim(cl.claimId);
-      if (after) router.externalWorking(cl.agentId, cl.conversationId, true, cardOf(after));
+      if (after) router.externalWorking(cl.agentId, cl.conversationId, true, { ...cardOf(after), ...sessionWait(after), ...externalCardFlags(cl.agentId, cl.conversationId, now) });
     }
   };
   const fireDue = () => {
@@ -47154,8 +47191,9 @@ data: ${json4}
           if (reportsTo === "me" && (!managerPersonOk(me.id) || !managedBy(me.id).length)) return notFound(res);
           if (!canPost(me)) return send(res, 403, { error: "you can read but not post, so you can't hire agents", code: "cannot_send" });
           const { name: name2, reportsTo: _r, team, ...prof } = b;
-          const hr = store.agents().find((a) => a.role === "hr");
-          if (!hr || hr.providerId === HOST_PROVIDER || hr.providerId === EXTERNAL_PROVIDER) return send(res, 409, { error: "the owner has no default provider for new agents", code: "no_default_provider" });
+          const hrAgent = store.agents().find((a) => a.role === "hr");
+          const hr = hrAgent && hrAgent.providerId !== HOST_PROVIDER ? await hireDefault(hrAgent) : void 0;
+          if (!hr) return send(res, 409, { error: "the owner has no default provider for new agents", code: "no_default_provider" });
           const parsed = parseCreateAgent({ name: name2, providerId: hr.providerId, ...Object.keys(prof).length ? { profile: prof } : {} }, hireableProviderIds(), hostSize);
           if (!parsed.ok) return send(res, 400, refusal4(parsed));
           const teamParsed = team === void 0 ? void 0 : parseUpdateAgent({ org: { team } });
