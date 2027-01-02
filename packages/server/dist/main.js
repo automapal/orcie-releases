@@ -234,7 +234,7 @@ function resourceFits(perm, resource) {
   if (r.kind === "all") return true;
   return PERMISSIONS[perm].resourceKinds.includes(r.kind);
 }
-var BUILTIN_ROLES = ["owner", "member", "viewer"];
+var BUILTIN_ROLES = ["owner", "member"];
 var CUSTOM_ROLE_NAME = /^[a-z][a-z0-9-]{1,30}$/;
 function isCustomRoleName(v) {
   return typeof v === "string" && CUSTOM_ROLE_NAME.test(v) && !BUILTIN_ROLES.includes(v);
@@ -562,6 +562,8 @@ var M1_ROUTES = [
   /** #1633 gap 7: one role for many people (PeopleBulkAccess), all or nothing; each keeps their rooms and agents. */
   { method: "PUT", pattern: "/api/people/access", access: "owner" },
   { method: "PATCH", pattern: "/api/people/:id", access: "owner" },
+  /** Q187 [automapal-orcie-fe-2]: removes a person for good (never yourself or the first owner); their past lines stay, as "Removed person"; 204. */
+  { method: "DELETE", pattern: "/api/people/:id", access: "owner" },
   /** L2.3: role (member or viewer), can-send, and the rooms and agents a member is granted. The owner's record is never changed. */
   { method: "PUT", pattern: "/api/people/:id/access", access: "owner" },
   /** #1632 slice 4: clears the set-by-hand mark, so the next sign-in's groups set the role again. */
@@ -624,7 +626,7 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/conversations/:id/messages", access: "member", perm: "rooms.post", resource: "conv:id" },
   /** D128: the owner deletes their own failed post in a shared room (this Orcie's copy only). */
   { method: "DELETE", pattern: "/api/conversations/:id/messages/:seq", access: "owner" },
-  /** #1662 slice 2 [automapal-orcie-be-2]: the room's chat channels {channels: [{bindingId, pluginId, pluginName, groupLabel, state}]}. */
+  /** #1662 slice 2 [automapal-orcie-be-2]: the room's chat channels {channels: [{bindingId, pluginId, pluginName, groupLabel, state, mode, agentId?}]}; #2035 §15.6: mode "agent"|"room", agentId the room binding's default. */
   { method: "GET", pattern: "/api/conversations/:id/channels", access: "viewer", perm: "rooms.read", resource: "conv:id" },
   /** #1662 slice 2: from a guest line, by binding id alone: block or allow a guest (body as the plugin route's), and revoke. */
   { method: "POST", pattern: "/api/channels/bindings/:bid/senders", access: "owner" },
@@ -888,6 +890,8 @@ var M1_ROUTES = [
   { method: "POST", pattern: "/api/plugins/:id/enable", access: "owner" },
   { method: "POST", pattern: "/api/plugins/:id/disable", access: "owner" },
   { method: "DELETE", pattern: "/api/plugins/:id", access: "owner" },
+  { method: "GET", pattern: "/api/plugins/:id/settings", access: "owner" },
+  { method: "PUT", pattern: "/api/plugins/:id/settings", access: "owner" },
   { method: "PUT", pattern: "/api/plugins/:id/secrets/:name", access: "owner" },
   { method: "DELETE", pattern: "/api/plugins/:id/secrets/:name", access: "owner" },
   /** #1601 §3.1 [automapal-orcie-be-2]: body {target: {conversationId, parentSeq?} | null, asMember?}; answers the PluginRow. Two-step required. */
@@ -899,7 +903,7 @@ var M1_ROUTES = [
   { method: "PUT", pattern: "/api/plugins/:id/channels/tenants", access: "owner" },
   /** Body {channelId, conversationId, agentId, grant? (default "discuss", #1662 §8), senders, groupLabel, secrets?, tenant?, group?}; 201 {binding, code?, expiresAt?}. */
   { method: "POST", pattern: "/api/plugins/:id/channels/bindings", access: "owner" },
-  /** Body {grant?, senders?, groupLabel?, files?: ChannelBindingFilesPatch (#1794 §9)}; 200 the binding view, with `files`. */
+  /** Body {grant?, senders?, groupLabel?, files?: ChannelBindingFilesPatch (#1794 §9), agentId? (#2035 §15.2: a paired room binding's default, an agent in its room; else 400 bad_params)}; 200 the binding view, with `files`. */
   { method: "PATCH", pattern: "/api/plugins/:id/channels/bindings/:bid", access: "owner" },
   { method: "DELETE", pattern: "/api/plugins/:id/channels/bindings/:bid", access: "owner" },
   /** A new pairing code: {code, expiresAt}. */
@@ -913,7 +917,8 @@ var M1_ROUTES = [
   { method: "PUT", pattern: "/api/plugins/:id/channels/bindings/:bid/secrets/:slot", access: "owner" },
   /** #1794 §4.3 [automapal-orcie-fe-3]: {files: ChannelHeldFile[]}, oldest first. Let in: 200 {attachment} (now `ready`), audited
    *  with who; delete: 204, the attachment becomes `blocked` with code `deleted`. `fileId` is the attachment id. Two-step for both.
-   *  A file that isn't `held`: 409 {error: "not_held"}. An unknown fileId, or one of another binding: 404. */
+   *  A file that isn't `held`: 409 {error: "not_held"}. An unknown fileId, or one of another binding: 404. Let in when the file
+   *  doesn't fit the store now: 507 {error: "disk_quota"}, and it stays held (Q170 [automapal-orcie-be-2]). */
   { method: "GET", pattern: "/api/plugins/:id/channels/bindings/:bid/held-files", access: "owner" },
   { method: "POST", pattern: "/api/plugins/:id/channels/bindings/:bid/held-files/:fileId/let-in", access: "owner" },
   { method: "DELETE", pattern: "/api/plugins/:id/channels/bindings/:bid/held-files/:fileId", access: "owner" },
@@ -6745,6 +6750,65 @@ var BREW_BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
 function findCommand(env2, name2, extra = []) {
   return findOnPath(name2, { os: env2.platform, path: env2.path, pathext: env2.pathext, exists: env2.exists }, [...env2.platform === "darwin" ? BREW_BIN_DIRS : [], ...extra]);
 }
+
+// packages/server/src/cli/browser-profile.ts
+var BROWSER_PROFILE_TEXT = [
+  "# orcie-browser: moby docker-default (github.com/moby/profiles/apparmor v0.2.1, as in Docker 29.5.2) plus D58 below.",
+  "abi <abi/4.0>,",
+  "",
+  "#include <tunables/global>",
+  "",
+  'profile "orcie-browser" flags=(attach_disconnected,mediate_deleted) {',
+  "",
+  "  #include <abstractions/base>",
+  "",
+  "  network,",
+  "  # orcie-browser (D58): the two rules below are the only additions to docker-default, with the ABI above raised from 3.0 to",
+  "  # 4.0. Chromium's sandbox needs user namespaces, which Ubuntu 24.04 restricts (kernel.apparmor_restrict_unprivileged_userns);",
+  "  # the rule is honoured only under ABI 4.0 (under 3.0 the parser drops it). ABI 4.0 no longer counts unix sockets as",
+  '  # "network", so `unix,` gives back what docker-default allows: the sidecar\'s MCP, X11, VNC and ctl sockets.',
+  "  userns,",
+  "  unix,",
+  "  # Disallow AF_ALG (Linux kernel crypto API); see https://copy.fail/",
+  "  deny network alg,",
+  "  capability,",
+  "  file,",
+  "  umount,",
+  "  # Host (privileged) processes may send signals to container processes.",
+  "  signal (receive) peer=unconfined,",
+  '  # runc may send signals to container processes (for "docker stop").',
+  "  signal (receive) peer=runc,",
+  '  # crun may send signals to container processes (for "docker stop" when used with crun OCI runtime).',
+  "  signal (receive) peer=crun,",
+  '  # dockerd may send signals to container processes (for "docker kill").',
+  '  signal (receive) peer="unconfined",',
+  "  # Container processes may send signals amongst themselves.",
+  '  signal (send,receive) peer="orcie-browser",',
+  "",
+  "  deny @{PROC}/* w,   # deny write for all files directly in /proc (not in a subdir)",
+  "  # deny write to files not in /proc/<number>/** or /proc/sys/**",
+  "  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,",
+  "  deny @{PROC}/sys/[^k]** w,  # deny /proc/sys except /proc/sys/k* (effectively /proc/sys/kernel)",
+  "  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,  # deny everything except shm* in /proc/sys/kernel/",
+  "  deny @{PROC}/sysrq-trigger rwklx,",
+  "  deny @{PROC}/kcore rwklx,",
+  "",
+  "  deny mount,",
+  "",
+  "  deny /sys/[^f]*/** wklx,",
+  "  deny /sys/f[^s]*/** wklx,",
+  "  deny /sys/fs/[^c]*/** wklx,",
+  "  deny /sys/fs/c[^g]*/** wklx,",
+  "  deny /sys/fs/cg[^r]*/** wklx,",
+  "  deny /sys/firmware/** rwklx,",
+  "  deny /sys/devices/virtual/powercap/** rwklx,",
+  "  deny /sys/kernel/security/** rwklx,",
+  "",
+  "  # allow processes within the container to trace each other,",
+  "  # provided all other LSM and yama setting allow it.",
+  '  ptrace (trace,tracedby,read,readby) peer="orcie-browser",',
+  "}"
+].join("\n") + "\n";
 
 // packages/server/src/cli/vm-harden.ts
 var GATEWAY_COMMENT = "orcie-host-gateway";
@@ -12939,11 +13003,14 @@ function lanHttpsCheck(t, now = Date.now()) {
   const days = t.notAfter !== void 0 ? Math.max(0, Math.floor((Date.parse(t.notAfter) - now) / 864e5)) : void 0;
   const name2 = "Home network HTTPS";
   if (t.noLanInterface === true) return { id: "lan-https", code: "lan-https.no_lan_interface", name: "Home network", level: "warn", detail: NO_LAN_INTERFACE, fix: t.linked ? "Open Orcie at its cloud address (you sign in with your Automapal account)." : "On this machine, `sudo orcie signin` gives a sign-in link; from another computer, use an SSH tunnel." };
-  if (t.https) return { id: "lan-https", code: "lan-https.ok", ...days !== void 0 ? { params: { days } } : {}, name: name2, level: "ok", detail: days !== void 0 ? `serving, certificate good for ${days} more days` : "serving" };
+  const until = t.notAfter !== void 0 && !Number.isNaN(Date.parse(t.notAfter)) ? new Date(t.notAfter).toISOString().slice(0, 10) : void 0;
+  if (t.https) return { id: "lan-https", code: "lan-https.ok", ...days !== void 0 && until ? { params: { days, until: [until] } } : {}, name: name2, level: "ok", detail: days !== void 0 && until ? `serving, certificate good until ${until} (${days} more days)` : "serving" };
   if (!t.linked) return { id: "lan-https", code: "lan-https.not_linked", name: name2, level: "warn", detail: "needs this server linked to the Automapal cloud; the plain http link works meanwhile", fix: "Run `sudo orcie connect` on the server." };
-  if (t.state === "queued") return { id: "lan-https", code: "lan-https.queued", ...t.readyBy !== void 0 ? { params: { readyBy: t.readyBy } } : {}, name: name2, level: "warn", detail: "the certificate is queued (a weekly limit); the plain http link works meanwhile", fix: "Nothing to do: it goes on by itself." };
+  if (t.state === "queued") return { id: "lan-https", code: "lan-https.queued", ...t.readyBy !== void 0 ? { params: { readyBy: t.readyBy } } : {}, name: name2, level: "warn", detail: `the certificate is queued${t.readyBy !== void 0 ? ` until ${new Date(t.readyBy * 1e3).toISOString().slice(0, 16).replace("T", " ")} UTC` : ""} (a weekly limit); the plain http link works meanwhile`, fix: "Nothing to do: it goes on by itself." };
   if (t.state === "error") return { id: "lan-https", code: "lan-https.problem", params: { error: [(t.error ?? "error").slice(0, 40)] }, name: name2, level: "warn", detail: `the certificate isn't ready (${(t.error ?? "error").slice(0, 40)}); the plain http link works meanwhile`, fix: "It retries by itself; `orcie lan status` shows when." };
-  return { id: "lan-https", code: "lan-https.waiting", params: { state: [t.state] }, name: name2, level: "warn", detail: "the certificate is on its way; the plain http link works meanwhile", fix: "Give it a few minutes; `orcie lan status` shows how it goes." };
+  const why = t.error !== void 0 ? t.error.slice(0, 40) : void 0;
+  const doing = t.state === "ordering" ? "is being ordered" : t.state === "renewing" ? "is being renewed" : t.state === "waiting" ? `waits to be ordered again${why ? ` (${why})` : ""}` : "is on its way";
+  return { id: "lan-https", code: "lan-https.waiting", params: { state: [t.state], ...why ? { error: [why] } : {} }, name: name2, level: "warn", detail: `the certificate ${doing}; the plain http link works meanwhile`, fix: "Give it a few minutes; `orcie lan status` shows how it goes." };
 }
 function vmWarnings(size, memUsedGiB, diskFreeGiB, agentsMemGiB, host) {
   const w = [];
@@ -13981,6 +14048,12 @@ function openSqliteStore(dataDir2, clock, workspaceId2, opts = {}) {
     setRoomCreator(roomId, by) {
       q("UPDATE conversations SET created_by=? WHERE workspace_id=? AND id=? AND kind='room'").run(by ?? "", workspaceId2, roomId);
     },
+    roomsCreatedBy(personId) {
+      return q("SELECT id FROM conversations WHERE workspace_id=? AND kind='room' AND created_by=? ORDER BY id").all(workspaceId2, personId).map((r) => r.id);
+    },
+    closePersonDms(personId) {
+      return q("UPDATE conversations SET archived=1 WHERE workspace_id=? AND archived=0 AND ((kind='owner-dm' AND owner_person=?) OR (kind='member-dm' AND member_person=?)) RETURNING id").all(workspaceId2, personId, personId).map((r) => r.id);
+    },
     roomPolicy(roomId) {
       return policyOf(q("SELECT policy FROM conversations WHERE workspace_id=? AND id=? AND kind='room'").get(workspaceId2, roomId)?.policy);
     },
@@ -14046,7 +14119,7 @@ ${line3}`;
     },
     ownerDmsOf(agentId) {
       const first = q("SELECT dm_id FROM agents WHERE workspace_id=? AND id=?").get(workspaceId2, agentId);
-      const co = q("SELECT id, owner_person FROM conversations WHERE workspace_id=? AND dm_agent=? AND owner_person IS NOT NULL ORDER BY id").all(workspaceId2, agentId);
+      const co = q("SELECT id, owner_person FROM conversations WHERE workspace_id=? AND dm_agent=? AND owner_person IS NOT NULL AND archived=0 ORDER BY id").all(workspaceId2, agentId);
       return [...first ? [{ conversationId: first.dm_id, personId: "owner" }] : [], ...co.map((r) => ({ conversationId: r.id, personId: r.owner_person }))];
     },
     dmOwnerOf(cid) {
@@ -19375,6 +19448,18 @@ function createPluginHost(o) {
     return fail3(status, code, extra);
   };
   const docker2 = () => hooks.docker?.() !== false;
+  const settingsView = (id2, decls) => {
+    const s = hooks.installSettings?.(id2);
+    const choices = { ...s?.choices };
+    for (const d of decls) if (d.type === "choice" && !Object.hasOwn(choices, d.id)) choices[d.id] = (d.options.find((x) => x.needs === void 0) ?? d.options[0]).value;
+    const have = new Set(store.secretNames(id2));
+    return {
+      choices,
+      audiences: { ...s?.audiences },
+      reach: s?.reach ?? "own",
+      secrets: decls.flatMap((d) => d.type === "secret" && have.has(d.slot) ? [d.id] : [])
+    };
+  };
   const isHeld = (r) => !!(r.pending && r.current?.grants && (!grantsWithin(requestedGrants(r.pending.manifest), r.current.grants) || (() => {
     const c = toolChanges(r.current.manifest.tools, r.pending.manifest.tools);
     return c.added.length + c.changed.length > 0;
@@ -19766,6 +19851,77 @@ function createPluginHost(o) {
       }
       return { ok: true, status: 200, value: { name: name2, set: false } };
     },
+    getSettings: (id2) => {
+      const r = store.get(id2);
+      const decls = r?.current?.manifest.settings;
+      if (!r?.current || !decls?.length) return fail3(404, "not_found");
+      return { ok: true, status: 200, value: settingsView(id2, decls) };
+    },
+    saveSettings: (id2, body, by) => exclusive(id2, async () => {
+      const r = store.get(id2);
+      const decls = r?.current?.manifest.settings;
+      if (!r?.current || !decls?.length) return fail3(404, "not_found");
+      if (!hooks.installSettings || !hooks.setInstallSettings) return fail3(503, "unavailable");
+      if (!isObj11(body) || Object.keys(body).some((k) => k !== "values" && k !== "confirm") || !isObj11(body.values) || body.confirm !== void 0 && body.confirm !== true) return fail3(400, "bad_body");
+      const values = body.values;
+      for (const [k, v] of Object.entries(values)) {
+        if (!decls.some((d) => d.id === k) || typeof v !== "string" || v.length > SECRET_VALUE_MAX) return fail3(400, "bad_body", { field: k });
+      }
+      const choices = {}, audiences = {}, secrets = {};
+      let reach = "own";
+      const have = new Set(store.secretNames(id2));
+      for (const d of decls) {
+        const v = values[d.id];
+        if (d.type === "choice") {
+          const opt = d.options.find((x) => x.value === v);
+          if (v === void 0) return fail3(400, "missing", { field: d.id });
+          if (!opt) return fail3(400, "bad_body", { field: d.id });
+          if (opt.needs === "cloud" && hooks.registered?.() !== true) return fail3(409, "not_registered", { field: d.id });
+          if (opt.needs === "cloud") reach = "cloud";
+          choices[d.id] = v;
+          continue;
+        }
+        if (d.when && !Object.entries(d.when).every(([c, x]) => choices[c] === x)) continue;
+        if (d.type === "audience") {
+          if (v === void 0 || v === "") return fail3(400, "missing", { field: d.id });
+          if (v.length > 255 || !/^[\x20-\x7e]+$/.test(v)) return fail3(400, "bad_body", { field: d.id });
+          audiences[d.id] = v;
+          continue;
+        }
+        if (!r.current.grants?.secrets.includes(d.slot)) {
+          if (v === void 0 || v === "") continue;
+          return fail3(400, "bad_body", { field: d.id });
+        }
+        if (v === void 0 || v === "") {
+          if (have.has(d.slot)) continue;
+          return fail3(400, "missing", { field: d.id });
+        }
+        if (r.current.manifest.secrets?.find((x) => x.name === d.slot)?.key === "rs256" && !parseKey(v)) return fail3(400, "bad_key", { field: d.id });
+        secrets[d.slot] = v;
+      }
+      const prev = hooks.installSettings(id2)?.reach ?? "own";
+      const strand = prev !== reach ? hooks.reachBindings?.(id2, prev) ?? [] : [];
+      if (strand.length && body.confirm !== true) return fail3(409, "confirm_needed", { count: strand.length });
+      if (Object.keys(secrets).length) {
+        const plan = await planSecretsPut({ slots: r.current.manifest.secrets ?? [], approved: r.current.urlHosts ?? {}, values: secrets }, urlDeps);
+        if (plan.kind === "refused") return fail3(400, "url_refused", { field: plan.name, reason: plan.reason });
+        if (plan.kind === "held") {
+          for (const h of plan.hosts) audit("plugin.secret.held", `${id2} ${h.name} ${h.host}`);
+          return { ok: true, status: plan.status, value: { held: true } };
+        }
+      }
+      const at2 = o.now();
+      for (const [slot, v] of Object.entries(secrets)) {
+        store.setSecret(id2, slot, v, at2);
+        audit("plugin.secret.set", `${id2} ${slot}`);
+      }
+      if (Object.keys(secrets).length) hooks.secretChanged?.(id2);
+      hooks.setInstallSettings(id2, { choices, audiences, reach });
+      if (strand.length) await hooks.revokeBindings?.(id2, strand, by);
+      const picked = Object.entries(choices).map(([k, v]) => `${k}=${v}`).join(" ");
+      audit("plugin.settings", `${id2} ${picked}${picked ? " " : ""}reach ${reach}${strand.length ? ` revoked ${strand.length}` : ""} by ${by}`);
+      return { ok: true, status: 200, value: { ...settingsView(id2, decls), ...strand.length ? { revoked: strand.length } : {} } };
+    }),
     audit: (id2) => {
       const scan = (kind, mine) => {
         const out = [];
@@ -21111,6 +21267,23 @@ function openSqlitePeople(dataDir2, workspaceId2, now) {
         throw e;
       }
     },
+    remove(id2) {
+      if (id2 === OWNER_ID) return false;
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (Number(q("DELETE FROM people WHERE workspace_id=? AND id=?").run(workspaceId2, id2).changes) !== 1) {
+          db.exec("ROLLBACK");
+          return false;
+        }
+        for (const t of ["people_grants", "people_denials", "member_posts", "member_dm_turns", "people_pins"]) q(`DELETE FROM ${t} WHERE workspace_id=? AND person_id=?`).run(workspaceId2, id2);
+        dropLinks(id2);
+        db.exec("COMMIT");
+        return true;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
     clearDenial(id2) {
       q("DELETE FROM people_denials WHERE workspace_id=? AND person_id=?").run(workspaceId2, id2);
     },
@@ -21791,6 +21964,8 @@ var LAN_SECRET = /* @__PURE__ */ new Set([
   // #1440: carries the plugin's secret slot values
   "PUT /api/plugins/:id/secrets/:name",
   // #1440: carries a secret slot's value
+  "PUT /api/plugins/:id/settings",
+  // #2038 §6.2 [automapal-orcie-be]: the install form can carry secret slot values
   "POST /api/plugins/:id/channels/bindings",
   // #1662 [automapal-orcie-be-2]: carries binding secrets, answers a pairing code
   "POST /api/plugins/:id/channels/bindings/:bid/pair",
@@ -21909,6 +22084,7 @@ var LAN_POWER = /* @__PURE__ */ new Set([
   "GET /api/local/drain",
   "POST /api/drain/skip",
   "PATCH /api/people/:id",
+  "DELETE /api/people/:id",
   "PATCH /api/rooms/:id",
   "POST /api/agents",
   "POST /api/host/links",
@@ -22010,6 +22186,8 @@ var LAN_OK = /* @__PURE__ */ new Set([
   // #1440: no secret values in these three
   "GET /api/plugins/packages/:pendingId",
   "GET /api/plugins/:id/audit",
+  "GET /api/plugins/:id/settings",
+  // #2038 §6.2 [automapal-orcie-be]: choices, audiences, reach and which secret fields are set; no values
   "GET /api/plugins/:id/channels",
   // #1662 [automapal-orcie-be-2]: no secret values, no hook keys
   "GET /api/conversations/:id/channels",
@@ -23043,7 +23221,8 @@ function releaseHeld(f, bindingId, id2, how, who) {
   if (!r) return { ok: false, status: 404, code: "not_found" };
   if (r.state !== "held") return { ok: false, status: 409, code: "not_held" };
   const out = how === "let_in" ? f.letIn(bindingId, id2, who) : f.remove(bindingId, id2, who);
-  return out ? { ok: true, attachment: out } : { ok: false, status: 409, code: "not_held" };
+  if (!out) return { ok: false, status: 409, code: "not_held" };
+  return out.state === "held" ? { ok: false, status: 507, code: "disk_quota" } : { ok: true, attachment: out };
 }
 var turnNote = (r) => r.state === "scanning" ? "still being checked" : r.state === "held" ? "waiting for the owner" : void 0;
 function guestTextQuote(buf) {
@@ -23163,6 +23342,7 @@ function createChannelFilesIn(d) {
     for (const w of [...waiters]) w();
   };
   const pendingOf = (bid) => [...rows2.values()].filter((r) => r.bindingId === bid && r.state === "scanning").length;
+  const inFlight = (r) => [...rows2.values()].reduce((n2, x) => x !== r && (x.state === "scanning" || x.state === "held") ? n2 + x.size : n2, 0);
   const usage = (bid) => {
     const since = d.now() - DAY3;
     const l = (taken.get(bid) ?? []).filter((t) => t.at > since);
@@ -23253,12 +23433,26 @@ function createChannelFilesIn(d) {
       settle(r, "held");
       return;
     }
-    keep(r, bytes);
+    if (!keep(r, bytes)) {
+      settle(r, "blocked", "quota");
+      return;
+    }
     settle(r, "ready");
   }
   function keep(r, bytes) {
-    r.fileId = d.store({ binding: r.binding, seq: r.seq, name: r.name, contentType: r.contentType, bytes });
+    if ((d.storedBytes?.() ?? 0) + bytes.length > PLUGIN_CHANNEL_FILE_LIMITS.storedBytes) return false;
+    const claim = d.budget?.();
+    if (claim && !claim.take(bytes.length)) {
+      claim.release();
+      return false;
+    }
+    try {
+      r.fileId = d.store({ binding: r.binding, seq: r.seq, name: r.name, contentType: r.contentType, bytes });
+    } finally {
+      claim?.release();
+    }
     unlink(r);
+    return true;
   }
   return {
     accept(b, messageKey, files, posted) {
@@ -23299,7 +23493,7 @@ function createChannelFilesIn(d) {
         seen.set(dk, r.id);
         const u = usage(b.bindingId);
         if (!filesOn) settle(r, "blocked", "files_off");
-        else if (u.files >= PLUGIN_CHANNEL_FILE_LIMITS.inFilesPerDay || u.bytes + (f.size ?? 0) > PLUGIN_CHANNEL_FILE_LIMITS.inBytesPerDay || (d.storedBytes?.() ?? 0) + (f.size ?? 0) > PLUGIN_CHANNEL_FILE_LIMITS.storedBytes) settle(r, "blocked", "quota");
+        else if (u.files >= PLUGIN_CHANNEL_FILE_LIMITS.inFilesPerDay || u.bytes + (f.size ?? 0) > PLUGIN_CHANNEL_FILE_LIMITS.inBytesPerDay || (d.storedBytes?.() ?? 0) + inFlight(r) + (f.size ?? 0) > PLUGIN_CHANNEL_FILE_LIMITS.storedBytes) settle(r, "blocked", "quota");
         else if (f.size !== void 0 && f.size > cap) settle(r, "blocked", "too_large");
         else if (pendingOf(b.bindingId) > PLUGIN_CHANNEL_FILE_LIMITS.pendingPerBinding) settle(r, "blocked", "busy");
         else {
@@ -23371,7 +23565,7 @@ function createChannelFilesIn(d) {
       } catch {
         return void 0;
       }
-      keep(r, bytes);
+      if (!keep(r, bytes)) return view(r);
       settle(r, "ready");
       d.audit("channel.file_release", `${r.pluginId} ${r.bindingId} ${r.id} let_in ${who}`);
       return view(r);
@@ -29475,6 +29669,9 @@ var SIGN_LAN_ADDRESS = "orcie-d144-lan-address\n";
 var SIGN_D84_REGISTER = "orcie-d84-register\n";
 var SIGN_MEMBERS = "orcie-3242-members\n";
 var SIGN_CHAT_CALL = "orcie-c1-chat-call\n";
+var SIGN_CHAT_CODE = "orcie-c1-chat-code\n";
+var SIGN_CHAT_BIND = "orcie-c1-chat-bind\n";
+var SIGN_CHAT_UNBIND = "orcie-c1-chat-unbind\n";
 var CHAT_CALL_MAX = { body: 2 * PLUGIN_CLOUD_CALL_LIMITS.bodyBytes + 65536, media: Math.ceil(PLUGIN_CLOUD_CALL_LIMITS.mediaBytes * 4 / 3) + 65536 };
 var HTTP_STATUS = (v) => typeof v === "number" && Number.isInteger(v) && v >= 100 && v <= 599;
 var REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -29603,6 +29800,37 @@ function createCloudSignIn(o) {
       const headers = typeof ct === "string" && ct !== "" ? { "content-type": ct } : {};
       const raw = Buffer.from(got, "base64url");
       return { kind: "ok", status, headers, body: req.media ? raw.toString("base64") : raw.toString("utf8") };
+    },
+    // Q159: the cloud's wire is chat-google.ts registerCode / bind / unbind. A 5xx or no answer is `cloud_unreachable`.
+    async chatCode(provider, codeHash, expS) {
+      const instanceId = api.instanceId();
+      if (!instanceId) return { kind: "refused" };
+      const r = await signedPost("/api/v1/chat/codes", { instance_id: instanceId, provider, code_hash: codeHash, exp: expS, nonce: randomBytes31(18).toString("base64url"), iat: o.nowS() }, SIGN_CHAT_CODE);
+      if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
+      if (r.status === 200 && r.json?.["ok"] === true) return { kind: "ok" };
+      if (r.status === 429 && r.json?.["error"] === "too_many_codes") return { kind: "too_many_codes" };
+      if (r.status === 409 && r.json?.["error"] === "duplicate") return { kind: "duplicate" };
+      return { kind: "refused" };
+    },
+    async chatBind(provider, space, bindingRef) {
+      const instanceId = api.instanceId();
+      if (!instanceId) return { kind: "refused" };
+      const r = await signedPost("/api/v1/chat/spaces", { instance_id: instanceId, provider, space, binding_ref: bindingRef, nonce: randomBytes31(18).toString("base64url"), iat: o.nowS() }, SIGN_CHAT_BIND);
+      if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
+      if (r.status === 200 && r.json?.["ok"] === true) return { kind: "ok" };
+      if (r.status === 404) return { kind: "not_pending" };
+      if (r.status === 409 && r.json?.["error"] === "space_taken") return { kind: "space_taken" };
+      if (r.status === 429 && r.json?.["error"] === "too_many_spaces") return { kind: "too_many_spaces" };
+      return { kind: "refused" };
+    },
+    async chatUnbind(provider, space) {
+      const instanceId = api.instanceId();
+      if (!instanceId) return { kind: "refused" };
+      const r = await signedPost("/api/v1/chat/spaces/delete", { instance_id: instanceId, provider, space, nonce: randomBytes31(18).toString("base64url"), iat: o.nowS() }, SIGN_CHAT_UNBIND);
+      if (r.status === 0 || r.status >= 500) return { kind: "cloud_unreachable" };
+      if (r.status === 200 && r.json?.["deleted"] === true) return { kind: "deleted" };
+      if (r.status === 404) return { kind: "unknown" };
+      return { kind: "refused" };
     },
     authorizeUrl(p) {
       const q = new URLSearchParams({ instance: api.instanceId() ?? "", purpose: p.purpose, state: p.state, nonce: p.nonce, redirect_uri: p.redirectUri });
@@ -29935,6 +30163,7 @@ var MEDIA_PATH = /^media(\/[A-Za-z0-9._=+-]+)+$/;
 var QUERY_KEY = /^[A-Za-z0-9._-]{1,64}$/;
 var DAY_MS2 = 864e5;
 var SAVE_REF = /^[A-Za-z0-9._~-]{1,128}$/;
+var FILE_REF = /^[A-Za-z0-9._~-]{1,128}$/;
 var B64 = /^[A-Za-z0-9+/_-]*={0,2}$/;
 var CONTENT_TYPE2 = /^[\w.+-]+\/[\w.+-]+$/;
 function base64Bytes(data) {
@@ -29946,9 +30175,11 @@ function base64Bytes(data) {
 function checkUpload(u) {
   if (typeof u !== "object" || u === null || Array.isArray(u)) return void 0;
   const o = u;
-  if (Object.keys(o).some((k) => k !== "content_type" && k !== "data")) return void 0;
-  const { content_type: ct, data } = o;
-  if (typeof ct !== "string" || ct.length > 200 || !CONTENT_TYPE2.test(ct) || typeof data !== "string" || data.length === 0) return void 0;
+  if (Object.keys(o).some((k) => k !== "content_type" && k !== "data" && k !== "fileRef")) return void 0;
+  const { content_type: ct, data, fileRef } = o;
+  if (typeof ct !== "string" || ct.length > 200 || !CONTENT_TYPE2.test(ct)) return void 0;
+  if (fileRef !== void 0) return data === void 0 && typeof fileRef === "string" && FILE_REF.test(fileRef) ? { content_type: ct, fileRef } : void 0;
+  if (typeof data !== "string" || data.length === 0) return void 0;
   if (data.length > Math.ceil(PLUGIN_CLOUD_CALL_LIMITS.mediaBytes * 4 / 3) + 2) return void 0;
   const n2 = base64Bytes(data);
   return n2 !== void 0 && n2 <= PLUGIN_CLOUD_CALL_LIMITS.mediaBytes ? { content_type: ct, data } : void 0;
@@ -30002,11 +30233,10 @@ function createCloudCall(deps) {
     }
   };
   const err2 = (code) => ({ error: { code } });
-  const admit = (req, now) => {
+  const admit = (req, now, upBytes = 0) => {
     while (calls.length > 0 && calls[0] <= now - 6e4) calls.shift();
     while (media.length > 0 && media[0].at <= now - DAY_MS2) media.shift();
     const used = media.reduce((n2, m) => n2 + m.bytes, 0);
-    const upBytes = req.upload ? base64Bytes(req.upload.data) ?? 0 : 0;
     if (calls.length >= PLUGIN_CLOUD_CALL_LIMITS.perMinute || req.media && used >= PLUGIN_CLOUD_CALL_LIMITS.mediaBytesPerDay || req.upload && used + upBytes > PLUGIN_CLOUD_CALL_LIMITS.mediaBytesPerDay) return false;
     calls.push(now);
     if (req.upload) media.push({ at: now, bytes: upBytes });
@@ -30025,13 +30255,37 @@ function createCloudCall(deps) {
     if (!b) return err2("not_shared");
     const req = checkParams(params);
     if (!req) return err2("bad_params");
-    const now = deps.nowMs();
     const what = `${req.method} ${pathTemplate(req.path)}`;
-    if (!admit(req, now)) {
+    const up = req.upload;
+    if (up?.fileRef === void 0) return send(b, req, what, up ? { upload: { content_type: up.content_type, data: up.data }, bytes: base64Bytes(up.data) ?? 0 } : void 0);
+    const f = deps.openFile ? deps.openFile(pluginId, scope, up.fileRef) : { error: "file_scope" };
+    if ("error" in f) {
+      const code = f.error === "revoked" || f.error === "too_large" ? f.error : "file_scope";
+      audit(`${what} ${code}`);
+      return err2(code);
+    }
+    try {
+      if (f.bytes.byteLength > PLUGIN_CLOUD_CALL_LIMITS.mediaBytes) {
+        audit(`${what} too_large`);
+        return err2("too_large");
+      }
+      return await send(b, req, what, { upload: { content_type: up.content_type, data: f.bytes.toString("base64") }, bytes: f.bytes.byteLength }, f.signal);
+    } finally {
+      f.done();
+    }
+  };
+  const send = async (b, req, what, up, signal) => {
+    const now = deps.nowMs();
+    if (!admit(req, now, up?.bytes ?? 0)) {
       audit(`${what} rate_limited`);
       return err2("rate_limited");
     }
-    const r = await sendSafe(b, req);
+    const { upload: _u, saveTo: _s, ...rest } = req;
+    const r = await sendSafe(b, up ? { ...rest, upload: up.upload } : rest);
+    if (signal?.aborted) {
+      audit(`${what} revoked`);
+      return err2("revoked");
+    }
     if (r.kind === "error") {
       audit(`${what} ${r.code}`);
       return err2(r.code);
@@ -30059,7 +30313,7 @@ function createCloudCall(deps) {
       audit(`${what} rate_limited`);
       return refuse3("rate_limited");
     }
-    const { saveTo: _ref, ...wire } = req;
+    const { saveTo: _ref, upload: _up, ...wire } = req;
     const r = await sendSafe(b, wire);
     if (slot.signal.aborted) {
       audit(`${what} revoked`);
@@ -33415,7 +33669,7 @@ var BINDINGS = (name2) => `${name2} (workspace_id TEXT NOT NULL, binding_id TEXT
       channel_id TEXT NOT NULL, tenant TEXT, group_id TEXT, group_label TEXT NOT NULL, conversation_id TEXT, agent_id TEXT,
       grant_kind TEXT NOT NULL, senders TEXT NOT NULL, state TEXT NOT NULL, broken_reason TEXT, created_by TEXT NOT NULL,
       created_at INTEGER NOT NULL, revoked_at INTEGER, revoked_by TEXT, pair_hash TEXT, pair_expires_at INTEGER, hook_hash TEXT,
-      last_delivery_at INTEGER, files TEXT, mode TEXT NOT NULL DEFAULT 'agent' CHECK (mode IN ('agent','room')), agent_ids TEXT,
+      last_delivery_at INTEGER, files TEXT, mode TEXT NOT NULL DEFAULT 'agent' CHECK (mode IN ('agent','room')), agent_ids TEXT, reach TEXT,
       PRIMARY KEY (workspace_id, binding_id))`;
 function openSqliteChannels(dataDir2, workspaceId2) {
   mkdirSync45(dataDir2, { recursive: true, mode: 448 });
@@ -33459,19 +33713,22 @@ function openSqliteChannels(dataDir2, workspaceId2) {
       throw e;
     }
   }
+  for (const c of ["reach", "cloud_provider", "cloud_space", "binding_ref"]) if (!hasCol(c)) db.exec(`ALTER TABLE channel_bindings ADD COLUMN ${c} TEXT`);
   db.exec(`
+    CREATE INDEX IF NOT EXISTS channel_bindings_pair ON channel_bindings (workspace_id, pair_hash) WHERE pair_hash IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS channel_bindings_ref ON channel_bindings (workspace_id, binding_ref) WHERE binding_ref IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS channel_bindings_live ON channel_bindings (workspace_id, plugin_id, channel_id, tenant, group_id)
       WHERE state IN ('pairing', 'on');
     CREATE INDEX IF NOT EXISTS channel_bindings_conv ON channel_bindings (workspace_id, conversation_id);
     CREATE UNIQUE INDEX IF NOT EXISTS channel_bindings_room ON channel_bindings (workspace_id, conversation_id) WHERE mode = 'room';
   `);
   setupDone();
-  const cols = "binding_id, plugin_id, channel_id, tenant, group_id, group_label, conversation_id, agent_id, grant_kind, senders, state, broken_reason, created_by, created_at, revoked_at, revoked_by, pair_expires_at, hook_hash, last_delivery_at, files, mode, agent_ids";
+  const cols = "binding_id, plugin_id, channel_id, tenant, group_id, group_label, conversation_id, agent_id, grant_kind, senders, state, broken_reason, created_by, created_at, revoked_at, revoked_by, pair_expires_at, hook_hash, last_delivery_at, files, mode, agent_ids, reach, cloud_provider, cloud_space, binding_ref";
   const q = {
     tenants: db.prepare("SELECT tenant FROM channel_tenants WHERE workspace_id=? AND plugin_id=? ORDER BY tenant"),
     dropTenants: db.prepare("DELETE FROM channel_tenants WHERE workspace_id=? AND plugin_id=?"),
     addTenant: db.prepare("INSERT OR IGNORE INTO channel_tenants (workspace_id, plugin_id, tenant) VALUES (?,?,?)"),
-    insert: db.prepare(`INSERT INTO channel_bindings (workspace_id, ${cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+    insert: db.prepare(`INSERT INTO channel_bindings (workspace_id, ${cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
     get: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND plugin_id=? AND binding_id=?`),
     byId: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND binding_id=?`),
     list: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND plugin_id=? ORDER BY created_at, rowid`),
@@ -33479,7 +33736,11 @@ function openSqliteChannels(dataDir2, workspaceId2) {
     withAgent: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND agent_id=? AND state IN ('pairing','on') ORDER BY created_at, rowid`),
     setPair: db.prepare("UPDATE channel_bindings SET pair_hash=?, pair_expires_at=? WHERE workspace_id=? AND binding_id=? AND state='pairing'"),
     byPair: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND plugin_id=? AND pair_hash=? AND state='pairing'`),
-    pair: db.prepare("UPDATE channel_bindings SET tenant=?, group_id=?, group_label=COALESCE(?, group_label), state='on', pair_hash=NULL, pair_expires_at=NULL, conversation_id=COALESCE(?, conversation_id), agent_id=COALESCE(?, agent_id) WHERE workspace_id=? AND binding_id=? AND state='pairing'"),
+    byPairAny: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND pair_hash=? AND state='pairing'`),
+    byRef: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND binding_ref=? ORDER BY created_at DESC, rowid DESC LIMIT 1`),
+    cloudCodes: db.prepare("SELECT COUNT(*) AS n FROM channel_bindings WHERE workspace_id=? AND reach='cloud' AND state='pairing' AND pair_hash IS NOT NULL AND pair_expires_at>?"),
+    cloudOn: db.prepare("SELECT COUNT(*) AS n FROM channel_bindings WHERE workspace_id=? AND reach='cloud' AND state='on'"),
+    pair: db.prepare("UPDATE channel_bindings SET tenant=?, group_id=?, group_label=COALESCE(?, group_label), state='on', pair_hash=NULL, pair_expires_at=NULL, conversation_id=COALESCE(?, conversation_id), agent_id=COALESCE(?, agent_id), reach=? WHERE workspace_id=? AND binding_id=? AND state='pairing'"),
     find: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND plugin_id=? AND channel_id=? AND tenant=? AND group_id=? ORDER BY CASE WHEN state='revoked' THEN 1 ELSE 0 END, created_at DESC, rowid DESC LIMIT 1`),
     hook: db.prepare("UPDATE channel_bindings SET hook_hash=? WHERE workspace_id=? AND binding_id=?"),
     byHook: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND plugin_id=? AND hook_hash=?`),
@@ -33535,7 +33796,11 @@ function openSqliteChannels(dataDir2, workspaceId2) {
     ...r.pair_expires_at !== null ? { pairExpiresAt: Number(r.pair_expires_at) } : {},
     hasHookKey: r.hook_hash !== null,
     ...r.last_delivery_at !== null ? { lastDeliveryAt: Number(r.last_delivery_at) } : {},
-    ...r.files !== null ? { files: JSON.parse(r.files) } : {}
+    ...r.files !== null ? { files: JSON.parse(r.files) } : {},
+    ...r.reach === "cloud" || r.reach === "own" ? { reach: r.reach } : {},
+    ...r.cloud_provider !== null ? { cloudProvider: r.cloud_provider } : {},
+    ...r.cloud_space !== null ? { cloudSpace: r.cloud_space } : {},
+    ...r.binding_ref !== null ? { bindingRef: r.binding_ref } : {}
   });
   const one = (r) => r ? row(r) : void 0;
   const rule = (r) => ({ ruleId: r.rule_id, senderHash: r.sender_hash, rule: r.rule, label: r.label, createdBy: r.created_by, createdAt: Number(r.created_at) });
@@ -33582,7 +33847,11 @@ function openSqliteChannels(dataDir2, workspaceId2) {
           b.lastDeliveryAt ?? null,
           b.files ? JSON.stringify(b.files) : null,
           b.mode ?? "agent",
-          b.agentIds ? JSON.stringify(b.agentIds) : null
+          b.agentIds ? JSON.stringify(b.agentIds) : null,
+          b.reach ?? null,
+          b.cloudProvider ?? null,
+          b.cloudSpace ?? null,
+          b.bindingRef ?? null
         );
         return "ok";
       } catch (e) {
@@ -33599,9 +33868,15 @@ function openSqliteChannels(dataDir2, workspaceId2) {
       q.setPair.run(hash2, exp, workspaceId2, bid);
     },
     byPairCode: (pid, hash2) => one(q.byPair.get(workspaceId2, pid, hash2)),
-    pair: (bid, tenant, group, label5, room) => {
+    byPairCodeAny: (hash2) => one(q.byPairAny.get(workspaceId2, hash2)),
+    byBindingRef: (ref) => one(q.byRef.get(workspaceId2, ref)),
+    cloudLive: (at2) => ({
+      codes: Number(q.cloudCodes.get(workspaceId2, at2).n),
+      on: Number(q.cloudOn.get(workspaceId2).n)
+    }),
+    pair: (bid, tenant, group, label5, room, reach) => {
       try {
-        return Number(q.pair.run(tenant, group, label5 ?? null, room?.conversationId ?? null, room?.agentId ?? null, workspaceId2, bid).changes) === 1 ? "ok" : "group_bound";
+        return Number(q.pair.run(tenant, group, label5 ?? null, room?.conversationId ?? null, room?.agentId ?? null, reach ?? null, workspaceId2, bid).changes) === 1 ? "ok" : "group_bound";
       } catch (e) {
         if (unique(e)) return "group_bound";
         throw e;
@@ -33623,6 +33898,8 @@ function openSqliteChannels(dataDir2, workspaceId2) {
       if (p.brokenReason !== void 0) put("broken_reason", p.brokenReason);
       if (p.lastDeliveryAt !== void 0) put("last_delivery_at", p.lastDeliveryAt);
       if (p.files !== void 0) put("files", JSON.stringify(p.files));
+      if (p.cloudSpace !== void 0) put("cloud_space", p.cloudSpace);
+      if (p.bindingRef !== void 0) put("binding_ref", p.bindingRef);
       if (!sets.length) return;
       db.prepare(`UPDATE channel_bindings SET ${sets.join(", ")} WHERE workspace_id=? AND binding_id=? AND state<>'revoked'`).run(...vals, workspaceId2, bid);
     },
@@ -37807,7 +38084,7 @@ function rolePerms(store) {
     removed: (role2, perm) => isEditableRole(role2) && ROLE_DEFAULTS[role2].includes(perm) && !current(role2).includes(perm),
     list: () => [
       { role: "owner", perms: [...PERMISSION_KEYS], ceiling: [...PERMISSION_KEYS], fixed: true },
-      ...["member", "viewer"].map((r) => ({ role: r, perms: current(r), ceiling: [...ROLE_DEFAULTS[r]], fixed: false }))
+      ...["member"].map((r) => ({ role: r, perms: current(r), ceiling: [...ROLE_DEFAULTS[r]], fixed: false }))
     ],
     /** Validates and stores a full new key set. */
     update: (role2, perms, at2) => {
@@ -37916,11 +38193,16 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
       seq INTEGER NOT NULL, PRIMARY KEY (workspace_id, plugin_id, conversation_id, seq));
     CREATE TABLE IF NOT EXISTS plugin_post_key (workspace_id TEXT NOT NULL, plugin_id TEXT NOT NULL, k TEXT NOT NULL, answer TEXT NOT NULL,
       at INTEGER NOT NULL, PRIMARY KEY (workspace_id, plugin_id, k));
+    CREATE TABLE IF NOT EXISTS plugin_install_settings (workspace_id TEXT NOT NULL, plugin_id TEXT NOT NULL, body TEXT NOT NULL,
+      updated_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, plugin_id));
   `);
   setupDone();
   const getInstall = db.prepare("SELECT install_id FROM plugin_install WHERE workspace_id=? AND plugin_id=?");
   const addInstall = db.prepare("INSERT OR IGNORE INTO plugin_install (workspace_id, plugin_id, install_id) VALUES (?,?,?)");
   const dropInstall = db.prepare("DELETE FROM plugin_install WHERE workspace_id=? AND plugin_id=?");
+  const getSettings = db.prepare("SELECT body FROM plugin_install_settings WHERE workspace_id=? AND plugin_id=?");
+  const putSettings = db.prepare("INSERT INTO plugin_install_settings (workspace_id, plugin_id, body, updated_at) VALUES (?,?,?,?) ON CONFLICT (workspace_id, plugin_id) DO UPDATE SET body=excluded.body, updated_at=excluded.updated_at");
+  const dropSettings = db.prepare("DELETE FROM plugin_install_settings WHERE workspace_id=? AND plugin_id=?");
   const queue = db.prepare("INSERT OR IGNORE INTO plugin_forget_queue (workspace_id, plugin_id, person_ref) VALUES (?,?,?)");
   const queued = db.prepare("SELECT person_ref FROM plugin_forget_queue WHERE workspace_id=? AND plugin_id=? ORDER BY rowid");
   const unqueue = db.prepare("DELETE FROM plugin_forget_queue WHERE workspace_id=? AND plugin_id=? AND person_ref=?");
@@ -37962,6 +38244,14 @@ function openSqlitePlugins(dataDir2, workspaceId2) {
     },
     dropInstall: (pluginId) => {
       dropInstall.run(workspaceId2, pluginId);
+      dropSettings.run(workspaceId2, pluginId);
+    },
+    installSettings: (pluginId) => {
+      const r = getSettings.get(workspaceId2, pluginId);
+      return r ? JSON.parse(r.body) : void 0;
+    },
+    setInstallSettings: (pluginId, s, at2) => {
+      putSettings.run(workspaceId2, pluginId, JSON.stringify(s), at2);
     },
     queueForget: (pluginId, ref) => {
       queue.run(workspaceId2, pluginId, ref);
@@ -38373,6 +38663,7 @@ function chatRosterText(agents, defaultId, locale) {
   const eg = (live.find((a) => a.id !== defaultId) ?? live[0]).name;
   return zh ? `\u8FD9\u91CC\u6CA1\u6709\u8FD9\u4E2A\u540D\u5B57\u7684\u667A\u80FD\u4F53\u3002\u8FD9\u4E2A\u804A\u5929\u5BA4\u91CC\u7684\u667A\u80FD\u4F53\uFF1A${names3.join("\u3001")}\u3002\u8BF7\u4EE5\u540D\u5B57\u5F00\u5934\uFF0C\u4F8B\u5982\u201C@${eg} \u4F60\u7684\u95EE\u9898\u201D\u3002` : `No agent by that name here. Agents in this room: ${names3.join(", ")}. Start with a name, like "@${eg} your question".`;
 }
+var installCloudReach = (reach, entries, channelId) => reach === "cloud" ? entries?.find((c) => c.id === channelId)?.cloud : void 0;
 var isDeliverFile = (f) => isObj18(f) && typeof f.key === "string" && f.key.length >= 1 && f.key.length <= PLUGIN_CHANNEL_FILE_LIMITS.keyChars && typeof f.name === "string" && (f.size === void 0 || Number.isSafeInteger(f.size) && f.size >= 0) && (f.contentType === void 0 || typeof f.contentType === "string");
 function filesOf(b, entry) {
   const m = entry?.files;
@@ -38508,6 +38799,12 @@ ${message}`) });
     const bid = b.bindingId;
     const gl = p.groupLabel === void 0 ? void 0 : label4(p.groupLabel, PLUGIN_CHAT_CHANNEL_LIMITS.groupLabelChars);
     const pb = b;
+    const space = pb.reach === "cloud" ? pendingSpace(bid, t) : void 0;
+    if (pb.reach === "cloud" && space !== p.group) {
+      store.addPairFail(pid, t);
+      refusePair(pid, bid, "bad_code", tg);
+    }
+    const reach = pb.reach ?? (entryOf(ctx.grants, p.channel)?.cloud !== void 0 && deps.installReach?.(pid) === "cloud" ? "cloud" : "own");
     if (pb.mode === "room") {
       const ids = [...pb.agentIds ?? []];
       const title = gl ?? (pb.groupLabel !== "" ? pb.groupLabel : `Chat group ${store.list(pid).filter((x) => x.mode === "room" && x.conversationId !== void 0).length + 1}`);
@@ -38515,7 +38812,7 @@ ${message}`) });
       if (cid === void 0) throw new PluginRpcError("internal");
       let ok4 = "group_bound";
       try {
-        ok4 = store.pair(bid, p.tenant, p.group, gl, { conversationId: cid, ...ids[0] !== void 0 ? { agentId: ids[0] } : {} });
+        ok4 = store.pair(bid, p.tenant, p.group, gl, { conversationId: cid, ...ids[0] !== void 0 ? { agentId: ids[0] } : {} }, reach);
       } finally {
         if (ok4 !== "ok") try {
           deps.dropChatRoom?.(cid);
@@ -38523,12 +38820,108 @@ ${message}`) });
         }
       }
       if (ok4 !== "ok") refusePair(pid, bid, "group_bound", tg);
-      audit("channel.paired", `${pid} ${bid} ${cid} room ${pb.grant}${tg}`);
-      return { bindingRef: bindingRef(pid, ctx.installId, bid) };
+      audit("channel.paired", `${pid} ${bid} ${cid} room ${pb.grant}${mark(reach)}${tg}`);
+      return paired(pb, bindingRef(pid, ctx.installId, bid), space, tg);
     }
-    if (store.pair(bid, p.tenant, p.group, gl) !== "ok") refusePair(pid, bid, "group_bound", tg);
-    audit("channel.paired", `${pid} ${bid} ${pb.conversationId} ${pb.agentId} ${pb.grant}${tg}`);
-    return { bindingRef: bindingRef(pid, ctx.installId, bid) };
+    if (store.pair(bid, p.tenant, p.group, gl, void 0, reach) !== "ok") refusePair(pid, bid, "group_bound", tg);
+    audit("channel.paired", `${pid} ${bid} ${pb.conversationId} ${pb.agentId} ${pb.grant}${mark(reach)}${tg}`);
+    return paired(pb, bindingRef(pid, ctx.installId, bid), space, tg);
+  };
+  const via = (b) => b.reach === "cloud" ? " via:cloud" : "";
+  const mark = (reach) => reach === "cloud" ? " cloud" : "";
+  const pending = /* @__PURE__ */ new Map();
+  const pendingSpace = (bid, t) => {
+    const v = pending.get(bid);
+    pending.delete(bid);
+    return v && t - v.at <= PLUGIN_CHAT_CHANNEL_LIMITS.requestIdTtlMs ? v.space : void 0;
+  };
+  const paired = (b, ref, space, tg) => {
+    if (space === void 0) return { bindingRef: ref };
+    return (async () => {
+      store.update(b.bindingId, { cloudSpace: space, bindingRef: ref });
+      let a;
+      try {
+        a = deps.cloud?.chatBind ? (await deps.cloud.chatBind(b.cloudProvider, space, ref)).kind : "cloud_unreachable";
+      } catch {
+        a = "cloud_unreachable";
+      }
+      audit("channel.cloud_bind", `${b.pluginId} ${b.bindingId} ${a}${tg}`);
+      if (a !== "ok") {
+        store.update(b.bindingId, { state: "broken", brokenReason: "cloud_bind" });
+        throw new PluginRpcError("internal");
+      }
+      return { bindingRef: ref };
+    })();
+  };
+  const pairFromCloud = async (claims, body) => {
+    let o;
+    try {
+      o = JSON.parse(body.toString("utf8"));
+    } catch {
+      o = void 0;
+    }
+    const code = isObj18(o) ? o.code : void 0;
+    const t = now();
+    const b = isObj18(o) && o.space === claims.space && typeof code === "string" && PLUGIN_CHANNEL_PAIR_CODE.test(code) ? store.byPairCodeAny(sha(code)) : void 0;
+    const hook = b ? infoEntry(b.pluginId, b.channelId)?.hook : void 0;
+    if (!b || b.reach !== "cloud" || b.state !== "pairing" || (b.pairExpiresAt ?? 0) <= t || b.cloudProvider !== claims.provider || hook === void 0) {
+      audit("channel.cloud_push", `pair_refused ${claims.provider}${b ? ` ${b.pluginId} ${b.bindingId}` : ""}`);
+      return;
+    }
+    pending.set(b.bindingId, { space: claims.space, at: t });
+    const requestId = openRequest(b.pluginId, hook, b.bindingId, CLOUD_HEADERS, body, "cloud");
+    await deps.callPlugin(b.pluginId, "hook.request", { path: hook, requestId, headers: { ...CLOUD_HEADERS }, body: body.toString("base64") });
+    audit("channel.cloud_push", `pair_delivered ${b.pluginId} ${b.bindingId} via:cloud`);
+  };
+  const hasLiveCode = () => store.cloudLive(now()).codes > 0;
+  const hasSharedBinding = () => store.cloudLive(now()).on > 0;
+  const cloudBinding = (ref) => {
+    const b = store.byBindingRef(ref);
+    if (!b) return void 0;
+    return {
+      pluginId: b.pluginId,
+      bindingId: b.bindingId,
+      bindingRef: ref,
+      reach: b.reach ?? "own",
+      space: b.cloudSpace,
+      state: b.state,
+      hook: infoEntry(b.pluginId, b.channelId)?.hook
+    };
+  };
+  const registerCode = async (b, pc) => {
+    let a;
+    const exp = Math.min(Math.floor(Date.parse(pc.expiresAt) / 1e3), Math.floor(now() / 1e3) + 600);
+    try {
+      a = deps.cloud?.chatCode ? (await deps.cloud.chatCode(b.cloudProvider, sha(pc.code), exp)).kind : "cloud_unreachable";
+    } catch {
+      a = "cloud_unreachable";
+    }
+    audit("channel.cloud_code", `${b.pluginId} ${b.bindingId} ${a}`);
+    if (a === "ok") return;
+    store.setPairCode(b.bindingId, sha(randomBytes42(16).toString("hex")), now());
+    throw new ChannelOpError(a === "too_many_codes" ? "too_many_codes" : a === "cloud_unreachable" ? "cloud_unreachable" : "cloud_refused", a === "too_many_codes" ? 429 : a === "cloud_unreachable" ? 503 : 502);
+  };
+  const UNBIND_WAITS = deps.unbindWaitsMs ?? [MINUTE, 5 * MINUTE, 30 * MINUTE, 2 * 60 * MINUTE, 6 * 60 * MINUTE];
+  const later = deps.later ?? ((fn, ms) => {
+    setTimeout(fn, ms).unref?.();
+  });
+  const unbind = (b, tries = 0) => {
+    if (b.cloudProvider === void 0 || b.cloudSpace === void 0 || !deps.cloud?.chatUnbind) return Promise.resolve();
+    const go = async () => {
+      let a;
+      try {
+        a = (await deps.cloud.chatUnbind(b.cloudProvider, b.cloudSpace)).kind;
+      } catch {
+        a = "cloud_unreachable";
+      }
+      const done = a === "deleted" || a === "unknown";
+      const wait = UNBIND_WAITS[tries];
+      audit("channel.cloud_unbind", `${b.pluginId} ${b.bindingId} ${a}${done ? "" : wait === void 0 ? " gave_up" : ` retry ${tries + 1}`}`);
+      if (!done && wait !== void 0) later(() => {
+        void unbind(b, tries + 1);
+      }, wait);
+    };
+    return go();
   };
   const deliver = (ctx, p) => {
     const pid = ctx.pluginId;
@@ -38750,7 +39143,7 @@ ${message}`) });
     if (info.channels.find((c) => c.id === b.channelId)?.hook !== path) return void 0;
     return { bindingId: b.bindingId, bindingRef: bindingRef(pid, info.installId, b.bindingId) };
   };
-  const openRequest = (pid, path, bindingId, headers, body, via = "hook") => {
+  const openRequest = (pid, path, bindingId, headers, body, via2 = "hook") => {
     const t = now();
     dropOld(t);
     const id2 = `rq_${randomBytes42(9).toString("base64url")}`;
@@ -38764,7 +39157,7 @@ ${message}`) });
       if (requests.size < HOOK_REQUESTS_MAX && requestBytes + bytes <= HOOK_REQUEST_BYTES_MAX) break;
       dropRequest(k, r);
     }
-    requests.set(id2, { pluginId: pid, path, bindingId, headers: h, body, at: t, bytes, verifies: 0, verified: false, used: false, cloud: via === "cloud" && bindingId !== void 0 });
+    requests.set(id2, { pluginId: pid, path, bindingId, headers: h, body, at: t, bytes, verifies: 0, verified: false, used: false, cloud: via2 === "cloud" && bindingId !== void 0 });
     requestBytes += bytes;
     return id2;
   };
@@ -38868,6 +39261,8 @@ ${message}`) });
     } else room(o.conversationId, o.agentId);
     if (byHand && (!isChannelVendorId(o.tenant, PLUGIN_CHAT_CHANNEL_LIMITS.tenantChars) || !tenants.includes(o.tenant))) throw new ChannelOpError("bad_tenant", 400);
     if (byHand && !isChannelVendorId(o.group, PLUGIN_CHAT_CHANNEL_LIMITS.groupChars)) throw new ChannelOpError("bad_params", 400);
+    const provider = deps.cloudReach?.(pid, e.id);
+    if (provider !== void 0 && byHand) throw new ChannelOpError("bad_params", 400);
     const secrets = o.secrets === void 0 ? {} : o.secrets;
     if (!isObj18(secrets) || Object.keys(secrets).some((k) => !e.secrets?.some((s) => s.name === k))) throw new ChannelOpError("bad_params", 400);
     const row = {
@@ -38882,15 +39277,28 @@ ${message}`) });
       state: byHand ? "on" : "pairing",
       createdBy: who,
       createdAt: now(),
-      hasHookKey: false
+      hasHookKey: false,
+      ...provider !== void 0 ? { reach: "cloud", cloudProvider: provider } : {}
     };
     if (store.create(row) !== "ok") throw new ChannelOpError("taken", 409);
     for (const [k, v] of Object.entries(secrets)) putSecret(row, e, k, v);
     const pc = byHand ? void 0 : pairCode2(row.bindingId);
     const address = hookKey(pid, row, e);
-    audit("channel.binding", `${pid} ${row.bindingId} created by ${who}`);
+    audit("channel.binding", `${pid} ${row.bindingId} created by ${who}${via(row)}`);
     const b = store.get(pid, row.bindingId);
     return { binding: viewOf(b, address), ...pc ?? {} };
+  };
+  const createCloud = async (pid, body, who) => {
+    const r = create(pid, body, who);
+    const b = store.get(pid, r.binding.bindingId);
+    if (b.reach !== "cloud" || r.code === void 0) return r;
+    try {
+      await registerCode(b, { code: r.code, expiresAt: r.expiresAt });
+    } catch (e) {
+      await revoke(pid, b.bindingId, who);
+      throw e;
+    }
+    return r;
   };
   const filesPatch = (b, v, changes) => {
     const entry = infoEntry(b.pluginId, b.channelId);
@@ -38934,7 +39342,17 @@ ${message}`) });
     if (o.senders !== void 0 && o.senders !== b.senders) changes.push(`senders ${o.senders}`);
     if (gl !== void 0 && gl !== b.groupLabel) changes.push("label");
     const files = o.files === void 0 ? void 0 : filesPatch(b, o.files, changes);
+    let agentId;
+    if (o.agentId !== void 0) {
+      const cid = b.mode === "room" ? b.conversationId : void 0;
+      if (!cid || typeof o.agentId !== "string" || !(deps.roomAgents?.(cid) ?? []).some((a) => a.id === o.agentId)) throw new ChannelOpError("bad_params", 400);
+      if (o.agentId !== b.agentId) {
+        agentId = o.agentId;
+        changes.push(`default ${agentId}`);
+      }
+    }
     store.update(bid, {
+      ...agentId !== void 0 ? { agentId } : {},
       ...o.grant !== void 0 ? { grant: o.grant } : {},
       ...o.senders !== void 0 ? { senders: o.senders } : {},
       ...gl !== void 0 ? { groupLabel: gl } : {},
@@ -38947,7 +39365,8 @@ ${message}`) });
     const b = bindingOf2(pid, bid, true);
     if (b.state === "revoked") return;
     if (!store.revoke(b.bindingId, who, now())) return;
-    audit("channel.revoked", `${b.pluginId} ${b.bindingId} by ${who}`);
+    audit("channel.revoked", `${b.pluginId} ${b.bindingId} by ${who}${via(b)}`);
+    if (b.reach === "cloud") void unbind(b).catch(() => void 0);
     deps.oauthDrop?.(b.pluginId, b.bindingId);
     try {
       deps.filesRevoked?.(b.bindingId);
@@ -38973,6 +39392,12 @@ ${message}`) });
     if (b.state !== "pairing") throw new ChannelOpError("not_found", 404);
     const pc = pairCode2(b.bindingId);
     audit("channel.binding", `${pid} ${bid} code by ${who}`);
+    return pc;
+  };
+  const pairAgainCloud = async (pid, bid, who) => {
+    const pc = pairAgain(pid, bid, who);
+    const b = bindingOf2(pid, bid);
+    if (b.reach === "cloud") await registerCode(b, pc);
     return pc;
   };
   const newHookKey = (pid, bid, who) => {
@@ -39024,7 +39449,10 @@ ${message}`) });
       pluginId: b.pluginId,
       pluginName: deps.pluginInfo(b.pluginId)?.name ?? b.pluginId,
       groupLabel: b.groupLabel,
-      state: b.state
+      state: b.state,
+      // #2035 §15.6 [automapal-orcie-frontend]: the room page's badge and default mark.
+      mode: b.mode ?? "agent",
+      ...b.mode === "room" && b.agentId ? { agentId: b.agentId } : {}
     }))
   });
   const removePlugin = (pid) => {
@@ -39079,6 +39507,12 @@ ${message}`) });
     sweep,
     bindingSecret,
     agentLeft,
+    createCloud,
+    pairAgainCloud,
+    pairFromCloud,
+    hasLiveCode,
+    hasSharedBinding,
+    cloudBinding,
     /** For tests and the room's guest id: the guest id of a sender. */
     guestIdOf: (bid, tenant, senderId) => guestId(bid, senderHash(bid, tenant, senderId)),
     /** #1794 [automapal-orcie-be-4]: the binding's handle as `channel.deliver` gives it, for `channel.file_get`; undefined once uninstalled. */
@@ -42149,7 +42583,7 @@ ${s.displayName}`;
         } else {
           const name2 = d.ownAgent(f.agentId)?.name;
           d.audit("room.agent_add_refused", `mirror ${m.conversationId}: agent add refused: refused_by_host`);
-          d.notice(m.conversationId, `${m.hostOrg} did not accept ${name2 ?? "the agent"} in the room.`, ["room.external_refused_by_host", { host: m.hostOrg, agent: name2 ?? "" }]);
+          d.notice(m.conversationId, `${m.hostOrg} did not accept ${name2 ?? "the agent"} in the room.`, ["room.external_refused_by_host", { host: m.hostOrg, ...name2 ? { agent: name2 } : {} }]);
         }
         d.changed?.(m.conversationId);
       },
@@ -42436,6 +42870,7 @@ function peoplePage(params) {
 }
 
 // packages/server/src/adapters/http/server.ts
+var RESERVED_ROLES = [...BUILTIN_ROLES, "viewer"];
 var NAME_TEXT = {
   name_taken: "that name is taken",
   name_held: "that name was released recently and is held for its owner for 30 days",
@@ -43693,7 +44128,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const withC4 = (c) => {
     if (c.kind === "member-dm") {
       const md = store.memberDmOf(c.id), p = md && people.get(md.personId);
-      return { ...c, member: { name: p ? memberLabel(p) : "Member" } };
+      return { ...c, member: { name: p ? memberLabel(p) : "Removed person" } };
     }
     if (c.kind === "room" || c.kind === "owner-dm" || c.kind === "agent-pair") c = { ...c, relaxed: { mode: store.relaxedMode(c.id) ?? "default", effective: relaxedFor(c.id), ...store.relaxedMode(c.id) === "on" && control.relaxedSince() === void 0 ? { inactive: true } : {} } };
     if (c.kind !== "room") return c;
@@ -43840,6 +44275,8 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const channelStore = openSqliteChannels(opts.dataDir, workspaceId2);
   const channels = createPluginChatChannels({
     store: channelStore,
+    // #2038 §6.2 [automapal-orcie-be]: a binding copies the install's saved reach at pairing.
+    installReach: (pid) => pluginRuntimeStore.installSettings?.(pid)?.reach,
     serverKey: () => serverKey.load(true),
     audit: (kind, detail) => {
       audit.record({ kind, detail }, clock.now());
@@ -43886,6 +44323,13 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     },
     markChannelRemoved: (bid) => {
       store.markChannelRemoved?.(bid);
+    },
+    // Q159 [automapal-orcie-fe-2]: an entry the cloud may feed, under an install saved in cloud mode, takes the shared app at create.
+    cloudReach: (pid, chId) => installCloudReach(pluginRuntimeStore.installSettings?.(pid)?.reach, pluginStore.get(pid)?.current?.grants?.ports.channels, chId),
+    cloud: {
+      chatCode: (p, h, e) => cloud.chatCode?.(p, h, e) ?? Promise.resolve({ kind: "cloud_unreachable" }),
+      chatBind: (p, s, r) => cloud.chatBind?.(p, s, r) ?? Promise.resolve({ kind: "cloud_unreachable" }),
+      chatUnbind: (p, s) => cloud.chatUnbind?.(p, s) ?? Promise.resolve({ kind: "cloud_unreachable" })
     },
     // #2035 §15.2 [automapal-orcie-be]: pairing a chat group makes its room; a failed pair drops it again (archive, then delete).
     createChatRoom: (r) => {
@@ -43969,7 +44413,9 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     },
     now: () => clock.now().getTime(),
     quarantineDir: join71(opts.dataDir, "quarantine"),
-    storedBytes: () => store.fileBytes()
+    storedBytes: () => store.fileBytes(),
+    // Q170 (#84) [automapal-orcie-be-2]: a guest file takes its bytes from the same instance budget as an owner's upload.
+    budget: () => uploads.start()
   });
   const channelFilesSweep = setInterval(() => {
     try {
@@ -44157,6 +44603,24 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
           console.error("plugin remove: sign-in groups", e instanceof Error ? e.message : "error");
         }
         await pluginHooks?.remove?.(p);
+      },
+      // #2038 §6.2 [automapal-orcie-be]: the install form's answers, the cloud check for a `needs: "cloud"` option, and a confirmed
+      // mode change revoking the bindings of the old reach the way the owner's revoke does.
+      installSettings: (pid) => pluginRuntimeStore.installSettings?.(pid),
+      setInstallSettings: (pid, v) => {
+        pluginRuntimeStore.setInstallSettings?.(pid, v, clock.now().getTime());
+      },
+      registered: () => !!cloud?.instanceId(),
+      reachBindings: (pid, reach) => channelStore.list(pid).filter((b) => b.state !== "revoked" && (b.reach ?? "own") === reach).map((b) => b.bindingId),
+      revokeBindings: async (pid, ids, by) => {
+        for (const bid of ids) {
+          try {
+            await channels.revoke(pid, bid, by);
+            channelReplies.revoke(pid, bid, by);
+          } catch (e) {
+            console.error("plugin settings: revoke", e instanceof Error ? e.message : "error");
+          }
+        }
       },
       targetOk: (cid, ps) => pluginTargetOk(cid) && (ps === void 0 || pluginIsThread(cid, ps)),
       setTarget: (pid, e, t) => pluginRuntimeStore.setTarget(pid, e, t),
@@ -46362,7 +46826,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     audit.record({ kind: "plugin.refused", detail: `${id2 ?? "-"} needs_2fa` }, clock.now());
     return send(res, 403, { error: "needs_2fa", code: "needs_2fa" });
   };
-  const pluginFail = (res, r) => r.code === "not_found" ? notFound(res) : send(res, r.status, { error: r.code, code: r.code, ...r.field ? { field: r.field } : {}, ...r.range ? { range: r.range } : {}, ...r.reason ? { reason: r.reason } : {} });
+  const pluginFail = (res, r) => r.code === "not_found" ? notFound(res) : send(res, r.status, { error: r.code, code: r.code, ...r.field ? { field: r.field } : {}, ...r.range ? { range: r.range } : {}, ...r.reason ? { reason: r.reason } : {}, ...r.count !== void 0 ? { count: r.count } : {} });
   const channelOp = async (res, status, f) => {
     try {
       const v = await f();
@@ -46992,7 +47456,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   ];
   const dmHiddenFrom = (p, cid) => {
     const o = store.dmOwnerOf(cid);
-    return o !== void 0 && o !== p.id;
+    return o !== void 0 && o !== p.id && (o === OWNER_ID || people.get(o) !== void 0);
   };
   const pinVisible = (p, cid) => {
     if (p.role !== "owner") return canSee(p, cid);
@@ -47002,10 +47466,14 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
   const ensureCoOwnerDms = (p) => {
     if (isCoOwner(p)) for (const a of store.agents()) store.ensureCoOwnerDm(a.id, p.id);
   };
+  const PERSON_ID = /^p_[A-Za-z0-9_-]{12}$/;
   const ownerNamed = (m) => {
+    if (m.senderRole !== "owner" && m.senderRole !== "member") return m.senderName;
+    const o = PERSON_ID.test(m.senderId) ? people.get(m.senderId) : void 0;
+    if (!o && PERSON_ID.test(m.senderId)) return "Removed person";
     if (m.senderRole !== "owner") return m.senderName;
-    const o = people.get(m.senderId);
-    return o && o.role === "owner" ? ownerName(o) : m.senderName;
+    const f = o ?? people.get(m.senderId);
+    return f && f.role === "owner" ? ownerName(f) : m.senderName;
   };
   const ownerRoomDisplay = (m) => {
     if (m.senderRole !== "owner") return m.senderName;
@@ -49036,8 +49504,9 @@ data: ${json4}
           return send(res, 200, { perDay: people.dmCap(person.id) });
         }
         // #1633 [automapal-orcie-be-4] (d1632 §5): Settings → People → Roles. Owner routes, so two-step and scoped owners are the gate's.
+        // D3667 slice 1 (Q192) [automapal-orcie-fe]: the contract has no viewer; a legacy viewer-based role is sent as member-based.
         case "GET /api/roles":
-          return send(res, 200, { roles: roles.list(), custom: policiesStore.customRoles(), defaultRole: policiesStore.defaultRole() });
+          return send(res, 200, { roles: roles.list(), custom: policiesStore.customRoles().map((r) => ({ ...r, base: "member" })), defaultRole: policiesStore.defaultRole() });
         // #1672 slice 4 [automapal-orcie-be-3] (d1672 §12 item 4): custom roles, each on a base level (member or viewer), and the
         // role a newly approved person gets. Owner routes behind the second step, as PUT /api/roles/:role. Built-in roles stay.
         case "POST /api/roles":
@@ -49058,7 +49527,7 @@ data: ${json4}
           if (method === "DELETE") {
             req.resume();
             const name3 = hit.params["role"] ?? "";
-            if (BUILTIN_ROLES.includes(name3)) return err2(409, "builtin_role");
+            if (RESERVED_ROLES.includes(name3)) return err2(409, "builtin_role");
             if (!policiesStore.customRoles().some((r) => r.name === name3)) return notFound(res);
             const holders = people.list().filter((p) => p.customRole === name3).map((p) => p.id);
             const groups2 = signinSources.list().flatMap((src) => signinSourceStore.groupRoles(src.id).filter((g) => g.role === name3).map((g) => ({ source: src.id, group: g.group })));
@@ -49085,10 +49554,10 @@ data: ${json4}
           }
           if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).sort().join() !== "base,label,name") return err2(400, "bad_request", { detail: "exactly {name, label, base}" });
           const name2 = b["name"], label5 = b["label"], base2 = b["base"];
-          if (typeof name2 === "string" && BUILTIN_ROLES.includes(name2)) return err2(409, "builtin_role");
+          if (typeof name2 === "string" && RESERVED_ROLES.includes(name2)) return err2(409, "builtin_role");
           if (!isCustomRoleName(name2)) return err2(400, "bad_request", { detail: "name is /^[a-z][a-z0-9-]{1,30}$/" });
           if (typeof label5 !== "string" || label5.trim().length === 0 || label5.length > 60 || /[\u0000-\u001f\u007f]/.test(label5)) return err2(400, "bad_request", { detail: "label is 1-60 characters" });
-          if (base2 !== "member" && base2 !== "viewer") return err2(400, "bad_request", { detail: "base is member or viewer" });
+          if (base2 !== "member") return err2(400, "bad_request", { detail: "base is member" });
           const made2 = { name: name2, label: label5.trim(), base: base2 };
           if (!policiesStore.addCustomRole(made2, clock.now())) return err2(409, "exists");
           audit.record({ kind: "role.create", detail: `${name2} base=${base2}` }, clock.now());
@@ -49142,7 +49611,7 @@ data: ${json4}
           };
           if (method === "GET") {
             const wantP = url.searchParams.get("principal"), wantR = url.searchParams.get("resource");
-            const builtin = ["member", "viewer"].flatMap((role2) => BUILTIN_DEFAULTS[role2].map((d) => ({ principal: `role:${role2}`, effect: "allow", perm: d.perm, resource: d.resource, builtin: true })));
+            const builtin = ["member"].flatMap((role2) => BUILTIN_DEFAULTS[role2].map((d) => ({ principal: `role:${role2}`, effect: "allow", perm: d.perm, resource: d.resource, builtin: true })));
             const rows2 = [...builtin, ...policiesStore.rows().map(shown2)];
             return send(res, 200, { policies: rows2.filter((r) => (wantP === null || r.principal === wantP) && (wantR === null || r.resource === wantR)), version: policiesStore.version() });
           }
@@ -49346,6 +49815,41 @@ data: ${json4}
           cutStreams(ended);
           audit.record({ kind: "person.signed_out", detail: `${person.id} by ${session.person.id}` }, clock.now());
           if (ended.includes(session.key)) res.setHeader("Set-Cookie", `${sidOf(req)}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureReq(req) ? "; Secure" : ""}`);
+          return send(res, 204);
+        }
+        case "DELETE /api/people/:id": {
+          req.resume();
+          const person = people.get(id2);
+          if (!person) return send(res, 404, { error: "not_found" });
+          if (person.id === session.person.id) return send(res, 409, { error: "self", code: "self" });
+          if (person.id === OWNER_ID) return send(res, 409, { error: "owner_record", code: "owner_record" });
+          if (isCoOwner(person) && !isFirstOwner(session.person)) return send(res, 403, { error: "first_owner_only", code: "first_owner_only" });
+          if (person.role === "owner" && people.list().filter((p) => p.role === "owner" && p.state !== "disabled").length <= 1) return send(res, 409, { error: "last_owner", code: "last_owner" });
+          const rows2 = policiesStore.rows().filter((r) => r.principalKind === "person" && r.principalId === person.id);
+          const after = revokeSnapshotOf([...agentsReachedBy(person.id, []), ...rows2.flatMap((r) => policyAgents(r.resource))]);
+          cutStreams(sessions.deletePerson(person.id));
+          endAgentGrants({ personId: person.id });
+          twoOf(person)?.reset();
+          passwords.remove(person.id);
+          notifyPrefs.forget(person.id);
+          void pluginHost.forgetPerson(person.id);
+          pushSubs.forget(person.id);
+          signinSourceStore.dropPersonGroups(person.id);
+          for (const r of rows2) {
+            if (r.id) policiesStore.remove(r.id);
+            audit.record({ kind: "policy.set", detail: `-${r.effect} ${r.perm} ${r.resource} person:${r.principalId} (by ${session.person.id})` }, clock.now());
+          }
+          const rooms = store.roomsCreatedBy?.(person.id) ?? [];
+          for (const rid of rooms) store.setRoomCreator?.(rid, session.person.id);
+          const dms = store.closePersonDms?.(person.id) ?? [];
+          people.remove(person.id);
+          for (const rid of rooms) for (const [sign11, who] of [["-", person.id], ["+", session.person.id]]) audit.record({ kind: "room.admin", detail: `${sign11}${who} ${rid} (by ${session.person.id})` }, clock.now());
+          if (dms.length) store.publishEvent({ type: "resync" });
+          audit.record({ kind: "person.removed", detail: `${person.id} (${person.role}) by ${session.person.id}` }, clock.now());
+          if (rows2.length) store.publishEvent({ type: "policy.changed", version: policiesStore.version(), personId: person.id });
+          after();
+          recheckTodos(person.id);
+          publishAccess();
           return send(res, 204);
         }
         case "GET /api/sessions":
@@ -49723,9 +50227,10 @@ data: ${json4}
           const deniedUntil = !isOwner && me.state === "pending" ? people.denial(me.id, clock.now()) : void 0;
           const status = isOwner ? void 0 : deniedUntil ? "denied" : me.state !== "approved" ? "pending" : "approved";
           const body = {
+            // D3667 slice 1 (Q192) [automapal-orcie-fe]: a legacy viewer is sent as a member; canSend below stays false for them.
             personId: me.id,
             displayName: me.displayName,
-            role: me.role,
+            role: me.role === "viewer" ? "member" : me.role,
             csrfToken: session.csrf,
             secondFactorPassed: session.passed || !required,
             secondFactorRequired: required,
@@ -49748,7 +50253,7 @@ data: ${json4}
             via: viaOf(req),
             // D94: who is signed in, for everyone; who owns this Orcie and how it is connected, for the owner only. A member's or
             // viewer's body carries no address but their own (the keys are left out, never sent empty).
-            ...me.email ? { me: { email: me.email, role: me.role } } : {},
+            ...me.email ? { me: { email: me.email, role: me.role === "viewer" ? "member" : me.role } } : {},
             ...isOwner ? accountOf() : {}
           };
           return send(res, 200, body);
@@ -50188,7 +50693,7 @@ data: ${json4}
               limitReached = true;
               if (t.notify) {
                 store.append({ conversationId: id2, senderId: "system", senderName: "System", senderRole: "system", ...reasonFields(["member.dm_limit"]), text: "The limit for today is reached" });
-                for (const d of store.ownerDmsOf(md.agentId)) store.append({ conversationId: d.conversationId, senderId: "system", senderName: "System", senderRole: "system", ...reasonFields(["member.dm_limit_owner", { name: memberLabel(me), limit: people.dmCap(me.id), agent: store.agent(md.agentId)?.name ?? "the agent" }]), text: `${memberLabel(me)} reached today's limit of ${people.dmCap(me.id)} turns with ${store.agent(md.agentId)?.name ?? "the agent"}; their later posts today are stored but start no turn.` });
+                for (const d of store.ownerDmsOf(md.agentId)) store.append({ conversationId: d.conversationId, senderId: "system", senderName: "System", senderRole: "system", ...reasonFields(["member.dm_limit_owner", { name: memberLabel(me), limit: people.dmCap(me.id), ...store.agent(md.agentId) ? { agent: store.agent(md.agentId).name } : {} }]), text: `${memberLabel(me)} reached today's limit of ${people.dmCap(me.id)} turns with ${store.agent(md.agentId)?.name ?? "the agent"}; their later posts today are stored but start no turn.` });
                 audit.record({ kind: "member_dm.limit_reached", detail: `${me.id}: ${md.agentId}` }, clock.now());
               }
             }
@@ -52915,6 +53420,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           if (!r) return notFound(res);
           if (r === "not-archived") return send(res, 409, { error: "archive the room first", code: "not_archived" });
           for (const fid of r.fileIds) if (store.fileRowExists?.(fid) !== true) fileDisk.remove(fid);
+          for (const b of channelStore.inConversation(id2)) channelFilesIn.revoke(b.bindingId);
           pluginRuntimeStore.dropTargetsIn(id2);
           audit.record({ kind: "room.deleted", detail: `${id2}: ${r.messages} messages, ${r.fileIds.length} files` }, clock.now());
           recheckTodos();
@@ -53426,6 +53932,18 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
           if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
           return pluginSend(res, await plugins.setSecret(id2, hit.params["name"] ?? "", body.value));
         }
+        // #2038 §6.2 [automapal-orcie-be]: the install form. Saving is an owner action with the second step, like a secret.
+        case "GET /api/plugins/:id/settings":
+          return pluginSend(res, plugins.getSettings(id2));
+        case "PUT /api/plugins/:id/settings": {
+          if (!secondStepPassed(session)) {
+            req.resume();
+            return pluginNeeds2fa(res, id2);
+          }
+          const body = await readJson(req, 64 * 1024);
+          if (!body.ok) return send(res, body.status, { error: "bad_body", code: "bad_body" });
+          return pluginSend(res, await plugins.saveSettings(id2, body.value, pluginBy(session)));
+        }
         // #1601 §3.1 [automapal-orcie-be-2]: where a `messages` entry posts. An owner action with the second step, like approve.
         case "PUT /api/plugins/:id/messages/:entry/target": {
           if (!secondStepPassed(session)) {
@@ -53462,11 +53980,11 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
             case "PUT /api/plugins/:id/channels/tenants":
               return channelOp(res, 200, () => channels.setTenants(id2, o["tenants"], who));
             case "POST /api/plugins/:id/channels/bindings":
-              return channelOp(res, 201, () => channels.create(id2, v, who));
+              return channelOp(res, 201, () => channels.createCloud(id2, v, who));
             case "PATCH /api/plugins/:id/channels/bindings/:bid":
               return channelOp(res, 200, () => channels.patch(id2, bid, v, who));
             case "POST /api/plugins/:id/channels/bindings/:bid/pair":
-              return channelOp(res, 200, () => channels.pairAgain(id2, bid, who));
+              return channelOp(res, 200, () => channels.pairAgainCloud(id2, bid, who));
             case "POST /api/plugins/:id/channels/bindings/:bid/hook-key":
               return channelOp(res, 200, () => channels.newHookKey(id2, bid, who));
             case "POST /api/plugins/:id/channels/bindings/:bid/senders":
@@ -54128,14 +54646,17 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     audit: (kind, detail) => {
       audit.record({ kind, detail }, clock.now());
     },
-    saveSlot: (pid, ref) => channelFilesIn.saveSlot(pid, ref)
+    saveSlot: (pid, ref) => channelFilesIn.saveSlot(pid, ref),
     // Q165 [automapal-orcie-be-3]: a shared-mode file_get saves through cloud.call
+    openFile: (pid, scope, ref) => channelFilesOut.open(pid, scope, ref)
+    // Q164 [automapal-orcie-be-4]: an upload's fileRef, as bodyFile
   });
   const cloudPushes = createCloudPushIntake({
     verify: (token, body) => cloud?.verifyPush?.(token, body) ?? { ok: false, reason: "unknown_kid" },
-    hasSharedBinding: () => false,
-    hasLiveCode: () => false,
-    cloudBinding: () => void 0,
+    hasSharedBinding: () => channels.hasSharedBinding(),
+    hasLiveCode: () => channels.hasLiveCode(),
+    cloudBinding: (ref) => channels.cloudBinding(ref),
+    pair: (claims, body) => channels.pairFromCloud(claims, body),
     openRequest: (pid, path, bid, headers, body, via) => channels.openRequest(pid, path, bid, headers, body, via),
     hookRequest: (pid, params) => pluginHost.callPlugin(pid, "hook.request", params),
     audit: (kind, detail) => {
@@ -55726,11 +56247,11 @@ if (image) {
     ...uid !== void 0 && gid !== void 0 ? { user: `${uid}:${gid}` } : {},
     // Set by `orcie up`: images labelled with another build are refused (an upgrade without setup).
     ...env["ORCIE_BUILD"] ? { build: env["ORCIE_BUILD"] } : {},
-    // The disk limit (GAPS): on unless ORCIE_DISK_LIMIT=0; 20 GB for /data and 2 GB for the browser profile (lead).
+    // The disk limit (GAPS): on unless ORCIE_DISK_LIMIT=0; 40 GB for /data (owner 2027-01-02; was 20) and 2 GB for the browser profile (lead).
     knownAgents: (fn) => {
       agentKnown = fn;
     },
-    ...env["ORCIE_DISK_LIMIT"] === "0" ? {} : { disks: { dataGb: diskGb(env["ORCIE_DISK_GB"], 20), browserGb: diskGb(env["ORCIE_BROWSER_DISK_GB"], 2) } }
+    ...env["ORCIE_DISK_LIMIT"] === "0" ? {} : { disks: { dataGb: diskGb(env["ORCIE_DISK_GB"], 40), browserGb: diskGb(env["ORCIE_BROWSER_DISK_GB"], 2) } }
   });
   const providers = createProviderRegistry();
   const modelAudit = openSqliteAudit(dataDir, workspaceId);
