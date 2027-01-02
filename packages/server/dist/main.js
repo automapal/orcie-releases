@@ -23133,7 +23133,7 @@ function createChannelFilesIn(d) {
           id: `f_${rand()}`,
           bindingId: b.bindingId,
           pluginId: b.pluginId,
-          conversationId: b.conversationId,
+          conversationId: b.conversationId ?? "",
           senderLabel: posted.senderLabel ?? "",
           seq: posted.seq,
           name: shownName(f.name),
@@ -26280,7 +26280,7 @@ async function startExternalApi(d) {
   };
   const mine = (agentId) => d.store.conversations().filter((c) => visible(agentId, c.id));
   const blocked = (agentId) => d.control.paused() ? "pause_all" : d.router.blocked(agentId);
-  const anyTainted = (agentId) => mine(agentId).some((c) => d.delivery.unhandledMember(agentId, c.id));
+  const anyTainted = (agentId) => d.peerDm?.open(agentId) === true || mine(agentId).some((c) => c.kind !== "peerdm" && d.delivery.unhandledMember(agentId, c.id));
   const live = (cl) => cl && Date.parse(cl.expiresAt) > now().getTime() ? cl : void 0;
   const unseen = (agentId, c, n2) => {
     const w = d.external.withdrawnSeqs(agentId, c);
@@ -26626,12 +26626,15 @@ async function startExternalApi(d) {
       d.router.externalWorking(agentId, c, false);
       if (!isReply || tx === "NO_REPLY") {
         if (claim) d.external.finishClaim(claim.claimId, null, now());
+        d.peerDm?.ended(agentId, c);
         return out(200, isReply ? { posted: null } : { ok: true });
       }
       const steps = claim ? d.external.steps(claim.claimId) : [];
       const ok4 = d.router.post(agentId, c, tx, true, void 0, steps);
       const estimatedTokens = estimateTokens(tx.length + handled.reduce((n2, x) => n2 + x.text.length, 0));
       d.control.addUsage(agentId, day, estimatedTokens, 1);
+      d.peerDm?.charged(agentId, c, day, estimatedTokens, 1);
+      d.peerDm?.ended(agentId, c);
       if (d.usage) {
         const payer = d.usage.payer(c, handled);
         d.usage.started(agentId, c, payer);
@@ -26676,6 +26679,10 @@ async function startExternalApi(d) {
       }
       if (req.method === "POST") {
         if (!closed3(["text"], ["text"])) return out(400, { error: "send {text}", code: "bad_body" });
+        if (d.peerDm?.open(agentId)) {
+          refuse3(agentId, "send_message while a peer's message waits for its answer");
+          return out(403, { error: "refused: a peer's message waits for your answer; answer it with reply first", code: "tainted" });
+        }
         const tx = text6(body["text"]);
         if (tx === void 0) return out(400, { error: "text is required", code: "bad_body" });
         if (tx === "long") return out(413, { error: `text is at most ${EXTERNAL_LIMITS.textMax} characters`, code: "too_long" });
@@ -32029,6 +32036,12 @@ var CHANNEL_SECRET_PURPOSE = "channel-secrets";
 var sealChannelSecret = (serverKey, bindingId, slot, value) => sealSecret(derive(serverKey, CHANNEL_SECRET_PURPOSE), `channel:${bindingId}`, slot, value);
 var openChannelSecret = (serverKey, bindingId, slot, sealed) => openSecret(derive(serverKey, CHANNEL_SECRET_PURPOSE), `channel:${bindingId}`, slot, sealed);
 var { DatabaseSync: DatabaseSync27 } = createRequire24(import.meta.url)("node:sqlite");
+var BINDINGS = (name2) => `${name2} (workspace_id TEXT NOT NULL, binding_id TEXT NOT NULL, plugin_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL, tenant TEXT, group_id TEXT, group_label TEXT NOT NULL, conversation_id TEXT, agent_id TEXT,
+      grant_kind TEXT NOT NULL, senders TEXT NOT NULL, state TEXT NOT NULL, broken_reason TEXT, created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL, revoked_at INTEGER, revoked_by TEXT, pair_hash TEXT, pair_expires_at INTEGER, hook_hash TEXT,
+      last_delivery_at INTEGER, files TEXT, mode TEXT NOT NULL DEFAULT 'agent' CHECK (mode IN ('agent','room')), agent_ids TEXT,
+      PRIMARY KEY (workspace_id, binding_id))`;
 function openSqliteChannels(dataDir2, workspaceId2) {
   mkdirSync45(dataDir2, { recursive: true, mode: 448 });
   const db = new DatabaseSync27(join52(dataDir2, "orcie.db"));
@@ -32038,14 +32051,7 @@ function openSqliteChannels(dataDir2, workspaceId2) {
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS channel_tenants (workspace_id TEXT NOT NULL, plugin_id TEXT NOT NULL, tenant TEXT NOT NULL,
       PRIMARY KEY (workspace_id, plugin_id, tenant));
-    CREATE TABLE IF NOT EXISTS channel_bindings (workspace_id TEXT NOT NULL, binding_id TEXT NOT NULL, plugin_id TEXT NOT NULL,
-      channel_id TEXT NOT NULL, tenant TEXT, group_id TEXT, group_label TEXT NOT NULL, conversation_id TEXT NOT NULL, agent_id TEXT NOT NULL,
-      grant_kind TEXT NOT NULL, senders TEXT NOT NULL, state TEXT NOT NULL, broken_reason TEXT, created_by TEXT NOT NULL,
-      created_at INTEGER NOT NULL, revoked_at INTEGER, revoked_by TEXT, pair_hash TEXT, pair_expires_at INTEGER, hook_hash TEXT,
-      last_delivery_at INTEGER, PRIMARY KEY (workspace_id, binding_id));
-    CREATE UNIQUE INDEX IF NOT EXISTS channel_bindings_live ON channel_bindings (workspace_id, plugin_id, channel_id, tenant, group_id)
-      WHERE state IN ('pairing', 'on');
-    CREATE INDEX IF NOT EXISTS channel_bindings_conv ON channel_bindings (workspace_id, conversation_id);
+    CREATE TABLE IF NOT EXISTS ${BINDINGS("channel_bindings")};
     CREATE TABLE IF NOT EXISTS channel_senders (workspace_id TEXT NOT NULL, binding_id TEXT NOT NULL, rule_id TEXT NOT NULL,
       sender_hash TEXT NOT NULL, rule TEXT NOT NULL, label TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
       PRIMARY KEY (workspace_id, binding_id, sender_hash));
@@ -32059,14 +32065,38 @@ function openSqliteChannels(dataDir2, workspaceId2) {
       group_id TEXT NOT NULL, root_message_id TEXT NOT NULL, last_message_id TEXT NOT NULL, PRIMARY KEY (workspace_id, binding_id, thread_seq));
     CREATE TABLE IF NOT EXISTS channel_pair_fails (workspace_id TEXT NOT NULL, plugin_id TEXT NOT NULL, at INTEGER NOT NULL);
   `);
-  if (!db.prepare("PRAGMA table_info(channel_bindings)").all().some((c) => c.name === "files")) db.exec("ALTER TABLE channel_bindings ADD COLUMN files TEXT");
+  const hasCol = (name2) => db.prepare("PRAGMA table_info(channel_bindings)").all().some((c) => c.name === name2);
+  if (!hasCol("files")) db.exec("ALTER TABLE channel_bindings ADD COLUMN files TEXT");
+  if (!hasCol("mode")) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!hasCol("mode")) {
+        const old = "workspace_id, binding_id, plugin_id, channel_id, tenant, group_id, group_label, conversation_id, agent_id, grant_kind, senders, state, broken_reason, created_by, created_at, revoked_at, revoked_by, pair_hash, pair_expires_at, hook_hash, last_delivery_at, files";
+        db.exec(`DROP INDEX IF EXISTS channel_bindings_live; DROP INDEX IF EXISTS channel_bindings_conv;
+          CREATE TABLE ${BINDINGS("channel_bindings_d2035")};
+          INSERT INTO channel_bindings_d2035 (${old}, mode) SELECT ${old}, 'agent' FROM channel_bindings;
+          DROP TABLE channel_bindings;
+          ALTER TABLE channel_bindings_d2035 RENAME TO channel_bindings;`);
+      }
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS channel_bindings_live ON channel_bindings (workspace_id, plugin_id, channel_id, tenant, group_id)
+      WHERE state IN ('pairing', 'on');
+    CREATE INDEX IF NOT EXISTS channel_bindings_conv ON channel_bindings (workspace_id, conversation_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS channel_bindings_room ON channel_bindings (workspace_id, conversation_id) WHERE mode = 'room';
+  `);
   setupDone();
-  const cols = "binding_id, plugin_id, channel_id, tenant, group_id, group_label, conversation_id, agent_id, grant_kind, senders, state, broken_reason, created_by, created_at, revoked_at, revoked_by, pair_expires_at, hook_hash, last_delivery_at, files";
+  const cols = "binding_id, plugin_id, channel_id, tenant, group_id, group_label, conversation_id, agent_id, grant_kind, senders, state, broken_reason, created_by, created_at, revoked_at, revoked_by, pair_expires_at, hook_hash, last_delivery_at, files, mode, agent_ids";
   const q = {
     tenants: db.prepare("SELECT tenant FROM channel_tenants WHERE workspace_id=? AND plugin_id=? ORDER BY tenant"),
     dropTenants: db.prepare("DELETE FROM channel_tenants WHERE workspace_id=? AND plugin_id=?"),
     addTenant: db.prepare("INSERT OR IGNORE INTO channel_tenants (workspace_id, plugin_id, tenant) VALUES (?,?,?)"),
-    insert: db.prepare(`INSERT INTO channel_bindings (workspace_id, ${cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+    insert: db.prepare(`INSERT INTO channel_bindings (workspace_id, ${cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
     get: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND plugin_id=? AND binding_id=?`),
     byId: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND binding_id=?`),
     list: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND plugin_id=? ORDER BY created_at, rowid`),
@@ -32074,7 +32104,7 @@ function openSqliteChannels(dataDir2, workspaceId2) {
     withAgent: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND agent_id=? AND state IN ('pairing','on') ORDER BY created_at, rowid`),
     setPair: db.prepare("UPDATE channel_bindings SET pair_hash=?, pair_expires_at=? WHERE workspace_id=? AND binding_id=? AND state='pairing'"),
     byPair: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND plugin_id=? AND pair_hash=? AND state='pairing'`),
-    pair: db.prepare("UPDATE channel_bindings SET tenant=?, group_id=?, group_label=COALESCE(?, group_label), state='on', pair_hash=NULL, pair_expires_at=NULL WHERE workspace_id=? AND binding_id=? AND state='pairing'"),
+    pair: db.prepare("UPDATE channel_bindings SET tenant=?, group_id=?, group_label=COALESCE(?, group_label), state='on', pair_hash=NULL, pair_expires_at=NULL, conversation_id=COALESCE(?, conversation_id), agent_id=COALESCE(?, agent_id) WHERE workspace_id=? AND binding_id=? AND state='pairing'"),
     find: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND plugin_id=? AND channel_id=? AND tenant=? AND group_id=? ORDER BY CASE WHEN state='revoked' THEN 1 ELSE 0 END, created_at DESC, rowid DESC LIMIT 1`),
     hook: db.prepare("UPDATE channel_bindings SET hook_hash=? WHERE workspace_id=? AND binding_id=?"),
     byHook: db.prepare(`SELECT ${cols} FROM channel_bindings WHERE workspace_id=? AND plugin_id=? AND hook_hash=?`),
@@ -32115,8 +32145,10 @@ function openSqliteChannels(dataDir2, workspaceId2) {
     ...r.tenant !== null ? { tenant: r.tenant } : {},
     ...r.group_id !== null ? { group: r.group_id } : {},
     groupLabel: r.group_label,
-    conversationId: r.conversation_id,
-    agentId: r.agent_id,
+    ...r.conversation_id !== null ? { conversationId: r.conversation_id } : {},
+    ...r.agent_id !== null ? { agentId: r.agent_id } : {},
+    mode: r.mode === "room" ? "room" : "agent",
+    ...r.agent_ids !== null ? { agentIds: JSON.parse(r.agent_ids) } : {},
     grant: r.grant_kind,
     senders: r.senders,
     state: r.state,
@@ -32160,8 +32192,8 @@ function openSqliteChannels(dataDir2, workspaceId2) {
           b.tenant ?? null,
           b.group ?? null,
           b.groupLabel,
-          b.conversationId,
-          b.agentId,
+          b.conversationId ?? null,
+          b.agentId ?? null,
           b.grant,
           b.senders,
           b.state,
@@ -32173,7 +32205,9 @@ function openSqliteChannels(dataDir2, workspaceId2) {
           b.pairExpiresAt ?? null,
           null,
           b.lastDeliveryAt ?? null,
-          b.files ? JSON.stringify(b.files) : null
+          b.files ? JSON.stringify(b.files) : null,
+          b.mode ?? "agent",
+          b.agentIds ? JSON.stringify(b.agentIds) : null
         );
         return "ok";
       } catch (e) {
@@ -32190,9 +32224,9 @@ function openSqliteChannels(dataDir2, workspaceId2) {
       q.setPair.run(hash2, exp, workspaceId2, bid);
     },
     byPairCode: (pid, hash2) => one(q.byPair.get(workspaceId2, pid, hash2)),
-    pair: (bid, tenant, group, label5) => {
+    pair: (bid, tenant, group, label5, room) => {
       try {
-        return Number(q.pair.run(tenant, group, label5 ?? null, workspaceId2, bid).changes) === 1 ? "ok" : "group_bound";
+        return Number(q.pair.run(tenant, group, label5 ?? null, room?.conversationId ?? null, room?.agentId ?? null, workspaceId2, bid).changes) === 1 ? "ok" : "group_bound";
       } catch (e) {
         if (unique(e)) return "group_bound";
         throw e;
@@ -32315,6 +32349,7 @@ function createChannelReplies(d) {
   const jobs = /* @__PURE__ */ new Map();
   const perThread = /* @__PURE__ */ new Map();
   const perBinding = /* @__PURE__ */ new Map();
+  const rosterAt = /* @__PURE__ */ new Map();
   const tag = (j) => `${j.pluginId} ${j.req.bindingId} ${j.req.conversationId} ${j.seq}`;
   const on = (pluginId, bindingId) => d.channels.get(pluginId, bindingId)?.state === "on";
   const fileAudit = (j, fileId, bytes, outcome) => {
@@ -32442,18 +32477,22 @@ function createChannelReplies(d) {
     }
     perBinding.delete(bindingId);
     for (const k of [...perThread.keys()]) if (k.startsWith(`${bindingId}\0`)) perThread.delete(k);
+    for (const k of [...rosterAt.keys()]) if (k.startsWith(`${bindingId}\0`)) rosterAt.delete(k);
     return true;
   };
   return {
     agentPosted({ conversationId, seq: seq2, threadSeq, agentId, text: text6, files, tainted }) {
       if (!d.channels.route) return;
       let b, route;
+      let name2;
       for (const c of d.channels.inConversation(conversationId)) {
-        if (c.agentId !== agentId) continue;
+        const n2 = c.mode === "room" ? d.agentName?.(conversationId, agentId) : void 0;
+        if (c.mode === "room" ? n2 === void 0 : c.agentId !== agentId) continue;
         const r = d.channels.route(c.bindingId, threadSeq);
         if (r) {
           b = c;
           route = r;
+          name2 = n2;
           break;
         }
       }
@@ -32485,12 +32524,43 @@ function createChannelReplies(d) {
         agentId,
         fileIds: [...new Set((files ?? []).filter((x) => typeof x === "string" && x !== ""))],
         tainted: tainted === true,
-        req: { bindingId: b.bindingId, channelId: b.channelId, conversationId, threadSeq, group: route.group, replyTo: route.lastMessage, text: cutChannelReply(d.redact(text6)), key: String(seq2) }
+        req: { bindingId: b.bindingId, channelId: b.channelId, conversationId, threadSeq, group: route.group, replyTo: route.lastMessage, text: cutChannelReply(name2 !== void 0 ? `${[...name2].slice(0, 40).join("")}: ${d.redact(text6)}` : d.redact(text6)), key: String(seq2) }
       };
       const s = jobs.get(b.bindingId) ?? /* @__PURE__ */ new Set();
       s.add(job);
       jobs.set(b.bindingId, s);
       attempt(job);
+    },
+    roster(pluginId, bindingId, conversationId, threadSeq, text6) {
+      const b = d.channels.get(pluginId, bindingId);
+      const route = d.channels.route?.(bindingId, threadSeq);
+      if (!b || b.state !== "on" || !route) return;
+      const t = d.now();
+      const tk = `${bindingId}\0${threadSeq}`;
+      const last = rosterAt.get(tk);
+      if (last !== void 0 && t - last < 6e4) return;
+      const th = used(perThread, tk, t - PLUGIN_CHAT_CHANNEL_LIMITS.replyWindowMs), day = used(perBinding, bindingId, t - DAY4);
+      if (th.length >= PLUGIN_CHAT_CHANNEL_LIMITS.repliesPerThread || day.length >= PLUGIN_CHAT_CHANNEL_LIMITS.repliesPerBindingDay) {
+        audit(`${pluginId} ${bindingId} ${conversationId} ${threadSeq} roster limited`);
+        return;
+      }
+      rosterAt.set(tk, t);
+      perThread.set(tk, [...th, t]);
+      perBinding.set(bindingId, [...day, t]);
+      const tag2 = `${pluginId} ${bindingId} ${conversationId} ${threadSeq} roster`;
+      const req = {
+        bindingId,
+        channelId: b.channelId,
+        conversationId,
+        threadSeq,
+        group: route.group,
+        replyTo: route.lastMessage,
+        text: cutChannelReply(text6),
+        key: `roster-${threadSeq}-${t}`
+      };
+      void d.host.channelReply(pluginId, req, () => on(pluginId, bindingId)).then((r) => {
+        audit(r === "ok" || typeof r === "object" && "ok" in r ? tag2 : r === "dropped" ? `${tag2} dropped revoked` : `${tag2} failed`);
+      }, () => audit(`${tag2} failed`));
     },
     revoke,
     pluginRemoved(pluginId) {
@@ -36905,6 +36975,29 @@ function heldWake(wake) {
     else once();
   };
 }
+var nameKey4 = (s) => s.normalize("NFKC").toLowerCase();
+function pickChatAgent(text6, agents, fallback) {
+  const t = nameKey4(text6.trimStart());
+  const live = agents.filter((a) => a.wakeable && a.name.trim() !== "").map((a) => ({ id: a.id, key: nameKey4(a.name) })).sort((x, y) => [...y.key].length - [...x.key].length);
+  const at2 = t.startsWith("@");
+  const rest = at2 ? t.slice(1) : t;
+  for (const a of live) {
+    if (!rest.startsWith(a.key)) continue;
+    const next = rest.slice(a.key.length, a.key.length + 1);
+    if (at2 ? next === "" || /^[\s,:]$/u.test(next) : next === "," || next === ":") return { agent: a.id };
+  }
+  if (at2 && /^[^\s@]/u.test(rest)) return { roster: true };
+  const f = fallback !== void 0 && live.some((a) => a.id === fallback) ? fallback : void 0;
+  return f !== void 0 ? { agent: f } : { roster: true };
+}
+function chatRosterText(agents, defaultId, locale) {
+  const zh = locale.toLowerCase().startsWith("zh");
+  const live = agents.filter((a) => a.wakeable);
+  if (live.length === 0) return zh ? "\u8FD9\u4E2A\u804A\u5929\u5BA4\u91CC\u8FD8\u6CA1\u6709\u667A\u80FD\u4F53\u3002" : "No agents in this room yet.";
+  const names3 = live.map((a) => `${a.name}${a.id === defaultId ? zh ? "\uFF08\u9ED8\u8BA4\uFF09" : " (default)" : ""}`);
+  const eg = (live.find((a) => a.id !== defaultId) ?? live[0]).name;
+  return zh ? `\u8FD9\u91CC\u6CA1\u6709\u8FD9\u4E2A\u540D\u5B57\u7684\u667A\u80FD\u4F53\u3002\u8FD9\u4E2A\u804A\u5929\u5BA4\u91CC\u7684\u667A\u80FD\u4F53\uFF1A${names3.join("\u3001")}\u3002\u8BF7\u4EE5\u540D\u5B57\u5F00\u5934\uFF0C\u4F8B\u5982\u201C@${eg} \u4F60\u7684\u95EE\u9898\u201D\u3002` : `No agent by that name here. Agents in this room: ${names3.join(", ")}. Start with a name, like "@${eg} your question".`;
+}
 var isDeliverFile = (f) => isObj18(f) && typeof f.key === "string" && f.key.length >= 1 && f.key.length <= PLUGIN_CHANNEL_FILE_LIMITS.keyChars && typeof f.name === "string" && (f.size === void 0 || Number.isSafeInteger(f.size) && f.size >= 0) && (f.contentType === void 0 || typeof f.contentType === "string");
 function filesOf(b, entry) {
   const m = entry?.files;
@@ -37039,8 +37132,26 @@ ${message}`) });
     }
     const bid = b.bindingId;
     const gl = p.groupLabel === void 0 ? void 0 : label4(p.groupLabel, PLUGIN_CHAT_CHANNEL_LIMITS.groupLabelChars);
-    if (store.pair(bid, p.tenant, p.group, gl) !== "ok") refusePair(pid, bid, "group_bound", tg);
     const pb = b;
+    if (pb.mode === "room") {
+      const ids = [...pb.agentIds ?? []];
+      const title = gl ?? (pb.groupLabel !== "" ? pb.groupLabel : `Chat group ${store.list(pid).filter((x) => x.mode === "room" && x.conversationId !== void 0).length + 1}`);
+      const cid = deps.createChatRoom?.({ title, agentIds: ids, createdBy: pb.createdBy, channel: { pluginId: pid, bindingId: bid } });
+      if (cid === void 0) throw new PluginRpcError("internal");
+      let ok4 = "group_bound";
+      try {
+        ok4 = store.pair(bid, p.tenant, p.group, gl, { conversationId: cid, ...ids[0] !== void 0 ? { agentId: ids[0] } : {} });
+      } finally {
+        if (ok4 !== "ok") try {
+          deps.dropChatRoom?.(cid);
+        } catch {
+        }
+      }
+      if (ok4 !== "ok") refusePair(pid, bid, "group_bound", tg);
+      audit("channel.paired", `${pid} ${bid} ${cid} room ${pb.grant}${tg}`);
+      return { bindingRef: bindingRef(pid, ctx.installId, bid) };
+    }
+    if (store.pair(bid, p.tenant, p.group, gl) !== "ok") refusePair(pid, bid, "group_bound", tg);
     audit("channel.paired", `${pid} ${bid} ${pb.conversationId} ${pb.agentId} ${pb.grant}${tg}`);
     return { bindingRef: bindingRef(pid, ctx.installId, bid) };
   };
@@ -37059,7 +37170,9 @@ ${message}`) });
     if (!b || b.state === "pairing") return refuse3(pid, void 0, "unbound_group", void 0, tg);
     if (b.state === "revoked") return refuse3(pid, b.bindingId, "revoked");
     const bid = b.bindingId;
-    const why = !deps.canPost(b.conversationId) ? "no_room" : !deps.isAgentMember(b.conversationId, b.agentId) ? "no_agent" : void 0;
+    const isRoom = b.mode === "room";
+    const bcid = b.conversationId ?? "";
+    const why = !bcid || !deps.canPost(bcid) ? "no_room" : !isRoom && !deps.isAgentMember(bcid, b.agentId ?? "") ? "no_agent" : void 0;
     if (why && (b.state !== "broken" || b.brokenReason !== why)) {
       store.update(bid, { state: "broken", brokenReason: why });
       b = { ...b, state: "broken", brokenReason: why };
@@ -37079,7 +37192,7 @@ ${message}`) });
     if (b.senders === "listed" && rule?.rule !== "allow") return refuse3(pid, bid, "sender_not_allowed", void 0, tags({ s: sh }));
     const t = now();
     const keys = keysOf(p.event, p.message);
-    const cid = b.conversationId;
+    const cid = bcid;
     const res = store.reserve(pid, bid, keys, t, cap);
     if (res.kind === "dup") {
       foldAudit(`dup ${bid}`, t, (n2) => ["channel.duplicate", `${pid} ${bid} ${n2}`]);
@@ -37109,8 +37222,20 @@ ${message}`) });
       const info = deps.pluginInfo(pid);
       const pname = info?.name ?? ctx.name ?? pid;
       const senderName = `${guestName(sender2.name)} (guest \xB7 ${pname} \xB7 ${b.groupLabel})`;
+      let wakeAgent = isRoom ? null : b.agentId ?? null;
+      let roster;
+      if (isRoom) {
+        const agents = [...deps.roomAgents?.(cid) ?? []];
+        const last = parentSeq !== void 0 ? deps.lastAnswerer?.(cid, parentSeq) : void 0;
+        const live = (id2) => id2 !== void 0 && agents.some((a) => a.id === id2 && a.wakeable) ? id2 : void 0;
+        const pick2 = pickChatAgent(text6, agents, live(last) ?? b.agentId);
+        if ("agent" in pick2) wakeAgent = pick2.agent;
+        else roster = agents;
+      }
       const posted = deps.postGuest({
         binding: b,
+        conversationId: cid,
+        wakeAgent,
         senderId: guestId(bid, sh),
         senderName,
         text: text6,
@@ -37125,7 +37250,11 @@ ${message}`) });
         for (const k of [`b ${bid}`, `s ${bid} ${sh}`, `i ${pid}`, `d ${pid}`]) windows.get(k)?.push(t);
         store.update(bid, { lastDeliveryAt: t });
         bump(bid, "delivered");
-        audit("channel.delivered", `${pid} ${bid} ${cid} ${posted.seq}`);
+        audit("channel.delivered", `${pid} ${bid} ${cid} ${posted.seq}${isRoom ? ` ${wakeAgent ?? "none"}` : ""}`);
+        if (roster) try {
+          deps.roster?.(pid, bid, cid, posted.threadSeq, chatRosterText(roster, b.agentId, deps.locale?.() ?? "en"));
+        } catch {
+        }
         if (fs.length > 0) filesWait = deps.filesIn?.(b, keys.message, fs, { seq: posted.seq, senderLabel: senderName });
       } finally {
         posted.wake?.(filesWait ?? void 0);
@@ -37263,8 +37392,10 @@ ${message}`) });
       bindingId: b.bindingId,
       channelId: b.channelId,
       groupLabel: b.groupLabel,
-      conversationId: b.conversationId,
-      agentId: b.agentId,
+      ...b.conversationId !== void 0 ? { conversationId: b.conversationId } : {},
+      ...b.agentId !== void 0 ? { agentId: b.agentId } : {},
+      mode: b.mode ?? "agent",
+      ...b.mode === "room" ? { agentIds: [...b.agentIds ?? []] } : {},
       grant: b.grant,
       senders: b.senders,
       state: b.state,
@@ -37345,9 +37476,13 @@ ${message}`) });
     if (!gl) throw new ChannelOpError("bad_label", 400);
     const tenants = store.tenants(pid);
     if (!tenants.length) throw new ChannelOpError("no_tenants", 400);
-    room(o.conversationId, o.agentId);
     if (o.tenant === void 0 !== (o.group === void 0)) throw new ChannelOpError("bad_params", 400);
     const byHand = o.tenant !== void 0;
+    const isRoom = o.conversationId === void 0;
+    if (isRoom) {
+      const ids = o.agentIds;
+      if (byHand || !Array.isArray(ids) || !ids.every((x) => typeof x === "string" && x !== "") || new Set(ids).size !== ids.length) throw new ChannelOpError("bad_params", 400);
+    } else room(o.conversationId, o.agentId);
     if (byHand && (!isChannelVendorId(o.tenant, PLUGIN_CHAT_CHANNEL_LIMITS.tenantChars) || !tenants.includes(o.tenant))) throw new ChannelOpError("bad_tenant", 400);
     if (byHand && !isChannelVendorId(o.group, PLUGIN_CHAT_CHANNEL_LIMITS.groupChars)) throw new ChannelOpError("bad_params", 400);
     const secrets = o.secrets === void 0 ? {} : o.secrets;
@@ -37358,8 +37493,7 @@ ${message}`) });
       channelId: e.id,
       ...byHand ? { tenant: o.tenant, group: o.group } : {},
       groupLabel: gl,
-      conversationId: o.conversationId,
-      agentId: o.agentId,
+      ...isRoom ? { mode: "room", agentIds: [...o.agentIds] } : { mode: "agent", conversationId: o.conversationId, agentId: o.agentId },
       grant,
       senders: o.senders,
       state: byHand ? "on" : "pairing",
@@ -37534,6 +37668,14 @@ ${message}`) });
       return void 0;
     }
   };
+  const agentLeft = (conversationId, agentId, remaining) => {
+    for (const b of store.inConversation(conversationId)) {
+      if (b.mode !== "room" || b.state === "revoked" || b.agentId !== agentId) continue;
+      const next = remaining.find((x) => x !== agentId);
+      store.update(b.bindingId, { agentId: next ?? null });
+      audit("channel.binding", `${b.pluginId} ${b.bindingId} default ${next ?? "none"}`);
+    }
+  };
   return {
     call,
     isChannelHook,
@@ -37553,6 +37695,7 @@ ${message}`) });
     removePlugin,
     sweep,
     bindingSecret,
+    agentLeft,
     /** For tests and the room's guest id: the guest id of a sender. */
     guestIdOf: (bid, tenant, senderId) => guestId(bid, senderHash(bid, tenant, senderId)),
     /** #1794 [automapal-orcie-be-4]: the binding's handle as `channel.deliver` gives it, for `channel.file_get`; undefined once uninstalled. */
@@ -40945,6 +41088,7 @@ var BODY_LIMIT = 64 * 1024;
 var OPENAPI_BODY_LIMIT = OPENAPI_LIMITS.specBytes * 2 + 64 * 1024;
 var REPLAY_WINDOW = 1e3;
 var noBox = (a) => a.providerId === EXTERNAL_PROVIDER || a.providerId === CONNECTED_PROVIDER;
+var peerShareable = (a) => a.providerId !== CONNECTED_PROVIDER && a.role !== "hr";
 var agentViewOf = (a, browserOn, status, lastReplyAt, workingIn = []) => ({ id: a.id, name: a.name, kind: a.providerId === CONNECTED_PROVIDER ? "connected" : a.providerId === EXTERNAL_PROVIDER ? "external" : a.providerId === HOST_PROVIDER ? "host" : "container", providerId: a.providerId, ...a.providerAccountId && !noBox(a) && a.providerId !== HOST_PROVIDER ? { providerAccountId: a.providerAccountId } : {}, model: a.model, status, workingIn, ...lastReplyAt ? { lastReplyAt } : {}, role: a.role, resources: { cpus: a.cpus, memoryMb: a.memoryMb }, dmId: a.dmId, profile: a.profile, web: a.web, browser: a.browser && browserOn, ...a.sudo ? { sudo: true } : {}, ...a.noSharedRooms ? { sharedRooms: false } : {}, org: a.org, ...a.profileBy ? { profileBy: a.profileBy } : {} });
 function packArchive(dir, out) {
   return new Promise((resolve9) => {
@@ -42149,6 +42293,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       roomLine(cid, `${name2} left this room: it is no longer shared here.`, ["sharing.removed_from_room", { agent: name2 }]);
     } else roomLine(cid, `${name2} left the room.`, ["room.agent_left", { agent: name2 }]);
     pushRoster(cid);
+    channels.agentLeft(cid, agentId, (store.conversation(cid)?.memberIds ?? []).filter((x) => store.agent(x) !== void 0));
     try {
       todoService?.agentLeft(agentId, cid);
     } catch (e) {
@@ -42187,7 +42332,17 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     const want = store.agents().some((a) => a.providerId === EXTERNAL_PROVIDER);
     if (want && !externalApi) {
       try {
-        externalApi = await startExternalApi({ host: opts.external.host, port: opts.external.port, uiPort, store, delivery: routerDelivery, router, control, external, audit, clock, usage, grant: externalGrantOf, inboxFlags: externalInboxFlags, ask: externalAsk, taskOf: externalTaskOf, startedBy: externalStartedBy, cardFlags: (aid, cid) => externalCardFlags(aid, cid), assignerCap: externalAssignerCap, todos: () => todoService, ...opts.external.client ? { client: opts.external.client } : {} });
+        externalApi = await startExternalApi({ host: opts.external.host, port: opts.external.port, uiPort, store, delivery: routerDelivery, router, control, external, audit, clock, usage, peerDm: {
+          // #2036 gap 5 (Q148) [automapal-orcie-fe-3]: a peer's DM to an external agent, as the router's turnCharged and turnEnded hooks do for a container's
+          open: (aid) => store.peerDmsOfAgent(aid).some((x) => peerDms?.busy(x.conversationId) === true),
+          charged: (aid, cid, day, t, n2) => {
+            const pd = store.peerDmOf(cid);
+            if (pd) sharedAgents.addPeerUsage(aid, pd.peerId, day, t, n2);
+          },
+          ended: (aid, cid) => {
+            if (peerDms?.busy(cid)) queueMicrotask(() => peerDms?.turnEnded(cid, aid));
+          }
+        }, grant: externalGrantOf, inboxFlags: externalInboxFlags, ask: externalAsk, taskOf: externalTaskOf, startedBy: externalStartedBy, cardFlags: (aid, cid) => externalCardFlags(aid, cid), assignerCap: externalAssignerCap, todos: () => todoService, ...opts.external.client ? { client: opts.external.client } : {} });
       } catch (e) {
         if (e.code === "EADDRINUSE") console.error(`external agents' listener: port ${opts.external.port} is in use; external agents cannot connect until it is free`);
         else throw e;
@@ -42272,7 +42427,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     isAgentMember: (cid, aid) => store.conversation(cid)?.memberIds.includes(aid) === true,
     checkText: (t) => findCredential(t) || holdsVaultSecret(t) ? "holds_secret" : t.length > MEMBER_TEXT_MAX ? "too_long" : void 0,
     postGuest: (g) => {
-      const cid = g.binding.conversationId;
+      const cid = g.conversationId;
       const r = store.append({
         conversationId: cid,
         senderId: g.senderId,
@@ -42283,13 +42438,16 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
         channel: { bindingId: g.binding.bindingId, groupLabel: g.binding.groupLabel, entryLabel: g.entryLabel }
       });
       if (r.status !== "created") throw new Error(`guest post: ${r.status}`);
-      const wake = () => router.onMessage(cid, {
-        senderId: g.senderId,
-        senderRole: "guest",
-        text: g.text,
-        ...r.thread ? { parentSeq: r.thread.parentSeq } : {},
-        wakeOnly: g.binding.agentId
-      });
+      const wakeOnly = g.wakeAgent;
+      const wake = () => {
+        if (wakeOnly) router.onMessage(cid, {
+          senderId: g.senderId,
+          senderRole: "guest",
+          text: g.text,
+          ...r.thread ? { parentSeq: r.thread.parentSeq } : {},
+          wakeOnly
+        });
+      };
       const posted = { seq: r.message.seq, threadSeq: r.thread?.parentSeq ?? r.message.seq };
       if (!g.holdWake) {
         wake();
@@ -42306,6 +42464,36 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     markChannelRemoved: (bid) => {
       store.markChannelRemoved?.(bid);
     },
+    // #2035 §15.2 [automapal-orcie-be]: pairing a chat group makes its room; a failed pair drops it again (archive, then delete).
+    createChatRoom: (r) => {
+      const v = store.createRoom({ title: r.title, agentIds: r.agentIds, createdBy: r.createdBy });
+      return v === "no-agent" ? void 0 : v.id;
+    },
+    dropChatRoom: (cid) => {
+      store.updateRoom(cid, { archived: true });
+      store.deleteRoom?.(cid);
+    },
+    // §15.1: the room's agents in the order they joined; wakeable = live, not paused and not a restricted (connected) agent.
+    roomAgents: (cid) => {
+      const live = new Set(store.agents().map((a) => a.id));
+      return (store.conversation(cid)?.memberIds ?? []).flatMap((aid) => {
+        const a = store.agent(aid);
+        if (!a) return [];
+        return [{ id: aid, name: a.name, wakeable: live.has(aid) && a.providerId !== CONNECTED_PROVIDER && control.agentPausedSince(aid) === void 0 }];
+      });
+    },
+    // §15.3: the agent that answered last in the thread (its root counts when an agent wrote it).
+    lastAnswerer: (cid, threadSeq) => {
+      const t = store.thread(cid, threadSeq);
+      if (!t) return void 0;
+      const agents = new Set(store.conversation(cid)?.memberIds ?? []);
+      for (const m of [...t.replies].reverse()) if (m.senderRole === "agent" && agents.has(m.senderId)) return m.senderId;
+      return t.parent.senderRole === "agent" && agents.has(t.parent.senderId) ? t.parent.senderId : void 0;
+    },
+    roster: (pid, bid, cid, threadSeq, text6) => {
+      channelReplies.roster(pid, bid, cid, threadSeq, text6);
+    },
+    locale: () => people.get(OWNER_ID)?.locale ?? "en",
     pluginInfo: (pid) => {
       const r = pluginStore.get(pid);
       if (!r?.current) return void 0;
@@ -42337,7 +42525,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
       try {
         store.addFile({
           id: id2,
-          conversationId: f.binding.conversationId,
+          conversationId: f.binding.conversationId ?? "",
           name: f.name,
           contentType: f.contentType,
           size: f.bytes.length,
@@ -42348,7 +42536,7 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
         fileDisk.remove(id2);
         throw e;
       }
-      roomChanged(f.binding.conversationId);
+      roomChanged(f.binding.conversationId ?? "");
       return id2;
     },
     on: (pid, bid) => channelStore.get(pid, bid)?.state === "on",
@@ -42495,7 +42683,9 @@ ${server3}`, clock.now().getTime())) return refuse3("rate_limited", `this plugin
     },
     markRemoved: (bid) => {
       store.markChannelRemoved?.(bid);
-    }
+    },
+    // #2035 §15.5 [automapal-orcie-be]: a chat room's agent answers with its name in front.
+    agentName: (cid, aid) => store.conversation(cid)?.memberIds.includes(aid) ? store.agent(aid)?.name : void 0
   });
   const channelSecret = (pluginId, bindingId, name2) => channels.bindingSecret(pluginId, bindingId, name2);
   const channelGrant = (cid, bid) => channelStore.inConversation(cid).find((b) => b.bindingId === bid && b.state === "on")?.grant;
@@ -50125,7 +50315,7 @@ data: ${json4}
             req.resume();
             return send(res, 404, { error: "no such pairing", code: "not_found" });
           }
-          const shareable2 = (a) => !noBox(a) && a.role !== "hr";
+          const shareable2 = peerShareable;
           const ownView = (a) => {
             const sh = sharedAgents.share(peer.id, a.id);
             return { agentId: a.id, name: a.name, role: a.profile.role ?? "", shared: sh !== void 0, budgetPct: sh?.budgetPct ?? SHARED_AGENT_LIMITS.peerBudgetPctDefault };
@@ -50208,7 +50398,7 @@ data: ${json4}
         case "GET /api/agents/:id/peer-budget":
         case "PUT /api/agents/:id/peer-budget": {
           const agent = store.agent(id2);
-          if (!agent || agent.providerId === EXTERNAL_PROVIDER) {
+          if (!agent) {
             req.resume();
             return notFound(res);
           }
@@ -52779,7 +52969,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     ...opts.sharedAgentAnswerWaitMs !== void 0 ? { answerWaitMs: opts.sharedAgentAnswerWaitMs } : {},
     sharedWith: (peerId2) => sharedAgents.shares(peerId2).flatMap((sh) => {
       const a = store.agent(sh.agentId);
-      if (!a || noBox(a) || a.role === "hr") return [];
+      if (!a || !peerShareable(a)) return [];
       const role2 = (a.profile.role ?? "").trim();
       return [{ ref: sh.ref, name: a.name, role: role2.length <= PROFILE_LIMITS.role && isRoomLabel(role2) ? role2 : "" }];
     })
@@ -52808,7 +52998,7 @@ ${t.evidence}`.match(prUrl) ?? []) e.prs.add(u);
     agentOf: (peerId2, ref) => {
       const sh = sharedAgents.byRef(peerId2, ref);
       const a = sh ? store.agent(sh.agentId) : void 0;
-      return a && !noBox(a) && a.role !== "hr" ? a.id : void 0;
+      return a && peerShareable(a) ? a.id : void 0;
     },
     available: (agentId, peerId2) => {
       if (control.paused() || control.agentPausedSince(agentId) !== void 0) return false;
