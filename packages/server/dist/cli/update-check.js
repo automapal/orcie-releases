@@ -421,6 +421,7 @@ var PLUGIN_OAUTH_LIMITS = {
   expiresInMin: 60,
   expiresInMax: 86400
 };
+var PLUGIN_CLOUD_CALL_LIMITS = { perMinute: 60, mediaBytesPerDay: 50 * 1024 * 1024, bodyBytes: 1024 * 1024, mediaBytes: 10 * 1024 * 1024, pathChars: 512, queryKeys: 16 };
 
 // packages/relay/src/rename.ts
 import { renameSync } from "node:fs";
@@ -495,12 +496,15 @@ var ALERT_UNRECOGNIZED_NAME = Buffer.from([21, 3, 3, 0, 2, 2, 112]);
 var CLOUD_BODY_MAX = 256 * 1024;
 var PRE_SESSION_BODY = 256 * 1024;
 var PRE_SESSION_UPGRADE = 16 * 1024;
+var PUSH_BODY_MAX = 1024 * 1024;
+var PUSH_ENVELOPE_MAX = 8 * 1024;
 
 // packages/relay/src/instance-limits.ts
 var PRE_SESSION_BODY2 = 256 * 1024;
 var PRE_SESSION_UPGRADE2 = 16 * 1024;
 
 // packages/relay/src/client.ts
+var PUSH_BODY_LIMIT = 1024 * 1024;
 var NOT_CONNECTED = { en: offlinePage("off", "en"), "zh-CN": offlinePage("off", "zh-CN") };
 var NOT_CONNECTED_PAGE = NOT_CONNECTED.en;
 

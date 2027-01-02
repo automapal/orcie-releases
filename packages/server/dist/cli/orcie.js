@@ -814,6 +814,11 @@ var pluginToolName = (pluginId, name2) => `mcp__${pluginId}__${name2}`;
 var PLUGIN_RESERVED_IDS = ["orcie", "browser"];
 var PLUGIN_SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 var PLUGIN_HOOK_PATH = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+var PLUGIN_CLOUD_CALL_LIMITS = { perMinute: 60, mediaBytesPerDay: 50 * 1024 * 1024, bodyBytes: 1024 * 1024, mediaBytes: 10 * 1024 * 1024, pathChars: 512, queryKeys: 16 };
+var PLUGIN_SETTINGS_LIMITS = { entries: 8, optionsMin: 2, optionsMax: 4, noticeChars: 200 };
+var PLUGIN_SETTING_TYPES = ["choice", "audience", "secret"];
+var PLUGIN_SETTING_NEEDS = ["cloud"];
+var PLUGIN_CLOUD_PROVIDER = /^[a-z][a-z0-9-]{0,31}$/;
 var pluginAuthorMessage = (id, version2, sha256Hex2) => `orcie-plugin-author/v1
 ${id}
 ${version2}
@@ -1490,12 +1495,15 @@ var ALERT_UNRECOGNIZED_NAME = Buffer.from([21, 3, 3, 0, 2, 2, 112]);
 var CLOUD_BODY_MAX = 256 * 1024;
 var PRE_SESSION_BODY = 256 * 1024;
 var PRE_SESSION_UPGRADE = 16 * 1024;
+var PUSH_BODY_MAX = 1024 * 1024;
+var PUSH_ENVELOPE_MAX = 8 * 1024;
 
 // packages/relay/src/instance-limits.ts
 var PRE_SESSION_BODY2 = 256 * 1024;
 var PRE_SESSION_UPGRADE2 = 16 * 1024;
 
 // packages/relay/src/client.ts
+var PUSH_BODY_LIMIT = 1024 * 1024;
 var NOT_CONNECTED = { en: offlinePage("off", "en"), "zh-CN": offlinePage("off", "zh-CN") };
 var NOT_CONNECTED_PAGE = NOT_CONNECTED.en;
 
@@ -8261,6 +8269,9 @@ function readInstanceCert(dir = defaultTlsDir()) {
 // packages/server/src/adapters/cloud-client.ts
 import { createPublicKey as createPublicKey4, randomBytes as randomBytes6, sign as sign2 } from "node:crypto";
 
+// packages/server/src/domain/cloud-push.ts
+import { createHash as createHash10, timingSafeEqual as timingSafeEqual2, verify as verify2 } from "node:crypto";
+
 // packages/server/src/domain/cloud-signin.ts
 import { createPublicKey as createPublicKey3, verify } from "node:crypto";
 var CLOUD_ISSUER = "https://orcie.automapal.com";
@@ -8366,6 +8377,44 @@ function verifyAssertion(token, o) {
   return { ok: true, value: { sub: b["sub"], email: email.toLowerCase(), emailVerified: b["email_verified"], name: name2, jti: b["jti"], exp } };
 }
 
+// packages/server/src/domain/cloud-push.ts
+var CHAT_PUSH_TYP = "orcie-chat-push+jwt";
+var PUSH_MAX_LIFETIME_S = 60;
+var TOKEN3 = /^[A-Za-z0-9_.:/@-]{1,256}$/;
+var HEX64 = /^[0-9a-f]{64}$/;
+var no2 = (reason) => ({ ok: false, reason });
+var int2 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+function verifyPushEnvelope(token, body, o) {
+  const p = parseJws(token, CHAT_PUSH_TYP);
+  if (!p.ok) return p;
+  const kid = p.value.header["kid"];
+  if (typeof kid !== "string" || !KID.test(kid)) return no2("kid");
+  const key = o.keys.find((k) => k.kid === kid && k.exp > o.nowS);
+  if (!key) return no2("unknown_kid");
+  if (!verify2(null, p.value.signed, key.key, p.value.sig)) return no2("signature");
+  const b = p.value.payload;
+  if (b["iss"] !== (o.issuer ?? CLOUD_ISSUER)) return no2("iss");
+  if (!INSTANCE.test(o.instanceId) || b["aud"] !== o.instanceId) return no2("aud");
+  const { iat, exp } = b;
+  if (!int2(iat) || !int2(exp)) return no2("time");
+  if (exp <= iat || exp - iat > PUSH_MAX_LIFETIME_S) return no2("lifetime");
+  if (iat > o.nowS + DRIFT_S) return no2("not_yet_valid");
+  if (exp + DRIFT_S <= o.nowS) return no2("expired");
+  const jti = b["jti"];
+  if (typeof jti !== "string" || !JTI.test(jti)) return no2("jti");
+  const kind2 = b["kind"];
+  if (kind2 !== "event" && kind2 !== "pair") return no2("kind");
+  const provider = b["provider"], space = b["space"], ref = b["binding_ref"];
+  if (typeof provider !== "string" || !TOKEN3.test(provider)) return no2("provider");
+  if (typeof space !== "string" || !TOKEN3.test(space)) return no2("space");
+  if (kind2 === "event" ? typeof ref !== "string" || !TOKEN3.test(ref) : ref !== void 0) return no2("binding_ref");
+  const hash = b["body_sha256"];
+  if (typeof hash !== "string" || !HEX64.test(hash)) return no2("body_sha256");
+  if (!timingSafeEqual2(Buffer.from(hash, "hex"), createHash10("sha256").update(body).digest())) return no2("body_sha256");
+  if (!o.useJti(jti, exp + DRIFT_S)) return no2("replay");
+  return { ok: true, value: { jti, exp, kind: kind2, provider, space, ...kind2 === "event" ? { bindingRef: ref } : {} } };
+}
+
 // packages/server/src/adapters/cloud-client.ts
 var CLOUD_URL = "https://orcie.automapal.com";
 var CLOUD_ROOT_PUBLIC = "EZK7a6Alm5uyYTnx7QaXgef-U-WwC_27TSKfWjqaEbk";
@@ -8374,8 +8423,8 @@ function pinnedCloudRoot() {
 }
 var REFRESH_MS = 5 * 6e4;
 var MAX_BYTES2 = 64 * 1024;
-async function capped(r) {
-  if (Number(r.headers.get("content-length") ?? "0") > MAX_BYTES2 || !r.body) {
+async function capped(r, max = MAX_BYTES2) {
+  if (Number(r.headers.get("content-length") ?? "0") > max || !r.body) {
     await r.body?.cancel().catch(() => void 0);
     return r.body ? void 0 : "";
   }
@@ -8386,7 +8435,7 @@ async function capped(r) {
     const { done, value } = await reader.read();
     if (done) break;
     n2 += value.length;
-    if (n2 > MAX_BYTES2) {
+    if (n2 > max) {
       await reader.cancel().catch(() => void 0);
       return void 0;
     }
@@ -8403,6 +8452,9 @@ var SIGN_CERT_GET = "orcie-c1-cert-get\n";
 var SIGN_LAN_ADDRESS = "orcie-d144-lan-address\n";
 var SIGN_D84_REGISTER = "orcie-d84-register\n";
 var SIGN_MEMBERS = "orcie-3242-members\n";
+var SIGN_CHAT_CALL = "orcie-c1-chat-call\n";
+var CHAT_CALL_MAX = { body: 2 * PLUGIN_CLOUD_CALL_LIMITS.bodyBytes + 65536, media: Math.ceil(PLUGIN_CLOUD_CALL_LIMITS.mediaBytes * 4 / 3) + 65536 };
+var HTTP_STATUS = (v) => typeof v === "number" && Number.isInteger(v) && v >= 100 && v <= 599;
 var REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
 var CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 function createCloudSignIn(o) {
@@ -8449,7 +8501,7 @@ function createCloudSignIn(o) {
     o.store.setKeyList({ version: v.value.version, token });
     parsed = { token, list: v.value };
   };
-  const signedPost = async (path, body, label = SIGN_CLAIM) => {
+  const signedPost = async (path, body, label = SIGN_CLAIM, max = MAX_BYTES2) => {
     const raw = JSON.stringify(body);
     try {
       const r = await doFetch(`${base}${path}`, {
@@ -8459,7 +8511,7 @@ function createCloudSignIn(o) {
         headers: { "content-type": "application/json", "orcie-instance-signature": sign2(null, Buffer.from(label + raw), o.instanceKey).toString("base64url") },
         body: raw
       });
-      const text = await capped(r);
+      const text = await capped(r, max);
       let json2;
       try {
         json2 = text ? JSON.parse(text) : void 0;
@@ -8489,6 +8541,47 @@ function createCloudSignIn(o) {
       }
     },
     available: () => api.instanceId() !== void 0 && liveKeys(held(), o.nowS()).length > 0,
+    verifyPush(token, body) {
+      const instanceId = api.instanceId();
+      if (!instanceId) return { ok: false, reason: "aud" };
+      return verifyPushEnvelope(token, body, { ...o.issuer ? { issuer: o.issuer } : {}, keys: liveKeys(held(), o.nowS()), instanceId, nowS: o.nowS(), useJti: (j, exp) => o.store.useJti(j, exp, o.nowS()) });
+    },
+    async chatCall(b, req) {
+      const instanceId = api.instanceId();
+      if (!instanceId) return { kind: "error", code: "cloud_refused" };
+      let body;
+      if (req.body !== void 0) {
+        try {
+          body = JSON.parse(req.body);
+        } catch {
+          return { kind: "error", code: "bad_params" };
+        }
+        if (typeof body !== "object" || body === null || Array.isArray(body)) return { kind: "error", code: "bad_params" };
+      }
+      const r = await signedPost("/api/v1/chat/call", {
+        instance_id: instanceId,
+        provider: b.provider,
+        space: b.space,
+        binding_ref: b.bindingRef,
+        method: req.method,
+        path: req.path,
+        ...req.query ? { query: req.query } : {},
+        ...body !== void 0 ? { body } : {},
+        // Q163 [automapal-orcie-be-2]: the upload part, the one `media` the cloud takes, with its data as unpadded base64url.
+        ...req.upload ? { media: { content_type: req.upload.content_type, data: Buffer.from(req.upload.data, "base64").toString("base64url") } } : {},
+        nonce: randomBytes6(18).toString("base64url"),
+        iat: o.nowS()
+      }, SIGN_CHAT_CALL, req.media ? CHAT_CALL_MAX.media : CHAT_CALL_MAX.body);
+      if (r.status === 0 || r.status >= 500) return { kind: "error", code: "cloud_unreachable" };
+      if (r.status === 429) return { kind: "error", code: "rate_limited" };
+      if (r.status === 403 && r.json?.["error"] === "path_not_allowed") return { kind: "error", code: "path_not_allowed" };
+      if (r.status !== 200) return { kind: "error", code: "cloud_refused" };
+      const status2 = r.json?.["status"], got = r.json?.["body"], ct = r.json?.["content_type"];
+      if (!HTTP_STATUS(status2) || typeof got !== "string" || !/^[A-Za-z0-9_-]*$/.test(got) || ct !== void 0 && (typeof ct !== "string" || ct.length > 200)) return { kind: "error", code: "bad_response" };
+      const headers = typeof ct === "string" && ct !== "" ? { "content-type": ct } : {};
+      const raw = Buffer.from(got, "base64url");
+      return { kind: "ok", status: status2, headers, body: req.media ? raw.toString("base64") : raw.toString("utf8") };
+    },
     authorizeUrl(p) {
       const q = new URLSearchParams({ instance: api.instanceId() ?? "", purpose: p.purpose, state: p.state, nonce: p.nonce, redirect_uri: p.redirectUri });
       return `${base}/signin?${q}`;
@@ -10136,7 +10229,7 @@ function isTokenUrl(v) {
   }
   return u.protocol === "https:" && u.port === "" && u.username === "" && u.password === "" && u.hash === "" && isNetHost(u.hostname) && /^https:\/\/[^/?#@]+/i.exec(v)?.[0].slice(8) === u.hostname;
 }
-var TOP = ["id", "name", "version", "author", "orcieApi", "entry", "runtime", "ports", "net", "secrets", "people", "tools", "oauth"];
+var TOP = ["id", "name", "version", "author", "orcieApi", "entry", "runtime", "ports", "net", "secrets", "people", "tools", "oauth", "settings"];
 function validateManifest(raw, o = {}) {
   const problems = [];
   const bad = (path, code, message) => {
@@ -10199,6 +10292,7 @@ function validateManifest(raw, o = {}) {
     else net.push(h);
   });
   let portCount = 0;
+  let cloudChannels = 0;
   const memberAs = [];
   const ports = raw["ports"];
   if (!isObj5(ports)) bad("ports", "required", "ports must be an object");
@@ -10272,7 +10366,7 @@ function validateManifest(raw, o = {}) {
         bad(p, "not_object", `${p} must be an object`);
         return;
       }
-      fields(p, e, ["id", "label", "hook", "jwt", "secrets", "files"]);
+      fields(p, e, ["id", "label", "hook", "jwt", "secrets", "files", "cloud"]);
       const pid = e["id"];
       if (typeof pid !== "string" || pid.length > PLUGIN_ID_MAX || !PLUGIN_PORT_ID.test(pid)) bad(`${p}.id`, "port_id_invalid", `${p}.id must be a-z, 0-9 and single inner "-", starting with a letter`);
       else if (chIds.has(pid)) bad(`${p}.id`, "duplicate", `${p}.id "${pid}" is listed twice`);
@@ -10309,6 +10403,12 @@ function validateManifest(raw, o = {}) {
           if (!isJwtIssuer(jw["issuer"])) bad(`${p}.jwt.issuer`, "issuer_invalid", `${p}.jwt.issuer must be 1 to ${PLUGIN_CHAT_CHANNEL_LIMITS.issuerChars} printable ASCII characters, and an https: URL when it is a URL`);
           if (!isJwksUrl(jw["jwksUrl"])) bad(`${p}.jwt.jwksUrl`, "jwks_url_invalid", `${p}.jwt.jwksUrl must be an https: URL on port 443, with no user name, password or {{secret:\u2026}}`);
         }
+      }
+      if ("cloud" in e) {
+        const cl = e["cloud"];
+        if (typeof cl !== "string" || !PLUGIN_CLOUD_PROVIDER.test(cl)) bad(`${p}.cloud`, "cloud_invalid", `${p}.cloud must be a provider name of 1 to 32 characters: a-z, 0-9 and -, starting with a letter`);
+        else cloudChannels++;
+        if (!("hook" in e)) bad(`${p}.cloud`, "cloud_without_hook", `${p}.cloud needs a hook on the same channel`);
       }
       const slotNames = /* @__PURE__ */ new Set();
       list(`${p}.secrets`, e["secrets"], PLUGIN_CHAT_CHANNEL_LIMITS.channelSecrets, false).forEach((s, j) => {
@@ -10408,6 +10508,66 @@ function validateManifest(raw, o = {}) {
       else if (!net.includes(h)) bad(`${p}.hosts[${j}]`, "host_not_in_net", `${p}.hosts[${j}] "${h}" must also be in net`);
     });
   });
+  const choices = /* @__PURE__ */ new Map();
+  const settingIds = /* @__PURE__ */ new Set();
+  const settingSlots = /* @__PURE__ */ new Set();
+  list("settings", raw["settings"], PLUGIN_SETTINGS_LIMITS.entries, false).forEach((st, i) => {
+    const p = `settings[${i}]`;
+    if (!isObj5(st)) {
+      bad(p, "not_object", `${p} must be an object`);
+      return;
+    }
+    const type = st["type"];
+    const known = PLUGIN_SETTING_TYPES.includes(type);
+    if (!known) bad(`${p}.type`, "setting_type_invalid", `${p}.type must be one of: ${PLUGIN_SETTING_TYPES.join(", ")}`);
+    fields(p, st, type === "choice" ? ["id", "type", "label", "options"] : type === "secret" ? ["id", "type", "label", "slot", "when"] : ["id", "type", "label", "when"]);
+    const sid = st["id"];
+    const idGood = typeof sid === "string" && sid.length <= PLUGIN_ID_MAX && PLUGIN_PORT_ID.test(sid);
+    if (!idGood) bad(`${p}.id`, "setting_id_invalid", `${p}.id must be a-z, 0-9 and single inner "-", starting with a letter`);
+    else if (settingIds.has(sid)) bad(`${p}.id`, "duplicate", `${p}.id "${sid}" is listed twice`);
+    text(`${p}.label`, st["label"], PLUGIN_LIMITS.labelChars);
+    if (type === "choice") {
+      const values = /* @__PURE__ */ new Set();
+      let usable = 0;
+      const opts = list(`${p}.options`, st["options"], PLUGIN_SETTINGS_LIMITS.optionsMax, true);
+      if (Array.isArray(st["options"]) && opts.length < PLUGIN_SETTINGS_LIMITS.optionsMin) bad(`${p}.options`, "too_few", `${p}.options must list ${PLUGIN_SETTINGS_LIMITS.optionsMin} to ${PLUGIN_SETTINGS_LIMITS.optionsMax} options`);
+      opts.forEach((op, j) => {
+        const q = `${p}.options[${j}]`;
+        if (!isObj5(op)) {
+          bad(q, "not_object", `${q} must be an object`);
+          return;
+        }
+        fields(q, op, ["value", "label", "needs", "notice"]);
+        const v = op["value"];
+        if (typeof v !== "string" || v.length > PLUGIN_ID_MAX || !PLUGIN_PORT_ID.test(v)) bad(`${q}.value`, "option_value_invalid", `${q}.value must be a-z, 0-9 and single inner "-", starting with a letter`);
+        else if (values.has(v)) bad(`${q}.value`, "duplicate", `${q}.value "${v}" is listed twice`);
+        else values.add(v);
+        text(`${q}.label`, op["label"], PLUGIN_LIMITS.labelChars);
+        if ("notice" in op) text(`${q}.notice`, op["notice"], PLUGIN_SETTINGS_LIMITS.noticeChars);
+        if (!("needs" in op)) usable++;
+        else if (!PLUGIN_SETTING_NEEDS.includes(op["needs"])) bad(`${q}.needs`, "needs_invalid", `${q}.needs must be one of: ${PLUGIN_SETTING_NEEDS.join(", ")}`);
+        else if (cloudChannels === 0) bad(`${q}.needs`, "needs_cloud_channel", `${q} needs the cloud, so some ports.channels entry must name a cloud provider`);
+      });
+      if (opts.length > 0 && usable === 0) bad(`${p}.options`, "no_usable_option", `${p}.options must have at least one option without needs, for an Orcie that isn't linked`);
+      if (idGood && !settingIds.has(sid)) choices.set(sid, values);
+    }
+    if (type === "secret") {
+      const sl = st["slot"];
+      if (typeof sl !== "string" || !names.has(sl)) bad(`${p}.slot`, "slot_unknown", `${p}.slot must name one of the top-level secrets`);
+      else if (settingSlots.has(sl)) bad(`${p}.slot`, "duplicate", `${p}.slot "${sl}" is filled by another setting`);
+      else settingSlots.add(sl);
+    }
+    if ("when" in st && type !== "choice") {
+      const w = st["when"];
+      if (!isObj5(w) || Object.keys(w).length === 0) bad(`${p}.when`, "when_invalid", `${p}.when must map an earlier choice's id to one of its values`);
+      else for (const [k, v] of Object.entries(w)) {
+        const vals = choices.get(k);
+        if (!vals) bad(`${p}.when.${k}`, "when_unknown", `${p}.when.${k} must name a choice listed before this setting`);
+        else if (typeof v !== "string" || !vals.has(v)) bad(`${p}.when.${k}`, "when_value_unknown", `${p}.when.${k} must be one of that choice's values`);
+      }
+    }
+    if (idGood) settingIds.add(sid);
+  });
   if ("oauth" in raw) {
     const oa = raw["oauth"];
     if (!isObj5(oa)) bad("oauth", "not_object", "oauth must be an object");
@@ -10438,7 +10598,7 @@ function validateManifest(raw, o = {}) {
 // packages/plugin-sdk/src/tar.ts
 import { gunzipSync } from "node:zlib";
 var BLOCK = 512;
-var no2 = (code, detail) => ({ ok: false, code, detail });
+var no3 = (code, detail) => ({ ok: false, code, detail });
 var utf8 = new TextDecoder("utf-8", { fatal: true });
 function field(h, off, len2) {
   const raw = h.subarray(off, off + len2);
@@ -10488,16 +10648,16 @@ function paxRecords(body) {
   return out;
 }
 function readTar(input) {
-  if (input.length > PLUGIN_LIMITS.packageBytes) return no2("too_large", `the package is over ${PLUGIN_LIMITS.packageBytes} bytes`);
+  if (input.length > PLUGIN_LIMITS.packageBytes) return no3("too_large", `the package is over ${PLUGIN_LIMITS.packageBytes} bytes`);
   let bytes = input;
   if (input.length >= 2 && input[0] === 31 && input[1] === 139) {
     try {
       bytes = gunzipSync(input, { maxOutputLength: PLUGIN_LIMITS.packageBytes });
     } catch (e) {
-      return e.code === "ERR_BUFFER_TOO_LARGE" || e instanceof RangeError ? no2("too_large", `the package unpacks to over ${PLUGIN_LIMITS.packageBytes} bytes`) : no2("gzip_invalid", "the package isn't valid gzip");
+      return e.code === "ERR_BUFFER_TOO_LARGE" || e instanceof RangeError ? no3("too_large", `the package unpacks to over ${PLUGIN_LIMITS.packageBytes} bytes`) : no3("gzip_invalid", "the package isn't valid gzip");
     }
   }
-  if (bytes.length % BLOCK !== 0) return no2("tar_invalid", "the tar's length isn't a whole number of 512-byte blocks");
+  if (bytes.length % BLOCK !== 0) return no3("tar_invalid", "the tar's length isn't a whole number of 512-byte blocks");
   const files = [];
   const fileSet = /* @__PURE__ */ new Set();
   const dirSet = /* @__PURE__ */ new Set();
@@ -10508,14 +10668,14 @@ function readTar(input) {
     const k = foldPath(p);
     const prev = folded.get(k);
     if (prev === void 0) folded.set(k, p);
-    else if (prev !== p) return no2("path_case_conflict", `"${p}" and "${prev}" are the same path on a case-insensitive disk`);
+    else if (prev !== p) return no3("path_case_conflict", `"${p}" and "${prev}" are the same path on a case-insensitive disk`);
     return void 0;
   };
   const addParents = (p) => {
     const segs = p.split("/");
     for (let i = 1; i < segs.length; i++) {
       const parent = segs.slice(0, i).join("/");
-      if (fileSet.has(parent)) return no2("path_conflict", `"${p}" is inside "${parent}", which is a file`);
+      if (fileSet.has(parent)) return no3("path_conflict", `"${p}" is inside "${parent}", which is a file`);
       const c = claim(parent);
       if (c) return c;
       dirSet.add(parent);
@@ -10523,33 +10683,33 @@ function readTar(input) {
     return void 0;
   };
   while (true) {
-    if (off + BLOCK > bytes.length) return no2("tar_truncated", "the tar ends without its end marker");
+    if (off + BLOCK > bytes.length) return no3("tar_truncated", "the tar ends without its end marker");
     const h = bytes.subarray(off, off + BLOCK);
     if (isZero(h)) {
-      if (pax) return no2("tar_invalid", "a pax header isn't followed by an entry");
-      if (!isZero(bytes.subarray(off))) return no2("tar_trailing", "there are bytes after the tar's end marker");
+      if (pax) return no3("tar_invalid", "a pax header isn't followed by an entry");
+      if (!isZero(bytes.subarray(off))) return no3("tar_trailing", "there are bytes after the tar's end marker");
       break;
     }
-    if (++entries > PLUGIN_LIMITS.entries * 2) return no2("too_many_entries", `the package has over ${PLUGIN_LIMITS.entries} entries`);
-    if (!checksumOk(h)) return no2("tar_checksum", `the header at byte ${off} has a bad checksum`);
+    if (++entries > PLUGIN_LIMITS.entries * 2) return no3("too_many_entries", `the package has over ${PLUGIN_LIMITS.entries} entries`);
+    if (!checksumOk(h)) return no3("tar_checksum", `the header at byte ${off} has a bad checksum`);
     const magic = field(h, 257, 6);
-    if (magic !== "ustar" && magic !== "ustar ") return no2("tar_format", "only ustar and pax archives are accepted");
+    if (magic !== "ustar" && magic !== "ustar ") return no3("tar_format", "only ustar and pax archives are accepted");
     const type = String.fromCharCode(h[156]);
     let size = octal(h, 124, 12);
-    if (size === void 0) return no2("tar_invalid", `the header at byte ${off} has a bad size`);
+    if (size === void 0) return no3("tar_invalid", `the header at byte ${off} has a bad size`);
     const dataStart = off + BLOCK;
     const next = (sz) => dataStart + Math.ceil(sz / BLOCK) * BLOCK;
     if (type === "x" || type === "g") {
-      if (size > PLUGIN_LIMITS.manifestBytes) return no2("tar_invalid", "a pax header is too large");
-      if (next(size) > bytes.length) return no2("tar_truncated", "the tar ends inside a pax header");
+      if (size > PLUGIN_LIMITS.manifestBytes) return no3("tar_invalid", "a pax header is too large");
+      if (next(size) > bytes.length) return no3("tar_truncated", "the tar ends inside a pax header");
       const recs = paxRecords(bytes.subarray(dataStart, dataStart + size));
-      if (!recs) return no2("tar_invalid", "a pax header is malformed");
+      if (!recs) return no3("tar_invalid", "a pax header is malformed");
       if (type === "g") {
-        for (const k of recs.keys()) if (k !== "comment") return no2("tar_unsupported", `the global pax key "${k}" isn't supported`);
+        for (const k of recs.keys()) if (k !== "comment") return no3("tar_unsupported", `the global pax key "${k}" isn't supported`);
       } else {
-        if (pax) return no2("tar_invalid", "two pax headers in a row");
-        if (recs.has("linkpath")) return no2("link", "links aren't allowed in a package");
-        for (const k of recs.keys()) if (k.startsWith("GNU.sparse")) return no2("tar_unsupported", "sparse files aren't supported");
+        if (pax) return no3("tar_invalid", "two pax headers in a row");
+        if (recs.has("linkpath")) return no3("link", "links aren't allowed in a package");
+        for (const k of recs.keys()) if (k.startsWith("GNU.sparse")) return no3("tar_unsupported", "sparse files aren't supported");
         pax = recs;
       }
       off = next(size);
@@ -10559,40 +10719,40 @@ function readTar(input) {
     const paxSize = pax?.get("size");
     pax = void 0;
     if (paxSize !== void 0) {
-      if (!/^(0|[1-9][0-9]{0,15})$/.test(paxSize)) return no2("tar_invalid", "a pax size is malformed");
+      if (!/^(0|[1-9][0-9]{0,15})$/.test(paxSize)) return no3("tar_invalid", "a pax size is malformed");
       size = Number(paxSize);
     }
     let name2;
     if (paxPath !== void 0) name2 = paxPath;
     else {
       const base = field(h, 0, 100), prefix = magic === "ustar" ? field(h, 345, 155) : "";
-      if (base === void 0 || prefix === void 0) return no2("path_invalid", `the path at byte ${off} isn't UTF-8`);
+      if (base === void 0 || prefix === void 0) return no3("path_invalid", `the path at byte ${off} isn't UTF-8`);
       name2 = prefix ? `${prefix}/${base}` : base;
     }
-    if (type === "1" || type === "2") return no2("link", `"${name2}" is a link; links aren't allowed in a package`);
-    if (type === "L" || type === "K") return no2("tar_unsupported", "GNU long names aren't supported; use pax (the default of modern tar)");
+    if (type === "1" || type === "2") return no3("link", `"${name2}" is a link; links aren't allowed in a package`);
+    if (type === "L" || type === "K") return no3("tar_unsupported", "GNU long names aren't supported; use pax (the default of modern tar)");
     const isDir = type === "5";
-    if (!isDir && type !== "0" && type !== "\0" && type !== "7") return no2("tar_unsupported", `"${name2}" has entry type "${type}"; only files and directories are allowed`);
+    if (!isDir && type !== "0" && type !== "\0" && type !== "7") return no3("tar_unsupported", `"${name2}" has entry type "${type}"; only files and directories are allowed`);
     const raw = isDir && name2.endsWith("/") ? name2.slice(0, -1) : name2;
     const path = safePath(raw);
-    if (path === void 0) return no2("path_invalid", `"${name2}" isn't a safe relative path`);
+    if (path === void 0) return no3("path_invalid", `"${name2}" isn't a safe relative path`);
     if (isDir) {
-      if (size !== 0) return no2("tar_invalid", `the directory "${path}" has a size`);
-      if (fileSet.has(path)) return no2("path_conflict", `"${path}" is both a file and a directory`);
+      if (size !== 0) return no3("tar_invalid", `the directory "${path}" has a size`);
+      if (fileSet.has(path)) return no3("path_conflict", `"${path}" is both a file and a directory`);
       const r2 = addParents(path) ?? claim(path);
       if (r2) return r2;
       dirSet.add(path);
       off = next(0);
       continue;
     }
-    if (fileSet.has(path)) return no2("duplicate_path", `"${path}" appears twice`);
-    if (dirSet.has(path)) return no2("path_conflict", `"${path}" is both a file and a directory`);
+    if (fileSet.has(path)) return no3("duplicate_path", `"${path}" appears twice`);
+    if (dirSet.has(path)) return no3("path_conflict", `"${path}" is both a file and a directory`);
     const r = addParents(path) ?? claim(path);
     if (r) return r;
-    if (files.length >= PLUGIN_LIMITS.entries) return no2("too_many_entries", `the package has over ${PLUGIN_LIMITS.entries} files`);
+    if (files.length >= PLUGIN_LIMITS.entries) return no3("too_many_entries", `the package has over ${PLUGIN_LIMITS.entries} files`);
     total += size;
-    if (total > PLUGIN_LIMITS.unpackedBytes) return no2("too_large", `the package's files come to over ${PLUGIN_LIMITS.unpackedBytes} bytes`);
-    if (next(size) > bytes.length) return no2("tar_truncated", `the tar ends inside "${path}"`);
+    if (total > PLUGIN_LIMITS.unpackedBytes) return no3("too_large", `the package's files come to over ${PLUGIN_LIMITS.unpackedBytes} bytes`);
+    if (next(size) > bytes.length) return no3("tar_truncated", `the tar ends inside "${path}"`);
     fileSet.add(path);
     files.push({ path, size, data: bytes.subarray(dataStart, dataStart + size) });
     off = next(size);
@@ -10604,7 +10764,7 @@ function foldPath(p) {
 }
 
 // packages/plugin-sdk/src/signature.ts
-import { createHash as createHash10, createPublicKey as createPublicKey6, sign as sign3, verify as verify2 } from "node:crypto";
+import { createHash as createHash11, createPublicKey as createPublicKey6, sign as sign3, verify as verify3 } from "node:crypto";
 var B64U2 = /^[A-Za-z0-9_-]+$/;
 var KID2 = /^[A-Za-z0-9_-]{1,64}$/;
 var isObj6 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -10614,7 +10774,7 @@ var sig64 = (s) => {
   const b = Buffer.from(s, "base64url");
   return b.length === 64 && b.toString("base64url") === s ? b : void 0;
 };
-var sha256Hex = (bytes) => createHash10("sha256").update(bytes).digest("hex");
+var sha256Hex = (bytes) => createHash11("sha256").update(bytes).digest("hex");
 function ed25519PublicKey(x) {
   if (typeof x !== "string" || !B64U2.test(x)) return void 0;
   const raw = Buffer.from(x, "base64url");
@@ -10655,7 +10815,7 @@ function verifyPackageSignatures(o) {
   const authorKey = ed25519PublicKey(f.author.key);
   const authorSig = sig64(f.author.sig);
   if (!authorKey || !authorSig) return { ok: false, code: "signature_malformed", detail: "the author key or signature isn't valid Ed25519" };
-  if (!verify2(null, Buffer.from(pluginAuthorMessage(o.id, o.version, o.digest)), authorKey, authorSig)) {
+  if (!verify3(null, Buffer.from(pluginAuthorMessage(o.id, o.version, o.digest)), authorKey, authorSig)) {
     return { ok: false, code: "author_signature_invalid", detail: "the author's signature doesn't match this package" };
   }
   if (o.pinnedAuthorKey !== void 0 && o.pinnedAuthorKey !== f.author.key) {
@@ -10667,7 +10827,7 @@ function verifyPackageSignatures(o) {
   const key = KID2.test(kid) ? (o.orcieKeys ?? []).find((k) => k.kid === kid) : void 0;
   if (!key) return unverified("orcie_unknown_kid");
   const orcieSig = sig64(f.orcie.sig);
-  if (!orcieSig || !verify2(null, Buffer.from(pluginOrcieMessage(o.id, o.version, o.digest, f.author.key)), key.key, orcieSig)) {
+  if (!orcieSig || !verify3(null, Buffer.from(pluginOrcieMessage(o.id, o.version, o.digest, f.author.key)), key.key, orcieSig)) {
     return unverified("orcie_signature_invalid");
   }
   return { ok: true, badge: "verified", authorKey: f.author.key, orcieKid: kid };
@@ -10996,7 +11156,7 @@ import { cpus, homedir as homedir3, release, tmpdir as tmpdir2, totalmem, userIn
 import { delimiter as delimiter2 } from "node:path";
 
 // packages/server/src/cli/stack.ts
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 import { dirname as dirname7, join as join21 } from "node:path";
 var NAME = /^[a-z][a-z0-9-]{0,19}$/;
 function argStack(argv) {
@@ -11033,7 +11193,7 @@ function stackOf(env, argv) {
   return raw;
 }
 function stackLayout(name2, mainDataDir2) {
-  const h = createHash11("sha256").update(name2).digest().readUInt16BE(0);
+  const h = createHash12("sha256").update(name2).digest().readUInt16BE(0);
   const port = 18e3 + h % 1e3 * 2;
   return { name: name2, dataDir: join21(dirname7(mainDataDir2), `stack-${name2}`), port, peerPort: port + 1 };
 }
@@ -11705,9 +11865,9 @@ var run = async () => {
       return flag("--vault-leaks") ? vaultLeaks(deps) : flag("--report") ? doctorReport(deps) : doctor(deps);
     case "watch": {
       {
-        const no3 = serverStartRefusal(process.env);
-        if (no3 !== void 0) {
-          console.log(no3);
+        const no4 = serverStartRefusal(process.env);
+        if (no4 !== void 0) {
+          console.log(no4);
           return 1;
         }
       }
